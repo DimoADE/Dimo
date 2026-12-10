@@ -33,6 +33,14 @@ use crate::{
     delegation_runtime::HeadlessDelegationRuntime,
 };
 
+#[derive(Clone, Debug)]
+pub struct ReadyServerInfo {
+    pub listen_addr: SocketAddr,
+    pub tls_fingerprint: String,
+    pub incarnation: String,
+    pub dual_mode: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServerBootstrapError {
     #[error(transparent)]
@@ -814,22 +822,23 @@ impl HeadlessServer {
         let mut web_service_autostart_task = None;
         let mut settings_watcher = None;
         let mut plugin_dev_server = None;
+        let mut plugin_dev_router = None;
         let desktop_state = if config.desktop_mode {
-            let dev_handle = crate::desktop::plugin_dev_server::start(
-                crate::desktop::plugin_dev_server::PluginDevServerConfig {
-                    plugins: plugin_control_plane.clone(),
-                    pool: pool.clone(),
-                    broker: capability_broker.clone(),
-                    worker_runtime: worker_runtime.clone(),
-                    runtime_root: config.data_dir.join("plugins/runtimes"),
-                    candidate_root: config.data_dir.join("plugins/dev-candidates"),
-                    connection_path: Some(config.data_dir.join("plugin-dev.json")),
-                    events: host.events.clone(),
-                },
-            )
-            .await
-            .map_err(|error| ServerBootstrapError::Desktop(error.to_string()))?;
-            let plugin_dev = dev_handle.connection().clone();
+            let (dev_router, dev_handle) =
+                crate::desktop::plugin_dev_server::prepare_on_main_port(
+                    crate::desktop::plugin_dev_server::PluginDevServerConfig {
+                        plugins: plugin_control_plane.clone(),
+                        pool: pool.clone(),
+                        broker: capability_broker.clone(),
+                        worker_runtime: worker_runtime.clone(),
+                        runtime_root: config.data_dir.join("plugins/runtimes"),
+                        candidate_root: config.data_dir.join("plugins/dev-candidates"),
+                        connection_path: Some(config.data_dir.join("plugin-dev.json")),
+                        events: host.events.clone(),
+                    },
+                );
+            let plugin_dev = dev_handle.shared_connection();
+            plugin_dev_router = Some(dev_router);
             plugin_dev_server = Some(dev_handle);
             let search_pool = pool.clone();
             backfill_task = Some(tokio::spawn(async move {
@@ -917,6 +926,9 @@ impl HeadlessServer {
         .with_mcp_oauth(mcp_oauth);
         if let Some(desktop) = desktop_state {
             runtime = runtime.with_desktop(desktop);
+        }
+        if let Some(dev_router) = plugin_dev_router {
+            runtime = runtime.with_plugin_dev_router(dev_router);
         }
 
         let wal_checkpoint_task = {
@@ -1049,15 +1061,29 @@ impl HeadlessServer {
     }
 
     pub async fn serve_with_ready_and_shutdown(
-        mut self,
+        self,
         on_ready: impl FnOnce(SocketAddr),
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
+        self.serve_with_ready_info_and_shutdown(|info| on_ready(info.listen_addr), shutdown)
+            .await
+    }
+
+    pub async fn serve_with_ready_info_and_shutdown(
+        mut self,
+        on_ready: impl FnOnce(ReadyServerInfo),
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        let tls_identity = crate::tls_dual_mode::EphemeralTlsIdentity::generate()?;
         let listen_addr = self.runtime.config().listen_addr;
         let listener = tokio::net::TcpListener::bind(listen_addr).await?;
         let bound_addr = listener.local_addr()?;
         let loopback_origin = format!("http://127.0.0.1:{}", bound_addr.port());
         plugins::set_artifact_origin(format!("{loopback_origin}/api/v1/plugin-artifacts"));
+        crate::product_mcp::bind_main_port_base(format!("{loopback_origin}/api/v1/product-mcp"));
+        if let Some(plugin_dev) = self.plugin_dev_server.as_mut() {
+            plugin_dev.bind_endpoint(&loopback_origin);
+        }
         if self.desktop_mode {
             self.runtime
                 .preview_proxy_registry()
@@ -1107,8 +1133,20 @@ impl HeadlessServer {
                 runtime.run(engine, recovery).await;
             })
         });
-        tracing::info!(listen_addr = %bound_addr, desktop_mode = self.desktop_mode, "dimo-server listening");
-        on_ready(bound_addr);
+        let ready_info = ReadyServerInfo {
+            listen_addr: bound_addr,
+            tls_fingerprint: tls_identity.fingerprint().to_string(),
+            incarnation: self.runtime.incarnation().to_string(),
+            dual_mode: true,
+        };
+        tracing::info!(
+            listen_addr = %bound_addr,
+            desktop_mode = self.desktop_mode,
+            dual_mode = true,
+            incarnation = %ready_info.incarnation,
+            "dimo-server listening"
+        );
+        on_ready(ready_info);
         let notify = Arc::clone(&self.shutdown_notify);
         let combined_shutdown = async move {
             tokio::select! {
@@ -1116,9 +1154,13 @@ impl HeadlessServer {
                 _ = notify.notified() => {}
             }
         };
-        let result = axum::serve(listener, self.runtime.router())
-            .with_graceful_shutdown(combined_shutdown)
-            .await;
+        let result = crate::tls_dual_mode::serve_dual_mode(
+            listener,
+            self.runtime.router(),
+            tls_identity.acceptor(),
+            combined_shutdown,
+        )
+        .await;
 
         self.shutdown_notify.notify_waiters();
 

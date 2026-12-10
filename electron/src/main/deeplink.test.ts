@@ -570,9 +570,15 @@ describe('preload sidecar-restarted live backend and drag-drop reset', () => {
       expect(dimoDesktop.getSidecarStatus()).toBe('running');
       expect(dimoDesktop.backend).toEqual({
         baseUrl: 'http://127.0.0.1:4100',
-        token: 'tok-initial',
+        wsUrl: 'ws://127.0.0.1:4100/api/v1/ws',
+        incarnation: '',
+        protocolMode: 'http1-legacy',
+        effectiveScheme: 'http',
         dataDir: '/tmp/dimo',
       });
+      expect('token' in (dimoDesktop.backend as Record<string, unknown>)).toBe(
+        false
+      );
 
       // Simulate main-process SIDECAR_RESTARTED_EVENT broadcast
       eventsListener?.({}, {
@@ -584,17 +590,26 @@ describe('preload sidecar-restarted live backend and drag-drop reset', () => {
         },
       });
 
-      // Live getter AND getBackend() both reflect the restarted sidecar
+      // Live getter AND getBackend() both reflect the restarted sidecar without exposing token
       expect(dimoDesktop.backend).toEqual({
         baseUrl: 'http://127.0.0.1:5200',
-        token: 'tok-restarted',
+        wsUrl: 'ws://127.0.0.1:5200/api/v1/ws',
+        incarnation: '',
+        protocolMode: 'http1-legacy',
+        effectiveScheme: 'http',
         dataDir: '/tmp/dimo',
       });
       expect(dimoDesktop.getBackend()).toEqual({
         baseUrl: 'http://127.0.0.1:5200',
-        token: 'tok-restarted',
+        wsUrl: 'ws://127.0.0.1:5200/api/v1/ws',
+        incarnation: '',
+        protocolMode: 'http1-legacy',
+        effectiveScheme: 'http',
         dataDir: '/tmp/dimo',
       });
+      expect('token' in (dimoDesktop.backend as Record<string, unknown>)).toBe(
+        false
+      );
 
       // Drag-drop: defaultPrevented after dragenter emits leave
       const events: Array<{ type: string }> = [];

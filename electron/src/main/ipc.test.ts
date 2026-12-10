@@ -31,7 +31,6 @@ import {
   IPC_CHANNELS,
   type BootstrapPayload,
   type CachedServerCapabilities,
-  type HostRpcProxyResponse,
 } from '../shared/ipcContract';
 import {
   isTrustedDesktopAppSender,
@@ -221,9 +220,12 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
       [remoteSender, 'host-remote-1'],
     ]);
 
-    const proxyHostCommand = vi.fn();
     const fetchCapabilities = vi.fn();
     const getCachedCapabilities = vi.fn(() => cachedCaps);
+    const reportStall = vi.fn(async () => ({
+      triggeredRestart: true,
+      incarnation: 'inc-2',
+    }));
     const broadcastEvent = vi.fn();
 
     const context = {
@@ -239,14 +241,18 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
       },
       sidecar: {
         getConnectionOrNull: () => ({
-          baseUrl: 'http://127.0.0.1:41234',
+          baseUrl: 'https://127.0.0.1:41234',
+          wsUrl: 'wss://127.0.0.1:41234/api/v1/ws',
           token: 'secret-token',
+          incarnation: 'inc-1',
+          protocolMode: 'h2-tls',
+          effectiveScheme: 'https',
           dataDir: '/tmp/dimo',
         }),
         getStatus: () => 'running',
         getCachedCapabilities,
         fetchCapabilities,
-        proxyHostCommand,
+        reportStall,
       },
       assetScope: {},
       toast: {},
@@ -264,9 +270,9 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
       mainSender,
       settingsSender,
       remoteSender,
-      proxyHostCommand,
       fetchCapabilities,
       getCachedCapabilities,
+      reportStall,
       broadcastEvent,
     };
   }
@@ -316,98 +322,67 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     expect(fetchCapabilities).not.toHaveBeenCalled();
   });
 
-  it('rejects non-allowlisted commands, path traversal, and untrusted senders on HOST_CALL', async () => {
-    const { mainSender, remoteSender, proxyHostCommand } = setupIpcHarness(null);
-    const hostCallHandler = handleHandlers.get(IPC_CHANNELS.HOST_CALL)!;
+  it('retires Main-process HOST_CALL data-plane proxy and enforces trusted sender on SIDECAR_REPORT_STALL', async () => {
+    const { mainSender, remoteSender, reportStall } = setupIpcHarness(null);
 
-    // Non-allowlisted / path-traversal / shell command names
-    for (const badCommand of [
-      '../shutdown',
-      'get_projects/../../etc',
-      'arbitrary_unlisted_cmd',
-      'reveal_main_window',
-      'UPPER_CASE',
-      '',
-    ]) {
-      const response = (await hostCallHandler(
-        createInvokeEvent({ sender: mainSender }),
-        { requestId: 'req-bad', command: badCommand }
-      )) as HostRpcProxyResponse;
-      expect(response).toMatchObject({
-        ok: false,
-        status: 403,
-        code: 'forbidden',
-        retryable: false,
-      });
-    }
+    // Main process must NOT register legacy data-plane HOST_CALL / HOST_CALL_CANCEL IPC channels
+    expect(handleHandlers.has('dimo:host:call')).toBe(false);
+    expect(onHandlers.has('dimo:host:callCancel')).toBe(false);
 
-    // Remote host window cannot use local sidecar RPC proxy
-    const remoteRes = (await hostCallHandler(
-      createInvokeEvent({ sender: remoteSender }),
-      { requestId: 'req-remote', command: 'get_projects' }
-    )) as HostRpcProxyResponse;
-    expect(remoteRes).toMatchObject({
-      ok: false,
-      status: 403,
-      code: 'forbidden',
+    // SIDECAR_REPORT_STALL is restricted to trusted local windows
+    const stallHandler = handleHandlers.get(IPC_CHANNELS.SIDECAR_REPORT_STALL);
+    expect(stallHandler).toBeTypeOf('function');
+
+    await expect(
+      stallHandler!(createInvokeEvent({ sender: remoteSender }), {
+        reason: 'health_ping_failed',
+        inFlightCount: 2,
+        silentMs: 30_000,
+      })
+    ).rejects.toThrow(/restricted to trusted local windows/);
+    expect(reportStall).not.toHaveBeenCalled();
+
+    const result = await stallHandler!(
+      createInvokeEvent({ sender: mainSender }),
+      {
+        reason: 'health_ping_failed',
+        inFlightCount: 2,
+        silentMs: 30_000,
+        incarnation: 'inc-1',
+      }
+    );
+    expect(reportStall).toHaveBeenCalledWith({
+      reason: 'health_ping_failed',
+      inFlightCount: 2,
+      silentMs: 30_000,
+      incarnation: 'inc-1',
     });
-
-    expect(proxyHostCommand).not.toHaveBeenCalled();
+    expect(result).toEqual({ triggeredRestart: true, incarnation: 'inc-2' });
   });
 
-  it('forwards allowlisted HOST_CALL and aborts on HOST_CALL_CANCEL or sender destroyed', async () => {
-    const { settingsSender, proxyHostCommand } = setupIpcHarness(null);
-    const hostCallHandler = handleHandlers.get(IPC_CHANNELS.HOST_CALL)!;
-    const cancelHandler = onHandlers.get(IPC_CHANNELS.HOST_CALL_CANCEL)!;
+  it('rejects untrusted senderFrame subframes and wrong origins during BOOTSTRAP_SYNC admission', () => {
+    const { mainSender } = setupIpcHarness(null);
+    const bootstrapHandler = onHandlers.get(IPC_CHANNELS.BOOTSTRAP_SYNC)!;
 
-    const capturedSignals: AbortSignal[] = [];
-    proxyHostCommand.mockImplementation(
-      (params: { signal: AbortSignal }) =>
-        new Promise<HostRpcProxyResponse>((resolve) => {
-          capturedSignals.push(params.signal);
-          params.signal.addEventListener('abort', () => {
-            resolve({
-              ok: false,
-              status: 0,
-              code: 'aborted',
-              message: 'aborted',
-              retryable: true,
-            });
-          });
-        })
-    );
+    // Subframe inside main window must NOT receive backend connection info
+    const subframeEvent = {
+      sender: mainSender,
+      senderFrame: { url: 'dimo://app/', parent: { url: 'dimo://app/' } },
+      returnValue: undefined as unknown,
+    };
+    bootstrapHandler(subframeEvent);
+    expect((subframeEvent.returnValue as BootstrapPayload).backend).toBeNull();
 
-    // 1. Explicit HOST_CALL_CANCEL aborts the matching in-flight request
-    const call1 = hostCallHandler(
-      createInvokeEvent({ sender: settingsSender }),
-      {
-        requestId: 'req-cancel-1',
-        command: 'get_projects',
-        args: { includeArchived: false },
-        operationId: 'op-1',
-      }
-    );
-    expect(capturedSignals).toHaveLength(1);
-    expect(capturedSignals[0]!.aborted).toBe(false);
-
-    cancelHandler({ sender: settingsSender }, 'req-cancel-1');
-    expect(capturedSignals[0]!.aborted).toBe(true);
-    await expect(call1).resolves.toMatchObject({ ok: false, code: 'aborted' });
-
-    // 2. Window destruction aborts all remaining in-flight calls for that sender
-    const call2 = hostCallHandler(
-      createInvokeEvent({ sender: settingsSender }),
-      {
-        requestId: 'req-destroy-2',
-        command: 'get_projects',
-      }
-    );
-    expect(capturedSignals).toHaveLength(2);
-    expect(capturedSignals[1]!.aborted).toBe(false);
-
-    settingsSender.emit('destroyed');
-    expect(capturedSignals[1]!.aborted).toBe(true);
-    await expect(call2).resolves.toMatchObject({ ok: false, code: 'aborted' });
+    // Wrong origin frame must NOT receive backend connection info
+    const wrongOriginEvent = {
+      sender: mainSender,
+      senderFrame: { url: 'https://evil.example/', parent: null },
+      returnValue: undefined as unknown,
+    };
+    bootstrapHandler(wrongOriginEvent);
+    expect(
+      (wrongOriginEvent.returnValue as BootstrapPayload).backend
+    ).toBeNull();
   });
 
   it('enforces trusted local sender on HOST_CAPABILITIES and forwards forceRefresh', async () => {
@@ -445,8 +420,12 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     const mainEvent = { sender: mainSender, returnValue: undefined as unknown };
     bootstrapHandler(mainEvent);
     expect((mainEvent.returnValue as BootstrapPayload).backend).toEqual({
-      baseUrl: 'http://127.0.0.1:41234',
+      baseUrl: 'https://127.0.0.1:41234',
+      wsUrl: 'wss://127.0.0.1:41234/api/v1/ws',
       token: 'secret-token',
+      incarnation: 'inc-1',
+      protocolMode: 'h2-tls',
+      effectiveScheme: 'https',
       dataDir: '/tmp/dimo',
     });
 
@@ -456,8 +435,12 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     };
     bootstrapHandler(settingsEvent);
     expect((settingsEvent.returnValue as BootstrapPayload).backend).toEqual({
-      baseUrl: 'http://127.0.0.1:41234',
+      baseUrl: 'https://127.0.0.1:41234',
+      wsUrl: 'wss://127.0.0.1:41234/api/v1/ws',
       token: 'secret-token',
+      incarnation: 'inc-1',
+      protocolMode: 'h2-tls',
+      effectiveScheme: 'https',
       dataDir: '/tmp/dimo',
     });
 
@@ -756,81 +739,6 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
-  });
-
-  it('aborts in-flight activeHostCalls on main-frame reload and render-process-gone, ignoring SPA and subframe navigations', async () => {
-    const { settingsSender, proxyHostCommand } = setupIpcHarness(null);
-    const hostCallHandler = handleHandlers.get(IPC_CHANNELS.HOST_CALL)!;
-
-    const capturedSignals: AbortSignal[] = [];
-    proxyHostCommand.mockImplementation(
-      (params: { signal: AbortSignal }) =>
-        new Promise<HostRpcProxyResponse>((resolve) => {
-          capturedSignals.push(params.signal);
-          params.signal.addEventListener('abort', () => {
-            resolve({
-              ok: false,
-              status: 0,
-              code: 'aborted',
-              message: 'aborted',
-              retryable: true,
-            });
-          });
-        })
-    );
-
-    // 1. In-place SPA navigation and subframe navigation must NOT abort activeHostCalls
-    const call1 = hostCallHandler(
-      createInvokeEvent({ sender: settingsSender }),
-      { requestId: 'req-nav-1', command: 'get_projects' }
-    );
-    expect(capturedSignals).toHaveLength(1);
-
-    // Electron 35+ event object form: in-place SPA navigation
-    settingsSender.emit('did-start-navigation', {
-      isMainFrame: true,
-      isInPlace: true,
-    });
-    // Subframe navigation
-    settingsSender.emit('did-start-navigation', {
-      isMainFrame: false,
-      isInPlace: false,
-    });
-    expect(capturedSignals[0]!.aborted).toBe(false);
-
-    // Full main-frame reload (event object form) aborts in-flight call
-    settingsSender.emit('did-start-navigation', {
-      isMainFrame: true,
-      isInPlace: false,
-    });
-    expect(capturedSignals[0]!.aborted).toBe(true);
-    await expect(call1).resolves.toMatchObject({ ok: false, code: 'aborted' });
-
-    // 2. Legacy positional did-start-navigation(event, url, isInPlace, isMainFrame) aborts on main-frame reload
-    const call2 = hostCallHandler(
-      createInvokeEvent({ sender: settingsSender }),
-      { requestId: 'req-nav-2', command: 'get_projects' }
-    );
-    expect(capturedSignals).toHaveLength(2);
-    settingsSender.emit(
-      'did-start-navigation',
-      {},
-      'dimo://app/settings',
-      false,
-      true
-    );
-    expect(capturedSignals[1]!.aborted).toBe(true);
-    await expect(call2).resolves.toMatchObject({ ok: false, code: 'aborted' });
-
-    // 3. render-process-gone aborts in-flight calls
-    const call3 = hostCallHandler(
-      createInvokeEvent({ sender: settingsSender }),
-      { requestId: 'req-gone-3', command: 'get_projects' }
-    );
-    expect(capturedSignals).toHaveLength(3);
-    settingsSender.emit('render-process-gone', {}, { reason: 'crashed' });
-    expect(capturedSignals[2]!.aborted).toBe(true);
-    await expect(call3).resolves.toMatchObject({ ok: false, code: 'aborted' });
   });
 
   it('allows set_app_icon from host-* and no-ops from desktop-toast, while enforcing ACLs on UPDATER_* and WINDOW_SET_ZOOM', async () => {

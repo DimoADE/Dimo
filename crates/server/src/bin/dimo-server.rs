@@ -204,15 +204,18 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
         };
         let ready_data_dir = data_dir.to_string_lossy().into_owned();
         let result = headless
-            .serve_with_ready_and_shutdown(
-                |bound_addr| {
+            .serve_with_ready_info_and_shutdown(
+                |ready| {
                     let payload = serde_json::json!({
                         "type": "dimo-server-ready",
-                        "listen_addr": bound_addr.to_string(),
-                        "port": bound_addr.port(),
+                        "listen_addr": ready.listen_addr.to_string(),
+                        "port": ready.listen_addr.port(),
                         "pid": std::process::id(),
                         "protocol_version": remote_protocol::PROTOCOL_VERSION,
                         "data_dir": ready_data_dir,
+                        "tlsFingerprint": ready.tls_fingerprint,
+                        "incarnation": ready.incarnation,
+                        "dualMode": ready.dual_mode,
                     });
                     let mut stdout = std::io::stdout().lock();
                     let _ = writeln!(stdout, "{payload}");
@@ -293,6 +296,12 @@ fn resolve_desktop_token(
     Ok(issue_host_token())
 }
 
+fn trigger_shutdown(shutdown: &Notify) {
+    shutdown.notify_waiters();
+    // Retain a single permit in case `serve_with_ready_info_and_shutdown` has not yet registered its waiter.
+    shutdown.notify_one();
+}
+
 fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
     if let Some(pid) = parent_pid {
         let shutdown_pid = Arc::clone(&shutdown);
@@ -301,7 +310,7 @@ fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
             .spawn(move || {
                 wait_for_parent_exit(pid);
                 tracing::info!(parent_pid = pid, "parent process exited; shutting down");
-                shutdown_pid.notify_one();
+                trigger_shutdown(&shutdown_pid);
             });
     }
     // On Windows, a blocking ReadFile on a synchronous piped stdin holds the
@@ -327,14 +336,14 @@ fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
                 match stdin.read(&mut buf) {
                     Ok(0) => {
                         tracing::info!("desktop stdin closed; shutting down");
-                        shutdown_stdin.notify_one();
+                        trigger_shutdown(&shutdown_stdin);
                         break;
                     }
                     Ok(_) => continue,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
                         tracing::info!("desktop stdin pipe broken; shutting down");
-                        shutdown_stdin.notify_one();
+                        trigger_shutdown(&shutdown_stdin);
                         break;
                     }
                     Err(error) => {

@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -360,24 +359,6 @@ describe('Windows OS shutdown exit-code filter & manualRestart', () => {
 });
 
 describe('HOST_CALL default timeout guardrails', () => {
-  const tempDirs: string[] = [];
-  const managers: SidecarManager[] = [];
-  const servers: http.Server[] = [];
-
-  afterEach(async () => {
-    while (managers.length > 0) {
-      await managers.pop()!.shutdown();
-    }
-    while (servers.length > 0) {
-      const server = servers.pop()!;
-      server.closeAllConnections?.();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-    while (tempDirs.length > 0) {
-      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-    }
-  });
-
   it('resolves 30s default timeout for standard commands and exempts long-running install/stream commands', () => {
     expect(resolveHostCallTimeoutMs('get_projects')).toBe(
       DEFAULT_HOST_CALL_TIMEOUT_MS
@@ -386,47 +367,6 @@ describe('HOST_CALL default timeout guardrails', () => {
     expect(resolveHostCallTimeoutMs('plugin_install')).toBeNull();
     expect(resolveHostCallTimeoutMs('subscribe_conversation_stream')).toBeNull();
     expect(resolveHostCallTimeoutMs('plugin_install', 12_000)).toBe(12_000);
-  });
-
-  it('aborts wedged proxyHostCommand calls at the default timeout with request_timeout', async () => {
-    const server = http.createServer((_req, _res) => {
-      // Intentionally never responds to simulate a wedged backend handler.
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as { port: number }).port;
-
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-host-timeout-'));
-    tempDirs.push(dir);
-    const fakeBin = path.join(dir, 'dimo-server');
-    fs.writeFileSync(fakeBin, '', 'utf8');
-
-    const manager = new SidecarManager();
-    managers.push(manager);
-
-    await manager.start({
-      binaryPath: fakeBin,
-      appVersion: '0.5.5-test',
-      defaultHostCallTimeoutMs: 60,
-      logger: createSilentLogger(),
-      spawnProcess: (() => {
-        const handle = createFakeChild(53001);
-        queueMicrotask(() => handle.emitReady(port));
-        return handle.child;
-      }) as unknown as typeof spawn,
-    });
-
-    const response = await manager.proxyHostCommand({
-      command: 'get_projects',
-      args: {},
-    });
-
-    expect(response).toEqual({
-      ok: false,
-      code: 'request_timeout',
-      message: 'Dimo Server request timed out after 60ms',
-      retryable: true,
-    });
   });
 });
 

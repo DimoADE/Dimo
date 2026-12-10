@@ -27,10 +27,33 @@ export function isMainProcessOnlyEvent(eventName: string): boolean {
 
 export type SidecarRuntimeStatus = 'starting' | 'running' | 'restarting' | 'stopped';
 export type DesktopGpuMode = 'hardware' | 'software';
+export type SidecarEffectiveScheme = 'https' | 'http';
+export type SidecarProtocolMode = 'h2-tls' | 'http1-fallback' | 'http1-legacy';
 
+/**
+ * Internal Main <-> Preload connection payload containing the scoped bearer token.
+ * Must NEVER be exposed directly onto `window.dimoDesktop` or any Renderer Main World global.
+ */
 export interface ElectronBackendConnectionInfo {
   baseUrl: string;
+  wsUrl?: string;
   token: string;
+  incarnation?: string;
+  protocolMode?: SidecarProtocolMode;
+  effectiveScheme?: SidecarEffectiveScheme;
+  dataDir?: string;
+}
+
+/**
+ * Sanitized Renderer Main World backend metadata exposed via `window.dimoDesktop.backend`
+ * and `window.dimoDesktop.getBackend()`. Explicitly omits `token`.
+ */
+export interface ElectronPublicBackendInfo {
+  baseUrl: string;
+  wsUrl: string;
+  incarnation: string;
+  protocolMode: SidecarProtocolMode;
+  effectiveScheme: SidecarEffectiveScheme;
   dataDir?: string;
 }
 
@@ -50,6 +73,7 @@ export interface HostRpcProxyRequest {
   operationId?: string;
   requestId?: string;
   timeoutMs?: number;
+  incarnation?: string;
 }
 
 export type HostRpcProxyResponse =
@@ -57,6 +81,7 @@ export type HostRpcProxyResponse =
       ok: true;
       status: number;
       bodyText: string;
+      incarnation?: string;
     }
   | {
       ok: false;
@@ -66,12 +91,189 @@ export type HostRpcProxyResponse =
       retryable: boolean;
       operationId?: string;
       details?: unknown;
+      incarnation?: string;
     };
+
+export interface HostJsonRequest {
+  path: string;
+  method?: string;
+  body?: unknown;
+  timeoutMs?: number;
+  incarnation?: string;
+}
+
+export type HostJsonResponse =
+  | {
+      ok: true;
+      status: number;
+      bodyText: string;
+      incarnation?: string;
+    }
+  | {
+      ok: false;
+      status?: number;
+      code: string;
+      message: string;
+      retryable: boolean;
+      details?: unknown;
+      incarnation?: string;
+    };
+
+export interface HostWsTicketResult {
+  ticket: string;
+  expiresAtMs?: number;
+  incarnation?: string;
+}
+
+export interface SidecarStallReport {
+  reason?: string;
+  inFlightCount?: number;
+  silentMs?: number;
+  incarnation?: string;
+}
 
 export function isValidHostCommandName(command: unknown): command is string {
   return (
     typeof command === 'string' && /^[a-z0-9_]+(\.[a-z0-9_]+)*$/.test(command)
   );
+}
+
+export const DEFAULT_HOST_CALL_TIMEOUT_MS = 30_000;
+
+/**
+ * Long-running streaming, installation, git network, workspace script, or LLM
+ * turn host commands that legitimately exceed the default 30s RPC timeout.
+ */
+export const HOST_CALL_TIMEOUT_EXEMPT_COMMANDS = new Set<string>([
+  // Agent & LLM turns / history imports / installations
+  'agent_send_prompt',
+  'agent_import_local_history',
+  'agent_import_local_history_batch',
+  'agent_scan_local_history',
+  'agent_management_account_flow',
+  'agent_management_apply_update',
+  'agent_management_install_version',
+  'agent_management_repair',
+  'agent_management_rollback',
+  'agent_management_run_action',
+  'agent_management_uninstall',
+  'agent_registry_add_and_install',
+  'agent_user_definition_add_and_install',
+  'apply_host_upgrade',
+  'bot_v2.chat_send',
+  'bot_v2.export_bundle',
+  'bot_v2.import_bundle',
+  'bot_v2.memory_tidy_run',
+  'conversation_export',
+  'conversation_export_html',
+  'conversation_export_markdown',
+  'conversation_import',
+  'conversation_side_chat_send',
+  'conversation_start_turn',
+  'enhance_prompt',
+  'group_v2.chat_send',
+  // Git / workspace network & script operations
+  'clone_repo',
+  'create_workspace',
+  'create_workspace_from_pr',
+  'db_optimize',
+  'fetch_repo',
+  'fetch_workspace',
+  'merge_workspace',
+  'pull_repo',
+  'pull_workspace_branch',
+  'push_repo',
+  'push_workspace_branch',
+  'rebase_back_workspace',
+  'rebase_workspace',
+  'retry_workspace_initialization',
+  'run_archive_script',
+  'run_cleanup_script',
+  'run_setup_script',
+  'start_workspace_dev_server',
+  // Tooling, skill, MCP & plugin installation / runtime management
+  'codex_poll_device_code',
+  'gh_cli_setup',
+  'install_github_cli',
+  'install_market_skill',
+  'install_official_instruction',
+  'install_version_control_tools',
+  'mcp_install_marketplace_server',
+  'mcp_uninstall_server',
+  'muse_plugin_install',
+  'opencode_plugin_install',
+  'plugin_control_gc_runtimes',
+  'plugin_control_import',
+  'plugin_control_import_cli',
+  'plugin_control_install_runtime',
+  'plugin_control_rollback',
+  'plugin_control_update',
+  'plugin_install',
+  'plugin_marketplace_install',
+  'plugin_uninstall',
+  'plugin_update',
+  'weixin_check_qrcode',
+]);
+
+export function resolveHostCallTimeoutMs(
+  command: string,
+  explicitTimeoutMs?: number,
+  defaultTimeoutMs = DEFAULT_HOST_CALL_TIMEOUT_MS
+): number | null {
+  if (
+    typeof explicitTimeoutMs === 'number' &&
+    Number.isFinite(explicitTimeoutMs) &&
+    explicitTimeoutMs > 0
+  ) {
+    return explicitTimeoutMs;
+  }
+  if (
+    command.startsWith('subscribe_') ||
+    HOST_CALL_TIMEOUT_EXEMPT_COMMANDS.has(command)
+  ) {
+    return null;
+  }
+  return typeof defaultTimeoutMs === 'number' &&
+    Number.isFinite(defaultTimeoutMs) &&
+    defaultTimeoutMs > 0
+    ? defaultTimeoutMs
+    : DEFAULT_HOST_CALL_TIMEOUT_MS;
+}
+
+export function isSafeHostApiPath(rawPath: unknown): rawPath is string {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) {
+    return false;
+  }
+  if (!rawPath.startsWith('/api/') && rawPath !== '/health') {
+    return false;
+  }
+  if (rawPath.startsWith('//') || rawPath.includes('..') || rawPath.includes('\\')) {
+    return false;
+  }
+  return true;
+}
+
+export function toPublicBackendInfo(
+  info: ElectronBackendConnectionInfo
+): ElectronPublicBackendInfo {
+  const effectiveScheme: SidecarEffectiveScheme =
+    info.effectiveScheme ??
+    (info.baseUrl.startsWith('https://') ? 'https' : 'http');
+  const wsUrl =
+    info.wsUrl ??
+    `${info.baseUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}/api/v1/ws`;
+  const protocolMode: SidecarProtocolMode =
+    info.protocolMode ??
+    (effectiveScheme === 'https' ? 'h2-tls' : 'http1-legacy');
+  const incarnation = info.incarnation ?? '';
+  return {
+    baseUrl: info.baseUrl,
+    wsUrl,
+    incarnation,
+    protocolMode,
+    effectiveScheme,
+    ...(typeof info.dataDir === 'string' ? { dataDir: info.dataDir } : {}),
+  };
 }
 
 export interface SidecarReadyPayload {
@@ -130,10 +332,9 @@ export const IPC_CHANNELS = {
   UPDATER_DOWNLOAD_EVENT: 'dimo:updater:downloadEvent',
   UPDATER_RELAUNCH: 'dimo:updater:relaunch',
   SHELL_INVOKE: 'dimo:shell:invoke',
-  HOST_CALL: 'dimo:host:call',
-  HOST_CALL_CANCEL: 'dimo:host:callCancel',
   HOST_CAPABILITIES: 'dimo:host:capabilities',
   SIDECAR_MANUAL_RESTART: 'dimo:sidecar:manualRestart',
+  SIDECAR_REPORT_STALL: 'dimo:sidecar:reportStall',
 } as const;
 
 export interface DesktopUpdateCheckResult {

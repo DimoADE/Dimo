@@ -1,8 +1,7 @@
 import os from 'node:os';
 
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 
-import { HOST_COMMANDS } from '../../../shared/hostCommands';
 import {
   DEVELOPER_MODE_CHANGED_EVENT,
   HOST_CLIENT_MUTATING_COMMANDS,
@@ -12,12 +11,10 @@ import {
   hostWindowLabel,
   isLocalDesktopWindowLabel,
   isMainProcessOnlyEvent,
-  isValidHostCommandName,
   type BootstrapPayload,
   type DesktopToastPayload,
   type HostClientProfileView,
-  type HostRpcProxyRequest,
-  type HostRpcProxyResponse,
+  type SidecarStallReport,
 } from '../shared/ipcContract';
 import type { ElectronBrowserController } from './browser/controller';
 import type { NativeTabsRpcClient } from './browser/nativeTabsRpc';
@@ -59,7 +56,6 @@ export interface IpcContext {
 }
 
 const HOST_CLIENT_CHANGED_EVENT = 'host-client-changed';
-const ALLOWED_HOST_COMMANDS = new Set<string>(HOST_COMMANDS);
 
 function normalizeOrigin(rawUrl: string | undefined | null): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') {
@@ -224,75 +220,28 @@ export function registerIpcHandlers(context: IpcContext): void {
     onExitRequested,
   } = context;
 
-  const activeHostCalls = new Map<
-    string,
-    { webContentsId: number; controller: AbortController }
-  >();
-  const watchedHostCallSenders = new Set<number>();
-
-  const abortActiveHostCallsForSender = (senderId: number): void => {
-    for (const [key, entry] of Array.from(activeHostCalls.entries())) {
-      if (entry.webContentsId === senderId) {
-        activeHostCalls.delete(key);
-        entry.controller.abort();
-      }
-    }
-  };
-
-  const trackSenderLifecycle = (sender: IpcMainInvokeEvent['sender']): void => {
-    const senderId = sender.id;
-    if (watchedHostCallSenders.has(senderId)) {
-      return;
-    }
-    watchedHostCallSenders.add(senderId);
-
-    const onDidStartNavigation = (
-      event: Electron.Event & { isInPlace?: boolean; isMainFrame?: boolean },
-      _url?: string,
-      legacyIsInPlace?: boolean,
-      legacyIsMainFrame?: boolean
-    ): void => {
-      const isInPlace =
-        typeof event?.isInPlace === 'boolean'
-          ? event.isInPlace
-          : typeof legacyIsInPlace === 'boolean'
-            ? legacyIsInPlace
-            : false;
-      const isMainFrame =
-        typeof event?.isMainFrame === 'boolean'
-          ? event.isMainFrame
-          : typeof legacyIsMainFrame === 'boolean'
-            ? legacyIsMainFrame
-            : true;
-      // Full main-frame navigations/reloads discard the renderer JS runtime and
-      // orphan in-flight IPC host calls; in-place SPA history transitions keep
-      // the renderer alive and must not abort active requests.
-      if (isMainFrame && !isInPlace) {
-        abortActiveHostCallsForSender(senderId);
-      }
-    };
-
-    const onRenderProcessGone = (): void => {
-      abortActiveHostCallsForSender(senderId);
-    };
-
-    sender.on?.('did-start-navigation', onDidStartNavigation);
-    sender.on?.('render-process-gone', onRenderProcessGone);
-    sender.once?.('destroyed', () => {
-      watchedHostCallSenders.delete(senderId);
-      sender.removeListener?.('did-start-navigation', onDidStartNavigation);
-      sender.removeListener?.('render-process-gone', onRenderProcessGone);
-      abortActiveHostCallsForSender(senderId);
-    });
-  };
-
   ipcMain.on(IPC_CHANNELS.BOOTSTRAP_SYNC, (event) => {
     const windowLabel = windows.getLabelForWebContents(event.sender);
     const registeredLabel = windows.getRegisteredLabelForWebContents(
       event.sender
     );
+    const senderType =
+      typeof (event.sender as { getType?: () => string } | undefined)?.getType ===
+      'function'
+        ? (event.sender as { getType: () => string }).getType()
+        : null;
+    const frame = event.senderFrame;
+    const frameAdmitted =
+      senderType !== 'webview' &&
+      (!frame ||
+        (frame.parent === null &&
+          (!frame.url ||
+            normalizeOrigin(frame.url) ===
+              normalizeOrigin(windows.getAllowedAppOrigin()))));
     const includeLocalSidecar =
-      registeredLabel !== null && isLocalDesktopWindowLabel(registeredLabel);
+      frameAdmitted &&
+      registeredLabel !== null &&
+      isLocalDesktopWindowLabel(registeredLabel);
     const rawHostname = (() => {
       try {
         return os.hostname().trim();
@@ -316,88 +265,6 @@ export function registerIpcHandlers(context: IpcContext): void {
     };
     event.returnValue = payload;
   });
-
-  ipcMain.handle(
-    IPC_CHANNELS.HOST_CALL,
-    async (
-      event: IpcMainInvokeEvent,
-      request: HostRpcProxyRequest
-    ): Promise<HostRpcProxyResponse> => {
-      if (!isTrustedLocalHostSender(event, windows)) {
-        return {
-          ok: false,
-          status: 403,
-          code: 'forbidden',
-          message: 'Host RPC proxy is restricted to trusted local windows',
-          retryable: false,
-        };
-      }
-
-      const command = request?.command;
-      if (
-        !isValidHostCommandName(command) ||
-        !ALLOWED_HOST_COMMANDS.has(command)
-      ) {
-        return {
-          ok: false,
-          status: 403,
-          code: 'forbidden',
-          message: `Disallowed host command: ${typeof command === 'string' ? command : '<invalid>'}`,
-          retryable: false,
-        };
-      }
-
-      trackSenderLifecycle(event.sender);
-      const controller = new AbortController();
-      const requestId =
-        typeof request.requestId === 'string' && request.requestId.length > 0
-          ? request.requestId
-          : null;
-      const trackingKey = requestId
-        ? `${event.sender.id}:${requestId}`
-        : `${event.sender.id}:auto:${Date.now()}:${Math.random()}`;
-      activeHostCalls.set(trackingKey, {
-        webContentsId: event.sender.id,
-        controller,
-      });
-
-      try {
-        return await sidecar.proxyHostCommand({
-          command,
-          args:
-            request.args && typeof request.args === 'object'
-              ? request.args
-              : undefined,
-          operationId:
-            typeof request.operationId === 'string'
-              ? request.operationId
-              : undefined,
-          timeoutMs:
-            typeof request.timeoutMs === 'number'
-              ? request.timeoutMs
-              : undefined,
-          signal: controller.signal,
-        });
-      } finally {
-        activeHostCalls.delete(trackingKey);
-      }
-    }
-  );
-
-  ipcMain.on(
-    IPC_CHANNELS.HOST_CALL_CANCEL,
-    (event: IpcMainEvent, requestId: unknown) => {
-      if (typeof requestId !== 'string' || requestId.length === 0) {
-        return;
-      }
-      const trackingKey = `${event.sender.id}:${requestId}`;
-      const active = activeHostCalls.get(trackingKey);
-      if (active) {
-        activeHostCalls.delete(trackingKey);
-        active.controller.abort();
-      }
-    }
-  );
 
   ipcMain.handle(
     IPC_CHANNELS.HOST_CAPABILITIES,
@@ -425,6 +292,18 @@ export function registerIpcHandlers(context: IpcContext): void {
         );
       }
       return sidecar.manualRestart();
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SIDECAR_REPORT_STALL,
+    async (event: IpcMainInvokeEvent, report?: SidecarStallReport) => {
+      if (!isTrustedLocalHostSender(event, windows)) {
+        throw new Error(
+          'Sidecar stall reporting is restricted to trusted local windows'
+        );
+      }
+      return sidecar.reportStall(report);
     }
   );
 

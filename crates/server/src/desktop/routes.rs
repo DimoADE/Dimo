@@ -185,7 +185,9 @@ async fn desktop_health() -> Json<Value> {
 
 async fn desktop_shutdown(State(state): State<DesktopRuntimeState>) -> Json<Value> {
     host_client::ssh::runtime().shutdown().await;
-    state.shutdown.notify_one();
+    // Multiple background tasks (e.g. wal_checkpoint_task, host_runtime, and the HTTP
+    // acceptor) share `state.shutdown`; wake every waiter instead of only the oldest FIFO one.
+    state.shutdown.notify_waiters();
     Json(json!({ "ok": true }))
 }
 
@@ -215,7 +217,7 @@ async fn window_destroyed(
 async fn plugin_dev_connection(
     State(state): State<DesktopRuntimeState>,
 ) -> Json<PluginDevConnection> {
-    Json(state.plugin_dev.clone())
+    Json(state.plugin_dev.snapshot())
 }
 
 fn window_label(headers: &HeaderMap) -> String {
@@ -508,7 +510,7 @@ async fn invoke_desktop_command(
     let args = body.map(|Json(value)| value).unwrap_or_else(|| json!({}));
     let caller = window_label(&headers);
     let result = match command.as_str() {
-        "plugin_dev_connection" => to_json(state.plugin_dev.clone())?,
+        "plugin_dev_connection" => to_json(state.plugin_dev.snapshot())?,
 
         // Backup
         "backup_create" => {

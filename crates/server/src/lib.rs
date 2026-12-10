@@ -44,6 +44,7 @@ mod pulse_runtime;
 mod remote_mcp_forwarder;
 mod runtime;
 mod secret_routes;
+pub mod tls_dual_mode;
 mod token_store;
 mod transport_session;
 mod update;
@@ -95,7 +96,7 @@ pub async fn run_connectivity_command(command: ConnectivityCommand) -> std::proc
 }
 pub use bot_runtime::BotRuntime;
 pub use companion_session::CompanionSessionAdapter;
-pub use composition::{HeadlessServer, ServerBootstrapConfig, ServerBootstrapError};
+pub use composition::{HeadlessServer, ReadyServerInfo, ServerBootstrapConfig, ServerBootstrapError};
 pub use config::{EmbeddedAsset, ListenPolicyError, ServerConfig, StaticAssetResolver};
 pub use conversations as dimo_conversations;
 pub use data_dir_adoption::{

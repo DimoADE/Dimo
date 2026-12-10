@@ -55,6 +55,34 @@ pub struct PluginDevConnection {
     pub protocol_version: &'static str,
 }
 
+#[derive(Clone)]
+pub struct SharedPluginDevConnection {
+    inner: Arc<std::sync::RwLock<PluginDevConnection>>,
+}
+
+impl SharedPluginDevConnection {
+    pub fn new(connection: PluginDevConnection) -> Self {
+        Self {
+            inner: Arc::new(std::sync::RwLock::new(connection)),
+        }
+    }
+
+    pub fn snapshot(&self) -> PluginDevConnection {
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn set_endpoint(&self, endpoint: String) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.endpoint = endpoint;
+    }
+}
+
 /// Runtime state attached to `ServerState` only when `dimo-server` runs in `--desktop` mode.
 #[derive(Clone)]
 pub struct DesktopRuntimeState {
@@ -64,7 +92,7 @@ pub struct DesktopRuntimeState {
     pub web_service: web_service::DesktopWebServiceContext,
     pub remote_desktop: Arc<remote_desktop::RemoteDesktopRegistry>,
     pub browser_bridge: Arc<browser_bridge::ElectronBrowserBridge>,
-    pub plugin_dev: PluginDevConnection,
+    pub plugin_dev: SharedPluginDevConnection,
     pub events: Arc<crate::HostEventBus>,
 }
 
