@@ -313,7 +313,17 @@ pub trait ContainerService: Send + Sync {
     /// - Never when a setup script has no next_action (parallel mode)
     /// - The next action is None (no follow-up actions)
     fn should_finalize(&self, ctx: &ExecutionContext) -> bool {
-        let action = ctx.execution_process.executor_action().unwrap();
+        let action = match ctx.execution_process.executor_action() {
+            Ok(action) => action,
+            Err(err) => {
+                tracing::error!(
+                    execution_process_id = %ctx.execution_process.id,
+                    error = %err,
+                    "Failed to deserialize executor_action in should_finalize; skipping finalization"
+                );
+                return false;
+            }
+        };
         container_workflow::should_finalize_execution(
             &ctx.execution_process.status,
             &ctx.execution_process.run_reason,

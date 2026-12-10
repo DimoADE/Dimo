@@ -2435,14 +2435,27 @@ pub(crate) async fn compute_busy_pulse_rule_ids_with(
                 }
                 PulseTargetSpec::Workflow { workflow_id, .. } => {
                     if let Ok(wf_uuid) = Uuid::parse_str(workflow_id) {
-                        let active_count: i64 = sqlx::query_scalar(
-                            "SELECT COUNT(*) FROM workflow_runs
-                             WHERE definition_id = ? AND status IN ('running', 'waiting')",
+                        let active_count: i64 = match sqlx::query_scalar(
+                            "SELECT COUNT(*)
+                             FROM workflow_runs r
+                             INNER JOIN workflow_definition_versions v
+                               ON v.id = r.definition_version_id
+                             WHERE v.definition_id = ? AND r.status IN ('running', 'waiting')",
                         )
                         .bind(wf_uuid)
                         .fetch_one(pool)
                         .await
-                        .unwrap_or(0);
+                        {
+                            Ok(count) => count,
+                            Err(error) => {
+                                tracing::warn!(
+                                    workflow_id = %workflow_id,
+                                    %error,
+                                    "Failed to query active workflow runs for Pulse skip_if_busy"
+                                );
+                                0
+                            }
+                        };
                         if active_count > 0 {
                             is_busy = true;
                         }
@@ -4741,6 +4754,134 @@ mod builtin_bot_dispatch_tests {
         assert!(
             crate::chat_inbound::get_im_reply_route(&grp_item_id).is_none(),
             "per-item group IM reply route must be cleaned up on skip"
+        );
+    }
+
+    #[tokio::test]
+    async fn compute_busy_pulse_rule_ids_detects_active_workflow_runs_via_definition_versions() {
+        let harness = crate::bot_runtime::test_support::build_bot_host_test_harness().await;
+        let domains = harness.server.domains().clone();
+        ensure_pulse_schema(&domains.pool)
+            .await
+            .expect("pulse schema");
+
+        let definition_id = Uuid::new_v4();
+        let version_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let workspace_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+
+        sqlx::query("INSERT INTO projects (id, name) VALUES (?, ?)")
+            .bind(project_id)
+            .bind("wf-busy-project")
+            .execute(&domains.pool)
+            .await
+            .expect("insert project");
+        sqlx::query("INSERT INTO tasks (id, project_id, title) VALUES (?, ?, ?)")
+            .bind(task_id)
+            .bind(project_id)
+            .bind("wf-busy-task")
+            .execute(&domains.pool)
+            .await
+            .expect("insert task");
+        sqlx::query("INSERT INTO workspaces (id, task_id, branch) VALUES (?, ?, ?)")
+            .bind(workspace_id)
+            .bind(task_id)
+            .bind("main")
+            .execute(&domains.pool)
+            .await
+            .expect("insert workspace");
+
+        sqlx::query("INSERT INTO workflow_definitions (id, name) VALUES (?, ?)")
+            .bind(definition_id)
+            .bind("Busy Test Workflow")
+            .execute(&domains.pool)
+            .await
+            .expect("insert workflow definition");
+        sqlx::query(
+            "INSERT INTO workflow_definition_versions (
+                 id, definition_id, version, digest, normalized_json,
+                 operation_id, payload_digest, principal_json
+             ) VALUES (?, ?, 1, 'digest-1', '{}', ?, 'digest-1', '{}')",
+        )
+        .bind(version_id)
+        .bind(definition_id)
+        .bind(Uuid::new_v4())
+        .execute(&domains.pool)
+        .await
+        .expect("insert workflow definition version");
+        sqlx::query(
+            "INSERT INTO workflow_runs (
+                 id, definition_version_id, workspace_id, status, input_json,
+                 policy_json, operation_id, payload_digest, principal_json, deadline_at
+             ) VALUES (?, ?, ?, 'running', '{}', '{}', ?, 'digest-run', '{}', '2099-01-01T00:00:00Z')",
+        )
+        .bind(run_id)
+        .bind(version_id)
+        .bind(workspace_id)
+        .bind(Uuid::new_v4())
+        .execute(&domains.pool)
+        .await
+        .expect("insert running workflow run");
+
+        let rule_id = format!("wf-busy-rule-{}", Uuid::new_v4());
+        let mut rule_spec = LookAroundAutomationConfig::default_for_bot("tmp")
+            .to_pulse_rule_spec()
+            .expect("base PulseRuleSpec");
+        rule_spec.name = "Workflow Skip If Busy".to_string();
+        rule_spec.eval_mode = api_types::PulseEvalMode::Auto;
+        rule_spec.temporal = Some(PulseTemporalSpec::Interval {
+            every_seconds: 60,
+            skip_if_busy: true,
+        });
+        rule_spec.targets = vec![PulseTargetSpec::Workflow {
+            workflow_id: definition_id.to_string(),
+            pinned_version: 1,
+            input_mapping: Default::default(),
+        }];
+        domains
+            .pulse_engine
+            .save_rule(
+                Some(rule_id.clone()),
+                true,
+                MandateOrigin::ExplicitHuman,
+                rule_spec,
+                None,
+                Utc::now(),
+            )
+            .await
+            .expect("save workflow temporal rule");
+
+        let busy_while_running =
+            compute_busy_pulse_rule_ids_with(&domains.pool, &domains.pulse_engine, None).await;
+        assert!(
+            busy_while_running.contains(&rule_id),
+            "running workflow run must mark rule busy via workflow_definition_versions join"
+        );
+
+        sqlx::query("UPDATE workflow_runs SET status = 'waiting' WHERE id = ?")
+            .bind(run_id)
+            .execute(&domains.pool)
+            .await
+            .expect("update run to waiting");
+        let busy_while_waiting =
+            compute_busy_pulse_rule_ids_with(&domains.pool, &domains.pulse_engine, None).await;
+        assert!(
+            busy_while_waiting.contains(&rule_id),
+            "waiting workflow run must mark rule busy"
+        );
+
+        sqlx::query("UPDATE workflow_runs SET status = 'completed' WHERE id = ?")
+            .bind(run_id)
+            .execute(&domains.pool)
+            .await
+            .expect("update run to completed");
+        let busy_after_complete =
+            compute_busy_pulse_rule_ids_with(&domains.pool, &domains.pulse_engine, None).await;
+        assert!(
+            !busy_after_complete.contains(&rule_id),
+            "completed workflow run must not mark rule busy"
         );
     }
 }

@@ -1073,6 +1073,14 @@ pub fn host_identity_path(data_root: &Path) -> PathBuf {
     data_root.join("host-identity.json")
 }
 
+/// Persistent Ed25519 keypair file for E2EE v2 handshakes (`host-e2ee-identity.json`).
+///
+/// Kept separate from `host-identity.json` (which stores `{"host_id": "..."}`) so
+/// the two schemas can never overwrite each other.
+pub fn host_e2ee_identity_path(data_root: &Path) -> PathBuf {
+    data_root.join("host-e2ee-identity.json")
+}
+
 /// Machine-wide stable Host identity file (`host-identity.json`).
 ///
 /// Stored in the OS application config directory alongside `bootstrap.json`
@@ -1102,34 +1110,87 @@ fn read_host_id_file(path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-fn write_host_id_file_atomic(path: &Path, host_id: &str) -> std::io::Result<String> {
+fn write_bytes_atomic_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let encoded = serde_json::to_vec_pretty(&serde_json::json!({ "host_id": host_id }))
-        .map_err(std::io::Error::other)?;
     let staging = path.with_extension(format!(
         "json.{}.{}.tmp",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
-    std::fs::write(&staging, encoded)?;
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&staging)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
     restrict_owner_read_write(&staging);
-    match std::fs::rename(&staging, path) {
-        Ok(()) => {}
+    if let Err(error) = std::fs::rename(&staging, path) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    restrict_owner_read_write(path);
+    Ok(())
+}
+
+/// Before older installs overwrite `<data_root>/host-identity.json` with
+/// `{"host_id": "..."}`, preserve any legacy Ed25519 E2EE keypair stored there
+/// into `<data_root>/host-e2ee-identity.json` so pinned client keys survive.
+fn migrate_legacy_e2ee_keypair_if_present(host_identity_file: &Path) {
+    if host_identity_file.file_name().and_then(|n| n.to_str()) != Some("host-identity.json") {
+        return;
+    }
+    let Some(parent) = host_identity_file.parent() else {
+        return;
+    };
+    let e2ee_path = host_e2ee_identity_path(parent);
+    if e2ee_path.exists() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(host_identity_file) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let has_pkcs8 = value
+        .get("pkcs8B64")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty());
+    let has_pub = value
+        .get("publicKeyEd25519")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty());
+    if !has_pkcs8 || !has_pub {
+        return;
+    }
+    let _ = write_bytes_atomic_synced(&e2ee_path, raw.as_bytes());
+}
+
+fn write_host_id_file_atomic(path: &Path, host_id: &str) -> std::io::Result<String> {
+    migrate_legacy_e2ee_keypair_if_present(path);
+    let encoded = serde_json::to_vec_pretty(&serde_json::json!({ "host_id": host_id }))
+        .map_err(std::io::Error::other)?;
+    match write_bytes_atomic_synced(path, &encoded) {
+        Ok(()) => Ok(host_id.to_string()),
         Err(_) if path.exists() => {
-            let _ = std::fs::remove_file(&staging);
             if let Some(existing) = read_host_id_file(path) {
                 return Ok(existing);
             }
+            Err(std::io::Error::other(format!(
+                "failed to replace host identity file {}",
+                path.display()
+            )))
         }
-        Err(error) => {
-            let _ = std::fs::remove_file(&staging);
-            return Err(error);
-        }
+        Err(error) => Err(error),
     }
-    restrict_owner_read_write(path);
-    Ok(host_id.to_string())
 }
 
 fn mirror_host_id_to_data_root(data_root: &Path, host_id: &str) {
@@ -1385,3 +1446,37 @@ fn existing_materialized_plugin_roots(data_root: &Path) -> BTreeMap<String, Path
 #[cfg(test)]
 #[path = "assets_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod host_identity_separation_tests {
+    use super::*;
+
+    #[test]
+    fn load_or_create_host_id_migrates_legacy_e2ee_keypair_without_losing_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let legacy_path = host_identity_path(dir.path());
+        let e2ee_path = host_e2ee_identity_path(dir.path());
+        assert_ne!(legacy_path, e2ee_path);
+
+        let legacy_e2ee_json = serde_json::json!({
+            "pkcs8B64": "legacy-pkcs8-payload",
+            "publicKeyEd25519": "legacy-pubkey-payload"
+        })
+        .to_string();
+        std::fs::write(&legacy_path, &legacy_e2ee_json).expect("write legacy e2ee file");
+
+        let host_id = load_or_create_host_id(dir.path()).expect("create host_id");
+        assert!(!host_id.is_empty());
+
+        // `host-identity.json` now holds `host_id` cleanly.
+        assert_eq!(read_host_id_file(&legacy_path).as_deref(), Some(host_id.as_str()));
+
+        // Legacy E2EE keypair was atomically preserved to `host-e2ee-identity.json`.
+        let migrated_raw =
+            std::fs::read_to_string(&e2ee_path).expect("migrated host-e2ee-identity.json");
+        let migrated_val: serde_json::Value =
+            serde_json::from_str(&migrated_raw).expect("valid migrated JSON");
+        assert_eq!(migrated_val["pkcs8B64"], "legacy-pkcs8-payload");
+        assert_eq!(migrated_val["publicKeyEd25519"], "legacy-pubkey-payload");
+    }
+}

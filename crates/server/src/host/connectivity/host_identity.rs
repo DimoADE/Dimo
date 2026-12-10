@@ -1,12 +1,15 @@
 //! Persistent long-term Ed25519 Host identity for authenticated E2EE v2 handshakes.
 //!
 //! Each Host generates and persists an Ed25519 PKCS#8 keypair in
-//! `<asset_dir>/host-identity.json`. Clients obtain the Host's raw 32-byte
-//! public key (base64url no-pad) via pairing invitations, capabilities,
-//! `/health`, or account presence, and verify the server's Ed25519 signature
-//! over each ephemeral ECDH P-256 handshake transcript to defeat MITM relays.
+//! `<asset_dir>/host-e2ee-identity.json` (with one-time read/migration from
+//! legacy `<asset_dir>/host-identity.json` if it holds `pkcs8B64`). Clients
+//! obtain the Host's raw 32-byte public key (base64url no-pad) via pairing
+//! invitations, capabilities, `/health`, or account presence, and verify the
+//! server's Ed25519 signature over each ephemeral ECDH P-256 handshake
+//! transcript to defeat MITM relays.
 
 use std::{
+    io::Write as _,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -21,7 +24,8 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 
-const IDENTITY_FILE_NAME: &str = "host-identity.json";
+const IDENTITY_FILE_NAME: &str = "host-e2ee-identity.json";
+const LEGACY_IDENTITY_FILE_NAME: &str = "host-identity.json";
 const E2EE_V2_DOMAIN_PREFIX: &str = "dimo-e2ee-v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,7 +51,7 @@ impl std::fmt::Debug for HostIdentity {
 static GLOBAL_HOST_IDENTITY: OnceLock<HostIdentity> = OnceLock::new();
 
 fn identity_file_path() -> PathBuf {
-    utils::assets::asset_dir().join(IDENTITY_FILE_NAME)
+    utils::assets::host_e2ee_identity_path(&utils::assets::asset_dir())
 }
 
 fn decode_b64_flexible(input: &str) -> Option<Vec<u8>> {
@@ -63,59 +67,94 @@ fn decode_b64_flexible(input: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn write_identity_file(path: &Path, json: &str) {
+fn try_read_identity_file(path: &Path) -> Option<(HostIdentity, StoredHostIdentity)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let stored = serde_json::from_str::<StoredHostIdentity>(&raw).ok()?;
+    let pkcs8 = decode_b64_flexible(&stored.pkcs8_b64)?;
+    let keypair = Ed25519KeyPair::from_pkcs8(&pkcs8).ok()?;
+    let public_key_b64url = BASE64_URL.encode(keypair.public_key().as_ref());
+    let normalized = StoredHostIdentity {
+        pkcs8_b64: BASE64_URL.encode(&pkcs8),
+        public_key_ed25519: public_key_b64url.clone(),
+    };
+    Some((
+        HostIdentity {
+            keypair,
+            public_key_b64url,
+        },
+        normalized,
+    ))
+}
+
+fn write_identity_file(path: &Path, json: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
 
     let tmp_name = format!(
-        "{}.tmp.{}",
+        "{}.{}.{}.tmp",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(IDENTITY_FILE_NAME),
-        std::process::id()
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
     );
     let tmp_path = path.with_file_name(tmp_name);
 
-    let wrote_atomic = if std::fs::write(&tmp_path, json).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        }
-        if std::fs::rename(&tmp_path, path).is_ok() {
-            true
-        } else {
-            let _ = std::fs::remove_file(&tmp_path);
-            false
-        }
-    } else {
-        false
-    };
-
-    if !wrote_atomic && std::fs::write(path, json).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error);
     }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(error) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 impl HostIdentity {
-    /// Loads the persisted Ed25519 Host identity from `path`, or generates and
-    /// persists a new keypair if none exists or the file is unreadable/corrupt.
+    /// Loads the persisted Ed25519 Host identity from `path`, migrating once from
+    /// sibling legacy `host-identity.json` if `path` is `host-e2ee-identity.json`
+    /// and does not exist yet, or generates and persists a new keypair otherwise.
     pub fn load_or_create_at(path: &Path) -> Result<Self, String> {
-        if let Ok(raw) = std::fs::read_to_string(path)
-            && let Ok(stored) = serde_json::from_str::<StoredHostIdentity>(&raw)
-            && let Some(pkcs8) = decode_b64_flexible(&stored.pkcs8_b64)
-            && let Ok(keypair) = Ed25519KeyPair::from_pkcs8(&pkcs8)
-        {
-            let public_key_b64url = BASE64_URL.encode(keypair.public_key().as_ref());
-            return Ok(Self {
-                keypair,
-                public_key_b64url,
-            });
+        if let Some((identity, _)) = try_read_identity_file(path) {
+            return Ok(identity);
+        }
+
+        if path.file_name().and_then(|name| name.to_str()) == Some(IDENTITY_FILE_NAME) {
+            let legacy_path = path.with_file_name(LEGACY_IDENTITY_FILE_NAME);
+            if let Some((identity, stored)) = try_read_identity_file(&legacy_path) {
+                if let Ok(json) = serde_json::to_string_pretty(&stored)
+                    && let Err(error) = write_identity_file(path, &json)
+                {
+                    tracing::warn!(
+                        path = %path.display(),
+                        legacy_path = %legacy_path.display(),
+                        %error,
+                        "Failed to persist migrated Host Ed25519 identity"
+                    );
+                }
+                return Ok(identity);
+            }
         }
 
         let rng = SystemRandom::new();
@@ -129,8 +168,14 @@ impl HostIdentity {
             pkcs8_b64: BASE64_URL.encode(pkcs8.as_ref()),
             public_key_ed25519: public_key_b64url.clone(),
         };
-        if let Ok(json) = serde_json::to_string_pretty(&stored) {
-            write_identity_file(path, &json);
+        if let Ok(json) = serde_json::to_string_pretty(&stored)
+            && let Err(error) = write_identity_file(path, &json)
+        {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "Failed to persist Host Ed25519 identity"
+            );
         }
 
         Ok(Self {
@@ -181,7 +226,8 @@ impl HostIdentity {
 }
 
 /// Returns the process-wide persistent Host Ed25519 identity loaded from
-/// `<asset_dir>/host-identity.json`.
+/// `<asset_dir>/host-e2ee-identity.json` (migrating from legacy
+/// `<asset_dir>/host-identity.json` if present).
 pub fn global_host_identity() -> &'static HostIdentity {
     GLOBAL_HOST_IDENTITY.get_or_init(|| {
         let path = identity_file_path();
@@ -328,5 +374,76 @@ mod tests {
         let other = HostIdentity::load_or_create_at(&dir.path().join("other-identity.json"))
             .expect("other id");
         assert!(verify_e2ee_v2_signature(&other.public_key_b64url(), &transcript, &sig).is_err());
+    }
+
+    #[test]
+    fn e2ee_identity_and_host_id_coexist_without_collision() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host_id_path = utils::assets::host_identity_path(dir.path());
+        let e2ee_path = utils::assets::host_e2ee_identity_path(dir.path());
+        assert_ne!(host_id_path, e2ee_path);
+
+        let host_id_1 = utils::assets::load_or_create_host_id(dir.path()).expect("host_id");
+        let e2ee_1 = HostIdentity::load_or_create_at(&e2ee_path).expect("e2ee identity");
+
+        // Reloading both in reverse order must yield identical values with zero overwrite.
+        let e2ee_2 = HostIdentity::load_or_create_at(&e2ee_path).expect("reload e2ee identity");
+        let host_id_2 = utils::assets::load_or_create_host_id(dir.path()).expect("reload host_id");
+
+        assert_eq!(host_id_1, host_id_2);
+        assert_eq!(e2ee_1.public_key_b64url(), e2ee_2.public_key_b64url());
+
+        let host_id_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&host_id_path).unwrap()).unwrap();
+        assert_eq!(host_id_json["host_id"], host_id_1);
+        assert!(host_id_json.get("pkcs8B64").is_none());
+
+        let e2ee_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&e2ee_path).unwrap()).unwrap();
+        assert_eq!(e2ee_json["publicKeyEd25519"], e2ee_1.public_key_b64url());
+        assert!(e2ee_json.get("host_id").is_none());
+    }
+
+    #[test]
+    fn e2ee_identity_migrates_legacy_host_identity_file_in_both_startup_orders() {
+        // Order 1: HostIdentity loads before utils::assets::load_or_create_host_id.
+        let dir1 = tempfile::tempdir().expect("temp dir 1");
+        let legacy_path_1 = utils::assets::host_identity_path(dir1.path());
+        let e2ee_path_1 = utils::assets::host_e2ee_identity_path(dir1.path());
+        let original_1 =
+            HostIdentity::load_or_create_at(&legacy_path_1).expect("seed legacy keypair 1");
+        assert!(!e2ee_path_1.exists());
+
+        let migrated_1 =
+            HostIdentity::load_or_create_at(&e2ee_path_1).expect("migrate legacy keypair 1");
+        assert_eq!(migrated_1.public_key_b64url(), original_1.public_key_b64url());
+        assert!(e2ee_path_1.exists());
+
+        let host_id_1 = utils::assets::load_or_create_host_id(dir1.path()).expect("mint host_id 1");
+        let reloaded_1 =
+            HostIdentity::load_or_create_at(&e2ee_path_1).expect("reload migrated keypair 1");
+        assert_eq!(reloaded_1.public_key_b64url(), original_1.public_key_b64url());
+        assert_eq!(
+            utils::assets::load_or_create_host_id(dir1.path()).expect("reload host_id 1"),
+            host_id_1
+        );
+
+        // Order 2: utils::assets::load_or_create_host_id runs BEFORE HostIdentity loads.
+        let dir2 = tempfile::tempdir().expect("temp dir 2");
+        let legacy_path_2 = utils::assets::host_identity_path(dir2.path());
+        let e2ee_path_2 = utils::assets::host_e2ee_identity_path(dir2.path());
+        let original_2 =
+            HostIdentity::load_or_create_at(&legacy_path_2).expect("seed legacy keypair 2");
+        assert!(!e2ee_path_2.exists());
+
+        let host_id_2 = utils::assets::load_or_create_host_id(dir2.path()).expect("mint host_id 2");
+        assert!(e2ee_path_2.exists());
+        let migrated_2 =
+            HostIdentity::load_or_create_at(&e2ee_path_2).expect("load preserved keypair 2");
+        assert_eq!(migrated_2.public_key_b64url(), original_2.public_key_b64url());
+        assert_eq!(
+            utils::assets::load_or_create_host_id(dir2.path()).expect("reload host_id 2"),
+            host_id_2
+        );
     }
 }
