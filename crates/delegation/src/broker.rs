@@ -110,7 +110,7 @@ struct ParentSetupLease {
 impl Drop for ParentSetupLease {
     fn drop(&mut self) {
         remove_parent_setup_lease(
-            &mut self.pending.lock().unwrap(),
+            &mut self.pending.lock().unwrap_or_else(|e| e.into_inner()),
             &self.parent_connection_id,
             &self.revoked,
         );
@@ -310,7 +310,7 @@ impl DelegationBroker {
     ) -> Option<OwnedMutexGuard<()>> {
         let key = working_dir?.to_string();
         let lock = {
-            let mut locks = self.workspace_write_locks.lock().unwrap();
+            let mut locks = self.workspace_write_locks.lock().unwrap_or_else(|e| e.into_inner());
             locks.retain(|_, lock| lock.strong_count() > 0);
             match locks.get(&key).and_then(Weak::upgrade) {
                 Some(lock) => lock,
@@ -325,11 +325,11 @@ impl DelegationBroker {
     }
 
     pub fn config_snapshot(&self) -> DelegationConfig {
-        self.config.lock().unwrap().clone()
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_config(&self, config: DelegationConfig) {
-        *self.config.lock().unwrap() = config.normalized();
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config.normalized();
     }
 
     /// Remember an ACP parent tool call so a later MCP round-trip without
@@ -345,7 +345,7 @@ impl DelegationBroker {
         }
         self.pending
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .pending_tool_calls
             .entry(parent_connection_id.to_string())
             .or_default()
@@ -357,7 +357,7 @@ impl DelegationBroker {
         parent_connection_id: &str,
         key: &crate::DelegationMatchKey,
     ) -> Option<String> {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let list = pending.pending_tool_calls.get_mut(parent_connection_id)?;
         let index = list.iter().position(|(candidate, _)| candidate == key)?;
         Some(list.remove(index).1)
@@ -381,7 +381,7 @@ impl DelegationBroker {
             parent_conversation_id: req.parent_session_id,
         };
         let parent_setup_lease = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pending.closed_parents.contains(&req.parent_connection_id) {
                 return failed_setup_report("canceled", "parent connection is closed");
             }
@@ -444,7 +444,7 @@ impl DelegationBroker {
         };
         let call_id = Uuid::new_v4().to_string();
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let started = pending
                 .calls_started
                 .get(&req.parent_connection_id)
@@ -513,7 +513,7 @@ impl DelegationBroker {
         if parent_setup_lease.revoked.load(Ordering::Acquire) {
             self.pending
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .active_reservations
                 .remove(&call_id);
             return failed_setup_report("canceled", "parent connection is closed");
@@ -521,7 +521,7 @@ impl DelegationBroker {
 
         let child_session_id = Uuid::new_v4();
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending.active_reservations.remove(&call_id);
             pending.setups.insert(
                 call_id.clone(),
@@ -668,7 +668,7 @@ impl DelegationBroker {
                 None
             };
         let canceled_before_spawn = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(setup) = pending.setups.get_mut(&call_id) {
                 setup.workspace_write_guard = workspace_write_guard;
             }
@@ -726,7 +726,7 @@ impl DelegationBroker {
         // Reserve the call id BEFORE sending so a child that finishes during the
         // send window buffers its terminal outcome instead of having it dropped.
         let canceled_before_reservation = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let canceled = parent_setup_lease.revoked.load(Ordering::Acquire)
                 || pending.closed_parents.contains(&req.parent_connection_id)
                 || pending.early_completes.contains_key(&call_id)
@@ -774,7 +774,7 @@ impl DelegationBroker {
             // buffered during setup must not be overwritten by a later send
             // error.
             let (early_outcome, reserved_at, workspace_write_guard) = {
-                let mut pending = self.pending.lock().unwrap();
+                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
                 let reservation = pending.setups.remove(&call_id);
                 let reserved_at = reservation
                     .as_ref()
@@ -815,7 +815,7 @@ impl DelegationBroker {
 
         // Drain any terminal that beat registration; otherwise register running.
         let resolution = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let reservation = pending.setups.remove(&call_id);
             let reserved_at = reservation
                 .as_ref()
@@ -916,7 +916,7 @@ impl DelegationBroker {
         max_result_bytes: usize,
     ) {
         let (reserved_at, workspace_write_guard, child_connection_id, early) = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let reservation = pending.setups.remove(call_id);
             pending.active_reservations.remove(call_id);
             remove_parent_setup_lease(
@@ -975,7 +975,7 @@ impl DelegationBroker {
             return false;
         };
         remove_pre_canceled(
-            &mut self.pending.lock().unwrap(),
+            &mut self.pending.lock().unwrap_or_else(|e| e.into_inner()),
             &(scope.clone(), external_handle.to_string()),
         )
     }
@@ -989,7 +989,7 @@ impl DelegationBroker {
         external_handle: &str,
     ) -> Option<DelegationTaskReport> {
         let task_id = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let task_id = pending
                 .running
                 .iter()
@@ -1033,7 +1033,7 @@ impl DelegationBroker {
     /// meta, emits the completed event, and wakes status waiters.
     pub async fn complete_call(&self, call_id: &str, outcome: DelegationOutcome) {
         let task = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             match pending.running.remove(call_id) {
                 Some(task) => task,
                 None => {
@@ -1084,7 +1084,7 @@ impl DelegationBroker {
             duration_ms: Some(ctx.duration_ms),
         };
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             insert_completed(
                 &mut pending,
                 ctx.call_id.clone(),
@@ -1173,7 +1173,7 @@ impl DelegationBroker {
         task_id: &str,
     ) -> DelegationTaskReport {
         if let Some(report) = {
-            let pending = self.pending.lock().unwrap();
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending
                 .completed
                 .get(task_id)
@@ -1184,7 +1184,7 @@ impl DelegationBroker {
         }
 
         let running = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pending
                 .running
                 .get(task_id)
@@ -1200,7 +1200,7 @@ impl DelegationBroker {
             // start_delegation resolves it as canceled when it drains. `or_insert`
             // lets a real terminal that already buffered win over the cancel.
             let setup_child = {
-                let mut pending = self.pending.lock().unwrap();
+                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
                 let child_connection_id = pending
                     .setups
                     .get(task_id)
@@ -1259,7 +1259,7 @@ impl DelegationBroker {
             duration_ms: Some(duration_ms),
         };
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             insert_completed(
                 &mut pending,
                 task_id.to_string(),
@@ -1305,7 +1305,7 @@ impl DelegationBroker {
     /// authoritative because explicit cancellation is already first-terminal.
     pub async fn parent_closed(&self, parent_connection_id: &str) -> Vec<DelegationTaskReport> {
         let tasks = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let parent_connection_id = parent_connection_id.to_string();
             if pending.closed_parents.insert(parent_connection_id.clone()) {
                 pending
@@ -1381,7 +1381,7 @@ impl DelegationBroker {
             NeedsDb(String),
         }
         let slots: Vec<Slot> = {
-            let pending = self.pending.lock().unwrap();
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             task_ids
                 .iter()
                 .map(|id| {
@@ -1465,13 +1465,13 @@ impl DelegationBroker {
     /// Test/inspection helper: number of currently-running tasks.
     #[cfg(test)]
     fn running_count(&self) -> usize {
-        self.pending.lock().unwrap().running.len()
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).running.len()
     }
 
     /// Test/inspection helper: clone a completed task's report, if cached.
     #[cfg(test)]
     fn completed_report(&self, call_id: &str) -> Option<DelegationTaskReport> {
-        let pending = self.pending.lock().unwrap();
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending
             .completed
             .get(call_id)
@@ -2786,5 +2786,50 @@ mod tests {
         drop_completed_for_parent(&mut inner, "parent");
         assert!(inner.completed.contains_key("keep"));
         assert!(!inner.completed.contains_key("drop"));
+    }
+
+    #[test]
+    fn parent_setup_lease_drop_survives_poisoned_mutex_without_aborting() {
+        let pending = Arc::new(Mutex::new(PendingInner::default()));
+        let revoked = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = pending.lock().unwrap();
+            guard
+                .parent_setup_leases
+                .entry("parent-poison".to_string())
+                .or_default()
+                .push(Arc::downgrade(&revoked));
+        }
+
+        // Poison `pending` from another thread.
+        let poison_target = Arc::clone(&pending);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_target.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(pending.is_poisoned());
+
+        // Dropping a ParentSetupLease during an active unwind must NEVER double-panic abort.
+        let lease_pending = Arc::clone(&pending);
+        let lease_revoked = Arc::clone(&revoked);
+        let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _lease = ParentSetupLease {
+                pending: lease_pending,
+                parent_connection_id: "parent-poison".to_string(),
+                revoked: lease_revoked,
+            };
+            panic!("simulated unwind while holding ParentSetupLease");
+        }));
+        assert!(
+            unwind_result.is_err(),
+            "outer panic should unwind cleanly instead of aborting"
+        );
+
+        let guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !guard.parent_setup_leases.contains_key("parent-poison"),
+            "ParentSetupLease::drop should still clean up its lease entry after poison recovery"
+        );
     }
 }

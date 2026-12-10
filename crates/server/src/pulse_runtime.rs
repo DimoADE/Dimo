@@ -85,6 +85,43 @@ pub(crate) const fn is_pulse_domain_command(command: DomainCommand) -> bool {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PulseWorkerWakeKind {
+    Tick,
+    Outbox,
+    TurnSettled,
+}
+
+async fn next_pulse_worker_wake<T: Clone>(
+    interval: &mut tokio::time::Interval,
+    mut woken: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    after_turn_rx: &mut Option<tokio::sync::broadcast::Receiver<T>>,
+) -> PulseWorkerWakeKind {
+    loop {
+        let turn_branch = async {
+            match after_turn_rx.as_mut() {
+                Some(rx) => rx.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = interval.tick() => return PulseWorkerWakeKind::Tick,
+            _ = &mut woken => return PulseWorkerWakeKind::Outbox,
+            turn_evt = turn_branch => match turn_evt {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    return PulseWorkerWakeKind::TurnSettled;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    tracing::warn!(
+                        "Pulse temporal worker after-turn broadcast closed; disabling turn-settled wake branch"
+                    );
+                    *after_turn_rx = None;
+                }
+            },
+        }
+    }
+}
+
 impl ServerApplicationDomains {
     pub(crate) async fn ensure_pulse_ready(&self) -> Result<&PulseEngine, ApplicationError> {
         ensure_pulse_schema(&self.pool)
@@ -107,7 +144,7 @@ impl ServerApplicationDomains {
             let mut interval = tokio::time::interval(Duration::from_secs(15));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             interval.tick().await;
-            let mut after_turn_rx = conversations::subscribe_after_turn_events();
+            let mut after_turn_rx = Some(conversations::subscribe_after_turn_events());
             let mut drain_pending = true;
             let mut crash_recovered = false;
             loop {
@@ -184,34 +221,20 @@ impl ServerApplicationDomains {
                     drop(host);
                 }
 
-                enum WakeKind {
-                    Tick,
-                    Outbox,
-                    TurnSettled,
-                }
-
-                let wake_kind = tokio::select! {
-                    _ = interval.tick() => WakeKind::Tick,
-                    _ = &mut woken => WakeKind::Outbox,
-                    turn_evt = after_turn_rx.recv() => match turn_evt {
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            WakeKind::TurnSettled
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => WakeKind::Tick,
-                    },
-                };
+                let wake_kind =
+                    next_pulse_worker_wake(&mut interval, woken, &mut after_turn_rx).await;
                 let Some(host) = weak.upgrade() else {
                     break;
                 };
                 if host.automation_ownership.current() {
                     match wake_kind {
-                        WakeKind::Outbox => {
+                        PulseWorkerWakeKind::Outbox => {
                             drain_pending = true;
                         }
-                        WakeKind::TurnSettled => {
+                        PulseWorkerWakeKind::TurnSettled => {
                             host.drain_all_queued_bot_mailboxes().await;
                         }
-                        WakeKind::Tick => {
+                        PulseWorkerWakeKind::Tick => {
                             if let Err(error) = host.run_pulse_temporal_tick().await {
                                 tracing::warn!(?error, "background Pulse temporal tick failed");
                             }
@@ -2590,5 +2613,43 @@ mod power_resume_catchup_tests {
             second.bot_item_events.is_empty(),
             "consecutive catch-up pass must deduplicate findings without spamming"
         );
+    }
+
+    #[tokio::test]
+    async fn closed_after_turn_rx_disables_branch_and_does_not_spin() {
+        let (tx, rx) = tokio::sync::broadcast::channel::<()>(4);
+        drop(tx);
+        let mut after_turn_rx = Some(rx);
+
+        let notify = tokio::sync::Notify::new();
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(120));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+
+        let woken = notify.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+
+        let kind = {
+            let wake_fut = next_pulse_worker_wake(&mut interval, woken, &mut after_turn_rx);
+            tokio::pin!(wake_fut);
+
+            // If RecvError::Closed spun into WakeKind::Tick, this 40ms timeout would
+            // resolve immediately instead of timing out while waiting for the 120ms interval.
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(40), &mut wake_fut)
+                    .await
+                    .is_err(),
+                "closed after_turn_rx must not spin into immediate WakeKind::Tick"
+            );
+
+            // Once the 120ms interval elapses, the timer tick still fires normally and
+            // `after_turn_rx` remains disabled (`None`).
+            tokio::time::timeout(std::time::Duration::from_secs(2), wake_fut)
+                .await
+                .expect("interval tick should still fire after after_turn_rx closes")
+        };
+        assert_eq!(kind, PulseWorkerWakeKind::Tick);
+        assert!(after_turn_rx.is_none());
     }
 }
