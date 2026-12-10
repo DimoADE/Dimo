@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
 };
 
 use chrono::Utc;
@@ -9,6 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast};
 
 use super::{
     AgentRuntime, ConnectAgentInput, EnsureAgentSessionInput, RuntimeEventSink,
+    prewarm::PrewarmSlotKey,
     state_ops::{
         fail_connection_sessions_locked, is_live_bound_session_id, is_restorable_acp_session_id,
         prune_settled_history_locked, session_has_cancelling_prompt, touch_session_ids,
@@ -69,6 +70,10 @@ impl AgentRuntime {
         reason: impl Into<String>,
     ) -> usize {
         let _ = crate::engine::invalidate_engine_caches_for_agent(agent_id.as_str()).await;
+        let _ = self
+            .prewarm_pool
+            .invalidate_agent(&self.connection_manager, agent_id.as_str())
+            .await;
         let reason = reason.into();
         let mut state = self.state.write().await;
         for connection in state.connections.values_mut() {
@@ -158,9 +163,83 @@ impl AgentRuntime {
         semaphore.acquire_owned().await.ok()
     }
 
+    async fn try_claim_prewarmed_connection(
+        &self,
+        input: &ConnectAgentInput,
+        for_session_id: Option<AgentSessionId>,
+    ) -> Option<AgentConnectionSnapshot> {
+        let key = PrewarmSlotKey::from_connect_input(input);
+        let slot = self.prewarm_pool.claim(&key)?;
+        if !self
+            .connection_manager
+            .has_connection(slot.connection_id)
+            .await
+        {
+            let _ = self.connection_manager.disconnect(slot.connection_id).await;
+            return None;
+        }
+
+        self.connection_manager
+            .rebind_workspace_id(slot.connection_id, input.workspace_id)
+            .await;
+        let _ = self.connection_manager.touch(slot.connection_id).await;
+
+        let now = Utc::now();
+        let mut ready_snapshot = slot.snapshot;
+        ready_snapshot.workspace_id = input.workspace_id;
+        ready_snapshot.working_dir = input.working_dir.display().to_string();
+        ready_snapshot.status = AgentConnectionStatus::Ready;
+        ready_snapshot.updated_at = now;
+
+        let mut state_guard = self.state.write().await;
+        state_guard.connections.insert(
+            ready_snapshot.id,
+            RuntimeConnection {
+                snapshot: ready_snapshot.clone(),
+                launch: slot.launch,
+                config_stale: false,
+            },
+        );
+        if let Some(session_id) = for_session_id {
+            state_guard
+                .pending_session_connections
+                .insert(session_id, ready_snapshot.id);
+        }
+        Self::emit_with_parts_locked(
+            &mut state_guard,
+            self.event_sink.as_ref(),
+            &self.event_tx,
+            ready_snapshot.id,
+            for_session_id,
+            AgentEvent::ConnectionStatusChanged {
+                snapshot: ready_snapshot.clone(),
+            },
+        );
+        drop(state_guard);
+
+        Some(ready_snapshot)
+    }
+
+    fn maybe_schedule_prewarm_replenish(&self, template: ConnectAgentInput) {
+        if !self.auto_prewarm_enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        let _ = self.prewarm_pool.schedule_replenish(
+            Arc::clone(&self.connection_manager),
+            Arc::clone(&self.cold_spawn_semaphores),
+            self.driver_enabled,
+            template,
+        );
+    }
+
     pub async fn connect(&self, input: ConnectAgentInput) -> AgentResult<AgentConnectionSnapshot> {
+        let replenish_template = input.clone();
+        if let Some(claimed) = self.try_claim_prewarmed_connection(&input, None).await {
+            self.maybe_schedule_prewarm_replenish(replenish_template);
+            return Ok(claimed);
+        }
         let _cold_spawn_permit = self.acquire_cold_spawn_permit(&input.agent_id).await;
-        Self::establish_connection(
+        let snapshot = Self::establish_connection(
             &self.state,
             &self.connection_manager,
             self.event_sink.as_ref(),
@@ -168,7 +247,9 @@ impl AgentRuntime {
             input,
             None,
         )
-        .await
+        .await?;
+        self.maybe_schedule_prewarm_replenish(replenish_template);
+        Ok(snapshot)
     }
 
     pub(super) async fn connect_for_session(
@@ -176,8 +257,16 @@ impl AgentRuntime {
         session_id: AgentSessionId,
         input: ConnectAgentInput,
     ) -> AgentResult<AgentConnectionSnapshot> {
+        let replenish_template = input.clone();
+        if let Some(claimed) = self
+            .try_claim_prewarmed_connection(&input, Some(session_id))
+            .await
+        {
+            self.maybe_schedule_prewarm_replenish(replenish_template);
+            return Ok(claimed);
+        }
         let _cold_spawn_permit = self.acquire_cold_spawn_permit(&input.agent_id).await;
-        Self::establish_connection(
+        let snapshot = Self::establish_connection(
             &self.state,
             &self.connection_manager,
             self.event_sink.as_ref(),
@@ -185,7 +274,9 @@ impl AgentRuntime {
             input,
             Some(session_id),
         )
-        .await
+        .await?;
+        self.maybe_schedule_prewarm_replenish(replenish_template);
+        Ok(snapshot)
     }
 
     pub(super) async fn establish_connection(
@@ -727,6 +818,7 @@ impl AgentRuntime {
     }
 
     pub fn kill_all_processes_on_exit(&self) {
+        self.prewarm_pool.abort_and_clear_on_exit();
         self.connection_manager.kill_all_processes_on_exit();
     }
 

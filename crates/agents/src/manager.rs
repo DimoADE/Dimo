@@ -95,8 +95,8 @@ mod runner;
 mod terminal;
 mod usage;
 
-use protocol::*;
 pub(crate) use protocol::controls_snapshot_from_acp_handshake;
+use protocol::*;
 use requests::*;
 pub use runner::LeadingEdgeThrottle;
 #[cfg(test)]
@@ -234,6 +234,20 @@ pub enum AgentConnectionCommand {
         result_tx: oneshot::Sender<AgentResult<()>>,
     },
     Disconnect,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IdleSweepOptions {
+    pub idle_timeout: Duration,
+    pub extended: Option<(HashSet<AgentSessionId>, Duration)>,
+    /// Standby prewarm connection IDs managed by `AgentPrewarmPool` (excluded
+    /// from session idle sweeps so standby slots follow their own tighter TTL).
+    pub exclude_connection_ids: HashSet<AgentConnectionId>,
+    /// Optional soft cap on total live connections under High pressure. When the
+    /// remaining live connection count still exceeds this cap after TTL expiry,
+    /// evict the least-recently-used (oldest `last_activity`) idle connections
+    /// first until at or below the cap. Active/busy connections are NEVER evicted.
+    pub lru_live_connection_cap: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1482,6 +1496,70 @@ impl AgentConnectionManager {
         }
     }
 
+    /// Updates `workspace_id` on a live connection when a prewarmed standby
+    /// connection is handed off to a concrete workspace session.
+    pub async fn rebind_workspace_id(
+        &self,
+        connection_id: AgentConnectionId,
+        workspace_id: uuid::Uuid,
+    ) {
+        let mut connections = self.connections.lock().await;
+        if let Some(connection) = connections.get_mut(&connection_id) {
+            connection.snapshot.workspace_id = workspace_id;
+        }
+    }
+
+    /// Samples current slot and memory pressure signals without blocking on any
+    /// per-connection async locks.
+    pub async fn pressure_snapshot(
+        &self,
+        standby_slots: usize,
+    ) -> crate::idle_sweep::IdlePressureSnapshot {
+        let (live_connections, busy_connections) = {
+            let connections = self.connections.lock().await;
+            let mut live = 0usize;
+            let mut busy = 0usize;
+            for connection in connections.values() {
+                if connection.task.is_finished() {
+                    continue;
+                }
+                live += 1;
+                let is_busy = *connection.status.lock().unwrap_or_else(|e| e.into_inner())
+                    != AgentConnectionStatus::Ready
+                    || !connection
+                        .active_prompt
+                        .try_lock()
+                        .is_ok_and(|guard| guard.is_none())
+                    || !connection
+                        .pending_session_id
+                        .try_lock()
+                        .is_ok_and(|guard| guard.is_none())
+                    || !connection
+                        .pending_permissions
+                        .try_lock()
+                        .is_ok_and(|guard| guard.is_empty())
+                    || !connection
+                        .pending_elicitations
+                        .try_lock()
+                        .is_ok_and(|guard| guard.is_empty());
+                if is_busy {
+                    busy += 1;
+                }
+            }
+            (live, busy)
+        };
+        let idle_connections = live_connections
+            .saturating_sub(busy_connections)
+            .saturating_sub(standby_slots);
+        crate::idle_sweep::IdlePressureSnapshot {
+            live_connections,
+            busy_connections,
+            idle_connections,
+            standby_slots,
+            memory_used_percent: crate::idle_sweep::sample_host_memory_used_percent(),
+        }
+    }
+
     /// Same as [`Self::sweep_idle`], but sessions in `extended` use the longer
     /// timeout until the next sweep sees them drop out of that set.
     pub async fn sweep_idle_with_extended(
@@ -1489,6 +1567,18 @@ impl AgentConnectionManager {
         idle_timeout: Duration,
         extended: Option<(HashSet<AgentSessionId>, Duration)>,
     ) -> usize {
+        self.sweep_idle_with_options(IdleSweepOptions {
+            idle_timeout,
+            extended,
+            exclude_connection_ids: HashSet::new(),
+            lru_live_connection_cap: None,
+        })
+        .await
+    }
+
+    /// Pressure-aware idle sweeper supporting standby exclusions and LRU shedding
+    /// under high slot/memory pressure while never evicting busy connections.
+    pub async fn sweep_idle_with_options(&self, options: IdleSweepOptions) -> usize {
         struct SweepCandidate {
             id: AgentConnectionId,
             status: Arc<std::sync::Mutex<AgentConnectionStatus>>,
@@ -1501,11 +1591,16 @@ impl AgentConnectionManager {
             last_activity: Arc<std::sync::Mutex<Instant>>,
         }
 
+        enum EvictionReason {
+            TtlExpired(Duration),
+            LruPressure { sampled_activity: Instant },
+        }
+
         let mut finished: Vec<(AgentConnectionId, ManagedAgentConnection)> = Vec::new();
 
         // Phase 1: snapshot candidate Arc handles under the connections lock with
         // ZERO nested `.await` calls so no lock ordering inversion is possible.
-        let candidates: Vec<SweepCandidate> = {
+        let (total_live_connections, candidates): (usize, Vec<SweepCandidate>) = {
             let mut connections = self.connections.lock().await;
             let finished_ids: Vec<AgentConnectionId> = connections
                 .iter()
@@ -1517,11 +1612,13 @@ impl AgentConnectionManager {
                 }
             }
 
-            connections
+            let total_live = connections.len();
+            let candidates = connections
                 .iter()
-                .filter(|(_, connection)| {
-                    *connection.status.lock().unwrap_or_else(|e| e.into_inner())
-                        == AgentConnectionStatus::Ready
+                .filter(|(id, connection)| {
+                    !options.exclude_connection_ids.contains(id)
+                        && *connection.status.lock().unwrap_or_else(|e| e.into_inner())
+                            == AgentConnectionStatus::Ready
                 })
                 .map(|(id, connection)| SweepCandidate {
                     id: *id,
@@ -1534,12 +1631,15 @@ impl AgentConnectionManager {
                     session_controls: Arc::clone(&connection.session_controls),
                     last_activity: Arc::clone(&connection.last_activity),
                 })
-                .collect()
+                .collect();
+            (total_live, candidates)
         };
 
         // Phase 2: evaluate all async predicates (including the global terminal
-        // registry) completely unlocked.
-        let mut stale_candidates: Vec<(AgentConnectionId, Duration)> = Vec::new();
+        // registry) completely unlocked. Active turns, pending approvals, running
+        // terminals, and running async tasks are strictly skipped.
+        let mut ttl_expired: Vec<(AgentConnectionId, Duration, Duration)> = Vec::new();
+        let mut lru_pool: Vec<(AgentConnectionId, bool, Instant, Duration)> = Vec::new();
         for candidate in candidates {
             if *candidate.status.lock().unwrap_or_else(|e| e.into_inner())
                 != AgentConnectionStatus::Ready
@@ -1559,13 +1659,8 @@ impl AgentConnectionManager {
                 continue;
             }
 
-            let bound_sessions: Vec<AgentSessionId> = candidate
-                .session_map
-                .read()
-                .await
-                .keys()
-                .copied()
-                .collect();
+            let bound_sessions: Vec<AgentSessionId> =
+                candidate.session_map.read().await.keys().copied().collect();
 
             let mut has_background_work = false;
             for session_id in &bound_sessions {
@@ -1591,29 +1686,49 @@ impl AgentConnectionManager {
                 }
             }
 
-            let timeout = match &extended {
+            let (is_hot, timeout) = match &options.extended {
                 Some((ids, extended_timeout)) if !ids.is_empty() => {
                     let is_hot = bound_sessions
                         .iter()
                         .any(|session_id| ids.contains(session_id));
                     if is_hot {
-                        (*extended_timeout).max(idle_timeout)
+                        (true, (*extended_timeout).max(options.idle_timeout))
                     } else {
-                        idle_timeout
+                        (false, options.idle_timeout)
                     }
                 }
-                _ => idle_timeout,
+                _ => (false, options.idle_timeout),
             };
-            if candidate
+            let sampled_activity = *candidate
                 .last_activity
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .elapsed()
-                < timeout
-            {
-                continue;
+                .unwrap_or_else(|e| e.into_inner());
+            let elapsed = sampled_activity.elapsed();
+            if elapsed >= timeout {
+                ttl_expired.push((candidate.id, timeout, elapsed));
+            } else {
+                lru_pool.push((candidate.id, is_hot, sampled_activity, elapsed));
             }
-            stale_candidates.push((candidate.id, timeout));
+        }
+
+        // Order TTL-expired connections LRU-first (oldest activity first).
+        ttl_expired.sort_by(|a, b| b.2.cmp(&a.2));
+        let mut stale_candidates: Vec<(AgentConnectionId, EvictionReason)> = ttl_expired
+            .into_iter()
+            .map(|(id, timeout, _)| (id, EvictionReason::TtlExpired(timeout)))
+            .collect();
+
+        // Under High pressure, if live connections still exceed the soft cap,
+        // shed least-recently-used idle connections (non-hot first, oldest first).
+        if let Some(cap) = options.lru_live_connection_cap {
+            let remaining_after_ttl = total_live_connections.saturating_sub(stale_candidates.len());
+            if remaining_after_ttl > cap {
+                let excess = remaining_after_ttl - cap;
+                lru_pool.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| b.3.cmp(&a.3)));
+                for (id, _, sampled_activity, _) in lru_pool.into_iter().take(excess) {
+                    stale_candidates.push((id, EvictionReason::LruPressure { sampled_activity }));
+                }
+            }
         }
 
         // Phase 3: re-verify synchronously (using non-blocking `try_lock` /
@@ -1626,7 +1741,7 @@ impl AgentConnectionManager {
         )> = Vec::new();
         if !stale_candidates.is_empty() {
             let mut connections = self.connections.lock().await;
-            for (id, timeout) in stale_candidates {
+            for (id, reason) in stale_candidates {
                 let Some(connection) = connections.get(&id) else {
                     continue;
                 };
@@ -1641,10 +1756,21 @@ impl AgentConnectionManager {
                 {
                     continue;
                 }
-                let still_idle = connection
-                    .active_prompt
-                    .try_lock()
-                    .is_ok_and(|guard| guard.is_none())
+                let current_activity = *connection
+                    .last_activity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let activity_still_evictable = match reason {
+                    EvictionReason::TtlExpired(timeout) => current_activity.elapsed() >= timeout,
+                    EvictionReason::LruPressure { sampled_activity } => {
+                        current_activity == sampled_activity
+                    }
+                };
+                let still_idle = activity_still_evictable
+                    && connection
+                        .active_prompt
+                        .try_lock()
+                        .is_ok_and(|guard| guard.is_none())
                     && connection
                         .pending_session_id
                         .try_lock()
@@ -1658,16 +1784,13 @@ impl AgentConnectionManager {
                         .try_lock()
                         .is_ok_and(|guard| guard.is_empty())
                     && connection
-                        .last_activity
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .elapsed()
-                        >= timeout
-                    && connection.session_controls.try_read().is_ok_and(|controls| {
-                        !controls.values().any(|state| {
-                            state.async_tasks.iter().any(|task| task.state == "running")
-                        })
-                    });
+                        .session_controls
+                        .try_read()
+                        .is_ok_and(|controls| {
+                            !controls.values().any(|state| {
+                                state.async_tasks.iter().any(|task| task.state == "running")
+                            })
+                        });
                 if !still_idle {
                     continue;
                 }
@@ -1892,6 +2015,23 @@ impl AgentConnectionManager {
     }
 
     #[cfg(test)]
+    pub(crate) async fn set_active_prompt_for_test(
+        &self,
+        connection_id: AgentConnectionId,
+        active: Option<(AgentSessionId, AgentPromptId)>,
+    ) {
+        let prompt = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(&connection_id)
+                .map(|connection| Arc::clone(&connection.active_prompt))
+        };
+        if let Some(prompt) = prompt {
+            *prompt.lock().await = active;
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) async fn replace_command_sender(
         &self,
         connection_id: AgentConnectionId,
@@ -1961,7 +2101,8 @@ mod p0_stability_tests {
     use super::*;
 
     #[tokio::test]
-    async fn manager_event_sender_never_drops_terminal_or_control_events_when_bounded_channel_full() {
+    async fn manager_event_sender_never_drops_terminal_or_control_events_when_bounded_channel_full()
+    {
         let (event_tx, mut event_rx) = manager_event_channel();
         let connection_id = AgentConnectionId::new();
         let session_id = AgentSessionId::new();
@@ -2265,10 +2406,12 @@ mod p0_stability_tests {
             .await
             .expect("list_connections must not block while sweep disconnects");
         assert!(list.is_empty());
-        let still_present =
-            tokio::time::timeout(Duration::from_millis(200), manager.has_connection(connection_id))
-                .await
-                .expect("has_connection must not block while sweep disconnects");
+        let still_present = tokio::time::timeout(
+            Duration::from_millis(200),
+            manager.has_connection(connection_id),
+        )
+        .await
+        .expect("has_connection must not block while sweep disconnects");
         assert!(!still_present);
 
         allow_disconnect_finish.notify_one();

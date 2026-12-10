@@ -139,12 +139,24 @@ impl AgentRuntime {
     pub(super) fn spawn_manager_event_pump(
         state: Arc<RwLock<RuntimeState>>,
         connection_manager: Arc<AgentConnectionManager>,
+        prewarm_pool: Arc<super::prewarm::AgentPrewarmPool>,
         event_sink: Arc<dyn RuntimeEventSink>,
         event_tx: broadcast::Sender<AgentEventEnvelope>,
         mut manager_event_rx: crate::manager::ManagerEventReceiver,
     ) {
         tokio::spawn(async move {
             while let Some(manager_event) = manager_event_rx.recv().await {
+                if prewarm_pool.contains_connection(manager_event.connection_id) {
+                    if let AgentEvent::ConnectionStatusChanged { snapshot } = &manager_event.event
+                        && matches!(
+                            snapshot.status,
+                            AgentConnectionStatus::Disconnected | AgentConnectionStatus::Failed
+                        )
+                    {
+                        prewarm_pool.remove_dead_connection(manager_event.connection_id);
+                    }
+                    continue;
+                }
                 let (next_prompt, envelope, activity_envelope, connection_envelopes) = {
                     let mut state = state.write().await;
                     if manager_event

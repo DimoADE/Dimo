@@ -167,11 +167,10 @@ pub use conversation::{
     ConversationFeedbackResponse, ConversationFileChange, ConversationFileChangeSummary,
     ConversationFileLocation, ConversationFileRef, ConversationInputBlock, ConversationInputEvent,
     ConversationInputPayload, ConversationInputVisibility, ConversationNoticeAction,
-    ConversationPermissionRequest,
-    ConversationPermissionResponse, ConversationPermissionView, ConversationPlanEntry,
-    ConversationPromptSuggestion, ConversationQuestionRequest, ConversationQuestionResponse,
-    ConversationRelationKind, ConversationRelationVisibility, ConversationRowOp,
-    ConversationRowOpBatch, ConversationRowPage, ConversationRowsSincePage,
+    ConversationPermissionRequest, ConversationPermissionResponse, ConversationPermissionView,
+    ConversationPlanEntry, ConversationPromptSuggestion, ConversationQuestionRequest,
+    ConversationQuestionResponse, ConversationRelationKind, ConversationRelationVisibility,
+    ConversationRowOp, ConversationRowOpBatch, ConversationRowPage, ConversationRowsSincePage,
     ConversationSessionGoal, ConversationSessionModes, ConversationSessionNotice,
     ConversationSteeringDeliveryMode, ConversationSteeringEvent, ConversationSummary,
     ConversationTerminalPatch, ConversationTerminalView, ConversationTimeline,
@@ -233,10 +232,14 @@ pub use history::{
     scan_configured_history_with_progress,
 };
 pub use idle_sweep::{
+    AGENT_IDLE_TTL_ENV, DEFAULT_ELEVATED_CONNECTION_THRESHOLD, DEFAULT_ELEVATED_MEMORY_PERCENT,
+    DEFAULT_HIGH_CONNECTION_THRESHOLD, DEFAULT_HIGH_MEMORY_PERCENT,
     DEFAULT_HOT_GROUP_IDLE_TIMEOUT_SECS, DEFAULT_HOT_GROUP_WINDOW_SECS, DEFAULT_IDLE_TIMEOUT_SECS,
-    HOT_GROUP_IDLE_TIMEOUT_ENV, HOT_GROUP_WINDOW_ENV, IdleExtension,
+    DynamicIdleDecision, DynamicIdlePolicy, ELEVATED_IDLE_TIMEOUT_SECS,
+    HIGH_PRESSURE_IDLE_TIMEOUT_SECS, HOT_GROUP_IDLE_TIMEOUT_ENV, HOT_GROUP_WINDOW_ENV,
+    IDLE_TIMEOUT_ENV, IdleExtension, IdlePressureLevel, IdlePressureSnapshot,
     hot_group_idle_timeout_from_env, hot_group_window_from_env, idle_timeout_from_env,
-    touch_interval_from_idle_timeout,
+    run_dynamic_idle_sweep_once, sample_host_memory_used_percent, touch_interval_from_idle_timeout,
 };
 pub use ids::{
     AgentConnectionId, AgentElicitationId, AgentPermissionId, AgentPromptId, AgentSessionId,
@@ -283,7 +286,7 @@ pub use management_state::{
 };
 pub use manager::{
     AgentConnectionCommand, AgentConnectionLaunch, AgentConnectionManager,
-    AgentConnectionManagerEvent, ManagedAgentConnectionSnapshot,
+    AgentConnectionManagerEvent, IdleSweepOptions, ManagedAgentConnectionSnapshot,
 };
 pub use metadata::{
     AgentCapability, agent_capabilities, claude_config_path, codex_auth_path, codex_home,
@@ -340,11 +343,15 @@ pub use registry_client::{
     parse_registry_distributions_json, sanitize_registry_svg,
 };
 pub use runtime::{
-    AgentRuntime, CancelAgentPromptInput, ConnectAgentInput, EnsureAgentSessionInput,
-    NoopEventSink, ProbeNativeProviderControlsInput, RespondAgentElicitationInput,
-    RespondAgentPermissionInput, ResumeAgentSessionInput, RuntimeEventSink, RuntimeSnapshot,
-    SendAgentPromptInput, SteerAgentPromptInput, is_placeholder_acp_session_id,
-    is_restorable_acp_session_id, runtime_event_channel,
+    AgentPrewarmPool, AgentRuntime, CancelAgentPromptInput, ConnectAgentInput,
+    EnsureAgentSessionInput, NoopEventSink, PREWARM_DEFAULT_IDLE_TTL_SECS,
+    PREWARM_DEFAULT_MAX_TOTAL_SLOTS, PREWARM_ELEVATED_IDLE_TTL_SECS, PREWARM_MAX_SLOTS_ENV,
+    PREWARM_MAX_SLOTS_PER_ENGINE, PREWARM_PRESSURE_IDLE_TTL_SECS, PrewarmPoolConfig,
+    PrewarmPoolMetrics, PrewarmSlotKey, ProbeNativeProviderControlsInput,
+    RespondAgentElicitationInput, RespondAgentPermissionInput, ResumeAgentSessionInput,
+    RuntimeEventSink, RuntimeSnapshot, SendAgentPromptInput, SteerAgentPromptInput,
+    canonical_prewarm_engine_id, is_placeholder_acp_session_id, is_prewarm_eligible,
+    is_prewarm_eligible_for_launch, is_restorable_acp_session_id, runtime_event_channel,
 };
 pub use runtime_temp::{
     AgentRuntimeTempSession, agent_runtime_temp_dir, bind_agent_runtime_temp_env,
