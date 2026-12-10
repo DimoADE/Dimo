@@ -17,12 +17,12 @@
 //! network operations when useful.
 use std::{
     ffi::{OsStr, OsString},
-    io::{Read as _, Write as _},
+    io::Write as _,
     path::{Path, PathBuf},
     process::Stdio,
     sync::OnceLock,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use thiserror::Error;
@@ -36,10 +36,18 @@ use utils::{
 };
 use wait_timeout::ChildExt;
 
-use super::Commit;
+use crate::repo_lock::{
+    LOCK_RETRY_DELAYS_MS, is_mutating_git_command, is_transient_git_lock_error,
+    retry_backoff_duration, with_repo_mutation_lock,
+};
 
 static GIT_EXECUTABLE: OnceLock<PathBuf> = OnceLock::new();
 static EMPTY_HOOKS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Maximum stdout bytes buffered from a single `git` CLI invocation (64 MiB).
+const MAX_GIT_STDOUT_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum stderr bytes buffered from a single `git` CLI invocation (4 MiB).
+const MAX_GIT_STDERR_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum GitCliError {
@@ -135,13 +143,33 @@ fn timeout_for_git_args(args: &[OsString]) -> Duration {
     }
 }
 
-fn join_pipe_reader(
-    handle: thread::JoinHandle<std::io::Result<Vec<u8>>>,
-) -> Result<Vec<u8>, GitCliError> {
-    handle
-        .join()
-        .map_err(|_| GitCliError::CommandFailed("git output reader panicked".to_string()))?
-        .map_err(|e| GitCliError::CommandFailed(e.to_string()))
+/// Drain a child pipe up to `max_bytes`, continuing to discard excess bytes so the
+/// child process never deadlocks on a full OS pipe buffer.
+fn read_pipe_bounded(
+    mut pipe: impl std::io::Read,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let mut truncated = false;
+
+    loop {
+        let n = pipe.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        if !truncated {
+            let remaining = max_bytes.saturating_sub(out.len());
+            if n <= remaining {
+                out.extend_from_slice(&chunk[..n]);
+            } else {
+                out.extend_from_slice(&chunk[..remaining]);
+                truncated = true;
+            }
+        }
+    }
+
+    Ok((out, truncated))
 }
 
 #[derive(Clone, Default)]
@@ -478,77 +506,6 @@ impl GitCli {
         Ok(!out.is_empty())
     }
 
-    /// Diff status vs a base branch using a temporary index (always includes untracked).
-    /// Path filter limits the reported paths.
-    pub fn diff_status(
-        &self,
-        worktree_path: &Path,
-        base_commit: &Commit,
-        opts: StatusDiffOptions,
-    ) -> Result<Vec<StatusDiffEntry>, GitCliError> {
-        // Create a temp index file
-        let tmp_dir = tempfile::TempDir::new_in(get_dimo_temp_dir())
-            .map_err(|e| GitCliError::CommandFailed(format!("temp dir create failed: {e}")))?;
-        let tmp_index = tmp_dir.path().join("index");
-        let envs = vec![(
-            OsString::from("GIT_INDEX_FILE"),
-            tmp_index.as_os_str().to_os_string(),
-        )];
-
-        // Use a temp index from HEAD to accurately track renames in untracked files
-        let _ = self.git_with_env(worktree_path, ["read-tree", "HEAD"], &envs)?;
-
-        // Stage changed and untracked files explicitly, which is faster than `git add -A` for large repos.
-        // Use raw paths from `get_worktree_status` to avoid lossy UTF-8 conversions for odd filenames.
-        let status = self.get_worktree_status_with(
-            worktree_path,
-            if opts.include_untracked {
-                UntrackedFiles::Normal
-            } else {
-                UntrackedFiles::No
-            },
-        )?;
-        let mut paths_to_add: Vec<Vec<u8>> = Vec::new();
-        for entry in status.entries {
-            paths_to_add.push(entry.path);
-            if let Some(orig) = entry.orig_path {
-                paths_to_add.push(orig);
-            }
-        }
-        if !paths_to_add.is_empty() {
-            paths_to_add.extend(
-                Self::get_default_pathspec_excludes()
-                    .iter()
-                    .map(|s| s.as_encoded_bytes().to_vec()),
-            );
-            let mut input = Vec::new();
-            for p in paths_to_add {
-                input.extend_from_slice(&p);
-                input.push(0);
-            }
-            let args = vec![
-                OsString::from("add"),
-                OsString::from("-A"),
-                OsString::from("--pathspec-from-file=-"),
-                OsString::from("--pathspec-file-nul"),
-            ];
-            self.git_with_stdin(worktree_path, args, Some(&envs), &input)?;
-        }
-        // git diff --cached
-        let mut args: Vec<OsString> = vec![
-            "-c".into(),
-            "core.quotepath=false".into(),
-            "diff".into(),
-            "--cached".into(),
-            "-M".into(),
-            "--name-status".into(),
-            OsString::from(base_commit.to_string()),
-        ];
-        args = Self::apply_pathspec_filter(args, opts.path_filter.as_ref());
-        let out = self.git_with_env(worktree_path, args, &envs)?;
-        Ok(Self::parse_name_status(&out))
-    }
-
     /// Return `git status --porcelain` parsed into a structured summary
     pub fn get_worktree_status(&self, worktree_path: &Path) -> Result<WorktreeStatus, GitCliError> {
         self.get_worktree_status_with(worktree_path, UntrackedFiles::Normal)
@@ -859,52 +816,6 @@ impl GitCli {
         }
 
         Ok(remotes)
-    }
-
-    // Parse `git diff --name-status` output into structured entries.
-    // Handles rename/copy scores like `R100` by matching the first letter.
-    fn parse_name_status(output: &str) -> Vec<StatusDiffEntry> {
-        let mut out = Vec::new();
-        for line in output.lines() {
-            let line = line.trim_end();
-            if line.is_empty() {
-                continue;
-            }
-            let mut parts = line.split('\t');
-            let code = parts.next().unwrap_or("");
-            let change = match code.chars().next().unwrap_or('?') {
-                'A' => ChangeType::Added,
-                'M' => ChangeType::Modified,
-                'D' => ChangeType::Deleted,
-                'R' => ChangeType::Renamed,
-                'C' => ChangeType::Copied,
-                'T' => ChangeType::TypeChanged,
-                'U' => ChangeType::Unmerged,
-                other => ChangeType::Unknown(other.to_string()),
-            };
-
-            match change {
-                ChangeType::Renamed | ChangeType::Copied => {
-                    if let (Some(old), Some(newp)) = (parts.next(), parts.next()) {
-                        out.push(StatusDiffEntry {
-                            change,
-                            path: newp.to_string(),
-                            old_path: Some(old.to_string()),
-                        });
-                    }
-                }
-                _ => {
-                    if let Some(p) = parts.next() {
-                        out.push(StatusDiffEntry {
-                            change,
-                            path: p.to_string(),
-                            old_path: None,
-                        });
-                    }
-                }
-            }
-        }
-        out
     }
 
     /// Return the merge base commit sha of two refs in the given worktree.
@@ -1638,7 +1549,7 @@ impl GitCli {
     ///   or partial failures. This API accepts anything that implements
     ///   `AsRef<OsStr>` so typical call sites can still pass `&str` literals or
     ///   owned `String`s without friction.
-    fn git_impl<I, S>(
+    pub(crate) fn git_impl<I, S>(
         &self,
         repo_path: &Path,
         args: I,
@@ -1669,6 +1580,66 @@ impl GitCli {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        let args_vec: Vec<OsString> = args
+            .into_iter()
+            .map(|s| s.as_ref().to_os_string())
+            .collect();
+        let run = || {
+            let deadline = Instant::now() + timeout;
+            for attempt in 0..=LOCK_RETRY_DELAYS_MS.len() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(GitCliError::TimedOut(timeout.as_secs()));
+                }
+                match self.run_git_once(
+                    repo_path,
+                    &args_vec,
+                    envs,
+                    stdin,
+                    remaining,
+                    MAX_GIT_STDOUT_BYTES,
+                ) {
+                    Ok(out) => return Ok(out),
+                    Err(GitCliError::CommandFailed(ref msg))
+                        if attempt < LOCK_RETRY_DELAYS_MS.len()
+                            && is_transient_git_lock_error(msg) =>
+                    {
+                        let delay = retry_backoff_duration(attempt);
+                        if Instant::now() + delay >= deadline {
+                            return Err(GitCliError::CommandFailed(msg.clone()));
+                        }
+                        tracing::debug!(
+                            repo = %repo_path.display(),
+                            attempt = attempt + 1,
+                            delay_ms = delay.as_millis() as u64,
+                            "Transient git lock contention detected; retrying with backoff"
+                        );
+                        thread::sleep(delay);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(GitCliError::CommandFailed(
+                "git command exhausted transient lock retries".to_string(),
+            ))
+        };
+
+        if is_mutating_git_command(&args_vec) {
+            with_repo_mutation_lock(repo_path, run)
+        } else {
+            run()
+        }
+    }
+
+    fn run_git_once(
+        &self,
+        repo_path: &Path,
+        args: &[OsString],
+        envs: Option<&[(OsString, OsString)]>,
+        stdin: Option<&[u8]>,
+        timeout: Duration,
+        max_stdout_bytes: usize,
+    ) -> Result<Vec<u8>, GitCliError> {
         let git = self.git_executable()?;
         let mut cmd = new_hidden_std_command(git, std::iter::empty::<&OsStr>());
         strip_inherited_git_environment(&mut cmd);
@@ -1729,50 +1700,67 @@ impl GitCli {
             .stderr
             .take()
             .ok_or_else(|| GitCliError::CommandFailed("git stderr pipe missing".to_string()))?;
-        let stdout_reader = thread::spawn(move || {
-            let mut pipe = stdout;
-            let mut buf = Vec::new();
-            pipe.read_to_end(&mut buf).map(|_| buf)
-        });
-        let stderr_reader = thread::spawn(move || {
-            let mut pipe = stderr;
-            let mut buf = Vec::new();
-            pipe.read_to_end(&mut buf).map(|_| buf)
-        });
+        let child_stdin = child.stdin.take();
 
-        let stdin_write_result = if let Some(input) = stdin
-            && let Some(mut child_stdin) = child.stdin.take()
-        {
-            Some(child_stdin.write_all(input))
-        } else {
-            None
-        };
+        let (status_res, stdout_res, stderr_res, stdin_write_result) = thread::scope(|scope| {
+            let stdout_reader = scope.spawn(move || read_pipe_bounded(stdout, max_stdout_bytes));
+            let stderr_reader =
+                scope.spawn(move || read_pipe_bounded(stderr, MAX_GIT_STDERR_BYTES));
+            let stdin_writer = match (stdin, child_stdin) {
+                (Some(input), Some(mut pipe)) => Some(scope.spawn(move || {
+                    let write_res = pipe.write_all(input);
+                    drop(pipe);
+                    write_res
+                })),
+                _ => None,
+            };
 
-        let status = match child
-            .wait_timeout(timeout)
-            .map_err(|e| GitCliError::CommandFailed(e.to_string()))?
-        {
-            Some(status) => status,
-            None => {
+            let waited = child.wait_timeout(timeout);
+            let timed_out = matches!(waited, Ok(None));
+            if timed_out {
                 #[cfg(windows)]
                 let _ = process_tree_job.terminate();
                 terminate_std_child_group(&mut child);
                 #[cfg(not(windows))]
                 let _ = process_tree_job.terminate();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
-                return Err(GitCliError::TimedOut(timeout.as_secs()));
             }
+
+            let stdout_res = stdout_reader
+                .join()
+                .map_err(|_| GitCliError::CommandFailed("git stdout reader panicked".to_string()));
+            let stderr_res = stderr_reader
+                .join()
+                .map_err(|_| GitCliError::CommandFailed("git stderr reader panicked".to_string()));
+            let stdin_res = stdin_writer.map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("git stdin writer panicked")))
+            });
+
+            (waited, stdout_res, stderr_res, stdin_res)
+        });
+
+        process_tree_job.close();
+
+        let status = match status_res.map_err(|e| GitCliError::CommandFailed(e.to_string()))? {
+            Some(status) => status,
+            None => return Err(GitCliError::TimedOut(timeout.as_secs())),
         };
 
-        let stdout_bytes = join_pipe_reader(stdout_reader)?;
-        let stderr_bytes = join_pipe_reader(stderr_reader)?;
-        process_tree_job.close();
+        let (stdout_bytes, stdout_truncated) =
+            stdout_res?.map_err(|e| GitCliError::CommandFailed(e.to_string()))?;
+        let (stderr_bytes, _stderr_truncated) =
+            stderr_res?.map_err(|e| GitCliError::CommandFailed(e.to_string()))?;
 
         if !status.success() {
             return Err(GitCliError::CommandFailed(Self::format_command_output(
                 &stdout_bytes,
                 &stderr_bytes,
+            )));
+        }
+        if stdout_truncated {
+            return Err(GitCliError::CommandFailed(format!(
+                "git stdout exceeded {max_stdout_bytes} byte limit"
             )));
         }
         if let Some(Err(e)) = stdin_write_result {
@@ -1840,7 +1828,10 @@ impl GitCli {
         Self::apply_pathspec_filter(args, None)
     }
 
-    fn apply_pathspec_filter<I, S>(args: I, pathspecs: Option<&Vec<String>>) -> Vec<OsString>
+    pub(crate) fn apply_pathspec_filter<I, S>(
+        args: I,
+        pathspecs: Option<&Vec<String>>,
+    ) -> Vec<OsString>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -1997,7 +1988,7 @@ mod tests {
 
     #[test]
     fn inherited_git_dir_does_not_override_minus_c() {
-        let _guard = GIT_ENV_LOCK.lock().unwrap();
+        let _guard = GIT_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let repo_a = init_temp_repo();
         let repo_b = init_temp_repo();
         fs::write(repo_b.path().join("from-b"), "b\n").unwrap();
@@ -2190,6 +2181,109 @@ mod tests {
             git.local_branch_exists(repo.path(), "existing-keep")
                 .unwrap(),
             "failed worktree_add_from_ref must never delete a pre-existing branch"
+        );
+    }
+
+    #[test]
+    fn eight_concurrent_git_mutations_produce_zero_index_lock_failures() {
+        let repo = init_temp_repo();
+        let repo_path = repo.path().to_path_buf();
+
+        // Pre-create 8 distinct files to stage concurrently on the same repository.
+        for i in 0..8 {
+            fs::write(repo_path.join(format!("worker_{i}.txt")), format!("content {i}\n"))
+                .expect("write worker file");
+        }
+
+        let results: Vec<Result<(), GitCliError>> = thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let path = repo_path.clone();
+                    scope.spawn(move || {
+                        let cli = GitCli::new();
+                        let file = format!("worker_{i}.txt");
+                        cli.stage_file(&path, &file)?;
+                        cli.create_branch_at(&path, &format!("concurrent/branch-{i}"), "HEAD")?;
+                        Ok(())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("worker thread"))
+                .collect()
+        });
+
+        for (i, res) in results.into_iter().enumerate() {
+            assert!(
+                res.is_ok(),
+                "concurrent worker {i} failed with error (possible index.lock race): {res:?}"
+            );
+        }
+
+        let cli = GitCli::new();
+        cli.commit(&repo_path, "all 8 staged files")
+            .expect("commit after concurrent staging");
+    }
+
+    #[test]
+    fn transient_external_index_lock_is_retried_and_succeeds() {
+        let repo = init_temp_repo();
+        let repo_path = repo.path().to_path_buf();
+        fs::write(repo_path.join("retry_me.txt"), "hello\n").expect("write file");
+
+        // Simulate an external git process holding `.git/index.lock` briefly (~120ms).
+        let lock_path = repo_path.join(".git").join("index.lock");
+        fs::write(&lock_path, b"external lock").expect("create index.lock");
+        let lock_to_release = lock_path.clone();
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            let _ = fs::remove_file(lock_to_release);
+        });
+
+        let cli = GitCli::new();
+        cli.stage_file(&repo_path, "retry_me.txt")
+            .expect("stage_file should retry transient index.lock and succeed");
+        releaser.join().expect("releaser joined");
+    }
+
+    #[test]
+    fn large_concurrent_stdin_and_stdout_does_not_deadlock_and_respects_output_cap() {
+        let repo = init_temp_repo();
+        let cli = GitCli::new();
+
+        // Feed >128 KiB to stdin (`hash-object --stdin` without `-w` — zero object pollution!).
+        let payload = vec![b'a'; 256 * 1024];
+        let started = Instant::now();
+        let oid = cli
+            .git_with_stdin(repo.path(), ["hash-object", "--stdin"], None, &payload)
+            .expect("hash-object --stdin on 256KiB payload");
+        assert_eq!(oid.trim().len(), 40);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "256KiB stdin must not deadlock"
+        );
+
+        // Verify bounded output enforcement rejects output exceeding limit cleanly without hanging.
+        let blob = vec![b'z'; 64 * 1024];
+        fs::write(repo.path().join("capped.bin"), &blob).expect("write capped.bin");
+        cli.git(repo.path(), ["add", "capped.bin"]).expect("add");
+        cli.git(repo.path(), ["commit", "-m", "capped"])
+            .expect("commit");
+        let args = os(&["show", "HEAD:capped.bin"]);
+        let err = cli
+            .run_git_once(
+                repo.path(),
+                &args,
+                None,
+                None,
+                Duration::from_secs(10),
+                1024,
+            )
+            .expect_err("stdout exceeding 1024-byte cap must return an error");
+        assert!(
+            err.to_string().contains("exceeded 1024 byte limit"),
+            "unexpected error: {err}"
         );
     }
 }

@@ -1,33 +1,53 @@
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+use std::collections::HashSet;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
 };
 
-use futures::{
-    SinkExt, StreamExt,
-    channel::mpsc::{Receiver, channel},
-};
+use futures::channel::mpsc::{Receiver, channel};
 use ignore::{
     WalkBuilder,
     gitignore::{Gitignore, GitignoreBuilder},
 };
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+use notify::event::RenameMode;
 use notify::{
-    RecommendedWatcher, RecursiveMode,
-    event::{CreateKind, EventKind, ModifyKind, RemoveKind, RenameMode},
+    Config, Event, RecommendedWatcher, RecursiveMode, Watcher,
+    event::{CreateKind, EventKind, Flag, ModifyKind, RemoveKind},
 };
-use notify_debouncer_full::{
-    DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
-};
+use notify_debouncer_full::{DebounceEventResult, DebouncedEvent};
 use thiserror::Error;
 use utils::path::ALWAYS_SKIP_DIRS;
 
-pub type WatcherComponents = (
-    Arc<Mutex<Debouncer<RecommendedWatcher, RecommendedCache>>>,
-    Receiver<DebounceEventResult>,
-    PathBuf,
-);
+/// Default debounce window for filesystem watcher event coalescing.
+const WATCHER_DEBOUNCE: Duration = Duration::from_millis(200);
+/// Upper bound on how long a continuous burst can defer flushing.
+const WATCHER_MAX_BATCH_WAIT: Duration = Duration::from_millis(800);
+/// Maximum distinct dirty paths buffered before coalescing into a single debounced rescan.
+const MAX_COALESCED_PATHS: usize = 4_096;
+/// Maximum queued errors per batch.
+const MAX_COALESCED_ERRORS: usize = 16;
+
+/// Guard keeping the OS filesystem watcher and its coalescing thread alive.
+/// Dropping this handle stops the watcher and wakes the coalescer thread for immediate exit.
+pub struct WatcherHandle {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    _watcher: RecommendedWatcher,
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    _watcher: Arc<Mutex<RecommendedWatcher>>,
+    coalescer: Arc<EventCoalescer>,
+}
+
+impl Drop for WatcherHandle {
+    fn drop(&mut self) {
+        self.coalescer.close();
+    }
+}
+
+pub type WatcherComponents = (WatcherHandle, Receiver<DebounceEventResult>, PathBuf);
 
 #[derive(Debug, Error)]
 pub enum FilesystemWatcherError {
@@ -52,8 +72,8 @@ fn canonicalize_lossy(path: &Path) -> PathBuf {
 /// parent folder. Watching `AppData` or `.dimo` on Windows walks tens of
 /// thousands of cache/diagnostic folders (`ElevatedDiagnostics`, `Temp\WinSAT`,
 /// WebView2 `EBWebView`, SQLite WAL/logs) and creates a self-triggering watch
-/// loop plus large `FileIdMap` cache allocations.
-const WATCHER_SKIP_DIRS: &[&str] = &[
+/// loop plus large cache allocations.
+pub(crate) const WATCHER_SKIP_DIRS: &[&str] = &[
     "appdata",
     "application data",
     "local settings",
@@ -81,7 +101,7 @@ const WATCHER_SKIP_DIRS: &[&str] = &[
     ".nuget",
 ];
 
-fn should_skip_dir(name: &str) -> bool {
+pub(crate) fn should_skip_dir(name: &str) -> bool {
     ALWAYS_SKIP_DIRS.contains(&name)
         || WATCHER_SKIP_DIRS
             .iter()
@@ -95,11 +115,47 @@ fn platform_supports_native_recursive() -> bool {
     cfg!(target_os = "macos") || cfg!(target_os = "windows")
 }
 
+/// Returns true if `event` represents a watcher overflow / rescan signal requiring
+/// consumers to perform a debounced full resync.
+pub fn is_rescan_event(event: &DebouncedEvent) -> bool {
+    event.event.need_rescan()
+}
+
+/// Returns true if any event in `events` requests a full rescan.
+pub fn is_rescan_batch(events: &[DebouncedEvent]) -> bool {
+    events.iter().any(is_rescan_event)
+}
+
+fn make_rescan_event(canonical_root: &Path) -> DebouncedEvent {
+    let mut event = Event::new(EventKind::Other).add_path(canonical_root.to_path_buf());
+    event.attrs.set_flag(Flag::Rescan);
+    DebouncedEvent::new(event, Instant::now())
+}
+
+fn is_overflow_error(error: &notify::Error) -> bool {
+    if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+        return true;
+    }
+    if let notify::ErrorKind::Io(ref io_err) = error.kind {
+        // Windows ERROR_NOTIFY_ENUM_DIR (1022) signals ReadDirectoryChangesW buffer overflow.
+        #[cfg(windows)]
+        if io_err.raw_os_error() == Some(1022) {
+            return true;
+        }
+        let _ = io_err;
+    }
+    let msg = error.to_string().to_ascii_lowercase();
+    msg.contains("rescan")
+        || msg.contains("overflow")
+        || msg.contains("notify_enum_dir")
+        || msg.contains("too many open files")
+}
+
 fn build_gitignore_set(root: &Path) -> Result<Gitignore, FilesystemWatcherError> {
     let mut builder = GitignoreBuilder::new(root);
 
-    // Walk once to collect all .gitignore files under root
-    // Use git_ignore(true) to avoid walking into gitignored directories
+    // Walk once to collect all .gitignore files under root.
+    // Use git_ignore(true) to avoid walking into gitignored directories.
     WalkBuilder::new(root)
         .follow_links(false)
         .hidden(false) // we *want* to see .gitignore
@@ -123,32 +179,28 @@ fn build_gitignore_set(root: &Path) -> Result<Gitignore, FilesystemWatcherError>
                     .is_some_and(|name| name == ".gitignore")
         })
         .build()
-        .try_for_each(|result| {
-            // everything that is not a directory and is named .gitignore
-            match result {
-                Ok(dir_entry) => {
-                    if !dir_entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-                        builder.add(dir_entry.path());
-                    }
-                    Ok(())
+        .try_for_each(|result| match result {
+            Ok(dir_entry) => {
+                if !dir_entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                    builder.add(dir_entry.path());
                 }
-                Err(err)
-                    if err.io_error().is_some_and(|io_err| {
-                        matches!(
-                            io_err.kind(),
-                            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
-                        )
-                    }) =>
-                {
-                    // Skip OS-restricted or transient entries we cannot read
-                    tracing::debug!(
-                        "Skipping unreadable or transient path during gitignore scan: {}",
-                        err
-                    );
-                    Ok(())
-                }
-                Err(e) => Err(FilesystemWatcherError::Ignore(e)),
+                Ok(())
             }
+            Err(err)
+                if err.io_error().is_some_and(|io_err| {
+                    matches!(
+                        io_err.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                    )
+                }) =>
+            {
+                tracing::debug!(
+                    "Skipping unreadable or transient path during gitignore scan: {}",
+                    err
+                );
+                Ok(())
+            }
+            Err(e) => Err(FilesystemWatcherError::Ignore(e)),
         })?;
 
     // Optionally include repo-local excludes
@@ -201,15 +253,13 @@ fn path_allowed(
         }
     };
 
-    // Check if path is inside any of the always-skip directories
-    if let Some(parent) = relative_path.parent() {
-        for component in parent.components() {
-            if let std::path::Component::Normal(name) = component
-                && let Some(name_str) = name.to_str()
-                && should_skip_dir(name_str)
-            {
-                return false;
-            }
+    // Check if path or any of its ancestors is an always-skip directory
+    for component in relative_path.components() {
+        if let std::path::Component::Normal(name) = component
+            && let Some(name_str) = name.to_str()
+            && should_skip_dir(name_str)
+        {
+            return false;
         }
     }
 
@@ -226,14 +276,14 @@ fn path_allowed(
 }
 
 fn debounced_should_forward(event: &DebouncedEvent, gi: &Gitignore, canonical_root: &Path) -> bool {
-    // DebouncedEvent is a struct that wraps the underlying notify::Event
+    if is_rescan_event(event) {
+        return true;
+    }
     if event.kind.is_access() {
-        // Ignore access events
         return false;
     }
     let kind_hint = path_kind_hint(&event.kind);
 
-    // Forward the event if at least one path is allowed (e.g., renames across gitignore boundaries)
     !event.paths.is_empty()
         && event
             .paths
@@ -248,15 +298,15 @@ pub const MAX_ADDED_PATHS: usize = 8;
 /// Root-relative, forward-slashed paths of the files created in this batch,
 /// capped at `max`. The flag reports whether the cap dropped entries, so a
 /// caller can tell "that was all of them" from "there were more".
-///
-/// Paths are relative because the watcher's root is a canonicalized directory
-/// while the UI joins paths onto the root it is displaying; the two need not
-/// spell the same directory the same way.
 pub fn collect_added_paths(
     events: &[DebouncedEvent],
     canonical_root: &Path,
     max: usize,
 ) -> (Vec<String>, bool) {
+    if is_rescan_batch(events) {
+        return (Vec::new(), true);
+    }
+
     let mut added: Vec<String> = Vec::new();
 
     for path in events
@@ -264,9 +314,6 @@ pub fn collect_added_paths(
         .filter(|event| brings_a_path_into_existence(&event.kind))
         .flat_map(|event| event.paths.iter())
     {
-        // A path that is not a file right now is a directory, or is already
-        // gone — either way there is nothing to preview. This also discards the
-        // source of a rename, which no longer exists at the path it came from.
         if !path.is_file() {
             continue;
         }
@@ -289,11 +336,6 @@ pub fn collect_added_paths(
     (added, truncated)
 }
 
-/// Whether an event can bring a path into existence.
-///
-/// A rename counts: saving through a temporary file and renaming it into place
-/// reports a rename rather than a create, and the file that appears is just as
-/// new as one written in place.
 fn brings_a_path_into_existence(kind: &EventKind) -> bool {
     matches!(
         kind,
@@ -308,12 +350,14 @@ struct WatchTarget {
     recursive: RecursiveMode,
 }
 
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[derive(Default)]
 struct WatchedDirs {
     all: HashSet<PathBuf>,
     recursive: HashSet<PathBuf>,
 }
 
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 impl WatchedDirs {
     fn contains(&self, path: &Path) -> bool {
         self.all.contains(path)
@@ -334,28 +378,14 @@ impl WatchedDirs {
         self.all.insert(path);
     }
 
-    fn remove_dir_and_children<F>(&mut self, prefix: &Path, f: F)
-    where
-        F: FnMut(&Path),
-    {
-        self.remove_with_prefix(prefix, true, f);
-    }
-
-    fn remove_children_only<F>(&mut self, prefix: &Path, f: F)
-    where
-        F: FnMut(&Path),
-    {
-        self.remove_with_prefix(prefix, false, f);
-    }
-
-    fn remove_with_prefix<F>(&mut self, prefix: &Path, include_prefix: bool, mut f: F)
+    fn remove_dir_and_children<F>(&mut self, prefix: &Path, mut f: F)
     where
         F: FnMut(&Path),
     {
         let to_remove: Vec<PathBuf> = self
             .all
             .iter()
-            .filter(|path| path.starts_with(prefix) && (include_prefix || *path != prefix))
+            .filter(|path| path.starts_with(prefix))
             .cloned()
             .collect();
 
@@ -367,89 +397,40 @@ impl WatchedDirs {
     }
 }
 
-/// Check if a directory or any of its descendants has gitignored directories.
-/// Used on macOS/Windows to determine if we can watch recursively.
+/// Collect directories to watch.
 ///
-/// This checks recursively to ensure we don't use Recursive mode on a directory
-/// that has gitignored descendants (e.g., packages/app1/node_modules).
-fn has_ignored_descendants(
-    dir: &Path,
-    gi: &Gitignore,
-    canonical_root: &Path,
-    allowed_dirs: &std::collections::HashSet<PathBuf>,
-    cache: &mut HashMap<PathBuf, bool>,
-) -> bool {
-    let key = dir.to_path_buf();
-    if let Some(&cached) = cache.get(&key) {
-        return cached;
+/// On Windows (`ReadDirectoryChangesW`) and macOS (`FSEvents`), always returns a
+/// **single root recursive watch** so the process holds at most one directory handle
+/// per workspace (preventing Windows `ERROR_SHARING_VIOLATION` locks on subdirectory
+/// renames/deletes) and filters ignored paths in userspace.
+///
+/// On Linux (`inotify`), walks non-ignored directories non-recursively.
+fn collect_watch_directories(root: &Path, _gi: &Gitignore) -> Vec<WatchTarget> {
+    if platform_supports_native_recursive() {
+        return vec![WatchTarget {
+            path: root.to_path_buf(),
+            recursive: RecursiveMode::Recursive,
+        }];
     }
-
-    // Read immediate children
-    let result = (|| {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-
-        for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-
-            if !file_type.is_dir() {
-                continue;
-            }
-
-            let path = entry.path();
-
-            // Check if this subdirectory should be skipped
-            if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                && should_skip_dir(name)
-            {
-                return true;
-            }
-
-            // If it's not in allowed_dirs, it means WalkBuilder skipped it (gitignored)
-            if !allowed_dirs.contains(&path) && !path_allowed(&path, gi, canonical_root, None) {
-                return true;
-            }
-
-            if has_ignored_descendants(&path, gi, canonical_root, allowed_dirs, cache) {
-                return true;
-            }
-        }
-        false
-    })();
-
-    cache.insert(key, result);
-    result
-}
-
-/// Collect directories to watch, respecting gitignore and excluding .git.
-/// On macOS/Windows, use recursive mode for directories without ignored subdirectories.
-/// On Linux, use non-recursive mode for all directories.
-fn collect_watch_directories(root: &Path, gi: &Gitignore) -> Vec<WatchTarget> {
-    let use_recursive = platform_supports_native_recursive();
 
     let mut allowed_dirs: Vec<PathBuf> = WalkBuilder::new(root)
         .follow_links(false)
         .hidden(false)
-        .git_ignore(true) // Respect gitignore to skip node_modules, target, etc.
+        .git_ignore(true)
         .filter_entry(|entry| {
             let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
             if !is_dir {
                 return false;
             }
-
             if let Some(name) = entry.file_name().to_str()
                 && should_skip_dir(name)
             {
                 return false;
             }
-
             true
         })
         .build()
-        .filter_map(|result| result.ok())
+        .filter_map(Result::ok)
         .filter(|entry| {
             entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
                 && std::fs::read_dir(entry.path()).is_ok()
@@ -458,118 +439,231 @@ fn collect_watch_directories(root: &Path, gi: &Gitignore) -> Vec<WatchTarget> {
         .collect();
 
     allowed_dirs.sort();
-
-    let allowed_dirs_set: HashSet<PathBuf> = allowed_dirs.iter().cloned().collect();
-    let mut ignored_cache = HashMap::new();
-    let mut ancestor_stack: Vec<(PathBuf, bool)> = Vec::new();
-
     allowed_dirs
         .into_iter()
-        .filter_map(|path| {
-            while ancestor_stack
-                .last()
-                .is_some_and(|(ancestor, _)| !path.starts_with(ancestor))
-            {
-                ancestor_stack.pop();
-            }
-
-            if ancestor_stack
-                .last()
-                .is_some_and(|(_, is_recursive)| *is_recursive)
-            {
-                return None;
-            }
-
-            let recursive_mode = if use_recursive {
-                if has_ignored_descendants(&path, gi, root, &allowed_dirs_set, &mut ignored_cache) {
-                    RecursiveMode::NonRecursive
-                } else {
-                    RecursiveMode::Recursive
-                }
-            } else {
-                RecursiveMode::NonRecursive
-            };
-
-            let is_recursive = matches!(recursive_mode, RecursiveMode::Recursive);
-            ancestor_stack.push((path.clone(), is_recursive));
-
-            Some(WatchTarget {
-                path,
-                recursive: recursive_mode,
-            })
+        .map(|path| WatchTarget {
+            path,
+            recursive: RecursiveMode::NonRecursive,
         })
         .collect()
 }
 
-/// Add watches for a newly created directory tree
-fn add_directory_watch(
-    debouncer: &mut Debouncer<RecommendedWatcher, RecommendedCache>,
-    watched_dirs: &mut WatchedDirs,
-    dir_path: &Path,
-    gi: &Gitignore,
-    canonical_root: &Path,
-) {
-    let canonical_dir = canonicalize_lossy(dir_path);
+/// Single-lock dirty-path coalescer eliminating all AB-BA lock inversion between
+/// the OS watcher callback thread and the consumer thread.
+struct EventCoalescer {
+    state: Mutex<CoalescerState>,
+    condvar: Condvar,
+    max_paths: usize,
+}
 
-    if !path_allowed(
-        &canonical_dir,
-        gi,
-        canonical_root,
-        Some(PathKindHint::Directory),
-    ) {
-        return;
-    }
+struct CoalescerState {
+    /// Keyed by primary event path so rapid bursts on the same path coalesce in O(1).
+    events: HashMap<PathBuf, Event>,
+    needs_rescan: bool,
+    errors: Vec<notify::Error>,
+    first_event_at: Option<Instant>,
+    last_event_at: Option<Instant>,
+    closed: bool,
+}
 
-    if watched_dirs.contains(&canonical_dir) || watched_dirs.has_recursive_cover(&canonical_dir) {
-        return;
-    }
-
-    for target in collect_watch_directories(&canonical_dir, gi) {
-        if !path_allowed(
-            &target.path,
-            gi,
-            canonical_root,
-            Some(PathKindHint::Directory),
-        ) {
-            continue;
-        }
-        if watched_dirs.contains(&target.path) || watched_dirs.has_recursive_cover(&target.path) {
-            continue;
-        }
-        if let Err(e) = debouncer.watch(&target.path, target.recursive) {
-            tracing::warn!("Failed to watch new directory {:?}: {}", target.path, e);
-        } else {
-            if matches!(target.recursive, RecursiveMode::Recursive) {
-                watched_dirs.remove_children_only(&target.path, |child| {
-                    if let Err(err) = debouncer.unwatch(child) {
-                        tracing::warn!("Could not unwatch covered directory {:?}: {}", child, err);
-                    }
-                });
-            }
-            watched_dirs.insert(target.path, target.recursive);
+impl Default for CoalescerState {
+    fn default() -> Self {
+        Self {
+            events: HashMap::new(),
+            needs_rescan: false,
+            errors: Vec::new(),
+            first_event_at: None,
+            last_event_at: None,
+            closed: false,
         }
     }
 }
 
-/// Remove a watch for a deleted directory
-fn remove_directory_watch(
-    debouncer: &mut Debouncer<RecommendedWatcher, RecommendedCache>,
-    watched_dirs: &mut WatchedDirs,
-    dir_path: &Path,
-) {
-    let canonical_dir = canonicalize_lossy(dir_path);
+struct CoalescedBatch {
+    events: Vec<Event>,
+    needs_rescan: bool,
+    errors: Vec<notify::Error>,
+}
 
-    watched_dirs.remove_dir_and_children(&canonical_dir, |path| {
-        if let Err(e) = debouncer.unwatch(path) {
-            tracing::warn!("Could not unwatch deleted directory {:?}: {}", path, e);
+impl EventCoalescer {
+    fn new(max_paths: usize) -> Self {
+        Self {
+            state: Mutex::new(CoalescerState::default()),
+            condvar: Condvar::new(),
+            max_paths: max_paths.max(1),
         }
-    });
+    }
+
+    /// Push a raw `notify` callback result without blocking or touching any watcher handle.
+    fn push(&self, res: notify::Result<Event>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return;
+        }
+
+        let now = Instant::now();
+        match res {
+            Ok(event) => {
+                if event.kind.is_access() && !event.need_rescan() {
+                    return;
+                }
+                if event.need_rescan() {
+                    state.needs_rescan = true;
+                    state.events.clear();
+                } else if !state.needs_rescan {
+                    // Use the last path (rename destination or primary path) as coalescing key.
+                    let key = event
+                        .paths
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(PathBuf::new);
+                    if !state.events.contains_key(&key) && state.events.len() >= self.max_paths {
+                        state.needs_rescan = true;
+                        state.events.clear();
+                    } else {
+                        merge_event(&mut state.events, key, event);
+                    }
+                }
+                state.first_event_at.get_or_insert(now);
+                state.last_event_at = Some(now);
+            }
+            Err(err) => {
+                if is_overflow_error(&err) {
+                    state.needs_rescan = true;
+                    state.events.clear();
+                } else if state.errors.len() < MAX_COALESCED_ERRORS {
+                    state.errors.push(err);
+                }
+                state.first_event_at.get_or_insert(now);
+                state.last_event_at = Some(now);
+            }
+        }
+
+        self.condvar.notify_one();
+    }
+
+    fn mark_needs_rescan(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return;
+        }
+        let now = Instant::now();
+        state.needs_rescan = true;
+        state.events.clear();
+        state.first_event_at.get_or_insert(now);
+        state.last_event_at = Some(now);
+        self.condvar.notify_one();
+    }
+
+    fn close(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed = true;
+        self.condvar.notify_all();
+    }
+
+    /// Block until a debounced batch is ready, or return `None` when closed.
+    fn next_batch(&self, debounce: Duration, max_batch_wait: Duration) -> Option<CoalescedBatch> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        loop {
+            let has_pending =
+                state.needs_rescan || !state.events.is_empty() || !state.errors.is_empty();
+
+            if state.closed && !has_pending {
+                return None;
+            }
+
+            if !has_pending {
+                state = self
+                    .condvar
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+
+            if state.closed {
+                return Some(Self::take_batch(&mut state));
+            }
+
+            let now = Instant::now();
+            let debounce_deadline = state
+                .last_event_at
+                .map(|t| t + debounce)
+                .unwrap_or(now);
+            let max_deadline = state
+                .first_event_at
+                .map(|t| t + max_batch_wait)
+                .unwrap_or(now);
+            let deadline = debounce_deadline.min(max_deadline);
+
+            if now >= deadline {
+                return Some(Self::take_batch(&mut state));
+            }
+
+            let wait = deadline.saturating_duration_since(now);
+            let (guard, _) = self
+                .condvar
+                .wait_timeout(state, wait)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = guard;
+        }
+    }
+
+    fn take_batch(state: &mut CoalescerState) -> CoalescedBatch {
+        state.first_event_at = None;
+        state.last_event_at = None;
+        let needs_rescan = std::mem::take(&mut state.needs_rescan);
+        let events = if needs_rescan {
+            state.events.clear();
+            Vec::new()
+        } else {
+            state.events.drain().map(|(_, ev)| ev).collect()
+        };
+        let errors = std::mem::take(&mut state.errors);
+        CoalescedBatch {
+            events,
+            needs_rescan,
+            errors,
+        }
+    }
+}
+
+/// Merge consecutive events on the same path while preserving creation/rename semantics
+/// so `Create` followed by `Modify(Data)` still reports as `Create`.
+fn merge_event(map: &mut HashMap<PathBuf, Event>, key: PathBuf, incoming: Event) {
+    match map.get_mut(&key) {
+        Some(existing) => {
+            let keep_existing_kind = matches!(
+                (&existing.kind, &incoming.kind),
+                (EventKind::Create(_), EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any))
+                    | (EventKind::Modify(ModifyKind::Name(_)), EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any))
+            );
+            if !keep_existing_kind {
+                *existing = incoming;
+            }
+        }
+        None => {
+            map.insert(key, incoming);
+        }
+    }
 }
 
 pub fn async_watcher(root: PathBuf) -> Result<WatcherComponents, FilesystemWatcherError> {
-    // A workspace can be the user profile, and this scan is synchronous.
-    // The desktop worker overflowed its stack while that scan was running,
-    // so the scan stays off the worker stack.
+    // A workspace can be the user profile, and gitignore scan is synchronous.
+    // Run initialization on a dedicated thread with an 8 MiB stack to avoid overflowing
+    // smaller worker stacks.
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("dimo-file-tree-watch".to_string())
@@ -588,175 +682,227 @@ pub fn async_watcher(root: PathBuf) -> Result<WatcherComponents, FilesystemWatch
 fn build_async_watcher(root: PathBuf) -> Result<WatcherComponents, FilesystemWatcherError> {
     let canonical_root = canonicalize_lossy(&root);
     let gi_set = Arc::new(build_gitignore_set(&canonical_root)?);
-    // NOTE: changes to .gitignore aren’t picked up until the watcher is rebuilt.
-    // Recomputing on every change would require rebuilding the full watcher fleet.
 
-    let (mut raw_tx, mut raw_rx) = channel::<DebounceEventResult>(64);
     let (mut filtered_tx, filtered_rx) = channel::<DebounceEventResult>(64);
+    let coalescer = Arc::new(EventCoalescer::new(MAX_COALESCED_PATHS));
+    let coalescer_for_cb = Arc::clone(&coalescer);
 
-    let gi_clone = gi_set.clone();
-    let root_for_task = canonical_root.clone();
-
-    let debouncer_unwrapped = new_debouncer(
-        Duration::from_millis(200),
-        None,
-        move |res: DebounceEventResult| {
-            futures::executor::block_on(async {
-                raw_tx.send(res).await.ok();
-            });
+    let mut watcher = RecommendedWatcher::new(
+        move |res: notify::Result<Event>| {
+            coalescer_for_cb.push(res);
         },
+        Config::default(),
     )?;
 
-    let debouncer = Arc::new(Mutex::new(debouncer_unwrapped));
-    let debouncer_for_init = debouncer.clone();
-    let debouncer_for_task = Arc::downgrade(&debouncer);
-
-    let watched_dirs: Arc<Mutex<WatchedDirs>> = Arc::new(Mutex::new(WatchedDirs::default()));
-    let watched_dirs_for_task = watched_dirs.clone();
-
     let watch_targets = collect_watch_directories(&canonical_root, &gi_set);
-    {
-        let mut debouncer_guard = debouncer_for_init.lock().unwrap();
-        let mut watched = watched_dirs.lock().unwrap();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut watched_dirs = WatchedDirs::default();
 
-        for target in &watch_targets {
-            if let Err(e) = debouncer_guard.watch(&target.path, target.recursive) {
-                tracing::warn!("Failed to watch {:?}: {}", target.path, e);
-            } else {
-                watched.insert(target.path.clone(), target.recursive);
-            }
+    for target in &watch_targets {
+        if let Err(e) = watcher.watch(&target.path, target.recursive) {
+            tracing::warn!("Failed to watch {:?}: {}", target.path, e);
+        } else {
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            watched_dirs.insert(target.path.clone(), target.recursive);
         }
     }
 
-    std::thread::spawn(move || {
-        while let Some(result) = futures::executor::block_on(async { raw_rx.next().await }) {
-            let Some(debouncer_arc) = debouncer_for_task.upgrade() else {
-                break;
-            };
+    let coalescer_for_thread = Arc::clone(&coalescer);
+    let gi_for_thread = Arc::clone(&gi_set);
+    let root_for_thread = canonical_root.clone();
 
-            match result {
-                Ok(events) => {
-                    let mut debouncer_guard = debouncer_arc.lock().unwrap();
-                    let mut watched = watched_dirs_for_task.lock().unwrap();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let watcher_for_linux = Arc::new(Mutex::new(watcher));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let watcher_for_linux_thread = Arc::downgrade(&watcher_for_linux);
 
-                    for event in &events {
-                        if event.kind.is_create() {
-                            for path in &event.paths {
-                                if path.is_dir() {
-                                    add_directory_watch(
-                                        &mut debouncer_guard,
-                                        &mut watched,
-                                        path,
-                                        &gi_clone,
-                                        &root_for_task,
-                                    );
-                                }
-                            }
-                        } else if event.kind.is_remove() {
-                            for path in &event.paths {
-                                remove_directory_watch(&mut debouncer_guard, &mut watched, path);
-                            }
-                        } else if let EventKind::Modify(ModifyKind::Name(mode)) = &event.kind {
-                            match mode {
-                                RenameMode::From => {
-                                    for path in &event.paths {
-                                        remove_directory_watch(
-                                            &mut debouncer_guard,
-                                            &mut watched,
-                                            path,
-                                        );
-                                    }
-                                }
-                                RenameMode::To => {
-                                    for path in &event.paths {
-                                        if path.is_dir() {
-                                            add_directory_watch(
-                                                &mut debouncer_guard,
-                                                &mut watched,
-                                                path,
-                                                &gi_clone,
-                                                &root_for_task,
-                                            );
-                                        }
-                                    }
-                                }
-                                RenameMode::Both => {
-                                    if let Some((from, rest)) = event.paths.split_first() {
-                                        remove_directory_watch(
-                                            &mut debouncer_guard,
-                                            &mut watched,
-                                            from,
-                                        );
-
-                                        if let Some(to) = rest.last()
-                                            && to.is_dir()
-                                        {
-                                            add_directory_watch(
-                                                &mut debouncer_guard,
-                                                &mut watched,
-                                                to,
-                                                &gi_clone,
-                                                &root_for_task,
-                                            );
-                                        }
-                                    }
-                                }
-                                RenameMode::Any | RenameMode::Other => {
-                                    for path in &event.paths {
-                                        remove_directory_watch(
-                                            &mut debouncer_guard,
-                                            &mut watched,
-                                            path,
-                                        );
-                                    }
-
-                                    for path in &event.paths {
-                                        if path.is_dir() {
-                                            add_directory_watch(
-                                                &mut debouncer_guard,
-                                                &mut watched,
-                                                path,
-                                                &gi_clone,
-                                                &root_for_task,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
+    std::thread::Builder::new()
+        .name("dimo-fs-coalescer".to_string())
+        .spawn(move || {
+            while let Some(batch) =
+                coalescer_for_thread.next_batch(WATCHER_DEBOUNCE, WATCHER_MAX_BATCH_WAIT)
+            {
+                if batch.needs_rescan {
+                    let rescan = vec![make_rescan_event(&root_for_thread)];
+                    if let Err(err) = filtered_tx.try_send(Ok(rescan)) {
+                        if err.is_disconnected() {
+                            break;
                         }
+                        // Channel temporarily full: retain rescan flag so the next tick delivers it.
+                        coalescer_for_thread.mark_needs_rescan();
                     }
+                    continue;
+                }
 
-                    drop(debouncer_guard);
-                    drop(watched);
+                if !batch.errors.is_empty()
+                    && let Err(err) = filtered_tx.try_send(Err(batch.errors))
+                {
+                    if err.is_disconnected() {
+                        break;
+                    }
+                    coalescer_for_thread.mark_needs_rescan();
+                    continue;
+                }
 
-                    let filtered_events: Vec<DebouncedEvent> = events
-                        .into_iter()
-                        .filter(|ev| debounced_should_forward(ev, &gi_set, &root_for_task))
-                        .collect();
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                if let Some(w_arc) = watcher_for_linux_thread.upgrade() {
+                    let mut w_guard = w_arc
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    update_linux_watches(
+                        &mut w_guard,
+                        &mut watched_dirs,
+                        &batch.events,
+                        &gi_for_thread,
+                        &root_for_thread,
+                    );
+                }
 
-                    if !filtered_events.is_empty() {
-                        futures::executor::block_on(async {
-                            filtered_tx.send(Ok(filtered_events)).await.ok();
-                        });
+                let now = Instant::now();
+                let filtered_events: Vec<DebouncedEvent> = batch
+                    .events
+                    .into_iter()
+                    .map(|ev| DebouncedEvent::new(ev, now))
+                    .filter(|ev| debounced_should_forward(ev, &gi_for_thread, &root_for_thread))
+                    .collect();
+
+                if !filtered_events.is_empty()
+                    && let Err(err) = filtered_tx.try_send(Ok(filtered_events))
+                {
+                    if err.is_disconnected() {
+                        break;
+                    }
+                    // Consumer is lagging behind a burst; escalate to a single debounced rescan.
+                    coalescer_for_thread.mark_needs_rescan();
+                }
+            }
+        })
+        .map_err(FilesystemWatcherError::IoError)?;
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let handle = WatcherHandle {
+        _watcher: watcher_for_linux,
+        coalescer,
+    };
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let handle = WatcherHandle {
+        _watcher: watcher,
+        coalescer,
+    };
+
+    Ok((handle, filtered_rx, canonical_root))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn update_linux_watches(
+    watcher: &mut RecommendedWatcher,
+    watched_dirs: &mut WatchedDirs,
+    events: &[Event],
+    gi: &Gitignore,
+    canonical_root: &Path,
+) {
+    let add_dir = |watcher: &mut RecommendedWatcher,
+                   watched_dirs: &mut WatchedDirs,
+                   dir_path: &Path| {
+        let canonical_dir = canonicalize_lossy(dir_path);
+        if !path_allowed(
+            &canonical_dir,
+            gi,
+            canonical_root,
+            Some(PathKindHint::Directory),
+        ) {
+            return;
+        }
+        if watched_dirs.contains(&canonical_dir) || watched_dirs.has_recursive_cover(&canonical_dir)
+        {
+            return;
+        }
+        for target in collect_watch_directories(&canonical_dir, gi) {
+            if !path_allowed(
+                &target.path,
+                gi,
+                canonical_root,
+                Some(PathKindHint::Directory),
+            ) || watched_dirs.contains(&target.path)
+            {
+                continue;
+            }
+            if let Err(e) = watcher.watch(&target.path, target.recursive) {
+                tracing::warn!("Failed to watch new directory {:?}: {}", target.path, e);
+            } else {
+                watched_dirs.insert(target.path, target.recursive);
+            }
+        }
+    };
+
+    let remove_dir = |watcher: &mut RecommendedWatcher,
+                      watched_dirs: &mut WatchedDirs,
+                      dir_path: &Path| {
+        let canonical_dir = canonicalize_lossy(dir_path);
+        watched_dirs.remove_dir_and_children(&canonical_dir, |path| {
+            let _ = watcher.unwatch(path);
+        });
+    };
+
+    for event in events {
+        if event.kind.is_create() {
+            for path in &event.paths {
+                if path.is_dir() {
+                    add_dir(watcher, watched_dirs, path);
+                }
+            }
+        } else if event.kind.is_remove() {
+            for path in &event.paths {
+                remove_dir(watcher, watched_dirs, path);
+            }
+        } else if let EventKind::Modify(ModifyKind::Name(mode)) = &event.kind {
+            match mode {
+                RenameMode::From => {
+                    for path in &event.paths {
+                        remove_dir(watcher, watched_dirs, path);
                     }
                 }
-                Err(errors) => {
-                    futures::executor::block_on(async {
-                        filtered_tx.send(Err(errors)).await.ok();
-                    });
+                RenameMode::To => {
+                    for path in &event.paths {
+                        if path.is_dir() {
+                            add_dir(watcher, watched_dirs, path);
+                        }
+                    }
+                }
+                RenameMode::Both => {
+                    if let Some((from, rest)) = event.paths.split_first() {
+                        remove_dir(watcher, watched_dirs, from);
+                        if let Some(to) = rest.last()
+                            && to.is_dir()
+                        {
+                            add_dir(watcher, watched_dirs, to);
+                        }
+                    }
+                }
+                RenameMode::Any | RenameMode::Other => {
+                    for path in &event.paths {
+                        remove_dir(watcher, watched_dirs, path);
+                    }
+                    for path in &event.paths {
+                        if path.is_dir() {
+                            add_dir(watcher, watched_dirs, path);
+                        }
+                    }
                 }
             }
         }
-    });
-
-    Ok((debouncer, filtered_rx, canonical_root))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use notify::{Event, event::RemoveKind};
+    use futures::StreamExt;
+    use notify::{
+        Event,
+        event::{RemoveKind, RenameMode},
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -862,7 +1008,6 @@ mod tests {
                 .add_path(path.clone()),
                 Instant::now(),
             ),
-            // An access event is not a content change.
             DebouncedEvent::new(
                 Event::new(EventKind::Access(notify::event::AccessKind::Any)).add_path(path),
                 Instant::now(),
@@ -882,8 +1027,6 @@ mod tests {
         let destination = root.join("page.html");
         std::fs::write(&destination, "<p>hi</p>").unwrap();
 
-        // A save through a temporary file arrives as a rename, and the source
-        // is gone by the time the batch is processed.
         let events = [DebouncedEvent::new(
             Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
                 .add_path(source)
@@ -983,6 +1126,13 @@ mod tests {
         let targets = collect_watch_directories(&root, &gi);
         let watched_paths: Vec<PathBuf> = targets.into_iter().map(|t| t.path).collect();
 
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        assert_eq!(
+            watched_paths,
+            vec![root.clone()],
+            "Windows/macOS must use a single root recursive watcher"
+        );
+
         assert!(
             !watched_paths
                 .iter()
@@ -1009,5 +1159,78 @@ mod tests {
             &root,
             Some(PathKindHint::File)
         ));
+    }
+
+    #[test]
+    fn coalescer_escalates_overflow_and_rescan_flag_to_single_debounced_rescan() {
+        let coalescer = EventCoalescer::new(32);
+
+        // Exceeding max_paths must collapse cleanly into needs_rescan without unbounded RAM.
+        for i in 0..100 {
+            coalescer.push(Ok(Event::new(EventKind::Create(CreateKind::File))
+                .add_path(PathBuf::from(format!("/repo/file_{i}.txt")))));
+        }
+        let batch = coalescer
+            .next_batch(Duration::from_millis(10), Duration::from_millis(50))
+            .expect("overflow batch");
+        assert!(batch.needs_rescan);
+        assert!(batch.events.is_empty());
+
+        // Explicit Flag::Rescan (e.g. ReadDirectoryChangesW ERROR_NOTIFY_ENUM_DIR) triggers rescan.
+        let mut rescan_ev = Event::new(EventKind::Other);
+        rescan_ev.attrs.set_flag(Flag::Rescan);
+        coalescer.push(Ok(rescan_ev));
+        let batch2 = coalescer
+            .next_batch(Duration::from_millis(10), Duration::from_millis(50))
+            .expect("rescan batch");
+        assert!(batch2.needs_rescan);
+
+        coalescer.close();
+        assert!(
+            coalescer
+                .next_batch(Duration::from_millis(10), Duration::from_millis(50))
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn burst_creating_1200_files_converges_without_deadlock_or_subdirectory_locks() {
+        let temp = TempDir::new().expect("tempdir");
+        let root = canonicalize_lossy(temp.path());
+        let (_handle, mut rx, canonical_root) =
+            tokio::task::spawn_blocking({
+                let root = root.clone();
+                move || async_watcher(root)
+            })
+            .await
+            .expect("spawn_blocking")
+            .expect("async_watcher");
+
+        // Burst-create 1,200 files across subdirectories + rename a subdirectory
+        // (proving Windows single-root watch does NOT hold subdirectory sharing locks).
+        let root_for_writes = canonical_root.clone();
+        tokio::task::spawn_blocking(move || {
+            let sub = root_for_writes.join("burst_dir");
+            std::fs::create_dir_all(&sub).expect("mkdir burst_dir");
+            for i in 0..1_200 {
+                std::fs::write(sub.join(format!("f_{i:04}.txt")), "payload").expect("write");
+            }
+            // Rename the directory immediately while watcher is active!
+            let renamed = root_for_writes.join("burst_dir_renamed");
+            std::fs::rename(&sub, &renamed).expect("rename watched subdir must not fail with ERROR_SHARING_VIOLATION");
+        })
+        .await
+        .expect("burst writer finished");
+
+        // Must receive at least one debounced event batch (or rescan batch) promptly without deadlock.
+        let batch = tokio::time::timeout(Duration::from_secs(5), rx.next())
+            .await
+            .expect("watcher must deliver events promptly without deadlock")
+            .expect("stream open")
+            .expect("valid debounced event batch");
+        assert!(
+            !batch.is_empty(),
+            "burst writes must emit non-empty coalesced events or rescan signal"
+        );
     }
 }

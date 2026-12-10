@@ -354,7 +354,11 @@ impl DiffStreamManager {
             match event {
                 DiffEvent::Filesystem(res) => match res {
                     Ok(events) => {
-                        self.handle_fs_events(events, &canonical_worktree).await?;
+                        if filesystem_watcher::is_rescan_batch(&events) {
+                            self.reset_stream().await?;
+                        } else {
+                            self.handle_fs_events(events, &canonical_worktree).await?;
+                        }
                     }
                     Err(e) => {
                         tracing::error!("Filesystem watcher error: {e:?}");
@@ -374,7 +378,10 @@ impl DiffStreamManager {
 
     async fn reset_stream(&mut self) -> Result<(), DiffStreamError> {
         let paths_to_clear: Vec<String> = {
-            let mut guard = self.known_paths.write().unwrap();
+            let mut guard = self
+                .known_paths
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.drain().collect()
         };
 
@@ -386,7 +393,10 @@ impl DiffStreamManager {
             }
         }
 
-        self.budget.lock().unwrap().reset();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reset();
 
         let diffs = self.fetch_diffs().await?;
         self.send_diffs(diffs).await?;
@@ -411,7 +421,9 @@ impl DiffStreamManager {
             )?;
 
             let mut processed_diffs = Vec::with_capacity(diffs.len());
-            let mut tracker = budget.lock().unwrap();
+            let mut tracker = budget
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for mut diff in diffs {
                 let raw_path = GitService::diff_path(&diff);
                 tracker.apply_policy(&raw_path, &mut diff, stats_only);
@@ -427,7 +439,10 @@ impl DiffStreamManager {
             let raw_path = GitService::diff_path(&diff);
 
             {
-                let mut guard = self.known_paths.write().unwrap();
+                let mut guard = self
+                    .known_paths
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.insert(raw_path.clone());
             }
 
@@ -510,7 +525,7 @@ impl DiffStreamManager {
 
     async fn handle_target_check(&mut self) -> Result<(), DiffStreamError> {
         let Ok(Some(repo)) = WorkspaceRepo::find_by_workspace_and_repo_id(
-            &self.args.db.pool,
+            self.args.db.reader().as_pool(),
             self.args.workspace_id,
             self.args.repo_id,
         )
@@ -613,13 +628,15 @@ fn process_file_changes(
         let raw_file_path = GitService::diff_path(&diff);
         files_with_diffs.insert(raw_file_path.clone());
         {
-            let mut guard = known_paths.write().unwrap();
+            let mut guard = known_paths
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.insert(raw_file_path.clone());
         }
 
         budget
             .lock()
-            .unwrap()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .apply_policy(&raw_file_path, &mut diff, stats_only);
 
         let prefixed_entry_index = prefix_path(raw_file_path, path_prefix);
@@ -641,9 +658,14 @@ fn process_file_changes(
             let prefixed_path = prefix_path(changed_path.clone(), path_prefix);
             let patch = ConversationPatch::remove_diff(escape_json_pointer_segment(&prefixed_path));
             msgs.push(LogMsg::JsonPatch(patch));
-            budget.lock().unwrap().remove_path(changed_path);
+            budget
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove_path(changed_path);
             {
-                let mut guard = known_paths.write().unwrap();
+                let mut guard = known_paths
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.remove(changed_path);
             }
         }
@@ -809,7 +831,9 @@ mod tests {
 
         // Saturate budget via another active path so tracked.txt's next edit is omitted.
         {
-            let mut guard = budget.lock().unwrap();
+            let mut guard = budget
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard
                 .per_path_bytes
                 .insert("huge.bin".to_string(), MAX_CUMULATIVE_DIFF_BYTES);
