@@ -75,6 +75,12 @@ impl ServerApplicationDomains {
                 Box::pin(self.change_workspace_target_branch(args))
             }
             DomainCommand::AttentionInboxList => Box::pin(self.attention_inbox()),
+            DomainCommand::GetProjectSummaries => {
+                Box::pin(crate::host::project_summary_stream::get_project_summaries(self))
+            }
+            DomainCommand::SubscribeProjectSummaries => Box::pin(
+                crate::host::project_summary_stream::subscribe_project_summaries(self),
+            ),
             DomainCommand::ScratchGet => Box::pin(self.scratch_get(args)),
             DomainCommand::ScratchCreate => Box::pin(self.scratch_create(args)),
             DomainCommand::ScratchUpdate => Box::pin(self.scratch_update(args)),

@@ -1,21 +1,35 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { safeAtob } from '@/lib/safeDecode';
-import { useHostTerminal } from './useHostTerminal';
+import {
+  getActiveWebglTerminalCount,
+  MAX_ACTIVE_WEBGL_TERMINALS,
+  useHostTerminal,
+} from './useHostTerminal';
 
 const originalGetBoundingClientRect =
   HTMLElement.prototype.getBoundingClientRect;
 
-const { backendCall, backendListen, terminalInstances, webglAddonInstances } =
-  vi.hoisted(() => ({
+const {
+  backendCall,
+  backendListen,
+  terminalInstances,
+  fitAddonInstances,
+  webglAddonInstances,
+} = vi.hoisted(() => ({
     backendCall: vi.fn(),
     backendListen: vi.fn(),
     terminalInstances: [] as Array<{
       emitData: (data: string) => void;
+      emitResize: (size: { cols: number; rows: number }) => void;
+      dispose: ReturnType<typeof vi.fn>;
       write: ReturnType<typeof vi.fn>;
       refresh: ReturnType<typeof vi.fn>;
       scrollToBottom: ReturnType<typeof vi.fn>;
       scrollToLine: ReturnType<typeof vi.fn>;
       buffer: { active: { baseY: number; viewportY: number } };
+    }>,
+    fitAddonInstances: [] as Array<{
+      fit: ReturnType<typeof vi.fn>;
     }>,
     webglAddonInstances: [] as Array<{
       onContextLoss: ReturnType<typeof vi.fn>;
@@ -26,6 +40,9 @@ const { backendCall, backendListen, terminalInstances, webglAddonInstances } =
 vi.mock('@xterm/xterm', () => ({
   Terminal: vi.fn(function MockTerminal() {
     const dataListeners = new Set<(data: string) => void>();
+    const resizeListeners = new Set<
+      (size: { cols: number; rows: number }) => void
+    >();
     const instance = {
       cols: 80,
       rows: 24,
@@ -56,11 +73,19 @@ vi.mock('@xterm/xterm', () => ({
         dataListeners.add(listener);
         return { dispose: () => dataListeners.delete(listener) };
       }),
-      onResize: vi.fn(() => ({ dispose: vi.fn() })),
+      onResize: vi.fn(
+        (listener: (size: { cols: number; rows: number }) => void) => {
+          resizeListeners.add(listener);
+          return { dispose: () => resizeListeners.delete(listener) };
+        }
+      ),
       write: vi.fn(),
       writeln: vi.fn(),
       emitData: (data: string) => {
         dataListeners.forEach((listener) => listener(data));
+      },
+      emitResize: (size: { cols: number; rows: number }) => {
+        resizeListeners.forEach((listener) => listener(size));
       },
     };
     terminalInstances.push(instance);
@@ -70,7 +95,9 @@ vi.mock('@xterm/xterm', () => ({
 
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: vi.fn(function MockFitAddon() {
-    return { fit: vi.fn() };
+    const instance = { fit: vi.fn() };
+    fitAddonInstances.push(instance);
+    return instance;
   }),
 }));
 
@@ -122,6 +149,7 @@ describe('useHostTerminal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     terminalInstances.length = 0;
+    fitAddonInstances.length = 0;
     webglAddonInstances.length = 0;
     backendListen.mockResolvedValue(() => {});
   });
@@ -427,8 +455,8 @@ describe('useHostTerminal', () => {
     expect(writtenText).toBe('cd ..');
   });
 
-  it('caps concurrent WebGL terminal contexts at 4 and frees slots on unmount', async () => {
-    const { WebglAddon } = await import('@xterm/addon-webgl');
+  it('caps active WebGL contexts at <= 2 via LRU eviction while keeping terminal state intact', async () => {
+    expect(MAX_ACTIVE_WEBGL_TERMINALS).toBe(2);
     backendCall.mockResolvedValue(undefined);
     Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
       configurable: true,
@@ -457,17 +485,125 @@ describe('useHostTerminal', () => {
       render(<TerminalHarness />),
       render(<TerminalHarness />),
       render(<TerminalHarness />),
-      render(<TerminalHarness />),
     ];
 
-    expect(vi.mocked(WebglAddon)).toHaveBeenCalledTimes(4);
+    expect(getActiveWebglTerminalCount()).toBeLessThanOrEqual(2);
+    expect(getActiveWebglTerminalCount()).toBe(2);
 
-    mounted[0].unmount();
-    const sixth = render(<TerminalHarness />);
-    expect(vi.mocked(WebglAddon)).toHaveBeenCalledTimes(5);
+    // LRU entries (0 and 1) were evicted cleanly; MRU entries (2 and 3) remain active.
+    expect(webglAddonInstances).toHaveLength(4);
+    expect(webglAddonInstances[0]!.dispose).toHaveBeenCalledTimes(1);
+    expect(webglAddonInstances[1]!.dispose).toHaveBeenCalledTimes(1);
+    expect(webglAddonInstances[2]!.dispose).not.toHaveBeenCalled();
+    expect(webglAddonInstances[3]!.dispose).not.toHaveBeenCalled();
 
-    sixth.unmount();
-    mounted.slice(1).forEach((entry) => entry.unmount());
+    // Evicted terminals keep their Terminal instances & scrollback/PTY state intact.
+    expect(terminalInstances[0]!.dispose).not.toHaveBeenCalled();
+    expect(terminalInstances[1]!.dispose).not.toHaveBeenCalled();
+
+    // Touching terminal #2 promotes it to MRU, so mounting #5 evicts #3 instead of #2.
+    act(() => {
+      terminalInstances[2]!.emitData('x');
+    });
+    const fifth = render(<TerminalHarness />);
+    expect(getActiveWebglTerminalCount()).toBe(2);
+    expect(webglAddonInstances[2]!.dispose).not.toHaveBeenCalled();
+    expect(webglAddonInstances[3]!.dispose).toHaveBeenCalledTimes(1);
+
+    fifth.unmount();
+    mounted.forEach((entry) => entry.unmount());
+    expect(getActiveWebglTerminalCount()).toBe(0);
+  });
+
+  it('gates ResizeObserver and resize_terminal RPCs when terminal tab is hidden', async () => {
+    vi.useFakeTimers();
+    try {
+      backendCall.mockResolvedValue(undefined);
+      Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          width: 800,
+          height: 600,
+          top: 0,
+          right: 800,
+          bottom: 600,
+          left: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }),
+      });
+      const resizeCallbacks: Array<() => void> = [];
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(cb: () => void) {
+            resizeCallbacks.push(cb);
+          }
+          observe() {}
+          disconnect() {}
+        }
+      );
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+      const { rerender, unmount } = render(<TerminalHarness isVisible={true} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const fitAddon = fitAddonInstances[0]!;
+      const term = terminalInstances[0]!;
+      fitAddon.fit.mockClear();
+      backendCall.mockClear();
+
+      // Hide the terminal tab; subsequent ResizeObserver ticks must do zero work and emit zero resize RPCs.
+      rerender(<TerminalHarness isVisible={false} />);
+      act(() => {
+        for (const cb of resizeCallbacks) {
+          cb();
+        }
+        term.emitResize({ cols: 120, rows: 40 });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+
+      expect(fitAddon.fit).not.toHaveBeenCalled();
+      expect(
+        backendCall.mock.calls.filter(
+          ([command]) => command === 'resize_terminal'
+        )
+      ).toHaveLength(0);
+
+      // Showing the tab again allows ResizeObserver and resize_terminal RPCs to run normally.
+      rerender(<TerminalHarness isVisible={true} />);
+      fitAddon.fit.mockClear();
+      act(() => {
+        for (const cb of resizeCallbacks) {
+          cb();
+        }
+        term.emitResize({ cols: 132, rows: 42 });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+
+      expect(fitAddon.fit).toHaveBeenCalled();
+      expect(backendCall).toHaveBeenCalledWith(
+        'resize_terminal',
+        expect.objectContaining({ cols: 132, rows: 42 })
+      );
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not clobber newer listeners or spawn a PTY when a stale initialize bails out', async () => {

@@ -92,29 +92,64 @@ export function decodeBase64ToBytes(base64: string): Uint8Array | null {
   return safeBase64ToBytes(base64);
 }
 
-const MAX_ACTIVE_WEBGL_TERMINALS = 4;
-let activeWebglTerminalCount = 0;
+export const MAX_ACTIVE_WEBGL_TERMINALS = 2;
 
 const MAX_REPLAY_BUFFER_CHUNKS = 2_000;
 const MAX_REPLAY_BUFFER_BYTES = 2 * 1024 * 1024;
 
 interface PooledWebglAddon {
   addon: WebglAddon;
+  touch: () => void;
   dispose: () => void;
 }
 
-function acquirePooledWebglAddon(onLost: () => void): PooledWebglAddon | null {
-  if (activeWebglTerminalCount >= MAX_ACTIVE_WEBGL_TERMINALS) {
-    return null;
+interface WebglPoolEntry {
+  id: symbol;
+  isVisible: () => boolean;
+  onEvict: () => void;
+  dispose: () => void;
+}
+
+const activeWebglPool = new Map<symbol, WebglPoolEntry>();
+
+export function getActiveWebglTerminalCount(): number {
+  return activeWebglPool.size;
+}
+
+function selectLruWebglVictim(): WebglPoolEntry | undefined {
+  let oldestOverall: WebglPoolEntry | undefined;
+  for (const entry of activeWebglPool.values()) {
+    if (!oldestOverall) {
+      oldestOverall = entry;
+    }
+    if (!entry.isVisible()) {
+      return entry;
+    }
   }
+  return oldestOverall;
+}
+
+function acquirePooledWebglAddon(options: {
+  isVisible: () => boolean;
+  onLost: () => void;
+}): PooledWebglAddon {
+  while (activeWebglPool.size >= MAX_ACTIVE_WEBGL_TERMINALS) {
+    const victim = selectLruWebglVictim();
+    if (!victim) break;
+    victim.dispose();
+    victim.onEvict();
+  }
+
+  const id = Symbol('webgl-terminal');
   const addon = new WebglAddon();
-  activeWebglTerminalCount += 1;
   let released = false;
+
   const release = () => {
     if (released) return;
     released = true;
-    activeWebglTerminalCount = Math.max(0, activeWebglTerminalCount - 1);
+    activeWebglPool.delete(id);
   };
+
   const dispose = () => {
     release();
     try {
@@ -123,11 +158,27 @@ function acquirePooledWebglAddon(onLost: () => void): PooledWebglAddon | null {
       // Addon may already be disposed by context loss or terminal disposal.
     }
   };
+
+  const entry: WebglPoolEntry = {
+    id,
+    isVisible: options.isVisible,
+    onEvict: options.onLost,
+    dispose,
+  };
+  activeWebglPool.set(id, entry);
+
+  const touch = () => {
+    if (released || !activeWebglPool.has(id)) return;
+    activeWebglPool.delete(id);
+    activeWebglPool.set(id, entry);
+  };
+
   addon.onContextLoss(() => {
-    onLost();
+    options.onLost();
     dispose();
   });
-  return { addon, dispose };
+
+  return { addon, touch, dispose };
 }
 
 const ESC = String.fromCharCode(0x1b);
@@ -355,7 +406,7 @@ function observeTerminalFit(
     container.closest('.dv-content-container'),
     container.closest('.dv-groupview'),
   ];
-  const seen = new Set<Element>();
+  const seen = new WeakSet<Element>();
   for (const element of elements) {
     if (!element || seen.has(element)) continue;
     seen.add(element);
@@ -447,8 +498,11 @@ export function useHostTerminal({
 
   const attachWebglAddon = useCallback((terminal: Terminal) => {
     const container = containerElRef.current;
+    if (webglAddonRef.current) {
+      webglAddonRef.current.touch();
+      return webglAddonRef.current;
+    }
     if (
-      webglAddonRef.current ||
       !isVisibleRef.current ||
       !container ||
       !hasLiveTerminalElement(terminal, container) ||
@@ -458,14 +512,15 @@ export function useHostTerminal({
       return null;
     }
     try {
-      const handle = acquirePooledWebglAddon(() => {
-        if (webglAddonRef.current === handle) {
-          webglAddonRef.current = null;
-        }
+      let handle: PooledWebglAddon | null = null;
+      handle = acquirePooledWebglAddon({
+        isVisible: () => isVisibleRef.current,
+        onLost: () => {
+          if (webglAddonRef.current === handle) {
+            webglAddonRef.current = null;
+          }
+        },
       });
-      if (!handle) {
-        return null;
-      }
       try {
         terminal.loadAddon(handle.addon);
         webglAddonRef.current = handle;
@@ -579,6 +634,7 @@ export function useHostTerminal({
     if (data === '\x1b[I' || data === '\x1b[O') {
       return;
     }
+    webglAddonRef.current?.touch();
     onIoRef.current?.({ type: 'input', data });
     const queue = writeQueueRef.current;
     if (queue && sessionIdRef.current) {
@@ -1060,7 +1116,11 @@ export function useHostTerminal({
 
       let lastSize: { cols: number; rows: number } | null = null;
       terminal.onResize(({ cols, rows }) => {
-        if (!isCurrentInitialization() || !sessionIdRef.current) {
+        if (
+          !isVisibleRef.current ||
+          !isCurrentInitialization() ||
+          !sessionIdRef.current
+        ) {
           return;
         }
         if (lastSize && lastSize.cols === cols && lastSize.rows === rows) {
@@ -1072,7 +1132,7 @@ export function useHostTerminal({
         }
         resizeTimerRef.current = setTimeout(() => {
           resizeTimerRef.current = null;
-          if (!isCurrentInitialization()) {
+          if (!isVisibleRef.current || !isCurrentInitialization()) {
             return;
           }
           const sessionId = sessionIdRef.current;
@@ -1090,11 +1150,17 @@ export function useHostTerminal({
       });
 
       const resizeObserver = new ResizeObserver(() => {
+        if (!isVisibleRef.current) {
+          return;
+        }
         if (resizeFitFrameRef.current !== null) {
           return;
         }
         resizeFitFrameRef.current = window.requestAnimationFrame(() => {
           resizeFitFrameRef.current = null;
+          if (!isVisibleRef.current) {
+            return;
+          }
           if (fitAddonRef.current && isCurrentInitialization()) {
             attachWebglAddon(terminal);
             fitTerminalIfReady(fitAddonRef.current, terminal, container);
@@ -1125,6 +1191,14 @@ export function useHostTerminal({
     isVisibleRef.current = isVisible;
     const terminal = terminalRef.current;
     if (!isVisible) {
+      if (resizeFitFrameRef.current !== null) {
+        window.cancelAnimationFrame(resizeFitFrameRef.current);
+        resizeFitFrameRef.current = null;
+      }
+      if (resizeTimerRef.current !== null) {
+        clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
       if (wasVisible && terminal && terminalOpenedRef.current) {
         const activeBuffer = terminal.buffer?.active;
         if (activeBuffer) {

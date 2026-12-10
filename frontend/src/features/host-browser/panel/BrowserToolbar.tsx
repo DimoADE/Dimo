@@ -1,12 +1,16 @@
 import type { MutableRefObject, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowRight, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Pin, PinOff, RotateCw, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { BrowserAddressSuggestion } from '../addressSuggestions';
 import type {
   BrowserBookmarkItem,
   BrowserCredentialSummary,
 } from '../BrowserUserDataControls';
+import {
+  toggleElectronBrowserTabKeepAwake,
+  useElectronBrowserSurfaceStore,
+} from '../electronBrowserSurfaceStore';
 import { BrowserAddressBar } from './BrowserAddressBar';
 import { BrowserMoreMenu } from './BrowserMoreMenu';
 import {
@@ -100,6 +104,9 @@ export function BrowserToolbar({
   onCopyRequestInfo,
 }: BrowserToolbarProps) {
   const { t } = useTranslation('panels');
+  const keepAwake = useElectronBrowserSurfaceStore((state) =>
+    tab ? Boolean(state.tabs[tab.tabId]?.keepAwake) : false
+  );
 
   return (
     <div
@@ -178,6 +185,33 @@ export function BrowserToolbar({
         onTogglePick={onTogglePick}
         onShareGrant={onShareGrant}
       />
+      {tab ? (
+        <button
+          type="button"
+          data-testid="browser-toolbar-keep-awake"
+          className={cn(ICON_BTN, keepAwake && 'text-primary')}
+          title={
+            keepAwake
+              ? 'Keep awake enabled (click to allow hibernation)'
+              : 'Keep awake (prevent tab hibernation)'
+          }
+          aria-label={
+            keepAwake
+              ? 'Keep awake enabled (click to allow hibernation)'
+              : 'Keep awake (prevent tab hibernation)'
+          }
+          aria-pressed={keepAwake}
+          onClick={() => {
+            toggleElectronBrowserTabKeepAwake(tab.tabId);
+          }}
+        >
+          {keepAwake ? (
+            <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
+      ) : null}
       <BrowserMoreMenu
         disabled={!tab}
         currentUrl={currentUrl}

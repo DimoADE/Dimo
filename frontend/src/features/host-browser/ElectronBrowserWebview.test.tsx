@@ -31,6 +31,7 @@ import {
   resetElectronBrowserSurfaceStoreForTests,
   setBrowserOverlayDragging,
   setCanvasBrowserInteracting,
+  setElectronBrowserTabKeepAwake,
   unregisterElectronBrowserTab,
 } from './electronBrowserSurfaceStore';
 
@@ -38,6 +39,7 @@ interface MockWebviewElement extends HTMLElement {
   getWebContentsId?: () => number;
   canGoBack?: () => boolean;
   getURL?: () => string;
+  isCurrentlyAudible?: () => boolean;
 }
 
 const activeSpies: Array<{ mockRestore: () => void }> = [];
@@ -482,28 +484,189 @@ describe('ElectronBrowserWebview', () => {
     expect(woken.getAttribute('src')).toBe('https://canvas.example.com');
   });
 
-  it('does not hibernate dockview tabs when panelVisible is false', async () => {
-    render(
+  it('hibernates hidden idle dockview tabs after threshold, preserves metadata, and restores URL on focus', async () => {
+    const { rerender } = render(
       <>
         <ElectronBrowserHost />
         <ElectronBrowserWebview
-          tabId="tab-dock"
-          url="https://dock.example.com"
+          tabId="tab-dock-idle"
+          url="https://dock.example.com/docs"
+          title="Example Docs"
+          favicon="https://dock.example.com/favicon.ico"
           profileId="default"
           surfaceHost="dockview"
           panelVisible={false}
           canHibernate={true}
-          hibernateDelayMs={100}
+          hibernateDelayMs={500}
         />
       </>
     );
 
+    // Before threshold elapses, live webview remains mounted.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+
+    // Once idle threshold elapses, webview unmounts and lightweight placeholder preserves metadata.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    const placeholder = screen.getByTestId('electron-browser-hibernated');
+    expect(placeholder).toBeTruthy();
+    expect(placeholder.getAttribute('data-hibernated-url')).toBe(
+      'https://dock.example.com/docs'
+    );
+    expect(placeholder.textContent).toContain('Example Docs');
+    expect(placeholder.textContent).toContain('https://dock.example.com/docs');
+    expect(placeholder.querySelector('img')?.getAttribute('src')).toBe(
+      'https://dock.example.com/favicon.ico'
+    );
+    expect(screen.queryByTestId('electron-browser-webview')).toBeNull();
+
+    // Focusing the Dockview tab (panelVisible -> true) instantly restores the webview at the preserved URL.
+    rerender(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-dock-idle"
+          url="https://dock.example.com/docs"
+          title="Example Docs"
+          favicon="https://dock.example.com/favicon.ico"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={true}
+          canHibernate={true}
+          hibernateDelayMs={500}
+        />
+      </>
+    );
+
+    const restored = screen.getByTestId('electron-browser-webview');
+    expect(restored.getAttribute('src')).toBe('https://dock.example.com/docs');
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+  });
+
+  it('never hibernates audible dockview tabs via media-started-playing or isCurrentlyAudible()', async () => {
+    render(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-dock-audio"
+          url="https://music.example.com"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          canHibernate={true}
+          hibernateDelayMs={300}
+        />
+      </>
+    );
+
+    const webview = screen.getByTestId(
+      'electron-browser-webview'
+    ) as MockWebviewElement;
+    let audible = true;
+    webview.isCurrentlyAudible = () => audible;
+
+    act(() => {
+      webview.dispatchEvent(new Event('media-started-playing'));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+
+    // Once media pauses and audio stops, tab hibernates after idle delay.
+    audible = false;
+    act(() => {
+      webview.dispatchEvent(new Event('media-paused'));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-webview')).toBeNull();
+  });
+
+  it('never hibernates keep-awake pinned tabs and respects interaction grace window', async () => {
+    const { rerender } = render(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-dock-pinned"
+          url="https://form.example.com"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          canHibernate={true}
+          hibernateDelayMs={200}
+          interactionGraceMs={800}
+        />
+      </>
+    );
+
+    act(() => {
+      setElectronBrowserTabKeepAwake('tab-dock-pinned', true);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+
+    // Unpinning while simulating a recent interaction waits for the interaction grace window.
+    const webview = screen.getByTestId('electron-browser-webview');
+    act(() => {
+      const ipcEvent = new Event('ipc-message') as Event & {
+        channel?: string;
+      };
+      ipcEvent.channel = WEBVIEW_POINTER_DOWN_CHANNEL;
+      webview.dispatchEvent(ipcEvent);
+      setElectronBrowserTabKeepAwake('tab-dock-pinned', false);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    // Past hibernateDelayMs (200ms), but still inside interactionGraceMs (800ms) -> stays awake.
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
+    // Now past grace window -> hibernates cleanly.
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
 
+    // Clicking the Keep awake toggle on the placeholder wakes and pins the tab.
+    fireEvent.click(screen.getByTestId('electron-browser-keep-awake-toggle'));
     expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
-    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+
+    rerender(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-dock-pinned"
+          url="https://form.example.com"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          canHibernate={true}
+          hibernateDelayMs={200}
+          interactionGraceMs={800}
+        />
+      </>
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
   });
 
   it('renders ElectronBrowserHost with display: contents for Dockview tabs', () => {

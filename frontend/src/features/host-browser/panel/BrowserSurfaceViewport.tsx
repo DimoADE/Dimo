@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { BrowserElementRackOverlay } from '../BrowserElementRackOverlay';
 import type { BrowserSurfaceHost } from '../browserPanelLifetime';
 import { ElectronBrowserWebview } from '../ElectronBrowserWebview';
+import { faviconFor } from './browserHelpers';
 import { CONNECTED_CHROME_BG, type BrowserTab } from './types';
 
 interface BrowserSurfaceViewportProps {
@@ -82,6 +83,8 @@ export function BrowserSurfaceViewport({
         <ElectronBrowserWebview
           tabId={tab.tabId}
           url={tab.url}
+          title={tab.title || undefined}
+          favicon={faviconFor(tab.url) || undefined}
           profileId={activeProfileId}
           surfaceHost={surfaceHost}
           panelVisible={panelVisible}

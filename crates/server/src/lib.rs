@@ -122,6 +122,10 @@ pub use host::{
     local_history::assemble_local_history_scan_page,
     native, patch_stream_channel, patch_stream_subscribe_command, patch_stream_task_key,
     plugin_conversation::HostPluginConversationHost,
+    project_summary_stream::{
+        PROJECT_SUMMARIES_CHANNEL, ProjectSummariesEvent, ProjectSummariesSnapshot,
+        ProjectSummaryEntry,
+    },
     provider_bind::HostProviderPresetHost,
     remote_profiles::FileRemoteProfileHost,
 };

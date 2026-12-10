@@ -16,6 +16,7 @@ pub(crate) mod plugin_native;
 pub(crate) mod plugin_projections;
 pub(crate) mod plugin_updates;
 pub mod product;
+pub mod project_summary_stream;
 pub mod provider_bind;
 pub mod provider_instances;
 pub mod remote_profiles;

@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
+import {
+  resetWebviewAudibleProbesForTests,
+  unregisterWebviewAudibleProbe,
+} from './browserTabHibernation';
 import type {
   ElectronBrowserClipRect,
   ElectronBrowserRect,
@@ -9,9 +13,15 @@ export interface RegisteredElectronBrowserTab {
   tabId: string;
   url: string;
   profileId: string;
+  title?: string;
+  favicon?: string;
   backgroundColor?: string;
   hibernated: boolean;
   inline: boolean;
+  keepAwake: boolean;
+  audible: boolean;
+  lastActiveAt: number;
+  lastInteractionAt: number;
 }
 
 export interface ElectronBrowserSurfacePresentation {
@@ -86,9 +96,15 @@ export function registerElectronBrowserTab(input: {
   tabId: string;
   url: string;
   profileId: string;
+  title?: string;
+  favicon?: string;
   backgroundColor?: string;
   hibernated?: boolean;
   inline?: boolean;
+  keepAwake?: boolean;
+  audible?: boolean;
+  lastActiveAt?: number;
+  lastInteractionAt?: number;
 }): void {
   const { tabId } = input;
   if (!tabId) return;
@@ -98,17 +114,30 @@ export function registerElectronBrowserTab(input: {
       tabId,
       url: input.url || existing?.url || 'about:blank',
       profileId: input.profileId || existing?.profileId || 'default',
+      title: input.title ?? existing?.title,
+      favicon: input.favicon ?? existing?.favicon,
       backgroundColor: input.backgroundColor ?? existing?.backgroundColor,
       hibernated: input.hibernated ?? existing?.hibernated ?? false,
       inline: input.inline ?? existing?.inline ?? false,
+      keepAwake: input.keepAwake ?? existing?.keepAwake ?? false,
+      audible: input.audible ?? existing?.audible ?? false,
+      lastActiveAt: input.lastActiveAt ?? existing?.lastActiveAt ?? Date.now(),
+      lastInteractionAt:
+        input.lastInteractionAt ?? existing?.lastInteractionAt ?? 0,
     };
     if (
       existing &&
       existing.url === nextTab.url &&
       existing.profileId === nextTab.profileId &&
+      existing.title === nextTab.title &&
+      existing.favicon === nextTab.favicon &&
       existing.backgroundColor === nextTab.backgroundColor &&
       existing.hibernated === nextTab.hibernated &&
-      existing.inline === nextTab.inline
+      existing.inline === nextTab.inline &&
+      existing.keepAwake === nextTab.keepAwake &&
+      existing.audible === nextTab.audible &&
+      existing.lastActiveAt === nextTab.lastActiveAt &&
+      existing.lastInteractionAt === nextTab.lastInteractionAt
     ) {
       return state;
     }
@@ -141,9 +170,15 @@ export function updateElectronBrowserTab(
     if (
       existing.url === nextTab.url &&
       existing.profileId === nextTab.profileId &&
+      existing.title === nextTab.title &&
+      existing.favicon === nextTab.favicon &&
       existing.backgroundColor === nextTab.backgroundColor &&
       existing.hibernated === nextTab.hibernated &&
-      existing.inline === nextTab.inline
+      existing.inline === nextTab.inline &&
+      existing.keepAwake === nextTab.keepAwake &&
+      existing.audible === nextTab.audible &&
+      existing.lastActiveAt === nextTab.lastActiveAt &&
+      existing.lastInteractionAt === nextTab.lastInteractionAt
     ) {
       return state;
     }
@@ -157,10 +192,52 @@ export function updateElectronBrowserTab(
   });
 }
 
+export function setElectronBrowserTabKeepAwake(
+  tabId: string,
+  keepAwake: boolean
+): void {
+  updateElectronBrowserTab(tabId, {
+    keepAwake,
+    ...(keepAwake ? { hibernated: false } : {}),
+  });
+}
+
+export function toggleElectronBrowserTabKeepAwake(tabId: string): boolean {
+  const existing = useElectronBrowserSurfaceStore.getState().tabs[tabId];
+  const next = !existing?.keepAwake;
+  setElectronBrowserTabKeepAwake(tabId, next);
+  return next;
+}
+
+export function setElectronBrowserTabAudible(
+  tabId: string,
+  audible: boolean
+): void {
+  updateElectronBrowserTab(tabId, { audible });
+}
+
+export function touchElectronBrowserTabActive(
+  tabId: string,
+  now = Date.now()
+): void {
+  updateElectronBrowserTab(tabId, { lastActiveAt: now });
+}
+
+export function touchElectronBrowserTabInteraction(
+  tabId: string,
+  now = Date.now()
+): void {
+  updateElectronBrowserTab(tabId, {
+    lastActiveAt: now,
+    lastInteractionAt: now,
+  });
+}
+
 export function unregisterElectronBrowserTab(tabId: string): void {
   if (!tabId) return;
   tabCallbacks.delete(tabId);
   geometryListeners.delete(tabId);
+  unregisterWebviewAudibleProbe(tabId);
   useElectronBrowserSurfaceStore.setState((state) => {
     if (!state.tabs[tabId] && !state.presentations[tabId]) {
       return state;
@@ -412,6 +489,7 @@ export function resetElectronBrowserSurfaceStoreForTests(): void {
   geometryListeners.clear();
   tabCallbacks.clear();
   canvasViewportListeners.clear();
+  resetWebviewAudibleProbesForTests();
   useElectronBrowserSurfaceStore.setState({
     hostMounted: false,
     tabOrder: [],
