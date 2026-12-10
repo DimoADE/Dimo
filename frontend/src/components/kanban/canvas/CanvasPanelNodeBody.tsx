@@ -36,12 +36,59 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
   const updateMetaRef = useRef(updatePanelNodeMeta);
   updateMetaRef.current = updatePanelNodeMeta;
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const isVisibleRef = useRef(true);
+  const visibilityListenersRef = useRef(
+    new Set<(event: { isVisible: boolean }) => void>()
+  );
   const titleListenersRef = useRef(
     new Set<(event: { title: string }) => void>()
   );
   const paramListenersRef = useRef(
     new Set<(params: Record<string, unknown>) => void>()
   );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    let intersecting = true;
+    const syncVisibility = () => {
+      const next =
+        intersecting &&
+        (typeof document === 'undefined' || !document.hidden) &&
+        el.isConnected &&
+        el.offsetParent !== null;
+      if (next === isVisibleRef.current) return;
+      isVisibleRef.current = next;
+      for (const listener of visibilityListenersRef.current) {
+        listener({ isVisible: next });
+      }
+    };
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const latest = entries[entries.length - 1];
+          if (!latest) return;
+          intersecting = latest.isIntersecting;
+          syncVisibility();
+        },
+        { threshold: 0 }
+      );
+      observer.observe(el);
+    }
+
+    const handleVisibilityChange = () => {
+      syncVisibility();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     for (const listener of titleListenersRef.current) {
@@ -62,7 +109,9 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
       get title() {
         return titleRef.current;
       },
-      isVisible: true,
+      get isVisible() {
+        return isVisibleRef.current;
+      },
       get isActive() {
         return selectedRef.current;
       },
@@ -89,7 +138,16 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
           listener(merged);
         }
       },
-      onDidVisibilityChange: () => createNoopDisposable(),
+      onDidVisibilityChange: (
+        listener: (event: { isVisible: boolean }) => void
+      ) => {
+        visibilityListenersRef.current.add(listener);
+        return {
+          dispose: () => {
+            visibilityListenersRef.current.delete(listener);
+          },
+        };
+      },
       onDidActiveChange: () => createNoopDisposable(),
       onDidDimensionsChange: () => createNoopDisposable(),
       onDidFocusChange: () => createNoopDisposable(),
@@ -156,6 +214,7 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
 
   return (
     <div
+      ref={containerRef}
       className="h-full w-full overflow-hidden"
       data-testid={`canvas-panel-body-${panelComponent}`}
     >

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { SurfaceVisibilityProvider } from '@/contexts/SurfaceVisibilityContext';
 
 interface KeepAliveSurfaceProps {
   active: boolean;
@@ -55,7 +56,9 @@ export function KeepAliveSurface({
       inert={!active}
       aria-hidden={!active}
     >
-      {children}
+      <SurfaceVisibilityProvider visible={active}>
+        {children}
+      </SurfaceVisibilityProvider>
     </div>
   );
 }

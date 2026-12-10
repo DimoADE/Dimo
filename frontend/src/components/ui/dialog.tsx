@@ -202,7 +202,7 @@ const Dialog = React.forwardRef<
         data-dialog-scope={isScopedContainer ? 'container' : 'viewport'}
         className={
           isScopedContainer
-            ? 'collaboration-thread-overlay pointer-events-auto absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-background/70 p-6 backdrop-blur-md'
+            ? 'collaboration-thread-overlay pointer-events-auto absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-background/70 p-6'
             : 'fixed inset-0 z-[9999] flex items-start justify-center p-4 overflow-y-auto'
         }
         onMouseDown={

@@ -129,7 +129,11 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
   const [isResizingList, setIsResizingList] = useState(false);
   const panelRootRef = useRef<HTMLDivElement>(null);
   const resizingListRef = useRef(false);
-  const isPanelVisible = props.api.isVisible;
+  const [isPanelVisible, setIsPanelVisible] = useState(props.api.isVisible);
+
+  useEffect(() => {
+    setIsPanelVisible(props.api.isVisible);
+  }, [props.api]);
 
   useEffect(() => {
     setSelectedShell(defaultShell);
@@ -149,7 +153,8 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
       });
     };
 
-    const disposeVisibility = props.api.onDidVisibilityChange(() => {
+    const disposeVisibility = props.api.onDidVisibilityChange((event) => {
+      setIsPanelVisible(event?.isVisible ?? props.api.isVisible);
       setPanelRefitVersion((value) => value + 1);
     });
     const disposeDimensions = props.api.onDidDimensionsChange(
@@ -582,12 +587,14 @@ function TerminalTabContent({
       setHasConnected(true);
     }
   }, [hasConnected, isActive, isPanelVisible]);
-  const shouldConnectTerminal = hasConnected || (isActive && isPanelVisible);
+  const isTabVisible = isActive && isPanelVisible;
+  const shouldConnectTerminal = hasConnected || isTabVisible;
   const { containerRef, error, refit } = useHostTerminal({
     workspaceId,
     tabId,
     sessionId,
     enabled: shouldConnectTerminal,
+    isVisible: isTabVisible,
     shell,
     cwd,
     readOnly,
@@ -610,7 +617,7 @@ function TerminalTabContent({
   return (
     <div
       className={`absolute inset-0 px-2 pt-1 ${
-        isActive ? 'visible' : 'invisible'
+        isActive ? 'block' : 'hidden'
       }`}
       aria-hidden={!isActive}
       data-terminal-tab={tabId}
@@ -652,7 +659,7 @@ function AgentCommandTab({
 
   return (
     <div
-      className={`absolute inset-0 ${isActive ? 'visible' : 'invisible'}`}
+      className={`absolute inset-0 ${isActive ? 'block' : 'hidden'}`}
       data-terminal-tab={session.tabId}
     >
       <pre
@@ -745,7 +752,7 @@ function LogViewerTab({
 
   return (
     <div
-      className={`absolute inset-0 ${isActive ? 'visible' : 'invisible'}`}
+      className={`absolute inset-0 ${isActive ? 'block' : 'hidden'}`}
       data-terminal-tab={session.tabId}
     >
       <div className="h-full w-full flex flex-col bg-console text-foreground">

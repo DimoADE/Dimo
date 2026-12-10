@@ -8,6 +8,7 @@ import { AgentMentionProvider } from '@/components/tasks/follow-up/AgentMention'
 import { SessionComposerInput } from '@/components/tasks/follow-up/SessionComposerInput';
 import { Button } from '@/components/ui/button';
 import type { BackendTransport } from '@/lib/backendTransport';
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import '@/i18n';
 
 const PROJECTION_KEY = 'dimo:e2e:agent-e:projection';
@@ -36,7 +37,7 @@ function readProjection(): ConversationDelegationView[] {
 function parseMentionKinds(text: string): string[] {
   return Array.from(
     text.matchAll(/\[&(?:\\.|[^\]])+\]\(dimo:\/\/agent\/([^)]+)\)/g),
-    (match) => decodeURIComponent(match[1])
+    (match) => safeDecodeURIComponent(match[1])
   );
 }
 

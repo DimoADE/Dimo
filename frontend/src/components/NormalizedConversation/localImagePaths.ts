@@ -1,16 +1,9 @@
+import { safeDecodeURIComponent as safeDecodeUriComponent } from '@/lib/safeDecode';
 import { resolveFilePathFromRoot } from '@/utils/filePaths';
 import {
   isAbsoluteLocalPath,
   trimFilePathCandidate,
 } from './MarkdownResourceLink';
-
-function safeDecodeUriComponent(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
 
 function stripFileUrlPrefix(value: string): string {
   const withoutScheme = value.replace(/^file:\/\/(?:localhost)?/i, '');

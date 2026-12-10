@@ -37,6 +37,7 @@ import {
 } from '@/features/collaboration/MemberMentionChip';
 import { findMarkdownRenderer, useMarkdownRenderers } from '@dimoai/plugin-sdk';
 import { PluginBoundary } from '@/components/plugins/PluginBoundary';
+import { ConversationItemErrorBoundary } from './ConversationErrorBoundary';
 import { CodeBlock, CompactCodeBlock } from './CodeBlock';
 import { HtmlCodeBlock } from './visuals/HtmlCodeBlock';
 import { isHtmlCodeLanguage } from '@/lib/conversation-rendering/visuals/visualShell';
@@ -866,7 +867,7 @@ function compileMarkdownBlockElement(
   });
 }
 
-export const AstryxMarkdown = memo(function AstryxMarkdown({
+function AstryxMarkdownContent({
   value,
   className,
   taskAttemptId,
@@ -1126,5 +1127,19 @@ export const AstryxMarkdown = memo(function AstryxMarkdown({
         {keyedBlocks}
       </div>
     </MarkdownFileLinkContext.Provider>
+  );
+}
+
+export const AstryxMarkdown = memo(function AstryxMarkdown(
+  props: AstryxMarkdownProps
+) {
+  return (
+    <ConversationItemErrorBoundary
+      resetKey={props.value}
+      fallbackText={props.value}
+      kind="markdown"
+    >
+      <AstryxMarkdownContent {...props} />
+    </ConversationItemErrorBoundary>
   );
 }, arePropsEqual);

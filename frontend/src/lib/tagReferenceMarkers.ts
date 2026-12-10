@@ -1,3 +1,5 @@
+import { tryDecodeURIComponent } from '@/lib/safeDecode';
+
 export interface TagReferenceMarkerPayload {
   tagId: string;
   tagName: string;
@@ -17,9 +19,9 @@ function parseEncodedPayload(
   encodedPayload: string
 ): TagReferenceMarkerPayload | null {
   try {
-    const parsed = JSON.parse(
-      decodeURIComponent(encodedPayload)
-    ) as Partial<TagReferenceMarkerPayload>;
+    const decoded = tryDecodeURIComponent(encodedPayload);
+    if (decoded === null) return null;
+    const parsed = JSON.parse(decoded) as Partial<TagReferenceMarkerPayload>;
 
     if (
       typeof parsed.tagId !== 'string' ||

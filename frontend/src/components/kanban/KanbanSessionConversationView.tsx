@@ -39,6 +39,7 @@ import {
   type ImagePreviewPresentation,
 } from '@/contexts/ImagePreviewPresentationContext';
 import { AttachmentPreviewProvider } from '@/components/NormalizedConversation/attachments/AttachmentPreviewOverlay';
+import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { useDocumentForegroundActive } from '@/hooks/useDocumentForegroundActive';
 import { useFloatingComposerInset } from '@/hooks/useFloatingComposerInset';
 import {
@@ -483,7 +484,9 @@ export function KanbanSessionConversationPlacementProvider({
       {children}
       {records.map((record) =>
         createPortal(
-          <KanbanSessionConversationSurface {...record.props} />,
+          <ConversationErrorBoundary resetKey={record.key}>
+            <KanbanSessionConversationSurface {...record.props} />
+          </ConversationErrorBoundary>,
           record.container,
           record.key
         )

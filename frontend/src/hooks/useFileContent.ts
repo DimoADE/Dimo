@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fileTreeApi, type BinaryAssetResponse } from '@/lib/api';
+import { safeBase64ToBytes } from '@/lib/safeDecode';
 import { fileTreeKeys } from '@/hooks/useFileTree';
 
 export const fileContentKeys = {
@@ -54,15 +55,17 @@ function estimateBase64ByteLength(base64: string) {
   return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
 }
 
-function decodeBase64ToBlob(base64: string, mimeType: string) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
+export function decodeBase64ToBlob(
+  base64: string,
+  mimeType: string
+): Blob | null {
+  const bytes = safeBase64ToBytes(base64);
+  if (!bytes) {
+    return null;
   }
-
-  return new Blob([bytes], { type: mimeType });
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Blob([copy.buffer], { type: mimeType });
 }
 
 /**

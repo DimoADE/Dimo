@@ -8,6 +8,8 @@
  * long-term Ed25519 identity key to prevent relay/MITM key substitution.
  */
 
+import { safeBase64ToBytes } from '@/lib/safeDecode';
+
 export const HEADER_E2EE = 'x-dimo-e2ee';
 export const HEADER_E2EE_CLIENT_PUB = 'x-dimo-e2ee-client-pub';
 export const HEADER_E2EE_SERVER_PUB = 'x-dimo-e2ee-server-pub';
@@ -163,10 +165,9 @@ export function base64ToBytes(encoded: string): Uint8Array {
   const normalized = encoded.trim().replace(/-/g, '+').replace(/_/g, '/');
   const padLen = (4 - (normalized.length % 4)) % 4;
   const padded = normalized + '='.repeat(padLen);
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
+  const out = safeBase64ToBytes(padded);
+  if (!out) {
+    throw new Error('Invalid base64 encoding');
   }
   return out;
 }

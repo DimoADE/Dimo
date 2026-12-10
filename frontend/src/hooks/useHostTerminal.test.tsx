@@ -1,17 +1,23 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { safeAtob } from '@/lib/safeDecode';
 import { useHostTerminal } from './useHostTerminal';
 
 const originalGetBoundingClientRect =
   HTMLElement.prototype.getBoundingClientRect;
 
-const { backendCall, backendListen, terminalInstances } = vi.hoisted(() => ({
-  backendCall: vi.fn(),
-  backendListen: vi.fn(),
-  terminalInstances: [] as Array<{
-    emitData: (data: string) => void;
-    write: ReturnType<typeof vi.fn>;
-  }>,
-}));
+const { backendCall, backendListen, terminalInstances, webglAddonInstances } =
+  vi.hoisted(() => ({
+    backendCall: vi.fn(),
+    backendListen: vi.fn(),
+    terminalInstances: [] as Array<{
+      emitData: (data: string) => void;
+      write: ReturnType<typeof vi.fn>;
+    }>,
+    webglAddonInstances: [] as Array<{
+      onContextLoss: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    }>,
+  }));
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: vi.fn(function MockTerminal() {
@@ -62,10 +68,12 @@ vi.mock('@xterm/addon-web-links', () => ({
 
 vi.mock('@xterm/addon-webgl', () => ({
   WebglAddon: vi.fn(function MockWebglAddon() {
-    return {
+    const instance = {
       onContextLoss: vi.fn(),
       dispose: vi.fn(),
     };
+    webglAddonInstances.push(instance);
+    return instance;
   }),
 }));
 
@@ -77,15 +85,18 @@ vi.mock('@/lib/backendTransport', () => ({
 function TerminalHarness({
   sessionId,
   shell,
+  isVisible = true,
 }: {
   sessionId?: string;
   shell?: string;
+  isVisible?: boolean;
 }) {
   const { containerRef, error } = useHostTerminal({
     workspaceId: 'workspace-1',
     tabId: 'terminal-1',
     sessionId,
     shell,
+    isVisible,
   });
 
   return (
@@ -99,6 +110,7 @@ describe('useHostTerminal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     terminalInstances.length = 0;
+    webglAddonInstances.length = 0;
     backendListen.mockResolvedValue(() => {});
   });
 
@@ -398,7 +410,7 @@ describe('useHostTerminal', () => {
 
     const writtenText = backendCall.mock.calls
       .filter(([command]) => command === 'write_terminal')
-      .map(([, args]) => atob((args as { data: string }).data))
+      .map(([, args]) => safeAtob((args as { data: string }).data) ?? '')
       .join('');
     expect(writtenText).toBe('cd ..');
   });
@@ -536,5 +548,50 @@ describe('useHostTerminal', () => {
     });
 
     unmount();
+  });
+
+  it('disposes WebglAddon immediately when isVisible transitions true -> false and re-attaches when visible again', async () => {
+    const { WebglAddon } = await import('@xterm/addon-webgl');
+    backendCall.mockResolvedValue(undefined);
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        width: 800,
+        height: 600,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        left: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+
+    const { rerender, unmount } = render(<TerminalHarness isVisible={true} />);
+
+    expect(vi.mocked(WebglAddon)).toHaveBeenCalledTimes(1);
+    const firstAddon = webglAddonInstances[0]!;
+    expect(firstAddon.dispose).not.toHaveBeenCalled();
+
+    // Hiding the terminal must immediately dispose its WebGL context.
+    rerender(<TerminalHarness isVisible={false} />);
+    expect(firstAddon.dispose).toHaveBeenCalledTimes(1);
+
+    // Becoming visible again re-attaches a fresh WebglAddon cleanly.
+    rerender(<TerminalHarness isVisible={true} />);
+    expect(vi.mocked(WebglAddon)).toHaveBeenCalledTimes(2);
+    const secondAddon = webglAddonInstances[1]!;
+    expect(secondAddon.dispose).not.toHaveBeenCalled();
+
+    unmount();
+    expect(secondAddon.dispose).toHaveBeenCalledTimes(1);
   });
 });
