@@ -84,22 +84,9 @@ impl ConversationEventRecord {
         // `append_conversation_event_on_connection`) plus the UNIQUE index; the
         // previous pool-level pre-check added a redundant SELECT on the hot
         // append path, whose common case is a brand-new event.
-        let mut conn = pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-
-        let record = match append_conversation_event_on_connection(&mut conn, input).await {
-            Ok(record) => record,
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(error);
-            }
-        };
-
-        if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(error);
-        }
-
+        let mut tx = crate::begin_immediate_tx(pool).await?;
+        let record = append_conversation_event_on_connection(&mut tx, input).await?;
+        tx.commit().await?;
         Ok(record)
     }
 
@@ -294,30 +281,111 @@ impl ConversationEventRecord {
         write_pool: &SqlitePool,
         limit: i64,
     ) -> Result<u64, sqlx::Error> {
+        let (reclaimed, _) =
+            Self::compact_oversized_payloads_with_reader_after(read_pool, write_pool, 0, limit)
+                .await?;
+        Ok(reclaimed)
+    }
+
+    /// Cursor-advancing variant of [`Self::compact_oversized_payloads_with_reader`].
+    ///
+    /// Scans strictly after `after_rowid` in ascending `rowid` order and returns
+    /// `(bytes_reclaimed, next_after_rowid)` so uncompactable rows never stall a
+    /// background compaction loop.
+    pub async fn compact_oversized_payloads_with_reader_after(
+        read_pool: &SqlitePool,
+        write_pool: &SqlitePool,
+        after_rowid: i64,
+        limit: i64,
+    ) -> Result<(u64, Option<i64>), sqlx::Error> {
         let limit = limit.max(1);
-        let rows = fetch_oversized_event_payloads(read_pool, limit).await?;
+        let rows = fetch_oversized_event_payloads_after(read_pool, after_rowid, limit).await?;
         if rows.is_empty() {
-            return Ok(0);
+            return Ok((0, None));
         }
 
+        let last_rowid = rows.last().map(|row| row.rowid);
+        let has_more = rows.len() as i64 >= limit;
         let planned = plan_compacted_event_payloads(rows);
-        if planned.is_empty() {
-            return Ok(0);
+        let reclaimed = if planned.is_empty() {
+            0
+        } else {
+            let mut tx = crate::begin_immediate_tx(write_pool).await?;
+            let bytes = apply_compacted_event_payloads(&mut tx, &planned).await?;
+            tx.commit().await?;
+            bytes
+        };
+        Ok((reclaimed, if has_more { last_rowid } else { None }))
+    }
+
+    /// Compact one batch of oversized bulky payloads for a single conversation
+    /// using the `(conversation_id, sequence)` index, advancing strictly by
+    /// `sequence > after_sequence` so uncompactable rows never cause an infinite loop.
+    ///
+    /// Returns `(bytes_reclaimed, next_after_sequence)`. `None` indicates no more
+    /// matching rows remain for this conversation.
+    pub async fn compact_oversized_payloads_for_conversation_after(
+        read_pool: &SqlitePool,
+        write_pool: &SqlitePool,
+        conversation_id: Uuid,
+        after_sequence: i64,
+        batch_size: i64,
+    ) -> Result<(u64, Option<i64>), sqlx::Error> {
+        let batch_size = batch_size.max(1);
+        let rows = fetch_oversized_bulky_event_payloads_for_conversation(
+            read_pool,
+            conversation_id,
+            after_sequence,
+            batch_size,
+        )
+        .await?;
+        if rows.is_empty() {
+            return Ok((0, None));
         }
 
-        let mut conn = write_pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-        let result = apply_compacted_event_payloads(&mut conn, &planned).await;
-        match result {
-            Ok(reclaimed) => {
-                sqlx::query("COMMIT").execute(&mut *conn).await?;
-                Ok(reclaimed)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                Err(error)
-            }
+        let last_sequence = rows.last().map(|row| row.sequence);
+        let has_more = rows.len() as i64 >= batch_size;
+        let planned = plan_compacted_event_payloads(rows);
+        let reclaimed = if planned.is_empty() {
+            0
+        } else {
+            let mut tx = crate::begin_immediate_tx(write_pool).await?;
+            let bytes = apply_compacted_event_payloads(&mut tx, &planned).await?;
+            tx.commit().await?;
+            bytes
+        };
+        Ok((reclaimed, if has_more { last_sequence } else { None }))
+    }
+
+    /// Compact oversized bulky payloads for a single conversation in bounded batches
+    /// using the `conversation_id` index, yielding between batches so interactive
+    /// writes never starve on `WritePool(1)`.
+    pub async fn compact_oversized_payloads_for_conversation(
+        read_pool: &SqlitePool,
+        write_pool: &SqlitePool,
+        conversation_id: Uuid,
+        batch_size: i64,
+    ) -> Result<u64, sqlx::Error> {
+        let batch_size = batch_size.max(1);
+        let mut after_sequence = i64::MIN;
+        let mut total_reclaimed = 0u64;
+        loop {
+            let (reclaimed, next_cursor) = Self::compact_oversized_payloads_for_conversation_after(
+                read_pool,
+                write_pool,
+                conversation_id,
+                after_sequence,
+                batch_size,
+            )
+            .await?;
+            total_reclaimed = total_reclaimed.saturating_add(reclaimed);
+            let Some(next) = next_cursor else {
+                break;
+            };
+            after_sequence = next;
+            tokio::task::yield_now().await;
         }
+        Ok(total_reclaimed)
     }
 
     /// Fetch all raw events for a single turn in causal sequence order using
@@ -633,7 +701,9 @@ fn fallback_event_json(kind: &str, parsed: Option<&Value>, raw: &str) -> String 
 
 #[derive(FromRow)]
 struct OversizedEventPayload {
+    rowid: i64,
     id: Uuid,
+    sequence: i64,
     source: String,
     event_kind: String,
     normalized_json: String,
@@ -650,27 +720,70 @@ struct CompactedEventPayloadUpdate {
     bytes_reclaimed: u64,
 }
 
+#[cfg(test)]
 async fn fetch_oversized_event_payloads(
     read_pool: &SqlitePool,
     limit: i64,
 ) -> Result<Vec<OversizedEventPayload>, sqlx::Error> {
+    fetch_oversized_event_payloads_after(read_pool, 0, limit).await
+}
+
+async fn fetch_oversized_event_payloads_after(
+    read_pool: &SqlitePool,
+    after_rowid: i64,
+    limit: i64,
+) -> Result<Vec<OversizedEventPayload>, sqlx::Error> {
     let cap = MAX_STORED_EVENT_JSON_BYTES as i64;
     sqlx::query_as::<_, OversizedEventPayload>(
-        r#"SELECT id, source, event_kind, normalized_json, raw_json
+        r#"SELECT rowid, id, sequence, source, event_kind, normalized_json, raw_json
            FROM conversation_events
-           WHERE (
-               event_kind IN ('tool_call_upsert', 'terminal_updated', 'raw_diagnostic_recorded')
-               AND (
-                   length(CAST(normalized_json AS BLOB)) > ?
-                   OR IFNULL(length(CAST(raw_json AS BLOB)), 0) > ?
-               )
-           ) OR (
-               event_kind NOT IN ('tool_call_upsert', 'terminal_updated', 'raw_diagnostic_recorded')
-               AND IFNULL(length(CAST(raw_json AS BLOB)), 0) > ?
-           )
+           WHERE rowid > ?
+             AND (
+                 (
+                     event_kind IN ('tool_call_upsert', 'terminal_updated', 'raw_diagnostic_recorded')
+                     AND (
+                         length(CAST(normalized_json AS BLOB)) > ?
+                         OR IFNULL(length(CAST(raw_json AS BLOB)), 0) > ?
+                     )
+                 ) OR (
+                     event_kind NOT IN ('tool_call_upsert', 'terminal_updated', 'raw_diagnostic_recorded')
+                     AND IFNULL(length(CAST(raw_json AS BLOB)), 0) > ?
+                 )
+             )
+           ORDER BY rowid ASC
            LIMIT ?"#,
     )
+    .bind(after_rowid)
     .bind(cap)
+    .bind(cap)
+    .bind(cap)
+    .bind(limit)
+    .fetch_all(read_pool)
+    .await
+}
+
+async fn fetch_oversized_bulky_event_payloads_for_conversation(
+    read_pool: &SqlitePool,
+    conversation_id: Uuid,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<OversizedEventPayload>, sqlx::Error> {
+    let cap = MAX_STORED_EVENT_JSON_BYTES as i64;
+    sqlx::query_as::<_, OversizedEventPayload>(
+        r#"SELECT rowid, id, sequence, source, event_kind, normalized_json, raw_json
+           FROM conversation_events
+           WHERE conversation_id = ?
+             AND sequence > ?
+             AND event_kind IN ('tool_call_upsert', 'terminal_updated', 'raw_diagnostic_recorded')
+             AND (
+                 length(CAST(normalized_json AS BLOB)) > ?
+                 OR IFNULL(length(CAST(raw_json AS BLOB)), 0) > ?
+             )
+           ORDER BY sequence ASC
+           LIMIT ?"#,
+    )
+    .bind(conversation_id)
+    .bind(after_sequence)
     .bind(cap)
     .bind(cap)
     .bind(limit)
@@ -691,6 +804,9 @@ fn plan_compacted_event_payloads(
             &row.normalized_json,
             row.raw_json.as_deref(),
         );
+        if normalized.as_ref() == row.normalized_json && raw.as_deref() == row.raw_json.as_deref() {
+            continue;
+        }
         let after = normalized.len() + raw.as_ref().map_or(0, |value| value.len());
         planned.push(CompactedEventPayloadUpdate {
             id: row.id,
@@ -1517,5 +1633,85 @@ mod tests {
         assert_eq!(stored.source, "system");
         assert_eq!(stored.normalized_json, folded_normalized);
         assert_eq!(stored.raw_json.as_deref(), Some(folded_raw));
+    }
+
+    #[tokio::test]
+    async fn compact_oversized_payloads_for_conversation_is_scoped_and_batched() {
+        let db = crate::DBService::new_in_memory_for_tests()
+            .await
+            .expect("in-memory db");
+        let target_conv = Uuid::new_v4();
+        let other_conv = Uuid::new_v4();
+        let output = "m".repeat(80_000);
+        let oversized = format!(
+            r#"{{"kind":"tool_call_upsert","tool_call":{{"tool_call_id":"legacy","status":"completed","raw_output":"{output}"}}}}"#
+        );
+
+        let mut target_ids = Vec::new();
+        for seq in 1..=5i64 {
+            let id = Uuid::new_v4();
+            target_ids.push(id);
+            sqlx::query(
+                "INSERT INTO conversation_events (
+                    id, conversation_id, sequence, source, event_kind, normalized_json, raw_json
+                 ) VALUES (?, ?, ?, 'acp', 'tool_call_upsert', ?, ?)",
+            )
+            .bind(id)
+            .bind(target_conv)
+            .bind(seq)
+            .bind(&oversized)
+            .bind(&oversized)
+            .execute(db.writer().as_pool())
+            .await
+            .expect("insert target oversized row");
+        }
+
+        let other_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversation_events (
+                id, conversation_id, sequence, source, event_kind, normalized_json, raw_json
+             ) VALUES (?, ?, 1, 'acp', 'tool_call_upsert', ?, ?)",
+        )
+        .bind(other_id)
+        .bind(other_conv)
+        .bind(&oversized)
+        .bind(&oversized)
+        .execute(db.writer().as_pool())
+        .await
+        .expect("insert other conversation oversized row");
+
+        // Compact only target_conv in small batches of 2.
+        let reclaimed = ConversationEventRecord::compact_oversized_payloads_for_conversation(
+            db.reader().as_pool(),
+            db.writer().as_pool(),
+            target_conv,
+            2,
+        )
+        .await
+        .expect("compact target conversation");
+        assert!(reclaimed > 0);
+
+        for id in target_ids {
+            let row = sqlx::query_as::<_, ConversationEventRecord>(&format!(
+                "SELECT {EVENT_COLUMNS} FROM conversation_events WHERE id = ?"
+            ))
+            .bind(id)
+            .fetch_one(db.reader().as_pool())
+            .await
+            .expect("read compacted target row");
+            assert!(row.normalized_json.len() <= MAX_STORED_EVENT_JSON_BYTES);
+            assert!(row.raw_json.is_none());
+        }
+
+        // Other conversation must remain completely untouched.
+        let untouched = sqlx::query_as::<_, ConversationEventRecord>(&format!(
+            "SELECT {EVENT_COLUMNS} FROM conversation_events WHERE id = ?"
+        ))
+        .bind(other_id)
+        .fetch_one(db.reader().as_pool())
+        .await
+        .expect("read other conversation row");
+        assert_eq!(untouched.normalized_json.len(), oversized.len());
+        assert_eq!(untouched.raw_json.as_deref(), Some(oversized.as_str()));
     }
 }

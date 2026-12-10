@@ -253,11 +253,7 @@ pub async fn set_space_identity(
     }
     {
         let stamp = now_stamp();
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let id_outcome = async {
             sqlx::query(
                 "UPDATE collaboration_space_members SET nickname = ? WHERE space_id = ? AND member_id = ?",
@@ -265,10 +261,10 @@ pub async fn set_space_identity(
             .bind(&nickname)
             .bind(space_id)
             .bind(&member.member_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             append_space_event_tx(
-                &mut conn,
+                &mut tx,
                 space_id,
                 "roster",
                 None,
@@ -283,7 +279,7 @@ pub async fn set_space_identity(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, id_outcome).await?;
+        finish_tx(tx, id_outcome).await?;
     }
     let is_direct_or_unassigned = parse_unassigned_space_id(space_id).is_some()
         || space_id.starts_with(identity::DIRECT_PREFIX);

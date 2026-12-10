@@ -55,7 +55,7 @@ export interface SidecarStartOptions {
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
-const SHUTDOWN_GRACE_MS = 5_000;
+export const SHUTDOWN_GRACE_MS = 8_000;
 const SHUTDOWN_HTTP_TIMEOUT_MS = 1_500;
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 const WINDOW_DESTROYED_TIMEOUT_MS = 5_000;
@@ -623,11 +623,27 @@ export class SidecarManager {
       );
     };
 
+    const handoffState: {
+      postReadyArmed: boolean;
+      exit: { code: number | null; signal: NodeJS.Signals | null } | null;
+    } = {
+      postReadyArmed: false,
+      exit: null,
+    };
+
     const onPostReadyExit = (
       code: number | null,
       signal: NodeJS.Signals | null
     ) => {
       stderrReader?.close();
+      if (!handoffState.postReadyArmed) {
+        // Child exited in the microtask window after emitting the ready line
+        // but before `spawnAndAwaitReady` committed `this.readyInfo` and
+        // `this.connection`. Record the exit so the post-await check rejects
+        // cleanly without racing `this.child` or firing `handleUnexpectedExit`.
+        handoffState.exit = { code, signal };
+        return;
+      }
       if (this.child !== child) {
         return;
       }
@@ -725,10 +741,15 @@ export class SidecarManager {
       throw error;
     });
 
-    if (this.child !== child || hasChildExited(child) || this.shuttingDown) {
+    if (
+      this.child !== child ||
+      handoffState.exit !== null ||
+      hasChildExited(child) ||
+      this.shuttingDown
+    ) {
       const superseded = this.child !== child;
       stderrReader?.close();
-      if (!hasChildExited(child)) {
+      if (!hasChildExited(child) && handoffState.exit === null) {
         await this.forceKillChild(child);
       }
       if (this.child === child) {
@@ -740,8 +761,12 @@ export class SidecarManager {
       if (superseded) {
         throw new Error('dimo-server sidecar instance was superseded before ready');
       }
+      const exitCode = handoffState.exit ? handoffState.exit.code : child.exitCode;
+      const exitSignal = handoffState.exit
+        ? handoffState.exit.signal
+        : child.signalCode;
       throw new Error(
-        `dimo-server exited immediately after ready (code=${child.exitCode}, signal=${child.signalCode})`
+        `dimo-server exited immediately after ready (code=${exitCode}, signal=${exitSignal})`
       );
     }
 
@@ -752,6 +777,7 @@ export class SidecarManager {
       token,
       dataDir: options.dataDir ?? ready.data_dir,
     };
+    handoffState.postReadyArmed = true;
 
     this.logger.info(
       `[electron:sidecar] ready at ${this.connection.baseUrl} (pid=${ready.pid})`
@@ -1400,13 +1426,19 @@ export class SidecarManager {
       // Ignore already-closed stdin.
     }
 
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
     const exitedCleanly = await Promise.race([
       exitPromise.then(() => true),
       new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), SHUTDOWN_GRACE_MS);
-        timer.unref?.();
+        graceTimer = setTimeout(() => resolve(false), SHUTDOWN_GRACE_MS);
+        graceTimer.unref?.();
       }),
-    ]);
+    ]).finally(() => {
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    });
 
     if (!exitedCleanly && !hasChildExited(child)) {
       this.logger.warn(
@@ -1453,13 +1485,19 @@ export class SidecarManager {
         await killProcessTreeWindows(child.pid, TASKKILL_TIMEOUT_MS);
       } else {
         signalUnixChild('SIGTERM');
+        let sigtermTimer: ReturnType<typeof setTimeout> | null = null;
         const exited = await Promise.race([
           exitPromise.then(() => true),
           new Promise<boolean>((resolve) => {
-            const timer = setTimeout(() => resolve(false), 1_500);
-            timer.unref?.();
+            sigtermTimer = setTimeout(() => resolve(false), 1_500);
+            sigtermTimer.unref?.();
           }),
-        ]);
+        ]).finally(() => {
+          if (sigtermTimer) {
+            clearTimeout(sigtermTimer);
+            sigtermTimer = null;
+          }
+        });
         if (!exited && !hasChildExited(child)) {
           signalUnixChild('SIGKILL');
         }
@@ -1468,12 +1506,18 @@ export class SidecarManager {
       // Best-effort process cleanup.
     }
 
+    let finalTimer: ReturnType<typeof setTimeout> | null = null;
     await Promise.race([
       exitPromise,
       new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 2_000);
-        timer.unref?.();
+        finalTimer = setTimeout(resolve, 2_000);
+        finalTimer.unref?.();
       }),
-    ]);
+    ]).finally(() => {
+      if (finalTimer) {
+        clearTimeout(finalTimer);
+        finalTimer = null;
+      }
+    });
   }
 }

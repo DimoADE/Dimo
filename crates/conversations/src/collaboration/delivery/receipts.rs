@@ -50,15 +50,10 @@ pub(crate) async fn reserve_send_claim(
     digest: &str,
     principal: &str,
 ) -> Result<ClaimGate, CollaborationError> {
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome =
-        reserve_send_claim_locked(&mut conn, conversation_id, operation_id, digest, principal)
-            .await;
-    finish_immediate(&mut conn, outcome).await
+        reserve_send_claim_locked(&mut tx, conversation_id, operation_id, digest, principal).await;
+    finish_immediate(tx, outcome).await
 }
 
 pub(crate) async fn reserve_send_claim_locked(
@@ -177,19 +172,16 @@ pub(crate) fn replay_receipt(raw: &str) -> Result<SendReceipt, CollaborationErro
 }
 
 pub(crate) async fn finish_immediate<T>(
-    conn: &mut sqlx::SqliteConnection,
+    tx: sqlx::Transaction<'_, sqlx::Sqlite>,
     outcome: Result<T, CollaborationError>,
 ) -> Result<T, CollaborationError> {
     match outcome {
         Ok(value) => {
-            if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(db(error));
-            }
+            tx.commit().await.map_err(db)?;
             Ok(value)
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             Err(error)
         }
     }
@@ -1105,22 +1097,10 @@ pub(crate) fn origin_from_envelope(
 }
 
 pub(crate) async fn finish_tx<T>(
-    conn: &mut sqlx::SqliteConnection,
+    tx: sqlx::Transaction<'_, sqlx::Sqlite>,
     outcome: Result<T, CollaborationError>,
 ) -> Result<T, CollaborationError> {
-    match outcome {
-        Ok(value) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
-            Ok(value)
-        }
-        Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(error)
-        }
-    }
+    finish_immediate(tx, outcome).await
 }
 
 pub(crate) fn is_polite_ack_only(text: &str) -> bool {

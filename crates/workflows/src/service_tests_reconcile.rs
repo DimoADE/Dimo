@@ -1370,11 +1370,7 @@ async fn pages_a_ten_thousand_event_history_without_loading_the_full_log() {
     .fetch_one(store.pool())
     .await
     .unwrap();
-    let mut connection = store.pool().acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
+    let mut tx = store.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     for offset in 1..=10_000_i64 {
         sqlx::query(
             "INSERT INTO workflow_events (
@@ -1384,15 +1380,11 @@ async fn pages_a_ten_thousand_event_history_without_loading_the_full_log() {
         .bind(Uuid::new_v4())
         .bind(run.id)
         .bind(base_sequence + offset)
-        .execute(&mut *connection)
+        .execute(&mut *tx)
         .await
         .unwrap();
     }
-    sqlx::query("COMMIT")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    drop(connection);
+    tx.commit().await.unwrap();
 
     let started = std::time::Instant::now();
     let first_screen = store.events_since(run.id, 0, 200).await.unwrap();

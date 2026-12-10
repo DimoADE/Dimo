@@ -340,22 +340,18 @@ pub async fn host_move_space_member(
         .map_err(db)?;
     {
         let stamp = now_stamp();
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let del_outcome = async {
             let deleted = sqlx::query(
                 "DELETE FROM collaboration_space_members WHERE space_id = ? AND conversation_id = ?",
             )
             .bind(from_space_id)
             .bind(conversation_id.to_string())
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             if deleted.rows_affected() > 0 {
                 append_space_event_tx(
-                    &mut conn,
+                    &mut tx,
                     from_space_id,
                     "roster",
                     None,
@@ -370,7 +366,7 @@ pub async fn host_move_space_member(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, del_outcome).await?;
+        finish_tx(tx, del_outcome).await?;
     }
     let record = if parse_unassigned_space_id(to_space_id).is_some() {
         identity::unbind_conversation(pool, conversation_id)
@@ -804,18 +800,14 @@ pub async fn host_batch_delete_space_items(
         };
         {
             let stamp = now_stamp();
-            let mut conn = pool.acquire().await.map_err(db)?;
-            sqlx::query("BEGIN IMMEDIATE")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
+            let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
             let batch_member_outcome = async {
                 sqlx::query(
                     "DELETE FROM collaboration_space_members WHERE space_id = ? AND conversation_id = ?",
                 )
                 .bind(&target.space_id)
                 .bind(target.conversation_id.to_string())
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
                 if is_direct_target {
                     sqlx::query(
@@ -823,7 +815,7 @@ pub async fn host_batch_delete_space_items(
                     )
                     .bind(&unassigned_id)
                     .bind(target.conversation_id.to_string())
-                    .execute(&mut *conn)
+                    .execute(&mut *tx)
                     .await?;
                     sqlx::query(
                         r#"DELETE FROM collaboration_space_members
@@ -832,14 +824,14 @@ pub async fn host_batch_delete_space_items(
                     )
                     .bind(target.conversation_id.to_string())
                     .bind(workspace_id.to_string())
-                    .execute(&mut *conn)
+                    .execute(&mut *tx)
                     .await?;
                 }
                 for affected_sid in &affected_spaces {
                     if !deleting_space_set.contains(affected_sid) {
-                        let generation = bump_space_generation_tx(&mut conn, affected_sid).await?;
+                        let generation = bump_space_generation_tx(&mut tx, affected_sid).await?;
                         append_space_event_tx(
-                            &mut conn,
+                            &mut tx,
                             affected_sid,
                             "roster",
                             None,
@@ -856,7 +848,7 @@ pub async fn host_batch_delete_space_items(
                 Ok::<(), CollaborationError>(())
             }
             .await;
-            finish_tx(&mut conn, batch_member_outcome).await?;
+            finish_tx(tx, batch_member_outcome).await?;
         }
         sqlx::query(
             "UPDATE sessions SET status = 'archived', updated_at = datetime('now', 'subsec') WHERE id = ? AND workspace_id = ?",

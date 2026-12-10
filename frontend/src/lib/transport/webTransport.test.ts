@@ -1746,4 +1746,239 @@ describe('WebTransport', () => {
       requestedUrls.some((u) => u.includes('/api/v1/call/get_projects'))
     ).toBe(false);
   });
+
+  it('reconnects immediately on missed pong even when socket.close() stays stuck in CLOSING without firing onclose', async () => {
+    vi.useFakeTimers();
+
+    class StuckClosingWebSocket extends MockWebSocket {
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      override close() {
+        // Simulate Chromium holding readyState === CLOSING (2) for 30-120s
+        // without firing onclose on a dead TCP link.
+        this.readyState = 2;
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StuckClosingWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const iterator = transport
+      .subscribe({
+        subscription_id: 'sub-closing-pong-1',
+        resource: 'conversation',
+        conversation_id: 'conv-closing-1',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+
+    // First keepalive sends ping; second keepalive sees missed pong.
+    vi.advanceTimersByTime(WEB_SOCKET_KEEPALIVE_MS);
+    vi.advanceTimersByTime(WEB_SOCKET_KEEPALIVE_MS);
+
+    // Socket is stuck in CLOSING (2) and its handlers were detached.
+    expect(first.readyState).toBe(2);
+    expect(first.onclose).toBeNull();
+    expect(first.onerror).toBeNull();
+
+    // Transport must still reconnect immediately (after initial 300ms backoff),
+    // without waiting 30-120s for first.onclose.
+    await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
+    expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1]!.open();
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('reconnects immediately on socket.onerror even when socket.close() stays stuck in CLOSING', async () => {
+    vi.useFakeTimers();
+
+    class StuckClosingWebSocket extends MockWebSocket {
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      override close() {
+        this.readyState = 2;
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StuckClosingWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const iterator = transport
+      .subscribe({
+        subscription_id: 'sub-closing-err-1',
+        resource: 'conversation',
+        conversation_id: 'conv-closing-2',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await flushMicrotasks();
+
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+    first.onerror?.();
+
+    expect(first.readyState).toBe(2);
+    expect(first.onclose).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
+    expect(MockWebSocket.instances).toHaveLength(2);
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('wraps malformed JSON responses in a retryable WebTransportError instead of throwing raw SyntaxError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => '<html>502 Bad Gateway</html>',
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      }))
+    );
+
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    await expect(transport.call('get_projects', {})).rejects.toMatchObject({
+      name: 'WebTransportError',
+      code: 'invalid_json',
+      retryable: true,
+    });
+  });
+
+  it('recovers via keepalive when an open socket silently enters CLOSING in the active foreground without visibilitychange/online', async () => {
+    vi.useFakeTimers();
+
+    class StuckClosingWebSocket extends MockWebSocket {
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      override close() {
+        this.readyState = 2;
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StuckClosingWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const iterator = transport
+      .subscribe({
+        subscription_id: 'sub-keepalive-closing-1',
+        resource: 'conversation',
+        conversation_id: 'conv-keepalive-closing',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+
+    // Socket transitions to CLOSING (2) without firing onclose/onerror and without any visibility/online event.
+    first.readyState = 2;
+
+    // A single keepalive tick must detect CLOSING and trigger handleBrokenSocket -> reconnect.
+    vi.advanceTimersByTime(WEB_SOCKET_KEEPALIVE_MS);
+    expect(first.onclose).toBeNull();
+    expect(first.onerror).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(450);
+    await flushMicrotasks();
+    expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1]!.open();
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('recovers immediately in connectSocket/subscribe when the existing socket is stuck in CLOSING without waiting for visibilitychange/online', async () => {
+    vi.useFakeTimers();
+
+    class StuckClosingWebSocket extends MockWebSocket {
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      override close() {
+        this.readyState = 2;
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StuckClosingWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const iter1 = transport
+      .subscribe({
+        subscription_id: 'sub-connect-closing-1',
+        resource: 'conversation',
+        conversation_id: 'conv-connect-closing-1',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending1 = iter1.next();
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+
+    // Socket silently enters CLOSING (2) without firing onclose.
+    first.readyState = 2;
+
+    // A new subscribe() calls connectSocket(), which must detach the CLOSING socket and open a fresh one immediately.
+    const iter2 = transport
+      .subscribe({
+        subscription_id: 'sub-connect-closing-2',
+        resource: 'conversation',
+        conversation_id: 'conv-connect-closing-2',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending2 = iter2.next();
+    await flushMicrotasks();
+
+    expect(first.onclose).toBeNull();
+    expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1]!.open();
+
+    transport.destroy();
+    await Promise.all([pending1, pending2]);
+  });
 });

@@ -25,12 +25,17 @@ export function HostHtmlPreview({
   /** Workspace-relative path, shown while the scope grant is in flight. */
   displayPath: string;
 }) {
-  const [scopeReady, setScopeReady] = useState(() =>
-    isPreviewAssetScopeGranted([assetRoot])
+  const [scopeReady, setScopeReady] = useState(
+    () =>
+      isPreviewAssetScopeGranted([assetRoot]) ||
+      isPreviewAssetScopeGranted([filePath])
   );
 
   useEffect(() => {
-    if (isPreviewAssetScopeGranted([assetRoot])) {
+    if (
+      isPreviewAssetScopeGranted([assetRoot]) ||
+      isPreviewAssetScopeGranted([filePath])
+    ) {
       setScopeReady(true);
       return;
     }
@@ -39,9 +44,22 @@ export function HostHtmlPreview({
     setScopeReady(false);
 
     void allowPreviewAssetScope([assetRoot])
-      .catch((error) => {
-        // Losing the grant only costs the page its external assets; the
-        // document itself still loads through the asset protocol.
+      .catch(async (error) => {
+        // When the parent directory is blocked (e.g. an HTML file directly in
+        // $HOME), fall back to authorizing the specific HTML file so the
+        // document still loads without exposing the entire directory.
+        if (filePath && filePath !== assetRoot) {
+          try {
+            await allowPreviewAssetScope([filePath]);
+            return;
+          } catch (fallbackError) {
+            console.error(
+              'Failed to grant the preview asset scope',
+              fallbackError
+            );
+            return;
+          }
+        }
         console.error('Failed to grant the preview asset scope', error);
       })
       .finally(() => {
@@ -53,7 +71,7 @@ export function HostHtmlPreview({
     return () => {
       cancelled = true;
     };
-  }, [assetRoot]);
+  }, [assetRoot, filePath]);
 
   const source = useMemo(
     () => getDesktopShell().assets.convertFileSrc(filePath),

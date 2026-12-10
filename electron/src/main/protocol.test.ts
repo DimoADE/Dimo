@@ -14,6 +14,7 @@ import {
   PreviewAssetScope,
   handleAppProtocolRequestAsync,
   handleAssetProtocolRequestAsync,
+  isBlockedPreviewAssetPath,
   isValidAbsolutePath,
   mimeTypeForPath,
   parseByteRange,
@@ -139,6 +140,92 @@ describe('PreviewAssetScope & Windows path normalization', () => {
         /Invalid preview asset path/
       );
     }
+  });
+
+  it('rejects filesystem roots, home root, and sensitive system or credential directories while allowing workspace/temp directories', () => {
+    expect(isBlockedPreviewAssetPath('/', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/home/alice', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/etc', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/etc/passwd', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/home/alice/.ssh', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/home/alice/.aws/credentials', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/home/alice/.config/gcloud', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/home/alice/projects/app/dist', 'linux', '/home/alice')).toBe(false);
+    expect(isBlockedPreviewAssetPath('/tmp/dimo-preview', 'linux', '/home/alice')).toBe(false);
+
+    expect(isBlockedPreviewAssetPath('C:\\', 'win32', 'C:\\Users\\Alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('C:\\Users', 'win32', 'C:\\Users\\Alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('C:\\Users\\Alice', 'win32', 'C:\\Users\\Alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('C:\\Windows\\System32', 'win32', 'C:\\Users\\Alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('C:\\Users\\Alice\\.ssh\\id_rsa', 'win32', 'C:\\Users\\Alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('C:\\Users\\Alice\\projects\\demo\\dist', 'win32', 'C:\\Users\\Alice')).toBe(false);
+
+    const scope = new PreviewAssetScope();
+    expect(() => scope.allow({ directories: [os.homedir()] })).toThrow(
+      /not allowed/i
+    );
+    const root = makeTempDir('dimo-scope-sensitive-');
+    const sshDir = path.join(root, '.ssh');
+    fs.mkdirSync(sshDir, { recursive: true });
+    const keyFile = path.join(sshDir, 'id_ed25519');
+    fs.writeFileSync(keyFile, 'private');
+    expect(() => scope.allow({ directories: [sshDir] })).toThrow(/not allowed/i);
+    // Even if parent temp dir is allowed, sensitive descendants remain blocked by isAllowed
+    scope.allow({ directories: [root] });
+    expect(scope.isAllowed(keyFile)).toBe(false);
+  });
+
+  it('allows single-file preview directly inside $HOME while blocking $HOME directory grant, handles Linux /root homedir vs non-root, and blocks sensitive credential dotfiles', () => {
+    // 1. Linux homedir === '/root': exact /root and /root/.ssh blocked, subdirectories allowed
+    expect(isBlockedPreviewAssetPath('/root', 'linux', '/root')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/root/', 'linux', '/root')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/root/.ssh/id_rsa', 'linux', '/root')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/root/workspace/report.html', 'linux', '/root')).toBe(false);
+
+    // Non-root user: /root and everything beneath it remain blocked
+    expect(isBlockedPreviewAssetPath('/root', 'linux', '/home/alice')).toBe(true);
+    expect(isBlockedPreviewAssetPath('/root/workspace/report.html', 'linux', '/home/alice')).toBe(true);
+
+    // 2. Sensitive credential dotfiles are blocked across POSIX and Windows
+    for (const dotfile of [
+      '.npmrc',
+      '.netrc',
+      '.pypirc',
+      '.git-credentials',
+      '.gitconfig',
+    ]) {
+      expect(
+        isBlockedPreviewAssetPath(`/home/alice/${dotfile}`, 'linux', '/home/alice')
+      ).toBe(true);
+      expect(
+        isBlockedPreviewAssetPath(`/root/project/${dotfile}`, 'linux', '/root')
+      ).toBe(true);
+      expect(
+        isBlockedPreviewAssetPath(`C:\\Users\\Alice\\${dotfile}`, 'win32', 'C:\\Users\\Alice')
+      ).toBe(true);
+    }
+
+    // 3. $HOME directory grant is blocked, while single-file grant for ~/report.html succeeds
+    // without exposing sibling files or sensitive dotfiles in $HOME
+    const fakeHome = makeTempDir('dimo-fake-home-');
+    const reportHtml = path.join(fakeHome, 'report.html');
+    const siblingSecret = path.join(fakeHome, 'notes.txt');
+    const npmrc = path.join(fakeHome, '.npmrc');
+    fs.writeFileSync(reportHtml, '<h1>Report</h1>', 'utf8');
+    fs.writeFileSync(siblingSecret, 'private notes', 'utf8');
+    fs.writeFileSync(npmrc, '//registry.npmjs.org/:_authToken=secret', 'utf8');
+
+    vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+
+    const scope = new PreviewAssetScope();
+    expect(() => scope.allow({ directories: [fakeHome] })).toThrow(/not allowed/i);
+    expect(() => scope.allow({ path: npmrc })).toThrow(/not allowed/i);
+
+    // Fallback single-file grant via allow({ directories: [filePath] }) or allow({ path: filePath })
+    scope.allow({ directories: [reportHtml] });
+    expect(scope.isAllowed(reportHtml)).toBe(true);
+    expect(scope.isAllowed(siblingSecret)).toBe(false);
+    expect(scope.isAllowed(npmrc)).toBe(false);
   });
 });
 

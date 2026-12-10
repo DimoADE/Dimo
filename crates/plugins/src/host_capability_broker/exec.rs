@@ -1,7 +1,10 @@
 use std::{collections::HashMap, process::Stdio, time::Duration};
 
 use serde_json::{Value, json};
-use tokio::{io::AsyncWriteExt, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    time::timeout,
+};
 
 use super::{HostCapabilityBroker, broker_error, capability_matches};
 
@@ -72,11 +75,23 @@ impl HostCapabilityBroker {
                     .and_then(Value::as_u64)
                     .unwrap_or(60_000)
                     .clamp(100, 300_000);
+                let stdin_bytes = if let Some(stdin_text) =
+                    input.get("stdin").and_then(Value::as_str)
+                {
+                    if stdin_text.len() > 16 * 1024 * 1024 {
+                        return Err(broker_error("exec_stdin_too_large", "stdin exceeds 16 MiB"));
+                    }
+                    Some(stdin_text.as_bytes().to_vec())
+                } else {
+                    None
+                };
                 let mut cmd = utils::process::new_hidden_tokio_command(program, &args);
                 cmd.stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
+                #[cfg(unix)]
+                cmd.process_group(0);
                 if let Some(cwd) = input
                     .get("cwd")
                     .and_then(Value::as_str)
@@ -94,32 +109,27 @@ impl HostCapabilityBroker {
                 let mut child = cmd
                     .spawn()
                     .map_err(|error| broker_error("exec_spawn_failed", error))?;
-                if let Some(stdin_text) = input.get("stdin").and_then(Value::as_str) {
-                    if stdin_text.len() > 16 * 1024 * 1024 {
-                        return Err(broker_error("exec_stdin_too_large", "stdin exceeds 16 MiB"));
+                let (status, stdout_bytes, stderr_bytes) = run_child_with_pipes(
+                    &mut child,
+                    stdin_bytes,
+                    Duration::from_millis(timeout_ms),
+                    32 * 1024 * 1024,
+                    4 * 1024 * 1024,
+                )
+                .await
+                .map_err(|err| match err {
+                    PipeExecError::Timeout => {
+                        broker_error("exec_timeout", "Command execution timed out")
                     }
-                    if let Some(mut stdin) = child.stdin.take() {
-                        stdin
-                            .write_all(stdin_text.as_bytes())
-                            .await
-                            .map_err(|error| broker_error("exec_stdin_failed", error))?;
+                    PipeExecError::OutputTooLarge => {
+                        broker_error("exec_output_too_large", "Command output exceeds Host limit")
                     }
-                } else {
-                    drop(child.stdin.take());
-                }
-                let output = timeout(Duration::from_millis(timeout_ms), child.wait_with_output())
-                    .await
-                    .map_err(|_| broker_error("exec_timeout", "Command execution timed out"))?
-                    .map_err(|error| broker_error("exec_failed", error))?;
-                if output.stdout.len() > 32 * 1024 * 1024 || output.stderr.len() > 4 * 1024 * 1024 {
-                    return Err(broker_error(
-                        "exec_output_too_large",
-                        "Command output exceeds Host limit",
-                    ));
-                }
-                let exit_code = output.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+                    PipeExecError::Stdin(error) => broker_error("exec_stdin_failed", error),
+                    PipeExecError::Io(error) => broker_error("exec_failed", error),
+                })?;
+                let exit_code = status.code().unwrap_or(-1);
+                let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+                let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
                 self.audit(
                     plugin_id,
                     "exec_run",
@@ -130,7 +140,7 @@ impl HostCapabilityBroker {
                     "exitCode": exit_code,
                     "stdout": stdout,
                     "stderr": stderr,
-                    "success": output.status.success(),
+                    "success": status.success(),
                 }))
             }
             "spawn" => {
@@ -299,7 +309,237 @@ fn reap_exited_spawned_processes(processes: &mut HashMap<String, SpawnedPluginPr
 
 async fn kill_spawned_plugin_process(proc: &mut SpawnedPluginProcess) {
     if let Some(pid) = proc.pid.or_else(|| proc.child.id()) {
-        crate::worker_host::kill_os_process_tree(pid);
+        kill_process_tree_before_reap(pid, None).await;
     }
     let _ = proc.child.kill().await;
+    let _ = proc.child.wait().await;
+}
+
+#[derive(Debug)]
+pub(super) enum PipeExecError {
+    Timeout,
+    OutputTooLarge,
+    Stdin(std::io::Error),
+    Io(std::io::Error),
+}
+
+/// Concurrently streams `stdin_bytes` to the child, drains bounded `stdout` and `stderr`,
+/// and awaits child exit inside `run_timeout` so large bidirectional payloads never
+/// deadlock OS pipe buffers (4 KiB on Windows, 64 KiB on POSIX).
+pub(super) async fn run_child_with_pipes(
+    child: &mut tokio::process::Child,
+    stdin_bytes: Option<Vec<u8>>,
+    run_timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), PipeExecError> {
+    // Capture PID and process-tree job handle before `child.wait()` can clear `child.id()`.
+    let child_pid = child.id();
+    let process_job = child_pid.map(utils::process::ProcessTreeJob::create_and_assign);
+    let child_stdin = child.stdin.take();
+    let child_stdout = child.stdout.take();
+    let child_stderr = child.stderr.take();
+
+    let io_result = timeout(run_timeout, async {
+        let write_fut = async move {
+            if let Some(mut stdin) = child_stdin {
+                if let Some(bytes) = stdin_bytes {
+                    if let Err(err) = stdin.write_all(&bytes).await
+                        && err.kind() != std::io::ErrorKind::BrokenPipe
+                    {
+                        return Err(PipeExecError::Stdin(err));
+                    }
+                    let _ = stdin.shutdown().await;
+                }
+                drop(stdin);
+            }
+            Ok::<(), PipeExecError>(())
+        };
+        let stdout_fut = read_pipe_bounded(child_stdout, max_stdout_bytes);
+        let stderr_fut = read_pipe_bounded(child_stderr, max_stderr_bytes);
+        let wait_fut = async { child.wait().await.map_err(PipeExecError::Io) };
+        let ((), stdout, stderr, status) =
+            tokio::try_join!(write_fut, stdout_fut, stderr_fut, wait_fut)?;
+        Ok::<_, PipeExecError>((status, stdout, stderr))
+    })
+    .await;
+
+    match io_result {
+        Ok(Ok(result)) => {
+            if let Some(job) = process_job {
+                job.close();
+            }
+            Ok(result)
+        }
+        Ok(Err(err)) => {
+            kill_and_reap_child(child, child_pid, process_job).await;
+            Err(err)
+        }
+        Err(_) => {
+            kill_and_reap_child(child, child_pid, process_job).await;
+            Err(PipeExecError::Timeout)
+        }
+    }
+}
+
+async fn read_pipe_bounded<R: AsyncRead + Unpin>(
+    pipe: Option<R>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, PipeExecError> {
+    let Some(pipe) = pipe else {
+        return Ok(Vec::new());
+    };
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    pipe.take(limit)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(PipeExecError::Io)?;
+    if buf.len() > max_bytes {
+        return Err(PipeExecError::OutputTooLarge);
+    }
+    Ok(buf)
+}
+
+async fn kill_process_tree_before_reap(
+    pid: u32,
+    process_job: Option<utils::process::ProcessTreeJob>,
+) {
+    #[cfg(windows)]
+    {
+        let mut cmd = tokio::process::Command::new("taskkill");
+        utils::process::configure_tokio_command_no_window(&mut cmd);
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(mut taskkill) = cmd.spawn() {
+            let _ = timeout(Duration::from_secs(2), taskkill.wait()).await;
+        } else {
+            crate::worker_host::kill_os_process_tree(pid);
+        }
+        if let Some(job) = process_job {
+            let _ = job.terminate();
+        }
+    }
+    #[cfg(unix)]
+    {
+        let terminated = process_job.is_some_and(|job| job.terminate());
+        if !terminated {
+            crate::worker_host::kill_os_process_tree(pid);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Ok(pgid) = libc::pid_t::try_from(pid)
+                && pgid > 1
+            {
+                // SAFETY: `cmd.process_group(0)` placed the child in its own process
+                // group whose pgid equals `pid`; signaling `-pgid` kills grandchildren
+                // even if the leader exited. Guarded against signaling our own pgid.
+                unsafe {
+                    if libc::getpgrp() != pgid {
+                        let _ = libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (pid, process_job);
+    }
+}
+
+async fn kill_and_reap_child(
+    child: &mut tokio::process::Child,
+    captured_pid: Option<u32>,
+    process_job: Option<utils::process::ProcessTreeJob>,
+) {
+    if let Some(pid) = captured_pid.or_else(|| child.id()) {
+        kill_process_tree_before_reap(pid, process_job).await;
+    } else if let Some(job) = process_job {
+        let _ = job.terminate();
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node_binary() -> String {
+        if let Ok(path) = std::env::var("DIMO_TEST_NODE")
+            && !path.trim().is_empty()
+        {
+            return path;
+        }
+        "node".to_string()
+    }
+
+    #[tokio::test]
+    async fn run_child_with_pipes_handles_large_bidirectional_io_without_deadlock() {
+        // 128 KiB exceeds both Windows 4 KiB and POSIX 64 KiB pipe buffers.
+        let payload = "A".repeat(128 * 1024);
+        let mut cmd = utils::process::new_hidden_tokio_command(
+            node_binary(),
+            ["-e", "process.stdin.pipe(process.stdout);"],
+        );
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn node echo process");
+
+        let (status, stdout, stderr) = run_child_with_pipes(
+            &mut child,
+            Some(payload.as_bytes().to_vec()),
+            Duration::from_secs(10),
+            32 * 1024 * 1024,
+            4 * 1024 * 1024,
+        )
+        .await
+        .expect("large bidirectional stdin+stdout must complete without deadlock");
+
+        assert!(
+            status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(stdout.len(), payload.len());
+        assert_eq!(stdout, payload.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn run_child_with_pipes_enforces_timeout_even_when_stdin_blocked() {
+        // Child sleeps without reading stdin; large stdin write must be bounded by timeout.
+        let payload = vec![b'B'; 128 * 1024];
+        let mut cmd = utils::process::new_hidden_tokio_command(
+            node_binary(),
+            ["-e", "setTimeout(() => {}, 30000);"],
+        );
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn sleeping node process");
+
+        let started = std::time::Instant::now();
+        let result = run_child_with_pipes(
+            &mut child,
+            Some(payload),
+            Duration::from_millis(250),
+            32 * 1024 * 1024,
+            4 * 1024 * 1024,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(PipeExecError::Timeout)),
+            "expected PipeExecError::Timeout"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timeout must bound blocked stdin writes promptly"
+        );
+    }
 }

@@ -8,6 +8,8 @@
  * accepts both schemes while serialization always writes `dimo://`.
  */
 
+import { tryDecodeURIComponent } from '@/lib/safeDecode';
+
 export const CONVERSATION_URI_PREFIX = 'dimo://conversation/';
 export const COMMIT_URI_PREFIX = 'dimo://commit/';
 export const PROJECT_URI_PREFIX = 'dimo://project/';
@@ -45,14 +47,10 @@ export function parseCommitReferenceUri(
   const body = normalized.slice(COMMIT_URI_PREFIX.length);
   const separator = body.lastIndexOf('@');
   if (separator <= 0 || separator === body.length - 1) return null;
-  try {
-    const repoId = decodeURIComponent(body.slice(0, separator));
-    const sha = body.slice(separator + 1);
-    if (!repoId || !sha) return null;
-    return { repoId, sha };
-  } catch {
-    return null;
-  }
+  const repoId = tryDecodeURIComponent(body.slice(0, separator));
+  const sha = body.slice(separator + 1);
+  if (!repoId || !sha) return null;
+  return { repoId, sha };
 }
 
 export function projectReferenceUri(projectId: string, path: string): string {
@@ -67,14 +65,10 @@ export function parseProjectReferenceUri(
   const body = normalized.slice(PROJECT_URI_PREFIX.length);
   const separator = body.lastIndexOf('@');
   if (separator <= 0 || separator === body.length - 1) return null;
-  try {
-    const projectId = decodeURIComponent(body.slice(0, separator));
-    const path = decodeURIComponent(body.slice(separator + 1));
-    if (!projectId || !path) return null;
-    return { projectId, path };
-  } catch {
-    return null;
-  }
+  const projectId = tryDecodeURIComponent(body.slice(0, separator));
+  const path = tryDecodeURIComponent(body.slice(separator + 1));
+  if (!projectId || !path) return null;
+  return { projectId, path };
 }
 
 export function shortCommitSha(sha: string): string {

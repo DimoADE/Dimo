@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_DECODED_TIMELINE_IMAGES,
   claimTimelineImage,
+  decodeBase64,
   releaseTimelineImage,
   resetTimelineImagesForTests,
   timelineImageHash,
   timelineImageSrc,
 } from './timelineImageDecode';
+import { decodeBase64ToBlob } from '@/hooks/useFileContent';
+import { decodeBase64ToBytes } from '@/hooks/useHostTerminal';
 
 describe('timeline image decode cap', () => {
   afterEach(() => {
@@ -38,5 +41,18 @@ describe('timeline image decode cap', () => {
     releaseTimelineImage('panel', 'three');
     expect(revoke).toHaveBeenCalledWith('blob:three');
     expect(timelineImageSrc('panel', 'three')).toBeNull();
+  });
+
+  it('handles malformed base64 payloads without throwing across image, file, and terminal decoders', () => {
+    const malformed = '!!!not-valid-base64%%%';
+    expect(decodeBase64(malformed)).toEqual(new Uint8Array(0));
+    expect(decodeBase64ToBlob(malformed, 'image/png')).toBeNull();
+    expect(decodeBase64ToBytes(malformed)).toBeNull();
+
+    expect(decodeBase64('SGk=')).toEqual(new Uint8Array([72, 105]));
+    expect(decodeBase64ToBytes('SGk=')).toEqual(new Uint8Array([72, 105]));
+    const validBlob = decodeBase64ToBlob('SGk=', 'text/plain');
+    expect(validBlob).toBeInstanceOf(Blob);
+    expect(validBlob?.size).toBe(2);
   });
 });

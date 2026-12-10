@@ -192,6 +192,7 @@ export class ElectronTransport implements BackendTransport {
   private capabilitiesPromise: Promise<ServerCapabilities> | null = null;
   private readonly activeProxyRequestIds = new Set<string>();
   private destroyed = false;
+  private sidecarPermanentlyExited = false;
   private readonly unlistenSidecarEvents: Array<() => void> = [];
   private readonly readyWaiters: Array<{
     resolve: (web: WebTransport) => void;
@@ -219,6 +220,18 @@ export class ElectronTransport implements BackendTransport {
     this.shellOverride = options.shell;
     this.onReconfigure = options.onReconfigure;
     this.subscribeToSidecarLifecycle();
+  }
+
+  private cancelActiveProxyRequests(): void {
+    const hostRpc = !this.usesCustomWebTransport
+      ? readElectronHostRpc()
+      : undefined;
+    if (hostRpc?.cancel && this.activeProxyRequestIds.size > 0) {
+      for (const requestId of Array.from(this.activeProxyRequestIds)) {
+        hostRpc.cancel(requestId);
+      }
+    }
+    this.activeProxyRequestIds.clear();
   }
 
   private registerSidecarEvent(
@@ -258,7 +271,7 @@ export class ElectronTransport implements BackendTransport {
     };
 
     this.registerSidecarEvent(SIDECAR_READY_EVENT, handleBackendUpdate, () => {
-      if (!this.web && !this.destroyed) {
+      if (!this.web && !this.destroyed && !this.sidecarPermanentlyExited) {
         const liveBackend = readCurrentElectronBackend();
         if (liveBackend) {
           this.applyBackend(liveBackend);
@@ -267,17 +280,34 @@ export class ElectronTransport implements BackendTransport {
     });
     this.registerSidecarEvent(SIDECAR_RESTARTED_EVENT, handleBackendUpdate);
     this.registerSidecarEvent(SIDECAR_EXITED_EVENT, (payload) => {
-      if (this.destroyed || this.web) {
+      if (this.destroyed) {
         return;
       }
       const willRestart = Boolean(
         (payload as SidecarExitedEventPayload | undefined)?.willRestart
       );
-      if (!willRestart) {
-        this.rejectReadyWaiters(
-          new Error('dimo-server sidecar exited before becoming ready')
-        );
+      if (willRestart) {
+        return;
       }
+      const hadWeb = this.web !== null;
+      this.sidecarPermanentlyExited = true;
+      this.capabilitiesCache = null;
+      this.capabilitiesPromise = null;
+      this.cancelActiveProxyRequests();
+      if (this.web) {
+        const existingWeb = this.web;
+        this.web = null;
+        existingWeb.destroy();
+      }
+      this.rejectReadyWaiters(
+        new WebTransportError(
+          hadWeb
+            ? 'dimo-server sidecar exited permanently'
+            : 'dimo-server sidecar exited before becoming ready',
+          'sidecar_exited',
+          false
+        )
+      );
     });
   }
 
@@ -296,6 +326,7 @@ export class ElectronTransport implements BackendTransport {
   }
 
   private applyBackend(backend: ElectronBackendConnectionInfo): WebTransport {
+    this.sidecarPermanentlyExited = false;
     if (!this.web) {
       const created = new WebTransport({
         baseUrl: backend.baseUrl,
@@ -319,6 +350,15 @@ export class ElectronTransport implements BackendTransport {
         new Error('ElectronTransport was destroyed before sidecar became ready')
       );
     }
+    if (this.sidecarPermanentlyExited) {
+      return Promise.reject(
+        new WebTransportError(
+          'dimo-server sidecar exited permanently',
+          'sidecar_exited',
+          false
+        )
+      );
+    }
     const liveBackend = readCurrentElectronBackend();
     if (liveBackend) {
       return Promise.resolve(this.applyBackend(liveBackend));
@@ -332,6 +372,7 @@ export class ElectronTransport implements BackendTransport {
     if (this.destroyed) {
       return;
     }
+    this.sidecarPermanentlyExited = false;
     this.capabilitiesCache = null;
     this.capabilitiesPromise = null;
     if (!this.web) {
@@ -361,6 +402,9 @@ export class ElectronTransport implements BackendTransport {
     if (this.web) {
       return this.web.origin;
     }
+    if (this.sidecarPermanentlyExited) {
+      return '';
+    }
     return readCurrentElectronBackend()?.baseUrl ?? '';
   }
 
@@ -379,6 +423,13 @@ export class ElectronTransport implements BackendTransport {
             'transport destroyed',
             'transport_closed',
             true
+          );
+        }
+        if (this.sidecarPermanentlyExited) {
+          throw new WebTransportError(
+            'dimo-server sidecar exited permanently',
+            'sidecar_exited',
+            false
           );
         }
         const requestId = randomUUID();
@@ -400,9 +451,24 @@ export class ElectronTransport implements BackendTransport {
               response.details
             );
           }
-          const envelope = JSON.parse(response.bodyText) as {
-            data: unknown;
-          };
+          let envelope: { data?: unknown } | null = null;
+          try {
+            const parsed: unknown = JSON.parse(response.bodyText);
+            if (parsed && typeof parsed === 'object') {
+              envelope = parsed as { data?: unknown };
+            }
+          } catch {
+            envelope = null;
+          }
+          if (!envelope || !('data' in envelope)) {
+            throw new WebTransportError(
+              `Invalid JSON response from host command "${command}"`,
+              'invalid_response',
+              false,
+              undefined,
+              response.status
+            );
+          }
           return envelope.data;
         } finally {
           this.activeProxyRequestIds.delete(requestId);
@@ -467,6 +533,13 @@ export class ElectronTransport implements BackendTransport {
   }
 
   async capabilities(): Promise<ServerCapabilities> {
+    if (this.sidecarPermanentlyExited) {
+      throw new WebTransportError(
+        'dimo-server sidecar exited permanently',
+        'sidecar_exited',
+        false
+      );
+    }
     if (this.capabilitiesCache) {
       return this.capabilitiesCache;
     }
@@ -592,6 +665,13 @@ export class ElectronTransport implements BackendTransport {
     if (this.web) {
       return this.web.artifactPreviewUrl(lease);
     }
+    if (this.sidecarPermanentlyExited) {
+      throw new WebTransportError(
+        'dimo-server sidecar exited permanently',
+        'sidecar_exited',
+        false
+      );
+    }
     const liveBackend = readCurrentElectronBackend();
     if (liveBackend) {
       return this.applyBackend(liveBackend).artifactPreviewUrl(lease);
@@ -606,15 +686,7 @@ export class ElectronTransport implements BackendTransport {
     this.destroyed = true;
     this.capabilitiesCache = null;
     this.capabilitiesPromise = null;
-    const hostRpc = !this.usesCustomWebTransport
-      ? readElectronHostRpc()
-      : undefined;
-    if (hostRpc?.cancel && this.activeProxyRequestIds.size > 0) {
-      for (const requestId of Array.from(this.activeProxyRequestIds)) {
-        hostRpc.cancel(requestId);
-      }
-    }
-    this.activeProxyRequestIds.clear();
+    this.cancelActiveProxyRequests();
     const listeners = this.unlistenSidecarEvents.splice(
       0,
       this.unlistenSidecarEvents.length

@@ -137,11 +137,7 @@ pub(crate) async fn schedule_input(
         "agent_id": target.agent_id,
         "workspace_id": target.workspace_id,
     });
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
         let existing = sqlx::query_as::<_, (String, String, String)>(
             r#"SELECT id, payload_digest, principal_json FROM conversation_delayed_inputs
@@ -149,7 +145,7 @@ pub(crate) async fn schedule_input(
         )
         .bind(input.conversation_id.to_string())
         .bind(input.operation_id.to_string())
-        .fetch_optional(&mut *conn)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
         if let Some((id, stored_digest, stored_principal)) = existing {
@@ -179,7 +175,7 @@ pub(crate) async fn schedule_input(
         .bind(&principal)
         .bind(stamp(deliver_at))
         .bind(now_stamp())
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
         Ok(SendReceipt {
@@ -191,7 +187,7 @@ pub(crate) async fn schedule_input(
         })
     }
     .await;
-    let receipt = finish_immediate(&mut conn, outcome).await?;
+    let receipt = finish_immediate(tx, outcome).await?;
     if !receipt.idempotent_replay {
         notify_delayed_input_changed();
     }

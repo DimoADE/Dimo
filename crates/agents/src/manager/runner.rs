@@ -62,7 +62,7 @@ pub(in crate::manager) struct AgentConnectionRunner {
     pub(in crate::manager) active_prompt: Arc<Mutex<Option<(AgentSessionId, AgentPromptId)>>>,
     // Last inbound ACP traffic for the in-flight prompt; shared with the
     // bridge so an opt-in idle watchdog can fail a silently-hung agent.
-    pub(in crate::manager) last_activity: Arc<Mutex<Instant>>,
+    pub(in crate::manager) last_activity: Arc<std::sync::Mutex<Instant>>,
     pub(in crate::manager) grok_subagent: Arc<Mutex<GrokSubagentTracker>>,
     pub(in crate::manager) grok_mcp: Arc<Mutex<GrokMcpTracker>>,
     pub(in crate::manager) pending_session_id: Arc<Mutex<Option<AgentSessionId>>>,
@@ -349,7 +349,7 @@ impl AgentConnectionRunner {
             idle_compaction: Arc::new(crate::idle_compaction::IdleCompaction::default()),
             stream_dedup: Arc::new(Mutex::new(HashMap::new())),
             active_prompt: Arc::new(Mutex::new(None)),
-            last_activity: Arc::new(Mutex::new(Instant::now())),
+            last_activity: Arc::new(std::sync::Mutex::new(Instant::now())),
             grok_subagent: Arc::new(Mutex::new(GrokSubagentTracker::default())),
             grok_mcp: Arc::new(Mutex::new(GrokMcpTracker::default())),
             pending_session_id: Arc::new(Mutex::new(None)),

@@ -11,6 +11,7 @@ import {
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import { backendCall, backendListen } from '../lib/backendTransport';
+import { safeBase64ToBytes } from '../lib/safeDecode';
 import { createWriteQueue } from '../lib/terminal/writeQueue';
 import { parseTerminalOutputPayload } from '../lib/terminal/outputPayload';
 
@@ -63,8 +64,8 @@ function encodeBase64(str: string): string {
 const sharedTextDecoder = new TextDecoder();
 
 function decodeBase64(base64: string): string {
-  const binString = atob(base64);
-  const bytes = Uint8Array.from(binString, (c) => c.codePointAt(0)!);
+  const bytes = safeBase64ToBytes(base64);
+  if (!bytes) return '';
   return sharedTextDecoder.decode(bytes);
 }
 

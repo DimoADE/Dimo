@@ -1,3 +1,4 @@
+import { safeBase64ToBytes } from '@/lib/safeDecode';
 import type { Offset, Size } from './imagePreviewViewport';
 
 export const ANNOTATION_BRUSH_OPACITY = 0.42;
@@ -731,7 +732,9 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 
 function dataUrlToBlob(dataUrl: string): Blob {
   const [header, body] = dataUrl.split(',');
-  const bytes = Uint8Array.from(atob(body ?? ''), (char) => char.charCodeAt(0));
+  const bytes = safeBase64ToBytes(body ?? '') ?? new Uint8Array(0);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
   const mime = /data:(.*?);/.exec(header ?? '')?.[1] ?? 'image/png';
-  return new Blob([bytes], { type: mime });
+  return new Blob([copy.buffer], { type: mime });
 }

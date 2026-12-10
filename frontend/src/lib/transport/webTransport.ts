@@ -402,7 +402,10 @@ export class WebTransport implements BackendTransport {
           }),
         }
       );
-      const envelope = (await response.json()) as CommandResponse;
+      const envelope = await parseJsonResponse<CommandResponse>(
+        response,
+        `command "${command}"`
+      );
       return envelope.data;
     } finally {
       if (isolated) {
@@ -427,7 +430,9 @@ export class WebTransport implements BackendTransport {
       {},
       this.requestTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS
     )
-      .then((response) => response.json() as Promise<ServerCapabilities>)
+      .then((response) =>
+        parseJsonResponse<ServerCapabilities>(response, 'capabilities')
+      )
       .then((caps) => {
         if (this.capabilitiesPromise === pending) {
           this.capabilitiesCache = caps;
@@ -463,7 +468,10 @@ export class WebTransport implements BackendTransport {
       },
       this.requestTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS
     );
-    return response.json() as Promise<DevicePairingChallenge>;
+    return parseJsonResponse<DevicePairingChallenge>(
+      response,
+      'device pairing'
+    );
   }
 
   artifactPreviewUrl(lease: {
@@ -603,7 +611,17 @@ export class WebTransport implements BackendTransport {
     if (!text.trim()) {
       return undefined as T;
     }
-    return JSON.parse(text) as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch (error) {
+      throw new WebTransportError(
+        `Invalid JSON in response for ${path}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        'invalid_json',
+        true
+      );
+    }
   }
 
   private resolveReady(subscriptionId: string): void {
@@ -890,11 +908,11 @@ export class WebTransport implements BackendTransport {
         },
         this.requestTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS
       );
-      const raw = (await response.json()) as {
+      const raw = await parseJsonResponse<{
         ticket?: unknown;
         expires_at_ms?: unknown;
         data?: { ticket?: unknown; expires_at_ms?: unknown };
-      };
+      }>(response, 'WebSocket ticket');
       const ticket =
         typeof raw?.ticket === 'string' && raw.ticket.trim()
           ? raw.ticket.trim()
@@ -946,12 +964,22 @@ export class WebTransport implements BackendTransport {
   }
 
   private connectSocket(): void {
-    if (
-      this.destroyed ||
-      this.socket ||
-      this.socketOpening ||
-      this.subscriptions.size === 0
-    ) {
+    if (this.destroyed || this.subscriptions.size === 0) {
+      return;
+    }
+    if (this.socket) {
+      const closingState = WebSocket.CLOSING ?? 2;
+      const closedState = WebSocket.CLOSED ?? 3;
+      if (
+        this.socket.readyState === closingState ||
+        this.socket.readyState === closedState
+      ) {
+        this.detachAndClearSocket(this.socket, false);
+      } else {
+        return;
+      }
+    }
+    if (this.socketOpening) {
       return;
     }
     if (this.isE2eeMandatoryFor(this.baseUrl) && !hasSubtleCrypto()) {
@@ -1083,11 +1111,7 @@ export class WebTransport implements BackendTransport {
       }
     };
     socket.onerror = () => {
-      try {
-        socket.close();
-      } catch {
-        this.handleBrokenSocket(socket);
-      }
+      this.handleBrokenSocket(socket, !opened);
     };
     socket.onclose = () => {
       if (this.socket !== socket) {
@@ -1333,15 +1357,23 @@ export class WebTransport implements BackendTransport {
     this.stopKeepalive();
     this.pingTimer = setInterval(() => {
       const socket = this.socket;
-      if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if (!socket) {
+        return;
+      }
+      const closingState = WebSocket.CLOSING ?? 2;
+      const closedState = WebSocket.CLOSED ?? 3;
+      if (
+        socket.readyState === closingState ||
+        socket.readyState === closedState
+      ) {
+        this.handleBrokenSocket(socket);
+        return;
+      }
+      if (socket.readyState !== WebSocket.OPEN) {
         return;
       }
       if (this.awaitingPong) {
-        try {
-          socket.close();
-        } catch {
-          this.handleBrokenSocket(socket);
-        }
+        this.handleBrokenSocket(socket);
         return;
       }
       this.awaitingPong = true;
@@ -1387,7 +1419,7 @@ export class WebTransport implements BackendTransport {
     if (this.destroyed || this.subscriptions.size === 0) {
       return;
     }
-    const socket = this.socket;
+    let socket = this.socket;
     if (socket?.readyState === WebSocket.OPEN) {
       // Restart the keepalive interval before marking awaitingPong so an
       // imminent timer tick cannot mistake this fresh probe for a missed pong.
@@ -1395,6 +1427,14 @@ export class WebTransport implements BackendTransport {
       this.awaitingPong = true;
       this.safeSend(socket, JSON.stringify({ type: 'ping' }));
       return;
+    }
+    if (
+      socket &&
+      (socket.readyState === (WebSocket.CLOSING ?? 2) ||
+        socket.readyState === (WebSocket.CLOSED ?? 3))
+    ) {
+      this.detachAndClearSocket(socket, false);
+      socket = undefined;
     }
     if (!socket) {
       if (this.reconnectTimer) {
@@ -1553,23 +1593,43 @@ export class WebTransport implements BackendTransport {
     }
   }
 
-  private handleBrokenSocket(socket: WebSocket): void {
+  private detachAndClearSocket(
+    socket: WebSocket,
+    failedBeforeOpen: boolean
+  ): boolean {
     if (this.socket !== socket) {
       try {
         socket.close();
       } catch {
         // Ignore secondary close errors on a stale socket.
       }
-      return;
+      return false;
     }
+    const failedSession = this.socketE2eeSession;
     this.stopKeepalive();
     this.socket = undefined;
     this.socketE2eeSession = undefined;
+    if (
+      failedSession &&
+      (failedBeforeOpen || this.e2eeSession === failedSession)
+    ) {
+      this.e2eeSession = undefined;
+    }
     this.detachSocketHandlers(socket);
     try {
       socket.close();
     } catch {
       // Ignore secondary close errors on a broken socket.
+    }
+    return true;
+  }
+
+  private handleBrokenSocket(
+    socket: WebSocket,
+    failedBeforeOpen = false
+  ): void {
+    if (!this.detachAndClearSocket(socket, failedBeforeOpen)) {
+      return;
     }
     if (!this.destroyed && this.subscriptions.size > 0) {
       this.handleWsFailure();
@@ -1585,6 +1645,23 @@ export class WebTransport implements BackendTransport {
 
   private webSocketUrl(): string {
     return `${this.baseUrl.replace(/^http/, 'ws')}/api/v1/ws`;
+  }
+}
+
+async function parseJsonResponse<T>(
+  response: Response,
+  context: string
+): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    throw new WebTransportError(
+      `Invalid JSON in ${context}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      'invalid_json',
+      true
+    );
   }
 }
 

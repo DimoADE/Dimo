@@ -1,9 +1,12 @@
 //! Thin client for the companion → broker socket. Connects per call, frames one
 //! [`BrokerMessage`], and reads one [`BrokerResponse`] back.
 
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use delegation_proto::{BrokerMessage, BrokerResponse, read_frame, write_frame};
+
+pub(crate) const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const LONG_WAIT_HTTP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Workspace reqwest is rustls `no-provider`. Sidecar processes must install a
 /// crypto provider before any TLS client is built, same as the Host binary.
@@ -11,13 +14,78 @@ pub fn install_rustls_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-fn http_client() -> std::io::Result<reqwest::Client> {
-    install_rustls_crypto_provider();
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(2))
-        .no_proxy()
-        .build()
-        .map_err(|error| std::io::Error::other(error.to_string()))
+pub(crate) fn shared_http_client() -> std::io::Result<&'static reqwest::Client> {
+    static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let result = HTTP_CLIENT.get_or_init(|| {
+        install_rustls_crypto_provider();
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(DEFAULT_HTTP_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .no_proxy()
+            .build()
+            .map_err(|error| error.to_string())
+    });
+    match result {
+        Ok(client) => Ok(client),
+        Err(message) => Err(std::io::Error::other(message.clone())),
+    }
+}
+
+fn timeout_for_broker_message(message: &BrokerMessage) -> Duration {
+    match message {
+        BrokerMessage::Ask(_) | BrokerMessage::RequestSecret(_) => LONG_WAIT_HTTP_TIMEOUT,
+        BrokerMessage::Collaborate(req) if req.name == "request_approval" => LONG_WAIT_HTTP_TIMEOUT,
+        BrokerMessage::Status(req) => match req.wait_ms {
+            None => DEFAULT_HTTP_TIMEOUT,
+            Some(0) => LONG_WAIT_HTTP_TIMEOUT,
+            Some(ms) => Duration::from_millis(ms)
+                .saturating_add(Duration::from_secs(30))
+                .clamp(DEFAULT_HTTP_TIMEOUT, LONG_WAIT_HTTP_TIMEOUT),
+        },
+        BrokerMessage::SessionWait(req) => match req.wait_ms {
+            None | Some(0) => LONG_WAIT_HTTP_TIMEOUT,
+            Some(ms) => Duration::from_millis(ms)
+                .saturating_add(Duration::from_secs(30))
+                .clamp(DEFAULT_HTTP_TIMEOUT, LONG_WAIT_HTTP_TIMEOUT),
+        },
+        _ => DEFAULT_HTTP_TIMEOUT,
+    }
+}
+
+fn timeout_for_mcp_tool(tool_name: &str, arguments: &serde_json::Value) -> Duration {
+    let is_long_wait = matches!(
+        tool_name,
+        "thread_wait" | "project_clone" | "worker_dispatch" | "worker_batch_dispatch"
+    ) || (tool_name == "delegate_task"
+        && arguments
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|mode| {
+                matches!(mode.to_ascii_lowercase().as_str(), "wait" | "sync")
+            }));
+    if !is_long_wait {
+        return DEFAULT_HTTP_TIMEOUT;
+    }
+    let explicit_wait = arguments
+        .get("wait_ms")
+        .or_else(|| arguments.get("timeout_ms"))
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .or_else(|| {
+            arguments
+                .get("timeout_seconds")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&secs| secs > 0)
+                .map(Duration::from_secs)
+        });
+    explicit_wait
+        .map(|d| {
+            d.saturating_add(Duration::from_secs(30))
+                .clamp(DEFAULT_HTTP_TIMEOUT, LONG_WAIT_HTTP_TIMEOUT)
+        })
+        .unwrap_or(LONG_WAIT_HTTP_TIMEOUT)
 }
 
 /// POST one broker message to the Host HTTP companion endpoint.
@@ -28,8 +96,30 @@ pub async fn call_http(
     product: &str,
     message: &BrokerMessage,
 ) -> std::io::Result<BrokerResponse> {
+    call_http_with_timeout(
+        server_url,
+        server_token,
+        conversation_id,
+        product,
+        message,
+        timeout_for_broker_message(message),
+    )
+    .await
+}
+
+pub async fn call_http_with_timeout(
+    server_url: &str,
+    server_token: Option<&str>,
+    conversation_id: Option<&str>,
+    product: &str,
+    message: &BrokerMessage,
+    request_timeout: Duration,
+) -> std::io::Result<BrokerResponse> {
     let url = format!("{}/internal/companion", server_url.trim_end_matches('/'));
-    let mut request = http_client()?.post(url).json(message);
+    let mut request = shared_http_client()?
+        .post(url)
+        .timeout(request_timeout)
+        .json(message);
     if let Some(token) = server_token {
         request = request.bearer_auth(token);
     }
@@ -37,20 +127,21 @@ pub async fn call_http(
         request = request.header("x-dimo-conversation-id", conversation_id);
     }
     request = request.header("x-dimo-product", product);
-    let response = request
-        .send()
-        .await
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let map_reqwest_err = |error: reqwest::Error| {
+        if error.is_timeout() {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, error.to_string())
+        } else {
+            std::io::Error::other(error.to_string())
+        }
+    };
+    let response = request.send().await.map_err(map_reqwest_err)?;
     if !response.status().is_success() {
         return Err(std::io::Error::other(format!(
             "companion http {}",
             response.status()
         )));
     }
-    response
-        .json()
-        .await
-        .map_err(|error| std::io::Error::other(error.to_string()))
+    response.json().await.map_err(map_reqwest_err)
 }
 
 /// POST one JSON-RPC 2.0 `tools/call` to the Host unified Streamable HTTP `/mcp`
@@ -66,8 +157,32 @@ pub async fn call_mcp_http(
     arguments: &serde_json::Value,
     parent_tool_use_id: &str,
 ) -> Result<serde_json::Value, HostCallError> {
+    call_mcp_http_with_timeout(
+        server_url,
+        bearer_token,
+        conversation_id,
+        product,
+        tool_name,
+        arguments,
+        parent_tool_use_id,
+        timeout_for_mcp_tool(tool_name, arguments),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn call_mcp_http_with_timeout(
+    server_url: &str,
+    bearer_token: Option<&str>,
+    conversation_id: Option<&str>,
+    product: &str,
+    tool_name: &str,
+    arguments: &serde_json::Value,
+    parent_tool_use_id: &str,
+    request_timeout: Duration,
+) -> Result<serde_json::Value, HostCallError> {
     let url = format!("{}/mcp", server_url.trim_end_matches('/'));
-    let client = http_client().map_err(|err| HostCallError::transport(err.to_string()))?;
+    let client = shared_http_client().map_err(|err| HostCallError::transport(err.to_string()))?;
     let mut params = serde_json::json!({
         "name": tool_name,
         "arguments": arguments,
@@ -87,7 +202,7 @@ pub async fn call_mcp_http(
         "params": params,
     });
 
-    let mut request = client.post(&url).json(&body);
+    let mut request = client.post(&url).timeout(request_timeout).json(&body);
     if let Some(token) = bearer_token.filter(|t| !t.trim().is_empty()) {
         request = request.bearer_auth(token);
     }
@@ -295,16 +410,41 @@ pub async fn call_host_v1_command(
     operation_id: &str,
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, HostCallError> {
+    call_host_v1_command_with_timeout(
+        server_url,
+        server_token,
+        conversation_id,
+        command,
+        operation_id,
+        args,
+        DEFAULT_HTTP_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn call_host_v1_command_with_timeout(
+    server_url: &str,
+    server_token: Option<&str>,
+    conversation_id: Option<&str>,
+    command: &str,
+    operation_id: &str,
+    args: &serde_json::Value,
+    request_timeout: Duration,
+) -> Result<serde_json::Value, HostCallError> {
     let url = format!(
         "{}/api/v1/call/{}",
         server_url.trim_end_matches('/'),
         command
     );
-    let client = http_client().map_err(|err| HostCallError::transport(err.to_string()))?;
-    let mut request = client.post(&url).json(&serde_json::json!({
-        "operation_id": operation_id,
-        "args": args,
-    }));
+    let client = shared_http_client().map_err(|err| HostCallError::transport(err.to_string()))?;
+    let mut request = client
+        .post(&url)
+        .timeout(request_timeout)
+        .json(&serde_json::json!({
+            "operation_id": operation_id,
+            "args": args,
+        }));
     if let Some(token) = server_token.filter(|t| !t.trim().is_empty()) {
         request = request.bearer_auth(token);
     }
@@ -400,5 +540,211 @@ async fn open_pipe(
             }
             Err(err) => return Err(err),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use delegation_proto::{BrokerAskRequest, BrokerCollaborateRequest, BrokerStatusRequest};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn shared_http_client_reuses_single_pooled_instance() {
+        let first = shared_http_client().expect("first shared client");
+        let second = shared_http_client().expect("second shared client");
+        assert!(
+            std::ptr::eq(first, second),
+            "expected shared_http_client() to return the exact same OnceLock-backed instance"
+        );
+    }
+
+    #[test]
+    fn timeout_selection_distinguishes_default_and_long_wait_operations() {
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Ping),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Ask(BrokerAskRequest {
+                token: "t".into(),
+                questions: serde_json::json!([]),
+            })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Collaborate(BrokerCollaborateRequest {
+                token: "t".into(),
+                name: "request_approval".into(),
+                arguments: serde_json::json!({}),
+            })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Collaborate(BrokerCollaborateRequest {
+                token: "t".into(),
+                name: "list_spaces".into(),
+                arguments: serde_json::json!({}),
+            })),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Status(BrokerStatusRequest {
+                token: "t".into(),
+                task_ids: vec![],
+                wait_ms: None,
+            })),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Status(BrokerStatusRequest {
+                token: "t".into(),
+                task_ids: vec![],
+                wait_ms: Some(0),
+            })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Status(BrokerStatusRequest {
+                token: "t".into(),
+                task_ids: vec![],
+                wait_ms: Some(120_000),
+            })),
+            Duration::from_secs(150)
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("task_status", &serde_json::json!({})),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("thread_list", &serde_json::json!({})),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("thread_wait", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("thread_wait", &serde_json::json!({ "timeout_ms": 60_000 })),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("delegate_task", &serde_json::json!({ "mode": "wait" })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool(
+                "delegate_task",
+                &serde_json::json!({ "mode": "WAIT", "timeout_ms": 120_000 })
+            ),
+            Duration::from_secs(150)
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("delegate_task", &serde_json::json!({ "mode": "sync" })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("delegate_task", &serde_json::json!({ "mode": "async" })),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("project_clone", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("worker_dispatch", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("worker_batch_dispatch", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_calls_enforce_timeout_against_stalled_loopback_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("listener local addr");
+        let server_url = format!("http://{addr}");
+
+        // Accept sockets and intentionally hold them open without sending any response bytes.
+        let accept_task = tokio::spawn(async move {
+            let mut held_sockets = Vec::new();
+            for _ in 0..3 {
+                if let Ok((stream, _)) = listener.accept().await {
+                    held_sockets.push(stream);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(held_sockets);
+        });
+
+        let timeout = Duration::from_millis(150);
+
+        let started = std::time::Instant::now();
+        let companion_err = call_http_with_timeout(
+            &server_url,
+            None,
+            None,
+            "superagent",
+            &BrokerMessage::Ping,
+            timeout,
+        )
+        .await
+        .expect_err("stalled /internal/companion request must time out");
+        assert_eq!(
+            companion_err.kind(),
+            std::io::ErrorKind::TimedOut,
+            "expected TimedOut error, got: {companion_err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "companion timeout took too long: {:?}",
+            started.elapsed()
+        );
+
+        let started = std::time::Instant::now();
+        let mcp_err = call_mcp_http_with_timeout(
+            &server_url,
+            None,
+            None,
+            "superagent",
+            "task_status",
+            &serde_json::json!({}),
+            "",
+            timeout,
+        )
+        .await
+        .expect_err("stalled /mcp request must time out");
+        assert_eq!(mcp_err.code, "host_transport_error");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "/mcp timeout took too long: {:?}",
+            started.elapsed()
+        );
+
+        let started = std::time::Instant::now();
+        let v1_err = call_host_v1_command_with_timeout(
+            &server_url,
+            None,
+            None,
+            "workflow_list",
+            "op-timeout-test",
+            &serde_json::json!({}),
+            timeout,
+        )
+        .await
+        .expect_err("stalled /api/v1/call request must time out");
+        assert_eq!(v1_err.code, "host_transport_error");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "/api/v1/call timeout took too long: {:?}",
+            started.elapsed()
+        );
+
+        accept_task.abort();
     }
 }

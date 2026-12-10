@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +17,14 @@ vi.mock('electron', () => ({
       onHandlers.set(channel, handler);
     }),
   },
+  dialog: {
+    showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
+    showSaveDialog: vi.fn(async () => ({ canceled: true, filePath: undefined })),
+  },
+  shell: {
+    openExternal: vi.fn(async () => undefined),
+    showItemInFolder: vi.fn(),
+  },
 }));
 
 import {
@@ -23,10 +34,13 @@ import {
   type HostRpcProxyResponse,
 } from '../shared/ipcContract';
 import {
+  isTrustedDesktopAppSender,
   isTrustedLocalHostSender,
   registerIpcHandlers,
   type IpcContext,
 } from './ipc';
+import { INTERNAL_FS_AUTHORIZE_DROPPED_PATHS_CHANNEL } from './osBridge';
+import { PreviewAssetScope } from './protocol';
 
 function createFakeSender(
   id: number,
@@ -507,5 +521,521 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     expect(broadcastEvent).toHaveBeenCalledWith('theme-changed', {
       theme: 'dark',
     });
+  });
+
+  it('enforces trusted desktop sender checks on SHELL_INVOKE, FS_*, DIALOG_*, and SHELL_OPEN_EXTERNAL', async () => {
+    const mainSender = createFakeSender(200);
+    const remoteSender = createFakeSender(201);
+    const toastSender = createFakeSender(202);
+    const webviewSender = createFakeSender(203, { type: 'webview' });
+    const unknownSender = createFakeSender(204);
+    const labels = new Map<unknown, string>([
+      [mainSender, 'main'],
+      [remoteSender, 'host-remote-1'],
+      [toastSender, 'desktop-toast'],
+      [webviewSender, 'main'],
+    ]);
+
+    const markWindowReady = vi.fn();
+    const hideCurrent = vi.fn();
+    const assetScope = new PreviewAssetScope();
+
+    const context = {
+      appVersion: '0.5.4',
+      windows: {
+        getLabelForWebContents: (wc: unknown) => labels.get(wc) ?? 'main',
+        getRegisteredLabelForWebContents: (wc: unknown) =>
+          labels.get(wc) ?? null,
+        getWindowForWebContents: () => undefined,
+        getAllowedAppOrigin: () => 'dimo://app',
+        isDeveloperModeEnabled: () => false,
+        isDevSession: () => false,
+        broadcastEvent: vi.fn(),
+      },
+      sidecar: {
+        getConnectionOrNull: () => null,
+        getStatus: () => 'running',
+        getCachedCapabilities: () => null,
+        fetchCapabilities: vi.fn(),
+        proxyHostCommand: vi.fn(),
+      },
+      assetScope,
+      toast: { markWindowReady, hideCurrent },
+      deeplinks: {},
+      chrome: {},
+      browser: {},
+      browserRpc: {},
+      updater: {},
+      onExitRequested: vi.fn(async () => undefined),
+    } as unknown as IpcContext;
+
+    registerIpcHandlers(context);
+
+    // isTrustedDesktopAppSender permits main & remote host windows, rejects toast/webview/subframe/wrong origin
+    expect(
+      isTrustedDesktopAppSender(
+        createInvokeEvent({ sender: mainSender }),
+        context.windows
+      )
+    ).toBe(true);
+    expect(
+      isTrustedDesktopAppSender(
+        createInvokeEvent({ sender: remoteSender }),
+        context.windows
+      )
+    ).toBe(true);
+    expect(
+      isTrustedDesktopAppSender(
+        createInvokeEvent({ sender: toastSender }),
+        context.windows
+      )
+    ).toBe(false);
+    expect(
+      isTrustedDesktopAppSender(
+        createInvokeEvent({ sender: webviewSender }),
+        context.windows
+      )
+    ).toBe(false);
+
+    const untrustedEvents = [
+      createInvokeEvent({ sender: webviewSender }),
+      createInvokeEvent({ sender: unknownSender }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameParent: { url: 'dimo://app/' },
+      }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameUrl: 'https://evil.example/app',
+      }),
+      createInvokeEvent({ sender: mainSender, omitFrame: true }),
+    ];
+
+    const shellInvoke = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+    const fsRead = handleHandlers.get(IPC_CHANNELS.FS_READ_FILE)!;
+    const fsWrite = handleHandlers.get(IPC_CHANNELS.FS_WRITE_FILE)!;
+    const fsWriteText = handleHandlers.get(IPC_CHANNELS.FS_WRITE_TEXT_FILE)!;
+    const dialogOpen = handleHandlers.get(IPC_CHANNELS.DIALOG_OPEN)!;
+    const dialogSave = handleHandlers.get(IPC_CHANNELS.DIALOG_SAVE)!;
+    const openExternal = handleHandlers.get(IPC_CHANNELS.SHELL_OPEN_EXTERNAL)!;
+    const authorizeDropped = onHandlers.get(
+      INTERNAL_FS_AUTHORIZE_DROPPED_PATHS_CHANNEL
+    )!;
+
+    for (const badEvent of untrustedEvents) {
+      await expect(
+        Promise.resolve().then(() =>
+          shellInvoke(badEvent, 'allow_preview_asset_scope', { path: '/tmp/a' })
+        )
+      ).rejects.toThrow(/restricted to trusted/i);
+      await expect(
+        Promise.resolve().then(() => fsRead(badEvent, '/tmp/a'))
+      ).rejects.toThrow(/restricted to trusted/i);
+      await expect(
+        Promise.resolve().then(() =>
+          fsWrite(badEvent, '/tmp/a', new Uint8Array([1]))
+        )
+      ).rejects.toThrow(/restricted to trusted/i);
+      await expect(
+        Promise.resolve().then(() => fsWriteText(badEvent, '/tmp/a', 'x'))
+      ).rejects.toThrow(/restricted to trusted/i);
+      await expect(
+        Promise.resolve().then(() => dialogOpen(badEvent, {}))
+      ).rejects.toThrow(/restricted to trusted/i);
+      await expect(
+        Promise.resolve().then(() => dialogSave(badEvent, {}))
+      ).rejects.toThrow(/restricted to trusted/i);
+      await expect(
+        Promise.resolve().then(() => openExternal(badEvent, 'https://example.com'))
+      ).rejects.toThrow(/restricted to trusted/i);
+      // ipcMain.on dropped-path channel ignores untrusted senders silently
+      expect(() => authorizeDropped(badEvent, ['/tmp/a'])).not.toThrow();
+    }
+
+    // desktop-toast is denied FS_* and arbitrary shell commands, but allowed toast lifecycle commands
+    await expect(
+      Promise.resolve().then(() =>
+        fsRead(createInvokeEvent({ sender: toastSender }), '/tmp/a')
+      )
+    ).rejects.toThrow(/restricted to trusted/i);
+    await expect(
+      Promise.resolve().then(() =>
+        shellInvoke(
+          createInvokeEvent({ sender: toastSender }),
+          'allow_preview_asset_scope',
+          { path: '/tmp/a' }
+        )
+      )
+    ).rejects.toThrow(/not permitted from desktop-toast/i);
+    await shellInvoke(
+      createInvokeEvent({ sender: toastSender }),
+      'desktop_toast_window_ready'
+    );
+    expect(markWindowReady).toHaveBeenCalledTimes(1);
+
+    // Remote host-* window cannot invoke local-only allow_preview_asset_scope
+    await expect(
+      Promise.resolve().then(() =>
+        shellInvoke(
+          createInvokeEvent({ sender: remoteSender }),
+          'allow_preview_asset_scope',
+          { path: '/tmp/a' }
+        )
+      )
+    ).rejects.toThrow(/restricted to trusted local windows/i);
+  });
+
+  it('decouples allow_preview_asset_scope from FS_READ_FILE so preview scope cannot bypass AuthorizedLocalPathRegistry', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-ipc-scope-'));
+    try {
+      const targetFile = path.join(tempDir, 'secret.txt');
+      fs.writeFileSync(targetFile, 'preview-only-content', 'utf8');
+
+      const mainSender = createFakeSender(210);
+      const webviewSender = createFakeSender(211, { type: 'webview' });
+      const labels = new Map<unknown, string>([
+        [mainSender, 'main'],
+        [webviewSender, 'main'],
+      ]);
+      const assetScope = new PreviewAssetScope();
+
+      registerIpcHandlers({
+        appVersion: '0.5.4',
+        windows: {
+          getLabelForWebContents: (wc: unknown) => labels.get(wc) ?? 'main',
+          getRegisteredLabelForWebContents: (wc: unknown) =>
+            labels.get(wc) ?? null,
+          getAllowedAppOrigin: () => 'dimo://app',
+          isDeveloperModeEnabled: () => false,
+          isDevSession: () => false,
+          broadcastEvent: vi.fn(),
+        },
+        sidecar: {
+          getConnectionOrNull: () => null,
+          getStatus: () => 'running',
+          getCachedCapabilities: () => null,
+          fetchCapabilities: vi.fn(),
+          proxyHostCommand: vi.fn(),
+        },
+        assetScope,
+        toast: {},
+        deeplinks: {},
+        chrome: {},
+        browser: {},
+        browserRpc: {},
+        updater: {},
+        onExitRequested: vi.fn(async () => undefined),
+      } as unknown as IpcContext);
+
+      const shellInvoke = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+      const fsRead = handleHandlers.get(IPC_CHANNELS.FS_READ_FILE)!;
+      const authorizeDropped = onHandlers.get(
+        INTERNAL_FS_AUTHORIZE_DROPPED_PATHS_CHANNEL
+      )!;
+      const mainEv = createInvokeEvent({ sender: mainSender });
+
+      // Granting preview asset scope enables dimo-asset:// previews...
+      await shellInvoke(mainEv, 'allow_preview_asset_scope', { path: tempDir });
+      expect(assetScope.isAllowed(targetFile)).toBe(true);
+
+      // ...but MUST NOT unlock FS_READ_FILE.
+      await expect(
+        Promise.resolve().then(() => fsRead(mainEv, targetFile))
+      ).rejects.toThrow(/unauthorized local file read/i);
+
+      // Untrusted webview calling dropped-path channel MUST NOT grant read access.
+      authorizeDropped(createInvokeEvent({ sender: webviewSender }), [targetFile]);
+      await expect(
+        Promise.resolve().then(() => fsRead(mainEv, targetFile))
+      ).rejects.toThrow(/unauthorized local file read/i);
+
+      // Explicit OS drag-and-drop authorization from trusted window allows FS_READ_FILE.
+      authorizeDropped(mainEv, [targetFile]);
+      const bytes = (await fsRead(mainEv, targetFile)) as Uint8Array;
+      expect(Buffer.from(bytes).toString('utf8')).toBe('preview-only-content');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts in-flight activeHostCalls on main-frame reload and render-process-gone, ignoring SPA and subframe navigations', async () => {
+    const { settingsSender, proxyHostCommand } = setupIpcHarness(null);
+    const hostCallHandler = handleHandlers.get(IPC_CHANNELS.HOST_CALL)!;
+
+    const capturedSignals: AbortSignal[] = [];
+    proxyHostCommand.mockImplementation(
+      (params: { signal: AbortSignal }) =>
+        new Promise<HostRpcProxyResponse>((resolve) => {
+          capturedSignals.push(params.signal);
+          params.signal.addEventListener('abort', () => {
+            resolve({
+              ok: false,
+              status: 0,
+              code: 'aborted',
+              message: 'aborted',
+              retryable: true,
+            });
+          });
+        })
+    );
+
+    // 1. In-place SPA navigation and subframe navigation must NOT abort activeHostCalls
+    const call1 = hostCallHandler(
+      createInvokeEvent({ sender: settingsSender }),
+      { requestId: 'req-nav-1', command: 'get_projects' }
+    );
+    expect(capturedSignals).toHaveLength(1);
+
+    // Electron 35+ event object form: in-place SPA navigation
+    settingsSender.emit('did-start-navigation', {
+      isMainFrame: true,
+      isInPlace: true,
+    });
+    // Subframe navigation
+    settingsSender.emit('did-start-navigation', {
+      isMainFrame: false,
+      isInPlace: false,
+    });
+    expect(capturedSignals[0]!.aborted).toBe(false);
+
+    // Full main-frame reload (event object form) aborts in-flight call
+    settingsSender.emit('did-start-navigation', {
+      isMainFrame: true,
+      isInPlace: false,
+    });
+    expect(capturedSignals[0]!.aborted).toBe(true);
+    await expect(call1).resolves.toMatchObject({ ok: false, code: 'aborted' });
+
+    // 2. Legacy positional did-start-navigation(event, url, isInPlace, isMainFrame) aborts on main-frame reload
+    const call2 = hostCallHandler(
+      createInvokeEvent({ sender: settingsSender }),
+      { requestId: 'req-nav-2', command: 'get_projects' }
+    );
+    expect(capturedSignals).toHaveLength(2);
+    settingsSender.emit(
+      'did-start-navigation',
+      {},
+      'dimo://app/settings',
+      false,
+      true
+    );
+    expect(capturedSignals[1]!.aborted).toBe(true);
+    await expect(call2).resolves.toMatchObject({ ok: false, code: 'aborted' });
+
+    // 3. render-process-gone aborts in-flight calls
+    const call3 = hostCallHandler(
+      createInvokeEvent({ sender: settingsSender }),
+      { requestId: 'req-gone-3', command: 'get_projects' }
+    );
+    expect(capturedSignals).toHaveLength(3);
+    settingsSender.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(capturedSignals[2]!.aborted).toBe(true);
+    await expect(call3).resolves.toMatchObject({ ok: false, code: 'aborted' });
+  });
+
+  it('allows set_app_icon from host-* and no-ops from desktop-toast, while enforcing ACLs on UPDATER_* and WINDOW_SET_ZOOM', async () => {
+    const mainSender = Object.assign(createFakeSender(300), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const settingsSender = Object.assign(createFakeSender(301), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const remoteSender = Object.assign(createFakeSender(302), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const toastSender = Object.assign(createFakeSender(303), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const webviewSender = Object.assign(
+      createFakeSender(304, { type: 'webview' }),
+      {
+        isDestroyed: () => false,
+        send: vi.fn(),
+        setZoomFactor: vi.fn(),
+      }
+    );
+    const unknownSender = Object.assign(createFakeSender(305), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+
+    const labels = new Map<unknown, string>([
+      [mainSender, 'main'],
+      [settingsSender, 'settings'],
+      [remoteSender, 'host-remote-1'],
+      [toastSender, 'desktop-toast'],
+      [webviewSender, 'main'],
+    ]);
+
+    const setAppIcon = vi.fn();
+    const setZoomFactor = vi.fn();
+    const updaterCheck = vi.fn(async () => null);
+    const updaterDownload = vi.fn(async () => undefined);
+    const updaterInstall = vi.fn(async () => undefined);
+    const updaterClose = vi.fn(async () => undefined);
+    const updaterRelaunch = vi.fn(async () => undefined);
+
+    registerIpcHandlers({
+      appVersion: '0.5.4',
+      windows: {
+        getLabelForWebContents: (wc: unknown) => labels.get(wc) ?? 'main',
+        getRegisteredLabelForWebContents: (wc: unknown) =>
+          labels.get(wc) ?? null,
+        getWindowForWebContents: () => undefined,
+        getAllowedAppOrigin: () => 'dimo://app',
+        isDeveloperModeEnabled: () => false,
+        isDevSession: () => false,
+        broadcastEvent: vi.fn(),
+        setZoomFactor,
+      },
+      sidecar: {
+        getConnectionOrNull: () => null,
+        getStatus: () => 'running',
+        getCachedCapabilities: () => null,
+        fetchCapabilities: vi.fn(),
+        proxyHostCommand: vi.fn(),
+      },
+      assetScope: new PreviewAssetScope(),
+      toast: {},
+      deeplinks: {},
+      chrome: { setAppIcon },
+      browser: {},
+      browserRpc: {},
+      updater: {
+        check: updaterCheck,
+        download: updaterDownload,
+        install: updaterInstall,
+        close: updaterClose,
+        relaunch: updaterRelaunch,
+      },
+      onExitRequested: vi.fn(async () => undefined),
+    } as unknown as IpcContext);
+
+    const shellInvoke = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+    const updaterCheckHandler = handleHandlers.get(IPC_CHANNELS.UPDATER_CHECK)!;
+    const updaterDownloadHandler = handleHandlers.get(
+      IPC_CHANNELS.UPDATER_DOWNLOAD
+    )!;
+    const updaterInstallHandler = handleHandlers.get(
+      IPC_CHANNELS.UPDATER_INSTALL
+    )!;
+    const updaterCloseHandler = handleHandlers.get(IPC_CHANNELS.UPDATER_CLOSE)!;
+    const updaterRelaunchHandler = handleHandlers.get(
+      IPC_CHANNELS.UPDATER_RELAUNCH
+    )!;
+    const windowSetZoomHandler = handleHandlers.get(
+      IPC_CHANNELS.WINDOW_SET_ZOOM
+    )!;
+
+    // 1. set_app_icon succeeds from host-* and delegates callerLabel to chrome.setAppIcon
+    await expect(
+      shellInvoke(createInvokeEvent({ sender: remoteSender }), 'set_app_icon', {
+        style: 'lite',
+        theme: 'dark',
+      })
+    ).resolves.toBeNull();
+    expect(setAppIcon).toHaveBeenCalledWith('host-remote-1', 'lite', 'dark');
+
+    // desktop-toast calling set_app_icon (e.g. from <ThemeProvider>) safely no-ops without throwing
+    setAppIcon.mockClear();
+    await expect(
+      shellInvoke(createInvokeEvent({ sender: toastSender }), 'set_app_icon', {
+        style: 'default',
+        theme: 'dark',
+      })
+    ).resolves.toBeNull();
+    expect(setAppIcon).not.toHaveBeenCalled();
+
+    // 2. All five UPDATER_* handlers reject remote host-*, desktop-toast, and untrusted frames
+    const deniedUpdaterEvents = [
+      createInvokeEvent({ sender: remoteSender }),
+      createInvokeEvent({ sender: toastSender }),
+      createInvokeEvent({ sender: webviewSender }),
+      createInvokeEvent({ sender: unknownSender }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameParent: { url: 'dimo://app/' },
+      }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameUrl: 'https://evil.example/app',
+      }),
+      createInvokeEvent({ sender: mainSender, omitFrame: true }),
+    ];
+
+    for (const badEvent of deniedUpdaterEvents) {
+      await expect(
+        Promise.resolve().then(() => updaterCheckHandler(badEvent, {}))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterDownloadHandler(badEvent, 'tok-1'))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterInstallHandler(badEvent, 'tok-1'))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterCloseHandler(badEvent, 'tok-1'))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterRelaunchHandler(badEvent))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+    }
+
+    expect(updaterCheck).not.toHaveBeenCalled();
+    expect(updaterDownload).not.toHaveBeenCalled();
+    expect(updaterInstall).not.toHaveBeenCalled();
+    expect(updaterClose).not.toHaveBeenCalled();
+    expect(updaterRelaunch).not.toHaveBeenCalled();
+
+    // Local main/settings windows succeed on all UPDATER_* handlers
+    const mainEv = createInvokeEvent({ sender: mainSender });
+    const settingsEv = createInvokeEvent({ sender: settingsSender });
+    await updaterCheckHandler(mainEv, { timeout: 1000 });
+    await updaterDownloadHandler(settingsEv, 'tok-1');
+    await updaterInstallHandler(mainEv, 'tok-1');
+    await updaterCloseHandler(mainEv, 'tok-1');
+    await updaterRelaunchHandler(mainEv);
+    expect(updaterCheck).toHaveBeenCalledTimes(1);
+    expect(updaterDownload).toHaveBeenCalledTimes(1);
+    expect(updaterInstall).toHaveBeenCalledTimes(1);
+    expect(updaterClose).toHaveBeenCalledTimes(1);
+    expect(updaterRelaunch).toHaveBeenCalledTimes(1);
+
+    // 3. WINDOW_SET_ZOOM rejects untrusted frames and desktop-toast, allows trusted app windows
+    const deniedZoomEvents = [
+      createInvokeEvent({ sender: toastSender }),
+      createInvokeEvent({ sender: webviewSender }),
+      createInvokeEvent({ sender: unknownSender }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameParent: { url: 'dimo://app/' },
+      }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameUrl: 'https://evil.example/app',
+      }),
+      createInvokeEvent({ sender: mainSender, omitFrame: true }),
+    ];
+
+    for (const badEvent of deniedZoomEvents) {
+      await expect(
+        Promise.resolve().then(() => windowSetZoomHandler(badEvent, 1.25))
+      ).rejects.toThrow(/restricted to trusted desktop application windows/i);
+    }
+    expect(setZoomFactor).not.toHaveBeenCalled();
+
+    await windowSetZoomHandler(mainEv, 1.25);
+    await windowSetZoomHandler(createInvokeEvent({ sender: remoteSender }), 1.1);
+    expect(setZoomFactor).toHaveBeenCalledWith(1.25);
+    expect(setZoomFactor).toHaveBeenCalledWith(1.1);
   });
 });

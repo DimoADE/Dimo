@@ -425,7 +425,17 @@ export function WorkflowInspector() {
       ]);
       let definition = parsedDefinitionsRef.current.get(version.id);
       if (!definition) {
-        definition = JSON.parse(version.normalizedJson) as WorkflowDefinition;
+        try {
+          definition = JSON.parse(version.normalizedJson) as WorkflowDefinition;
+        } catch (parseError) {
+          throw new Error(
+            `Invalid workflow definition JSON for version ${version.id}: ${
+              parseError instanceof Error
+                ? parseError.message
+                : String(parseError)
+            }`
+          );
+        }
         if (parsedDefinitionsRef.current.size >= 16) {
           parsedDefinitionsRef.current.clear();
         }

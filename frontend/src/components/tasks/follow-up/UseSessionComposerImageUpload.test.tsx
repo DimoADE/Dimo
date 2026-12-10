@@ -251,4 +251,76 @@ describe('useSessionComposerImageUpload', () => {
 
     expect(onError).toHaveBeenCalledWith('missing field `fileName`');
   });
+
+  it('ignores stale upload results when workspace or session changes mid-upload', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    let resolveUpload!: (value: {
+      id: string;
+      original_name: string;
+      file_path: string;
+    }) => void;
+    uploadForAttemptMock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveUpload = resolve;
+      })
+    );
+    const saveToScratch = vi.fn();
+    const onError = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({
+        workspaceId,
+        sessionId,
+      }: {
+        workspaceId: string;
+        sessionId: string;
+      }) => {
+        const [attachedImages, setAttachedImages] = useState<
+          SessionComposerImage[]
+        >([]);
+        const { handleAttachImages } = useSessionComposerImageUpload({
+          workspaceId,
+          sessionId,
+          draftMessage: 'local draft',
+          executorProfile: profile,
+          saveToScratch,
+          setAttachedImages,
+          onError,
+        });
+        return { attachedImages, handleAttachImages };
+      },
+      {
+        initialProps: { workspaceId: 'workspace-1', sessionId: 'session-1' },
+        wrapper: wrapperFor(queryClient),
+      }
+    );
+
+    let uploadPromise!: Promise<void>;
+    act(() => {
+      uploadPromise = result.current.handleAttachImages([
+        new File(['a'], 'leaked.png'),
+      ]);
+    });
+
+    // Switch to another workspace before the upload completes.
+    rerender({ workspaceId: 'workspace-2', sessionId: 'session-2' });
+
+    await act(async () => {
+      resolveUpload({
+        id: 'upload-stale',
+        original_name: 'leaked.png',
+        file_path: '.vibe-images/leaked.png',
+      });
+      await uploadPromise;
+    });
+
+    expect(result.current.attachedImages).toEqual([]);
+    expect(saveToScratch).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

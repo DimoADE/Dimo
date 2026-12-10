@@ -260,11 +260,7 @@ pub async fn post_card(
     .await?;
     {
         let stamp = now_stamp();
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let card_outcome = async {
             sqlx::query(
                 r#"INSERT INTO collaboration_cards
@@ -279,10 +275,10 @@ pub async fn post_card(
             .bind(input.payload.to_string())
             .bind(&posted.message_id)
             .bind(&stamp)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             append_space_event_tx(
-                &mut conn,
+                &mut tx,
                 &input.space_id,
                 "space",
                 Some(&posted.message_id),
@@ -297,7 +293,7 @@ pub async fn post_card(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, card_outcome).await?;
+        finish_tx(tx, card_outcome).await?;
     }
     load_card(pool, &id)
         .await?
@@ -861,11 +857,7 @@ pub async fn resolve_card(
     };
     {
         let stamp = now_stamp();
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let res_outcome = async {
             let claimed = sqlx::query(
                 r#"UPDATE collaboration_cards
@@ -875,13 +867,13 @@ pub async fn resolve_card(
             .bind(resolution.to_string())
             .bind(&stamp)
             .bind(card_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             if claimed.rows_affected() == 0 {
                 return Err(bad("card was already resolved"));
             }
             append_space_event_tx(
-                &mut conn,
+                &mut tx,
                 &card.space_id,
                 "space",
                 card.message_id.as_deref(),
@@ -896,7 +888,7 @@ pub async fn resolve_card(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, res_outcome).await?;
+        finish_tx(tx, res_outcome).await?;
     }
     let skip_member_delivery = card
         .payload

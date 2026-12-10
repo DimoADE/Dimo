@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 
@@ -212,6 +213,159 @@ function addBoundedScopeEntry(set: Set<string>, value: string, maxSize: number):
   }
 }
 
+const SENSITIVE_PATH_SEGMENTS = new Set([
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.azure',
+  '.docker',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.git-credentials',
+  '.gitconfig',
+]);
+
+const POSIX_BROAD_ROOT_DIRS = new Set([
+  '/',
+  '/users',
+  '/home',
+  '/var',
+  '/private',
+  '/private/var',
+]);
+
+const POSIX_BLOCKED_SYSTEM_DIRS = [
+  '/etc',
+  '/private/etc',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/root',
+  '/private/var/root',
+  '/boot',
+];
+
+function trimTrailingSeparators(
+  value: string,
+  platform: NodeJS.Platform
+): string {
+  const sep = platform === 'win32' ? '\\' : '/';
+  let result = value;
+  while (result.length > 1 && result.endsWith(sep)) {
+    if (platform === 'win32' && /^[a-z]:\\$/i.test(result)) {
+      break;
+    }
+    result = result.slice(0, -1);
+  }
+  return result;
+}
+
+export function isBlockedPreviewAssetPath(
+  targetPath: string,
+  platform: NodeJS.Platform = process.platform,
+  homeDir?: string
+): boolean {
+  const norm = trimTrailingSeparators(
+    normalizeForCompare(targetPath, platform),
+    platform
+  );
+
+  const effectiveHome =
+    typeof homeDir === 'string' && homeDir.trim().length > 0
+      ? homeDir
+      : (() => {
+          try {
+            return os.homedir();
+          } catch {
+            return '';
+          }
+        })();
+  const normHome = effectiveHome
+    ? trimTrailingSeparators(
+        normalizeForCompare(effectiveHome, platform),
+        platform
+      )
+    : '';
+
+  if (platform === 'win32') {
+    const parsed = path.win32.parse(norm);
+    const normalizedRoot = trimTrailingSeparators(parsed.root, 'win32');
+    if (norm === normalizedRoot || /^[a-z]:\\?$/i.test(norm)) {
+      return true;
+    }
+    // Reject top-level C:\Users root (too broad across all user profiles)
+    if (/^[a-z]:\\users$/i.test(norm)) {
+      return true;
+    }
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    if (isWithinDirectory(norm, systemRoot, 'win32')) {
+      return true;
+    }
+    if (isWithinDirectory(norm, 'C:\\Windows', 'win32')) {
+      return true;
+    }
+  } else {
+    const lowerNorm = norm.toLowerCase();
+    if (POSIX_BROAD_ROOT_DIRS.has(lowerNorm)) {
+      return true;
+    }
+    for (const blockedDir of POSIX_BLOCKED_SYSTEM_DIRS) {
+      // When running as root in a Linux container (`homedir() === '/root'`),
+      // block exact `/root` (via the home check below) rather than blocking
+      // every workspace subdirectory under `/root/...`.
+      if (blockedDir === '/root' && normHome === '/root') {
+        continue;
+      }
+      if (isWithinDirectory(norm, blockedDir, platform)) {
+        return true;
+      }
+    }
+  }
+
+  if (effectiveHome) {
+    if (norm === normHome) {
+      return true;
+    }
+    const canonicalHome = canonicalizeExisting(effectiveHome, platform);
+    if (canonicalHome) {
+      const normCanonicalHome = trimTrailingSeparators(
+        normalizeForCompare(canonicalHome, platform),
+        platform
+      );
+      if (norm === normCanonicalHome) {
+        return true;
+      }
+    }
+  }
+
+  const sep = platform === 'win32' ? '\\' : '/';
+  const segments = norm
+    .split(sep)
+    .map((segment) => segment.toLowerCase())
+    .filter((segment) => segment.length > 0);
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]!;
+    if (SENSITIVE_PATH_SEGMENTS.has(segment)) {
+      return true;
+    }
+    if (segment === '.config' && segments[i + 1] === 'gcloud') {
+      return true;
+    }
+    if (
+      platform === 'win32' &&
+      segment === 'microsoft' &&
+      (segments[i + 1] === 'crypto' || segments[i + 1] === 'protect')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export class PreviewAssetScope {
   private readonly allowedDirectories = new Set<string>();
   private readonly allowedFiles = new Set<string>();
@@ -258,6 +412,9 @@ export class PreviewAssetScope {
     const canonical = canonicalizeExisting(cleaned, this.platform);
     if (!canonical) {
       throw new Error(`Invalid preview asset path: ${trimmed}`);
+    }
+    if (isBlockedPreviewAssetPath(canonical, this.platform)) {
+      throw new Error(`Preview asset path is not allowed: ${trimmed}`);
     }
     const stat = fs.statSync(canonical);
     if (stat.isDirectory()) {
@@ -307,6 +464,9 @@ export class PreviewAssetScope {
   }
 
   private isCanonicalAllowed(canonical: string): boolean {
+    if (isBlockedPreviewAssetPath(canonical, this.platform)) {
+      return false;
+    }
     const normalized = normalizeForCompare(canonical, this.platform);
     if (this.allowedFiles.has(normalized)) {
       return true;

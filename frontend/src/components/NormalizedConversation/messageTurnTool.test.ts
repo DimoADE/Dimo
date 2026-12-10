@@ -1113,4 +1113,20 @@ describe('toolBlockToNormalizedEntry', () => {
     });
     expect(emptyOmittedArgs.toolArguments).toEqual({});
   });
+
+  it('falls back cleanly on malformed percent-encoded file:// URIs instead of throwing', () => {
+    const malformedUri = 'file:///tmp/bad%E0%A4%Apath.ts';
+    const entry = toolBlockToNormalizedEntry(
+      use('Read', { uri: malformedUri }),
+      null,
+      null
+    );
+    expect(entry.entry_type).toMatchObject({
+      type: 'tool_use',
+      action_type: {
+        action: 'file_read',
+        path: '/tmp/bad%E0%A4%Apath.ts',
+      },
+    });
+  });
 });

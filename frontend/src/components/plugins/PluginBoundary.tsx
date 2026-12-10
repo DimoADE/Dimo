@@ -134,6 +134,16 @@ export class PluginBoundary extends Component<
     }
   }
 
+  componentDidUpdate(prevProps: PluginBoundaryProps): void {
+    if (prevProps.pluginId !== this.props.pluginId) {
+      this.setState({
+        error: null,
+        quarantined: isPluginQuarantined(this.props.pluginId),
+        crashCount: getPluginCrashCount(this.props.pluginId),
+      });
+    }
+  }
+
   private handleRetry = (): void => {
     if (this.state.quarantined) {
       clearPluginCrashState(this.props.pluginId);

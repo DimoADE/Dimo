@@ -575,10 +575,25 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     }
 
     vi.stubGlobal('WebSocket', MockWebSocket);
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ operation_id: 'op-1', data: { recovered: true } }),
+    let ticketCounter = 0;
+    const fetchMock = vi.fn().mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/ws-ticket')) {
+        ticketCounter += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ticket: `ws-ticket-${ticketCounter}`,
+            expires_at_ms: Date.now() + 60_000,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ operation_id: 'op-1', data: { recovered: true } }),
+      };
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -611,7 +626,9 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(transport.origin).toBe('http://127.0.0.1:43210');
 
     const unlisten = await transport.listen('plugin-updates-changed', () => {});
-    expect(MockWebSocket.instances).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
     const oldSocket = MockWebSocket.instances[0]!;
     expect(oldSocket.url).toBe('ws://127.0.0.1:43210/api/v1/ws');
     oldSocket.open();
@@ -630,7 +647,9 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     // Cached singleton identity is preserved for existing React/mux holders.
     expect(getElectronBackendTransport()).toBe(transport);
     expect(oldSocket.readyState).toBe(3);
-    expect(MockWebSocket.instances).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(2);
+    });
     const newSocket = MockWebSocket.instances[1]!;
     expect(newSocket.url).toBe('ws://127.0.0.1:45555/api/v1/ws');
     expect(newSocket.protocols).not.toEqual(oldSocket.protocols);
@@ -663,7 +682,9 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     };
     shell.emitIpcEvent('sidecar-restarted', { attempt: 2 });
     expect(transport.origin).toBe('http://127.0.0.1:46666');
-    expect(MockWebSocket.instances).toHaveLength(3);
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(3);
+    });
     expect(MockWebSocket.instances[2]!.url).toBe(
       'ws://127.0.0.1:46666/api/v1/ws'
     );
@@ -964,5 +985,188 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(seenRequestIds).toHaveLength(2);
     transport.destroy();
     expect(cancelledRequestIds).toEqual(seenRequestIds);
+  });
+
+  it('destroys active WebTransport immediately and cancels in-flight hostRpc when SIDECAR_EXITED_EVENT fires with willRestart: false', async () => {
+    const shell = createMockShell();
+    const cancelledRequestIds: string[] = [];
+    const seenRequestIds: string[] = [];
+    const wsInstances: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+
+    const OriginalWebSocket = globalThis.WebSocket;
+    class StubWebSocket {
+      static readonly OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      close = vi.fn(() => {
+        this.readyState = 3;
+      });
+      send = vi.fn();
+      constructor(_url: string) {
+        wsInstances.push(this);
+      }
+    }
+    vi.stubGlobal('WebSocket', StubWebSocket);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ticket: 'ws-ticket-permanent-exit',
+          expires_at_ms: Date.now() + 60_000,
+        }),
+      }))
+    );
+
+    try {
+      (window as unknown as Record<string, unknown>).dimoDesktop = {
+        platform: 'win32',
+        getWindowLabel: () => 'main',
+        getAppVersion: async () => '0.5.4',
+        backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+        getBackend: () => ({
+          baseUrl: 'http://127.0.0.1:41234',
+          token: 'a'.repeat(64),
+        }),
+        getCachedCapabilities: () => null,
+        hostRpc: {
+          call: vi.fn((req: { requestId: string }) => {
+            seenRequestIds.push(req.requestId);
+            return new Promise(() => {});
+          }),
+          cancel: vi.fn((requestId: string) => {
+            cancelledRequestIds.push(requestId);
+          }),
+          capabilities: vi.fn(),
+        },
+        invoke: shell.shell.invoke,
+        events: shell.shell.events,
+        window: {},
+        dialog: {},
+        fs: {},
+        path: {},
+        shell: {},
+        assets: { convertFileSrc: (p: string) => p },
+        updater: {},
+      };
+
+      const transport = new ElectronTransport({
+        backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+        shell: shell.shell,
+      });
+
+      // Open a server host event listener so WebTransport creates an active WebSocket
+      const unlisten = await transport.listen('plugin-updates-changed', () => {});
+      await vi.waitFor(() => {
+        expect(wsInstances).toHaveLength(1);
+      });
+
+      // Start an in-flight IPC hostRpc call
+      void transport.call('get_projects', {});
+      await Promise.resolve();
+      expect(seenRequestIds).toHaveLength(1);
+
+      // Transient exit with willRestart: true must NOT permanently tear down the transport
+      shell.emitIpcEvent('sidecar-exited', { willRestart: true });
+      expect(wsInstances[0]!.close).not.toHaveBeenCalled();
+      expect(cancelledRequestIds).toHaveLength(0);
+
+      // Permanent exit with willRestart: false MUST destroy active WebTransport and cancel in-flight calls
+      shell.emitIpcEvent('sidecar-exited', { willRestart: false });
+      expect(wsInstances[0]!.close).toHaveBeenCalled();
+      expect(cancelledRequestIds).toEqual(seenRequestIds);
+
+      // Subsequent calls and capabilities() reject immediately with non-retryable sidecar_exited error
+      await expect(transport.call('get_projects', {})).rejects.toMatchObject({
+        name: 'WebTransportError',
+        code: 'sidecar_exited',
+        retryable: false,
+      });
+      await expect(transport.capabilities()).rejects.toMatchObject({
+        name: 'WebTransportError',
+        code: 'sidecar_exited',
+        retryable: false,
+      });
+      expect(
+        (
+          window as unknown as {
+            dimoDesktop: { hostRpc: { capabilities: ReturnType<typeof vi.fn> } };
+          }
+        ).dimoDesktop.hostRpc.capabilities
+      ).not.toHaveBeenCalled();
+
+      unlisten();
+      transport.destroy();
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket =
+        OriginalWebSocket;
+    }
+  });
+
+  it('maps malformed or non-envelope JSON in hostRpc responses to a structured WebTransportError', async () => {
+    const shell = createMockShell();
+    const hostRpcCall = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        bodyText: 'not-valid-json{{{',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        bodyText: JSON.stringify({ unexpected: 'shape' }),
+      });
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'main',
+      getAppVersion: async () => '0.5.4',
+      backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+      getBackend: () => ({
+        baseUrl: 'http://127.0.0.1:41234',
+        token: 'a'.repeat(64),
+      }),
+      getCachedCapabilities: () => null,
+      hostRpc: {
+        call: hostRpcCall,
+        cancel: vi.fn(),
+        capabilities: vi.fn(),
+      },
+      invoke: shell.shell.invoke,
+      events: shell.shell.events,
+      window: {},
+      dialog: {},
+      fs: {},
+      path: {},
+      shell: {},
+      assets: { convertFileSrc: (p: string) => p },
+      updater: {},
+    };
+
+    const transport = new ElectronTransport({
+      backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+      shell: shell.shell,
+    });
+
+    await expect(transport.call('get_projects', {})).rejects.toMatchObject({
+      name: 'WebTransportError',
+      code: 'invalid_response',
+      retryable: false,
+      status: 200,
+    });
+
+    await expect(transport.call('get_projects', {})).rejects.toMatchObject({
+      name: 'WebTransportError',
+      code: 'invalid_response',
+      retryable: false,
+      status: 200,
+    });
+
+    transport.destroy();
   });
 });

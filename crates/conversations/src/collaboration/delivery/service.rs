@@ -627,13 +627,9 @@ pub(crate) async fn insert_space_log(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let inserted = insert_space_message_tx(
-        &mut conn,
+        &mut tx,
         space_id,
         message_id,
         envelope,
@@ -646,14 +642,11 @@ pub(crate) async fn insert_space_log(
     .await;
     match inserted {
         Ok(seq) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
             Ok(seq)
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             Err(db(error))
         }
     }
@@ -842,13 +835,9 @@ pub async fn post_direct_message_with(
         round_id: None,
         round_ordinal: None,
     }];
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let inserted = insert_space_message_tx(
-        &mut conn,
+        &mut tx,
         &input.thread_id,
         &message_id,
         &envelope,
@@ -861,18 +850,14 @@ pub async fn post_direct_message_with(
     .await;
     let seq = match inserted {
         Ok(seq) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
             seq
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(db(error));
         }
     };
-    drop(conn);
     store_operation(
         pool,
         &message_id,

@@ -92,6 +92,8 @@ import {
   PixelGridLoader,
   formatLoadingElapsed,
 } from '@/components/ui/pixel-grid-loader';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
+import { ConversationItemErrorBoundary } from './ConversationErrorBoundary';
 
 export interface MessageTurnContext {
   taskAttemptId?: string;
@@ -303,11 +305,14 @@ function renderItem(
       );
     case 'tool':
       return (
-        <OrphanToolResultCard
+        <ConversationItemErrorBoundary
           key={key}
-          result={item.result}
-          context={context}
-        />
+          resetKey={key}
+          kind="tool"
+          fallbackText={item.result?.output_preview ?? undefined}
+        >
+          <OrphanToolResultCard result={item.result} context={context} />
+        </ConversationItemErrorBoundary>
       );
   }
 }
@@ -322,8 +327,16 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+function isStreamingIndicatorVisible(el: HTMLElement | null): boolean {
+  if (!el || document.hidden || el.offsetParent === null) {
+    return false;
+  }
+  return getComputedStyle(el).visibility !== 'hidden';
+}
+
 function AssistantStreamingStatus({ hasContent }: { hasContent: boolean }) {
   const { t } = useTranslation(['conversation', 'common']);
+  const surfaceVisible = useSurfaceVisible();
   const statusLabel = t('messageTurnView.streamingStatus');
   const [verb, setVerb] = useState(() =>
     nextStreamingActivityVerb(STREAMING_ACTIVITY_VERBS)
@@ -332,12 +345,9 @@ function AssistantStreamingStatus({ hasContent }: { hasContent: boolean }) {
   const elapsedRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
-    if (prefersReducedMotion()) return;
+    if (!surfaceVisible || prefersReducedMotion()) return;
     const timer = window.setInterval(() => {
-      if (
-        document.visibilityState === 'hidden' ||
-        (elapsedRef.current && elapsedRef.current.offsetParent === null)
-      ) {
+      if (!isStreamingIndicatorVisible(elapsedRef.current)) {
         return;
       }
       setVerb((current) =>
@@ -345,22 +355,34 @@ function AssistantStreamingStatus({ hasContent }: { hasContent: boolean }) {
       );
     }, STREAMING_ACTIVITY_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [surfaceVisible]);
 
-  // Tenths-of-a-second tick, matching the pixel grid's perceptible cadence: a
-  // once-per-second counter reads as stalled beside a 650ms animation.
+  // 1 Hz elapsed tick paused whenever the surface or document is hidden so
+  // streaming turns do not burn CPU on 10 Hz DOM/timer wakeups.
   useEffect(() => {
-    const ticker = window.setInterval(() => {
+    if (!surfaceVisible) return;
+    const updateElapsed = () => {
       const el = elapsedRef.current;
-      if (!el || document.visibilityState === 'hidden' || el.offsetParent === null) {
+      if (!isStreamingIndicatorVisible(el)) {
         return;
       }
-      el.textContent = formatLoadingElapsed(
+      el!.textContent = formatLoadingElapsed(
         Date.now() - startedAtRef.current
       );
-    }, 100);
-    return () => window.clearInterval(ticker);
-  }, []);
+    };
+    updateElapsed();
+    const ticker = window.setInterval(updateElapsed, 1000);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        updateElapsed();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(ticker);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [surfaceVisible]);
 
   return (
     <div
@@ -835,8 +857,10 @@ const AssistantTurnView = memo(function AssistantTurnView({
   slice: AssistantBlockSlice | null;
   isLastSlice: boolean;
 }) {
+  const surfaceVisible = useSurfaceVisible();
   const turnInProgress = phase === 'streaming' || phase === 'optimistic';
   const needsLiveDurationTick =
+    surfaceVisible &&
     turnInProgress &&
     collapseProcess &&
     (!slice || slice.kind === 'process-fold');
@@ -844,10 +868,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
   useEffect(() => {
     if (!needsLiveDurationTick) return;
     const id = window.setInterval(() => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'hidden'
-      ) {
+      if (typeof document !== 'undefined' && document.hidden) {
         return;
       }
       setNowMs(Date.now());
@@ -904,18 +925,24 @@ const AssistantTurnView = memo(function AssistantTurnView({
       }
       if (item.kind === 'tool' && item.use) {
         return (
-          <DisplayConversationEntry
+          <ConversationItemErrorBoundary
             key={key}
-            entry={toolBlockToNormalizedEntry(
-              item.use,
-              item.result,
-              turn.timestamp
-            )}
-            expansionKey={key}
-            taskAttempt={attempt}
-            task={task ?? undefined}
-            hideToolLabel={hideToolLabel}
-          />
+            resetKey={key}
+            kind="tool"
+            fallbackText={item.use.tool_name}
+          >
+            <DisplayConversationEntry
+              entry={toolBlockToNormalizedEntry(
+                item.use,
+                item.result,
+                turn.timestamp
+              )}
+              expansionKey={key}
+              taskAttempt={attempt}
+              task={task ?? undefined}
+              hideToolLabel={hideToolLabel}
+            />
+          </ConversationItemErrorBoundary>
         );
       }
       return renderItem(item, key, context, isStreaming);
@@ -960,29 +987,35 @@ const AssistantTurnView = memo(function AssistantTurnView({
         index: originalIndices.get(item)!,
       }));
       const startIndex = activityItems[0].index;
+      const activityKey = `${turn.id}-activity-${startIndex}`;
       return (
-        <TurnActivity
-          key={`${turn.id}-activity-${startIndex}`}
-          turnId={turn.id}
-          timestamp={turn.timestamp}
-          items={activityItems}
-          attempt={attempt}
-          task={task}
-          workspacePath={resolvedWorkspacePath}
-          delegations={delegations}
-          pollResults={pollResults}
-          onOpenChild={onOpenChild}
-          questions={questions}
-          showCompleted={showCompleted}
-          renderOtherItem={(item, index) =>
-            renderTurnItem(item, `${turn.id}-${index}`)
-          }
-          isStreaming={
-            isStreaming &&
-            !hasTurnError &&
-            activityItems.at(-1)?.index === items.length - 1
-          }
-        />
+        <ConversationItemErrorBoundary
+          key={activityKey}
+          resetKey={activityKey}
+          kind="tool"
+        >
+          <TurnActivity
+            turnId={turn.id}
+            timestamp={turn.timestamp}
+            items={activityItems}
+            attempt={attempt}
+            task={task}
+            workspacePath={resolvedWorkspacePath}
+            delegations={delegations}
+            pollResults={pollResults}
+            onOpenChild={onOpenChild}
+            questions={questions}
+            showCompleted={showCompleted}
+            renderOtherItem={(item, index) =>
+              renderTurnItem(item, `${turn.id}-${index}`)
+            }
+            isStreaming={
+              isStreaming &&
+              !hasTurnError &&
+              activityItems.at(-1)?.index === items.length - 1
+            }
+          />
+        </ConversationItemErrorBoundary>
       );
     });
   };

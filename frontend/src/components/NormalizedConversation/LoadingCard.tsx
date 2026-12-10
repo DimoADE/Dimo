@@ -7,6 +7,8 @@ import {
   formatLoadingElapsed,
 } from '@/components/ui/pixel-grid-loader';
 
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
+
 interface LoadingCardProps {
   label?: string;
   shimmer?: boolean;
@@ -14,20 +16,24 @@ interface LoadingCardProps {
 
 export const LoadingCard = ({ label, shimmer = true }: LoadingCardProps) => {
   const { t } = useTranslation(['conversation', 'common']);
+  const surfaceVisible = useSurfaceVisible();
   const startRef = useRef(Date.now());
   const elapsedRef = useRef<HTMLSpanElement | null>(null);
   const displayLabel = label ?? t('loadingCard.thinking');
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (elapsedRef.current) {
-        elapsedRef.current.textContent = formatLoadingElapsed(
-          Date.now() - startRef.current
-        );
+    if (!surfaceVisible) return;
+    const updateElapsed = () => {
+      const el = elapsedRef.current;
+      if (!el || document.hidden || el.offsetParent === null) {
+        return;
       }
-    }, 100);
+      el.textContent = formatLoadingElapsed(Date.now() - startRef.current);
+    };
+    updateElapsed();
+    const interval = setInterval(updateElapsed, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [surfaceVisible]);
 
   return (
     <div className="flex items-center gap-3 py-1">

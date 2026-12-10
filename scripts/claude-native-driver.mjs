@@ -1444,6 +1444,7 @@ export function startClaudeNativeDriverStdioServer({
   sdkLoader = resolveClaudeAgentSdk,
   now = Date.now,
   fetchImpl = globalThis.fetch,
+  onExit = stdin === process.stdin ? (code) => process.exit(code) : null,
 } = {}) {
   const server = new ClaudeNativeSidecarServer({
     env,
@@ -1454,9 +1455,11 @@ export function startClaudeNativeDriverStdioServer({
   });
 
   let rpcQueue = Promise.resolve();
+  let closing = false;
   const rl = readline.createInterface({ input: stdin, crlfDelay: Infinity });
 
   rl.on('line', (line) => {
+    if (closing) return;
     let method = null;
     try {
       method = JSON.parse(line)?.method ?? null;
@@ -1467,11 +1470,64 @@ export function startClaudeNativeDriverStdioServer({
       void server.handleRpcMessage(line);
       return;
     }
-    rpcQueue = rpcQueue.then(() => server.handleRpcMessage(line)).catch(() => undefined);
+    rpcQueue = rpcQueue
+      .then(() => {
+        if (closing) return;
+        return server.handleRpcMessage(line);
+      })
+      .catch(() => undefined);
   });
 
   rl.on('close', () => {
-    rpcQueue = rpcQueue.then(() => server.handleShutdown()).catch(() => undefined);
+    if (closing) return;
+    closing = true;
+    let exited = false;
+    let flushFailsafe = null;
+    const invokeExit = (code) => {
+      if (exited) return;
+      exited = true;
+      if (failsafe) clearTimeout(failsafe);
+      if (flushFailsafe) clearTimeout(flushFailsafe);
+      if (typeof onExit === 'function') onExit(code);
+    };
+    const failsafe =
+      typeof onExit === 'function' ? setTimeout(() => invokeExit(0), 1500) : null;
+    if (failsafe && typeof failsafe.unref === 'function') {
+      failsafe.unref();
+    }
+    const immediateAbort = server.activeTurn
+      ? Promise.resolve()
+          .then(() => server.handleShutdown())
+          .catch(() => undefined)
+      : Promise.resolve();
+    rpcQueue = rpcQueue
+      .catch(() => undefined)
+      .then(() => immediateAbort)
+      .then(() => server.handleShutdown())
+      .catch(() => undefined)
+      .finally(() => {
+        if (typeof onExit !== 'function' || exited) {
+          if (failsafe) clearTimeout(failsafe);
+          return;
+        }
+        if (
+          typeof stdout?.write === 'function' &&
+          !stdout.writableEnded &&
+          !stdout.destroyed
+        ) {
+          flushFailsafe = setTimeout(() => invokeExit(0), 250);
+          if (typeof flushFailsafe.unref === 'function') {
+            flushFailsafe.unref();
+          }
+          try {
+            stdout.write('', () => invokeExit(0));
+            return;
+          } catch {
+            // Fall through to immediate exit if stdout is already closed/broken.
+          }
+        }
+        invokeExit(0);
+      });
   });
 
   return { server, readline: rl };

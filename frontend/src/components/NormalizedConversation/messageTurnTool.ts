@@ -8,6 +8,7 @@ import type {
 } from 'shared/types';
 import type { ToolResultBlock, ToolUseBlock } from './messageTurnBlocks';
 import i18n from '@/i18n';
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import {
   normalizeToolDiff,
   parseApplyPatch,
@@ -208,12 +209,14 @@ const FILE_PATH_KEYS =
 
 const LINE_NUMBER_PREFIX = /^(?: {0,3}(\d+)(?:→|[|:]\s?|\t))/;
 
+export { safeDecodeURIComponent };
+
 function firstPath(obj: Record<string, unknown>): string | null {
   const path = firstString(obj, ...FILE_PATH_KEYS);
   if (path) return path;
   const uri = firstString(obj, 'uri');
   if (uri?.startsWith('file://')) {
-    return decodeURIComponent(uri.slice('file://'.length));
+    return safeDecodeURIComponent(uri.slice('file://'.length));
   }
   return null;
 }

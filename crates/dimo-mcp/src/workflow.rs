@@ -1,7 +1,7 @@
 //! Built-in native Workflow MCP tools served directly by `dimo-mcp`
 //! (`Dimo-superagent-mcp`), replacing the legacy Node-based `dimo-workflow-mcp`.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -55,12 +55,12 @@ fn user_home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-fn read_canvas_focus() -> Option<Value> {
+async fn read_canvas_focus() -> Option<Value> {
     let path = user_home_dir()?
         .join(".dimo")
         .join("workflows")
         .join(".canvas-focus.json");
-    let text = fs::read_to_string(path).ok()?;
+    let text = tokio::fs::read_to_string(path).await.ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     if value.get("viewing").and_then(Value::as_bool) != Some(true) {
         return None;
@@ -135,7 +135,14 @@ pub async fn execute_workflow_tool<C: HostCommandCaller>(
     workspace_root: Option<&Path>,
 ) -> Result<Value, String> {
     if name == "workflow_graph_patch" {
-        return Ok(execute_workflow_graph_patch(arguments, workspace_root));
+        let arguments = arguments.clone();
+        let workspace_root = workspace_root.map(Path::to_path_buf);
+        let outcome = tokio::task::spawn_blocking(move || {
+            execute_workflow_graph_patch(&arguments, workspace_root.as_deref())
+        })
+        .await
+        .map_err(|err| format!("workflow_graph_patch worker failed: {err}"))?;
+        return Ok(outcome);
     }
 
     let op_id = str_prop(arguments, &["operation_id", "operationId"])
@@ -166,7 +173,7 @@ pub async fn execute_workflow_tool<C: HostCommandCaller>(
                     ));
                 }
             };
-            let content = match fs::read_to_string(&target) {
+            let content = match tokio::fs::read_to_string(&target).await {
                 Ok(text) => text,
                 Err(err) => {
                     let msg = format!("Failed to read workflow source '{rel_path}': {err}");
@@ -204,7 +211,7 @@ pub async fn execute_workflow_tool<C: HostCommandCaller>(
                 "definition": definition,
                 "revision": sha256_revision(content.as_bytes()),
             });
-            if let Some(focus) = read_canvas_focus()
+            if let Some(focus) = read_canvas_focus().await
                 && focus.get("path").and_then(Value::as_str) == Some(rel_path)
                 && let Some(obj) = result.as_object_mut()
             {
@@ -273,8 +280,14 @@ pub async fn execute_workflow_tool<C: HostCommandCaller>(
             };
             let expected_rev = str_prop(arguments, &["expectedRevision", "expected_revision"])
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
-            match atomic_cas_write_text(&target, &serialized, expected_rev) {
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let write_outcome = tokio::task::spawn_blocking(move || {
+                atomic_cas_write_text(&target, &serialized, expected_rev.as_deref())
+            })
+            .await
+            .map_err(|err| format!("workflow_source_write worker failed: {err}"))?;
+            match write_outcome {
                 Ok(revision) => Ok(json!({
                     "path": rel_path,
                     "revision": revision,
@@ -325,10 +338,8 @@ pub async fn execute_workflow_tool<C: HostCommandCaller>(
             } else {
                 let listed =
                     call_wrapped(caller, "workflow_list", &op_id, &json!({ "limit": 100 })).await?;
-                Ok(annotate_catalog_with_focus(
-                    listed,
-                    read_canvas_focus().as_ref(),
-                ))
+                let focus = read_canvas_focus().await;
+                Ok(annotate_catalog_with_focus(listed, focus.as_ref()))
             }
         }
         "workflow_run_inspect" => {

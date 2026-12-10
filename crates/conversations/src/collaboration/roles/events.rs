@@ -79,15 +79,11 @@ pub(crate) async fn append_space_event(
         return Ok(None);
     }
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
-    let outcome = append_space_event_tx(&mut conn, space_id, kind, message_id, payload, &stamp)
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
+    let outcome = append_space_event_tx(&mut tx, space_id, kind, message_id, payload, &stamp)
         .await
         .map_err(db);
-    finish_tx(&mut conn, outcome).await
+    finish_tx(tx, outcome).await
 }
 
 pub(crate) use append_space_event as append_space_event_pool;
@@ -151,15 +147,11 @@ pub async fn bump_space_generation(
     pool: &SqlitePool,
     space_id: &str,
 ) -> Result<i64, CollaborationError> {
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
-    let outcome = bump_space_generation_tx(&mut conn, space_id)
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
+    let outcome = bump_space_generation_tx(&mut tx, space_id)
         .await
         .map_err(db);
-    finish_tx(&mut conn, outcome).await
+    finish_tx(tx, outcome).await
 }
 
 pub async fn restore_space_from_archive(
@@ -167,15 +159,11 @@ pub async fn restore_space_from_archive(
     space_id: &str,
 ) -> Result<i64, CollaborationError> {
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
-        let generation = bump_space_generation_tx(&mut conn, space_id).await?;
+        let generation = bump_space_generation_tx(&mut tx, space_id).await?;
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             space_id,
             "space",
             None,
@@ -186,7 +174,7 @@ pub async fn restore_space_from_archive(
         Ok(generation)
     }
     .await;
-    finish_tx(&mut conn, outcome).await
+    finish_tx(tx, outcome).await
 }
 
 pub async fn latest_space_changed_event(

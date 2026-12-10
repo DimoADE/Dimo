@@ -353,20 +353,18 @@ async fn ensure_legacy_jsonl_migrated_with_pools(
     let jsonl_turns = load_legacy_turns_outside_tx(read_pool, conversation_id, &session).await;
 
     // Phase 2: Single `BEGIN IMMEDIATE` write transaction on WritePool.
-    let mut conn = write_pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = db::begin_immediate_tx(write_pool).await?;
 
-    match backfill_on_connection(&mut conn, conversation_id, jsonl_turns.as_deref()).await {
+    match backfill_on_connection(&mut tx, conversation_id, jsonl_turns.as_deref()).await {
         Ok(migrated) => {
-            if let Err(commit_err) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            if let Err(commit_err) = tx.commit().await {
                 super::cache::evict_write_projector(conversation_id);
                 return Err(commit_err);
             }
             Ok(migrated)
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             super::cache::evict_write_projector(conversation_id);
             Err(error)
         }

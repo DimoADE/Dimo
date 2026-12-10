@@ -83,7 +83,7 @@ async fn acp_tool_call_notifications_preserve_reported_status_and_output() {
         Arc::new(Mutex::new(HashMap::new())),
         Arc::new(Mutex::new(AgentAutoApproveMode::default())),
         Arc::new(Mutex::new(HashMap::new())),
-        Arc::new(Mutex::new(Instant::now())),
+        Arc::new(std::sync::Mutex::new(Instant::now())),
         Arc::new(Mutex::new(GrokSubagentTracker::default())),
         Arc::new(Mutex::new(GrokMcpTracker::default())),
         Arc::new(Mutex::new(None)),

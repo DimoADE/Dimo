@@ -11,6 +11,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { backendCall, backendListen } from '@/lib/backendTransport';
+import { safeBase64ToBytes, tryDecodeURIComponent } from '@/lib/safeDecode';
 import { attachTerminalInput } from '@/utils/terminalInputAdapter';
 import { getTerminalTheme } from '@/utils/terminalTheme';
 import { COLOR_THEME_CHANGED_EVENT } from '@/lib/theme/colorThemeStore';
@@ -87,13 +88,8 @@ function encodeBase64(str: string): string {
   return btoa(binString);
 }
 
-function decodeBase64ToBytes(base64: string): Uint8Array {
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
+export function decodeBase64ToBytes(base64: string): Uint8Array | null {
+  return safeBase64ToBytes(base64);
 }
 
 const MAX_ACTIVE_WEBGL_TERMINALS = 4;
@@ -156,15 +152,14 @@ function extractTerminalCwd(rawText: string): string | null {
     }
     const osc7Match = rawText.match(OSC7_RE);
     if (osc7Match?.[1]) {
-      try {
-        const decoded = decodeURIComponent(osc7Match[1]);
-        if (/^\/[A-Za-z]:\//.test(decoded)) {
-          return decoded.slice(1).replace(/\//g, '\\');
-        }
-        return decoded;
-      } catch {
+      const decoded = tryDecodeURIComponent(osc7Match[1]);
+      if (decoded === null) {
         return osc7Match[1];
       }
+      if (/^\/[A-Za-z]:\//.test(decoded)) {
+        return decoded.slice(1).replace(/\//g, '\\');
+      }
+      return decoded;
     }
   }
   if (!rawText.includes('>')) {
@@ -197,6 +192,8 @@ export interface UseHostTerminalOptions {
   sessionId?: string | null;
   /** Whether the terminal should be active (connected) */
   enabled?: boolean;
+  /** Whether the terminal tab/panel is currently visible on screen (controls WebGL addon lifecycle) */
+  isVisible?: boolean;
   /** Shell type override (e.g. 'powershell.exe', 'cmd.exe') */
   shell?: string;
   /** Initial working directory override */
@@ -371,6 +368,7 @@ export function useHostTerminal({
   tabId,
   sessionId,
   enabled = true,
+  isVisible = true,
   shell,
   cwd,
   onSessionId,
@@ -382,6 +380,12 @@ export function useHostTerminal({
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const webglAddonRef = useRef<PooledWebglAddon | null>(null);
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
+  const prevVisibleRef = useRef(isVisible);
+  const savedScrollRef = useRef<{ atBottom: boolean; viewportY: number } | null>(
+    null
+  );
   const sessionIdRef = useRef<string | null>(sessionId ?? null);
   const cwdRef = useRef<string | undefined>(cwd);
   const unlistenRef = useRef<UnlistenFn | null>(null);
@@ -434,77 +438,142 @@ export function useHostTerminal({
     sessionIdRef.current = sessionId ?? null;
   }, [sessionId]);
 
-  const disposeView = useCallback((options?: { preserveInput?: boolean }) => {
-    initializeVersionRef.current += 1;
-
-    if (pendingInitObserverRef.current) {
-      pendingInitObserverRef.current.disconnect();
-      pendingInitObserverRef.current = null;
-    }
-    if (pendingInitFrameRef.current !== null) {
-      window.cancelAnimationFrame(pendingInitFrameRef.current);
-      pendingInitFrameRef.current = null;
-    }
-    if (resizeFitFrameRef.current !== null) {
-      window.cancelAnimationFrame(resizeFitFrameRef.current);
-      resizeFitFrameRef.current = null;
-    }
-
-    if (resizeObserverRef.current) {
-      resizeObserverRef.current.disconnect();
-      resizeObserverRef.current = null;
-    }
-
-    if (resizeTimerRef.current !== null) {
-      clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = null;
-    }
-
-    if (unlistenRef.current) {
-      unlistenRef.current();
-      unlistenRef.current = null;
-    }
-
-    if (exitUnlistenRef.current) {
-      exitUnlistenRef.current();
-      exitUnlistenRef.current = null;
-    }
-
-    if (themeUnlistenRef.current) {
-      themeUnlistenRef.current();
-      themeUnlistenRef.current = null;
-    }
-
-    if (themeObserverRef.current) {
-      themeObserverRef.current.disconnect();
-      themeObserverRef.current = null;
-    }
-
-    if (inputSubscriptionRef.current) {
-      inputSubscriptionRef.current.dispose();
-      inputSubscriptionRef.current = null;
-    }
-
+  const disposeWebglAddon = useCallback(() => {
     if (webglAddonRef.current) {
       webglAddonRef.current.dispose();
       webglAddonRef.current = null;
     }
-
-    if (terminalRef.current) {
-      terminalRef.current.dispose();
-      terminalRef.current = null;
-    }
-
-    if (!options?.preserveInput) {
-      pendingInputRef.current = '';
-    }
-    writeQueueRef.current?.dispose();
-    writeQueueRef.current = null;
-    snapshotSeqFloorRef.current = 0;
-    fitAddonRef.current = null;
-    errorRef.current = null;
-    terminalOpenedRef.current = false;
   }, []);
+
+  const attachWebglAddon = useCallback((terminal: Terminal) => {
+    const container = containerElRef.current;
+    if (
+      webglAddonRef.current ||
+      !isVisibleRef.current ||
+      !container ||
+      !hasLiveTerminalElement(terminal, container) ||
+      !hasUsableTerminalContainer(container) ||
+      document.documentElement.dataset.gpuMode === 'software'
+    ) {
+      return null;
+    }
+    try {
+      const handle = acquirePooledWebglAddon(() => {
+        if (webglAddonRef.current === handle) {
+          webglAddonRef.current = null;
+        }
+      });
+      if (!handle) {
+        return null;
+      }
+      try {
+        terminal.loadAddon(handle.addon);
+        webglAddonRef.current = handle;
+        return handle;
+      } catch {
+        handle.dispose();
+        return null;
+      }
+    } catch {
+      // Fall back cleanly to xterm's default DOM renderer when WebGL is unavailable.
+      return null;
+    }
+  }, []);
+
+  const restorePendingScroll = useCallback(
+    (terminal: Terminal, container: HTMLElement) => {
+      const savedScroll = savedScrollRef.current;
+      if (!savedScroll || !hasUsableTerminalContainer(container)) {
+        return false;
+      }
+      savedScrollRef.current = null;
+      try {
+        if (savedScroll.atBottom) {
+          terminal.scrollToBottom?.();
+        } else {
+          terminal.scrollToLine?.(savedScroll.viewportY);
+        }
+        terminal.refresh(0, Math.max(0, terminal.rows - 1));
+      } catch {
+        // Terminal may be mid-dispose or hidden.
+      }
+      return true;
+    },
+    []
+  );
+
+  const disposeView = useCallback(
+    (options?: { preserveInput?: boolean }) => {
+      initializeVersionRef.current += 1;
+
+      if (pendingInitObserverRef.current) {
+        pendingInitObserverRef.current.disconnect();
+        pendingInitObserverRef.current = null;
+      }
+      if (pendingInitFrameRef.current !== null) {
+        window.cancelAnimationFrame(pendingInitFrameRef.current);
+        pendingInitFrameRef.current = null;
+      }
+      if (resizeFitFrameRef.current !== null) {
+        window.cancelAnimationFrame(resizeFitFrameRef.current);
+        resizeFitFrameRef.current = null;
+      }
+
+      if (resizeObserverRef.current) {
+        resizeObserverRef.current.disconnect();
+        resizeObserverRef.current = null;
+      }
+
+      if (resizeTimerRef.current !== null) {
+        clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+
+      if (unlistenRef.current) {
+        unlistenRef.current();
+        unlistenRef.current = null;
+      }
+
+      if (exitUnlistenRef.current) {
+        exitUnlistenRef.current();
+        exitUnlistenRef.current = null;
+      }
+
+      if (themeUnlistenRef.current) {
+        themeUnlistenRef.current();
+        themeUnlistenRef.current = null;
+      }
+
+      if (themeObserverRef.current) {
+        themeObserverRef.current.disconnect();
+        themeObserverRef.current = null;
+      }
+
+      if (inputSubscriptionRef.current) {
+        inputSubscriptionRef.current.dispose();
+        inputSubscriptionRef.current = null;
+      }
+
+      disposeWebglAddon();
+
+      if (terminalRef.current) {
+        terminalRef.current.dispose();
+        terminalRef.current = null;
+      }
+
+      if (!options?.preserveInput) {
+        pendingInputRef.current = '';
+      }
+      writeQueueRef.current?.dispose();
+      writeQueueRef.current = null;
+      snapshotSeqFloorRef.current = 0;
+      savedScrollRef.current = null;
+      fitAddonRef.current = null;
+      errorRef.current = null;
+      terminalOpenedRef.current = false;
+    },
+    [disposeWebglAddon]
+  );
 
   const enqueueTerminalInput = useCallback((data: string) => {
     if (data === '\x1b[I' || data === '\x1b[O') {
@@ -573,27 +642,7 @@ export function useHostTerminal({
       terminal.open(container);
       terminalOpenedRef.current = true;
 
-      let localWebglHandle: PooledWebglAddon | null = null;
-      if (document.documentElement.dataset.gpuMode !== 'software') {
-        try {
-          const handle = acquirePooledWebglAddon(() => {
-            if (webglAddonRef.current === handle) {
-              webglAddonRef.current = null;
-            }
-          });
-          if (handle) {
-            try {
-              terminal.loadAddon(handle.addon);
-              webglAddonRef.current = handle;
-              localWebglHandle = handle;
-            } catch {
-              handle.dispose();
-            }
-          }
-        } catch {
-          // Fall back cleanly to xterm's default DOM renderer when WebGL is unavailable.
-        }
-      }
+      const localWebglHandle = attachWebglAddon(terminal);
 
       if (!readOnly) {
         // Capture input as soon as xterm is interactive. PTY creation/reattach
@@ -747,8 +796,12 @@ export function useHostTerminal({
         if (seq > 0 && seq <= snapshotSeqFloorRef.current) {
           return;
         }
-        const bytes = decodeBase64ToBytes(base64);
         try {
+          const bytes = decodeBase64ToBytes(base64);
+          if (!bytes) {
+            console.warn('Failed to decode terminal output chunk as base64');
+            return;
+          }
           terminal.write(bytes);
           const decodedText = sharedTextDecoder.decode(bytes);
           onIoRef.current?.({
@@ -1043,7 +1096,9 @@ export function useHostTerminal({
         resizeFitFrameRef.current = window.requestAnimationFrame(() => {
           resizeFitFrameRef.current = null;
           if (fitAddonRef.current && isCurrentInitialization()) {
+            attachWebglAddon(terminal);
             fitTerminalIfReady(fitAddonRef.current, terminal, container);
+            restorePendingScroll(terminal, container);
           }
         });
       });
@@ -1058,9 +1113,52 @@ export function useHostTerminal({
       tabId,
       readOnly,
       disposeView,
+      attachWebglAddon,
+      restorePendingScroll,
       enqueueTerminalInput,
     ]
   );
+
+  useLayoutEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+    isVisibleRef.current = isVisible;
+    const terminal = terminalRef.current;
+    if (!isVisible) {
+      if (wasVisible && terminal && terminalOpenedRef.current) {
+        const activeBuffer = terminal.buffer?.active;
+        if (activeBuffer) {
+          savedScrollRef.current = {
+            atBottom: activeBuffer.viewportY >= activeBuffer.baseY,
+            viewportY: activeBuffer.viewportY,
+          };
+        }
+      }
+      disposeWebglAddon();
+      return;
+    }
+    if (!terminal || !terminalOpenedRef.current) {
+      return;
+    }
+    const container = containerElRef.current;
+    if (!container || !hasLiveTerminalElement(terminal, container)) {
+      return;
+    }
+    attachWebglAddon(terminal);
+    if (fitAddonRef.current) {
+      fitTerminalIfReady(fitAddonRef.current, terminal, container);
+    }
+    if (!wasVisible) {
+      const restored = restorePendingScroll(terminal, container);
+      if (!restored && hasUsableTerminalContainer(container)) {
+        try {
+          terminal.refresh(0, Math.max(0, terminal.rows - 1));
+        } catch {
+          // Terminal may be mid-dispose or hidden.
+        }
+      }
+    }
+  }, [isVisible, attachWebglAddon, disposeWebglAddon, restorePendingScroll]);
 
   const initializeWhenReady = useCallback(
     (container: HTMLDivElement) => {
@@ -1147,9 +1245,15 @@ export function useHostTerminal({
     const fitAddon = fitAddonRef.current;
     const container = containerElRef.current;
     if (terminal && fitAddon && container && terminalOpenedRef.current) {
+      if (isVisibleRef.current && hasLiveTerminalElement(terminal, container)) {
+        attachWebglAddon(terminal);
+      }
       fitTerminalIfReady(fitAddon, terminal, container);
+      if (isVisibleRef.current && hasLiveTerminalElement(terminal, container)) {
+        restorePendingScroll(terminal, container);
+      }
     }
-  }, []);
+  }, [attachWebglAddon, restorePendingScroll]);
 
   return {
     containerRef,

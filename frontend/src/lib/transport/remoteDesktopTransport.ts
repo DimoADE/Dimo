@@ -57,7 +57,14 @@ function createSharedChannelMultiplexer<T>(channel: string) {
     unlistenPromise = getElectronBackendTransport()
       .listen<T>(channel, (envelope) => {
         for (const listener of Array.from(listeners)) {
-          listener(envelope);
+          try {
+            listener(envelope);
+          } catch (error) {
+            console.error(
+              `[remoteDesktopTransport] Listener failed on channel "${channel}":`,
+              error
+            );
+          }
         }
       })
       .then((unlisten) => {

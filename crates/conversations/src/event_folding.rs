@@ -256,12 +256,26 @@ async fn fold_all_settled_on_pools(
 
 const COMPACTION_BATCH: i64 = 25;
 const COMPACTION_BATCHES_PER_WAKE: u32 = 40;
-const COMPACTION_START_DELAY: Duration = Duration::from_secs(15);
+const CONVERSATION_COMPACTION_MAX_BATCHES: u32 = 400;
 const COMPACTION_PAUSE: Duration = Duration::from_millis(200);
 const COMPACTION_CONTINUE_DELAY: Duration = Duration::from_secs(30);
 
-/// Spawn the low-priority worker that first caps oversized event payloads,
-/// then folds settled history (`interval = 6h`).
+fn oversized_payload_compaction_enabled() -> bool {
+    std::env::var("DIMO_COMPACT_OVERSIZED_EVENTS")
+        .ok()
+        .is_some_and(|raw| {
+            let trimmed = raw.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
+
+/// Spawn the low-priority worker that periodically folds settled history (`interval = 6h`)
+/// after [`DEFAULT_FOLD_INITIAL_DELAY`] (5 minutes).
+///
+/// Newly inserted events are already capped at write time, so the legacy full-table
+/// `compact_oversized_payloads` scan is gated behind `DIMO_COMPACT_OVERSIZED_EVENTS=1`
+/// and skipped permanently once a scan returns `0` rows (preventing 40× full-table
+/// startup scans over `conversation_events`).
 ///
 /// Read scans execute on `read_pool` so clean databases never contend on the
 /// single `WritePool(1)` connection; `write_pool` is only acquired when rows
@@ -275,47 +289,57 @@ pub fn spawn_periodic_event_folding_worker(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::select! {
-            _ = tokio::time::sleep(COMPACTION_START_DELAY) => {}
+            _ = tokio::time::sleep(DEFAULT_FOLD_INITIAL_DELAY) => {}
             _ = shutdown.notified() => return,
         }
 
+        let run_legacy_compaction = oversized_payload_compaction_enabled();
+        let mut compaction_completed = !run_legacy_compaction;
+        let mut compaction_after_rowid = 0i64;
+
         loop {
-            let mut pending = false;
-            for _ in 0..COMPACTION_BATCHES_PER_WAKE {
-                match ConversationEventRecord::compact_oversized_payloads_with_reader(
-                    read_pool.as_pool(),
-                    write_pool.as_pool(),
-                    COMPACTION_BATCH,
-                )
-                .await
-                {
-                    Ok(0) => {
-                        pending = false;
-                        break;
-                    }
-                    Ok(_) => {
-                        pending = true;
-                        tokio::select! {
-                            _ = tokio::time::sleep(COMPACTION_PAUSE) => {}
-                            _ = shutdown.notified() => return,
+            if !compaction_completed {
+                let mut pending = false;
+                for _ in 0..COMPACTION_BATCHES_PER_WAKE {
+                    match ConversationEventRecord::compact_oversized_payloads_with_reader_after(
+                        read_pool.as_pool(),
+                        write_pool.as_pool(),
+                        compaction_after_rowid,
+                        COMPACTION_BATCH,
+                    )
+                    .await
+                    {
+                        Ok((_, None)) => {
+                            compaction_completed = true;
+                            pending = false;
+                            break;
+                        }
+                        Ok((_, Some(next_rowid))) => {
+                            compaction_after_rowid = next_rowid;
+                            pending = true;
+                            tokio::select! {
+                                _ = tokio::time::sleep(COMPACTION_PAUSE) => {}
+                                _ = shutdown.notified() => return,
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "conversation event payload compaction failed"
+                            );
+                            // Back off to the full fold interval instead of hammering SQLite.
+                            pending = false;
+                            break;
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            "conversation event payload compaction failed"
-                        );
-                        pending = true;
-                        break;
+                }
+                if pending {
+                    tokio::select! {
+                        _ = tokio::time::sleep(COMPACTION_CONTINUE_DELAY) => {}
+                        _ = shutdown.notified() => break,
                     }
+                    continue;
                 }
-            }
-            if pending {
-                tokio::select! {
-                    _ = tokio::time::sleep(COMPACTION_CONTINUE_DELAY) => {}
-                    _ = shutdown.notified() => break,
-                }
-                continue;
             }
 
             if let Err(err) =
@@ -362,18 +386,41 @@ async fn fold_conversation_on_pools(
     conversation_id: Uuid,
     recent_turn_buffer: usize,
 ) -> Result<FoldReport, sqlx::Error> {
+    let mut compaction_bytes_reclaimed = 0usize;
     if conversation_has_oversized_bulky_events(read_pool, conversation_id).await? {
-        tracing::info!(
-            %conversation_id,
-            "skipping event fold until oversized payloads are compacted"
-        );
-        return Ok(FoldReport {
-            conversations_scanned: 1,
-            events_before: 0,
-            events_after: 0,
-            bytes_reclaimed: 0,
-            fold_operations: 0,
-        });
+        let mut after_sequence = i64::MIN;
+        for _ in 0..CONVERSATION_COMPACTION_MAX_BATCHES {
+            let (reclaimed, next_cursor) =
+                ConversationEventRecord::compact_oversized_payloads_for_conversation_after(
+                    read_pool,
+                    write_pool,
+                    conversation_id,
+                    after_sequence,
+                    COMPACTION_BATCH,
+                )
+                .await?;
+            compaction_bytes_reclaimed =
+                compaction_bytes_reclaimed.saturating_add(reclaimed as usize);
+            let Some(next) = next_cursor else {
+                break;
+            };
+            after_sequence = next;
+            tokio::task::yield_now().await;
+        }
+        if conversation_has_oversized_bulky_events(read_pool, conversation_id).await? {
+            tracing::info!(
+                %conversation_id,
+                compaction_bytes_reclaimed,
+                "skipping event fold because oversized payloads remain after per-conversation compaction"
+            );
+            return Ok(FoldReport {
+                conversations_scanned: 1,
+                events_before: 0,
+                events_after: 0,
+                bytes_reclaimed: compaction_bytes_reclaimed,
+                fold_operations: 0,
+            });
+        }
     }
     let records: Vec<ConversationEventRecord> = sqlx::query_as(
         r#"SELECT id, conversation_id, turn_id, binding_id, connection_id, prompt_id,
@@ -393,7 +440,7 @@ async fn fold_conversation_on_pools(
             conversations_scanned: 1,
             events_before,
             events_after: events_before,
-            bytes_reclaimed: 0,
+            bytes_reclaimed: compaction_bytes_reclaimed,
             fold_operations: 0,
         });
     }
@@ -415,17 +462,15 @@ async fn fold_conversation_on_pools(
             conversations_scanned: 1,
             events_before,
             events_after: events_before,
-            bytes_reclaimed: 0,
+            bytes_reclaimed: compaction_bytes_reclaimed,
             fold_operations: 0,
         });
     }
     drop(records);
 
-    let mut conn = write_pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-
-    let result = apply_planned_folds_in_tx(
-        &mut conn,
+    let mut tx = db::begin_immediate_tx(write_pool).await?;
+    let mut report = apply_planned_folds_in_tx(
+        &mut tx,
         conversation_id,
         recent_turn_buffer,
         events_before,
@@ -433,17 +478,12 @@ async fn fold_conversation_on_pools(
         &in_flight_turns,
         &mutations,
     )
-    .await;
-    match result {
-        Ok(report) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
-            Ok(report)
-        }
-        Err(err) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(err)
-        }
-    }
+    .await?;
+    tx.commit().await?;
+    report.bytes_reclaimed = report
+        .bytes_reclaimed
+        .saturating_add(compaction_bytes_reclaimed);
+    Ok(report)
 }
 
 async fn apply_planned_folds_in_tx(
@@ -1269,6 +1309,104 @@ mod tests {
             r1.fold_operations + r2.fold_operations,
             1,
             "stale concurrent fold plan must recompute when event count changes"
+        );
+    }
+
+    #[tokio::test]
+    async fn fold_compacts_legacy_oversized_bulky_events_per_conversation_before_folding() {
+        let db = DBService::new_in_memory_for_tests()
+            .await
+            .expect("in-memory db");
+        let write_pool = db.writer().as_pool();
+        let conv_id = create_test_session(write_pool).await;
+        let unrelated_conv_id = create_test_session(write_pool).await;
+
+        // Seed a settled turn with foldable assistant text chunks.
+        let turn_id = append_streaming_turn(
+            write_pool,
+            conv_id,
+            &["alpha ", "beta ", "gamma ", "delta"],
+            true,
+        )
+        .await;
+
+        // Insert a legacy oversized bulky tool_call_upsert row directly via SQL (bypassing
+        // write-time capping) into both the target conversation and an unrelated conversation.
+        let oversized_output = "x".repeat(90_000);
+        let oversized_json = format!(
+            r#"{{"kind":"tool_call_upsert","tool_call":{{"tool_call_id":"legacy-call","status":"completed","raw_output":"{oversized_output}"}}}}"#
+        );
+        let target_bulky_id = Uuid::new_v4();
+        let next_seq = ConversationEventRecord::max_sequence(write_pool, conv_id)
+            .await
+            .expect("max sequence")
+            + 1;
+        sqlx::query(
+            "INSERT INTO conversation_events (
+                id, conversation_id, turn_id, sequence, source, event_kind, normalized_json, raw_json
+             ) VALUES (?, ?, ?, ?, 'acp', 'tool_call_upsert', ?, ?)",
+        )
+        .bind(target_bulky_id)
+        .bind(conv_id)
+        .bind(turn_id)
+        .bind(next_seq)
+        .bind(&oversized_json)
+        .bind(&oversized_json)
+        .execute(write_pool)
+        .await
+        .expect("insert legacy oversized bulky row");
+
+        let unrelated_bulky_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversation_events (
+                id, conversation_id, sequence, source, event_kind, normalized_json, raw_json
+             ) VALUES (?, ?, 1, 'acp', 'tool_call_upsert', ?, ?)",
+        )
+        .bind(unrelated_bulky_id)
+        .bind(unrelated_conv_id)
+        .bind(&oversized_json)
+        .bind(&oversized_json)
+        .execute(write_pool)
+        .await
+        .expect("insert unrelated oversized bulky row");
+
+        assert!(
+            conversation_has_oversized_bulky_events(db.reader().as_pool(), conv_id)
+                .await
+                .expect("check oversized before fold")
+        );
+
+        // Without setting DIMO_COMPACT_OVERSIZED_EVENTS=1, folding this conversation must
+        // locally compact its oversized bulky events via the conversation_id index and then fold.
+        let report =
+            fold_conversation_on_pools(db.reader().as_pool(), db.writer().as_pool(), conv_id, 0)
+                .await
+                .expect("per-conversation compact + fold succeeds");
+        assert_eq!(report.fold_operations, 1);
+        assert!(report.bytes_reclaimed > 0);
+        assert!(
+            !conversation_has_oversized_bulky_events(db.reader().as_pool(), conv_id)
+                .await
+                .expect("check oversized after fold")
+        );
+
+        // Verify the target bulky row was capped and raw_json cleared.
+        let (compacted_len, compacted_raw): (i64, Option<String>) = sqlx::query_as(
+            "SELECT length(CAST(normalized_json AS BLOB)), raw_json
+             FROM conversation_events WHERE id = ?",
+        )
+        .bind(target_bulky_id)
+        .fetch_one(db.reader().as_pool())
+        .await
+        .expect("read compacted target bulky row");
+        assert!(compacted_len as usize <= MAX_STORED_EVENT_JSON_BYTES);
+        assert!(compacted_raw.is_none());
+
+        // Verify the unrelated conversation was NOT touched (no global table scan).
+        assert!(
+            conversation_has_oversized_bulky_events(db.reader().as_pool(), unrelated_conv_id)
+                .await
+                .expect("unrelated conversation remains untouched")
         );
     }
 }

@@ -225,8 +225,7 @@ impl ConversationEventAppender {
 
         let mut total = BatchAppendResult::default();
         for range in split_batch_ranges(events) {
-            let mut conn = pool.acquire().await?;
-            sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+            let mut tx = db::begin_immediate_tx(pool).await?;
 
             type ChunkOutcome = Result<
                 (
@@ -245,7 +244,7 @@ impl ConversationEventAppender {
 
                 for idx in range {
                     let item = &events[idx];
-                    if let Err(err) = sqlx::query("SAVEPOINT sp_item").execute(&mut *conn).await {
+                    if let Err(err) = sqlx::query("SAVEPOINT sp_item").execute(&mut *tx).await {
                         let rollback_ids: Vec<Uuid> = touched_states
                             .keys()
                             .chain(dirty_conversations.iter())
@@ -265,10 +264,10 @@ impl ConversationEventAppender {
 
                     let step_res: Result<StepDone, sqlx::Error> = async {
                         if let Some(cp) = &item.checkpoint_update {
-                            apply_checkpoint_metadata_update_on_conn(&mut conn, cp).await?;
+                            apply_checkpoint_metadata_update_on_conn(&mut tx, cp).await?;
                         }
                         if let Some(existing) = find_conversation_event_by_idempotency(
-                            &mut conn,
+                            &mut tx,
                             item.conversation_id,
                             item.idempotency_key.as_deref(),
                         )
@@ -278,18 +277,18 @@ impl ConversationEventAppender {
                         }
 
                         ensure_turn_shell_for_user_turn_created(
-                            &mut conn,
+                            &mut tx,
                             item.conversation_id,
                             &item.event_kind,
                             item.turn_id,
                         )
                         .await?;
-                        let record = insert_conversation_event(&mut conn, item.as_append()).await?;
+                        let record = insert_conversation_event(&mut tx, item.as_append()).await?;
                         let mut candidate = match touched_states.remove(&record.conversation_id) {
                             Some(in_batch) => in_batch,
                             None => {
                                 get_or_load_write_projector_on_conn(
-                                    &mut conn,
+                                    &mut tx,
                                     record.conversation_id,
                                     record.sequence,
                                 )
@@ -297,9 +296,9 @@ impl ConversationEventAppender {
                             }
                         };
                         let mut step_dirty = DirtyRowMap::new();
-                        ConversationStateApplier::apply_record(&mut conn, &record).await?;
+                        ConversationStateApplier::apply_record(&mut tx, &record).await?;
                         apply_and_persist_incremental_with_dirty_on_conn(
-                            &mut conn,
+                            &mut tx,
                             &mut candidate,
                             &record,
                             Some(&mut step_dirty),
@@ -312,7 +311,7 @@ impl ConversationEventAppender {
                     match step_res {
                         Ok(StepDone::Duplicate(existing)) => {
                             if let Err(err) = sqlx::query("RELEASE SAVEPOINT sp_item")
-                                .execute(&mut *conn)
+                                .execute(&mut *tx)
                                 .await
                             {
                                 let rollback_ids: Vec<Uuid> = touched_states
@@ -330,7 +329,7 @@ impl ConversationEventAppender {
                         }
                         Ok(StepDone::Applied(record, candidate, step_dirty)) => {
                             if let Err(err) = sqlx::query("RELEASE SAVEPOINT sp_item")
-                                .execute(&mut *conn)
+                                .execute(&mut *tx)
                                 .await
                             {
                                 let rollback_ids: Vec<Uuid> = touched_states
@@ -351,10 +350,10 @@ impl ConversationEventAppender {
                         }
                         Err(item_err) => {
                             let _ = sqlx::query("ROLLBACK TO SAVEPOINT sp_item")
-                                .execute(&mut *conn)
+                                .execute(&mut *tx)
                                 .await;
                             let _ = sqlx::query("RELEASE SAVEPOINT sp_item")
-                                .execute(&mut *conn)
+                                .execute(&mut *tx)
                                 .await;
                             failed.push((idx, item_err));
                         }
@@ -363,7 +362,7 @@ impl ConversationEventAppender {
 
                 for cid in &dirty_conversations {
                     if !touched_states.contains_key(cid) {
-                        match get_or_load_write_projector_on_conn(&mut conn, *cid, i64::MAX).await {
+                        match get_or_load_write_projector_on_conn(&mut tx, *cid, i64::MAX).await {
                             Ok(reloaded) => {
                                 touched_states.insert(*cid, reloaded);
                             }
@@ -380,7 +379,7 @@ impl ConversationEventAppender {
                 }
 
                 if let Err(err) =
-                    flush_dirty_rows_on_conn(&mut conn, &mut touched_states, batch_dirty_rows).await
+                    flush_dirty_rows_on_conn(&mut tx, &mut touched_states, batch_dirty_rows).await
                 {
                     let rollback_ids: Vec<Uuid> = touched_states
                         .keys()
@@ -393,7 +392,7 @@ impl ConversationEventAppender {
                 for cid in &dirty_conversations {
                     if let Some(state) = touched_states.get(cid)
                         && let Err(err) =
-                            flush_write_projector_snapshot_on_conn(&mut conn, *cid, state).await
+                            flush_write_projector_snapshot_on_conn(&mut tx, *cid, state).await
                     {
                         let rollback_ids: Vec<Uuid> = touched_states
                             .keys()
@@ -410,8 +409,7 @@ impl ConversationEventAppender {
 
             match chunk_outcome {
                 Ok((committed, failed, touched_states)) => {
-                    if let Err(commit_err) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    if let Err(commit_err) = tx.commit().await {
                         for cid in touched_states.keys() {
                             evict_write_projector(*cid);
                         }
@@ -422,7 +420,7 @@ impl ConversationEventAppender {
                     total.failed.extend(failed);
                 }
                 Err((tx_err, touched_ids)) => {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    let _ = tx.rollback().await;
                     for cid in touched_ids {
                         evict_write_projector(cid);
                     }
@@ -1079,20 +1077,18 @@ impl ConversationProjector {
         conversation_id: Uuid,
         ordinal: i64,
     ) -> Result<(), sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = db::begin_immediate_tx(pool).await?;
 
-        match Self::truncate_on_connection(&mut conn, conversation_id, ordinal).await {
+        match Self::truncate_on_connection(&mut tx, conversation_id, ordinal).await {
             Ok(()) => {
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                if let Err(error) = tx.commit().await {
                     cache::evict_write_projector(conversation_id);
                     return Err(error);
                 }
                 Ok(())
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                let _ = tx.rollback().await;
                 cache::evict_write_projector(conversation_id);
                 Err(error)
             }

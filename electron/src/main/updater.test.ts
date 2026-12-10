@@ -5,11 +5,49 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const mockAppEmitter = vi.hoisted(() => {
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  return {
+    once: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      const wrapped = (...args: unknown[]) => {
+        set!.delete(wrapped);
+        cb(...args);
+      };
+      (wrapped as { _orig?: unknown })._orig = cb;
+      set.add(wrapped);
+    }),
+    removeListener: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      const set = listeners.get(event);
+      if (!set) return;
+      for (const fn of Array.from(set)) {
+        if (fn === cb || (fn as { _orig?: unknown })._orig === cb) {
+          set.delete(fn);
+        }
+      }
+    }),
+    emit: (event: string, ...args: unknown[]) => {
+      for (const fn of Array.from(listeners.get(event) ?? [])) {
+        fn(...args);
+      }
+    },
+    clear: () => {
+      listeners.clear();
+    },
+  };
+});
+
 vi.mock('electron', () => ({
   app: {
     isPackaged: true,
     relaunch: vi.fn(),
     exit: vi.fn(),
+    once: mockAppEmitter.once,
+    removeListener: mockAppEmitter.removeListener,
   },
 }));
 
@@ -59,6 +97,8 @@ describe('Electron M5 DesktopUpdaterManager', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
+    vi.useRealTimers();
+    mockAppEmitter.clear();
     while (tempDirs.length > 0) {
       fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
     }
@@ -320,5 +360,213 @@ describe('Electron M5 DesktopUpdaterManager', () => {
 
     await manager.relaunch();
     expect(callOrder).toEqual(['shutdown', 'relaunch', 'exit']);
+  });
+
+  it('resets state, reports error, and exits cleanly when quitAndInstall throws after teardown', async () => {
+    const fake = new FakeAutoUpdater();
+    fake.checkImpl = async () => ({
+      updateInfo: { version: '0.6.0' },
+    });
+    fake.downloadImpl = async () => ['/tmp/Dimo-0.6.0-setup.exe'];
+    fake.quitAndInstall.mockImplementation(() => {
+      throw new Error('NSIS launcher failed');
+    });
+
+    const onInstallError = vi.fn();
+    const exitApp = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const manager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'win32',
+      loadAutoUpdater: () => fake,
+      exitApp,
+      onInstallError,
+      logger,
+      deferInstall: true,
+    });
+
+    const update = await manager.check();
+    await manager.download(update!.token, () => undefined);
+    await manager.install(update!.token);
+
+    // Flush deferred setImmediate install task
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await Promise.resolve();
+
+    expect(manager.isInstalling()).toBe(false);
+    expect(onInstallError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'NSIS launcher failed' }),
+      'install'
+    );
+    expect(exitApp).toHaveBeenCalledWith(1);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it('resets state and exits cleanly when relaunch throws after teardown', async () => {
+    const onInstallError = vi.fn();
+    const exitApp = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const manager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'win32',
+      loadAutoUpdater: () => new FakeAutoUpdater(),
+      relaunchApp: () => {
+        throw new Error('relaunch failed');
+      },
+      exitApp,
+      onInstallError,
+      logger,
+      deferInstall: false,
+    });
+
+    await expect(manager.relaunch()).rejects.toThrow('relaunch failed');
+    expect(manager.isInstalling()).toBe(false);
+    expect(onInstallError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'relaunch failed' }),
+      'relaunch'
+    );
+    expect(exitApp).toHaveBeenCalledWith(1);
+  });
+
+  it('exits deterministically and idempotently when autoUpdater emits an async error after quitAndInstall', async () => {
+    vi.useFakeTimers();
+    const fake = new FakeAutoUpdater();
+    fake.checkImpl = async () => ({
+      updateInfo: { version: '0.6.0' },
+    });
+    fake.downloadImpl = async () => ['/tmp/Dimo-0.6.0-mac.zip'];
+    // Non-throwing quitAndInstall that emits an async error event afterwards
+    fake.quitAndInstall.mockImplementation(() => undefined);
+
+    const onInstallError = vi.fn();
+    const exitApp = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const manager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'darwin',
+      loadAutoUpdater: () => fake,
+      exitApp,
+      onInstallError,
+      logger,
+      deferInstall: false,
+      installExitWatchdogMs: 5_000,
+    });
+
+    const update = await manager.check();
+    await manager.download(update!.token, () => undefined);
+    await manager.install(update!.token);
+
+    expect(manager.isInstalling()).toBe(true);
+    expect(exitApp).not.toHaveBeenCalled();
+
+    // Async Squirrel/NSIS error arrives after quitAndInstall returned
+    fake.emit('error', new Error('Squirrel async launch failure'));
+
+    expect(manager.isInstalling()).toBe(false);
+    expect(onInstallError).toHaveBeenCalledTimes(1);
+    expect(onInstallError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Squirrel async launch failure' }),
+      'install'
+    );
+    expect(exitApp).toHaveBeenCalledTimes(1);
+    expect(exitApp).toHaveBeenCalledWith(1);
+
+    // Duplicate error events or watchdog expiry must not double-trigger exit
+    fake.emit('error', new Error('late duplicate error'));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onInstallError).toHaveBeenCalledTimes(1);
+    expect(exitApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('triggers the post-quitAndInstall watchdog exit if quitAndInstall silently fails to quit, and cancels it on will-quit', async () => {
+    vi.useFakeTimers();
+
+    // Case 1: silent non-quitting quitAndInstall -> watchdog logs and exits(1)
+    const fakeHung = new FakeAutoUpdater();
+    fakeHung.checkImpl = async () => ({
+      updateInfo: { version: '0.6.0' },
+    });
+    fakeHung.downloadImpl = async () => ['/tmp/Dimo-0.6.0-setup.exe'];
+    fakeHung.quitAndInstall.mockImplementation(() => undefined);
+
+    const onInstallErrorHung = vi.fn();
+    const exitAppHung = vi.fn();
+    const loggerHung = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const hungManager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'win32',
+      loadAutoUpdater: () => fakeHung,
+      exitApp: exitAppHung,
+      onInstallError: onInstallErrorHung,
+      logger: loggerHung,
+      deferInstall: false,
+      installExitWatchdogMs: 5_000,
+    });
+
+    const update1 = await hungManager.check();
+    await hungManager.download(update1!.token, () => undefined);
+    await hungManager.install(update1!.token);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(exitAppHung).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hungManager.isInstalling()).toBe(false);
+    expect(loggerHung.error).toHaveBeenCalled();
+    expect(onInstallErrorHung).toHaveBeenCalledTimes(1);
+    expect(onInstallErrorHung).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(/did not exit within 5000ms/),
+      }),
+      'install'
+    );
+    expect(exitAppHung).toHaveBeenCalledTimes(1);
+    expect(exitAppHung).toHaveBeenCalledWith(1);
+
+    // Case 2: normal fast quit emits app 'will-quit' -> watchdog is cancelled and never calls exitApp(1)
+    const fakeNormal = new FakeAutoUpdater();
+    fakeNormal.checkImpl = async () => ({
+      updateInfo: { version: '0.6.1' },
+    });
+    fakeNormal.downloadImpl = async () => ['/tmp/Dimo-0.6.1-setup.exe'];
+    fakeNormal.quitAndInstall.mockImplementation(() => undefined);
+
+    const onInstallErrorNormal = vi.fn();
+    const exitAppNormal = vi.fn();
+
+    const normalManager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'win32',
+      loadAutoUpdater: () => fakeNormal,
+      exitApp: exitAppNormal,
+      onInstallError: onInstallErrorNormal,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      deferInstall: false,
+      installExitWatchdogMs: 5_000,
+    });
+
+    const update2 = await normalManager.check();
+    await normalManager.download(update2!.token, () => undefined);
+    await normalManager.install(update2!.token);
+
+    // Electron begins normal quit sequence
+    mockAppEmitter.emit('will-quit');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(onInstallErrorNormal).not.toHaveBeenCalled();
+    expect(exitAppNormal).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,7 @@ export interface NativeTabsRpcClientOptions {
   getDownloadsDir?: () => string | undefined;
   maxConcurrentRpcs?: number;
   maxQueuedRpcs?: number;
+  random?: () => number;
 }
 
 export interface NavigationPolicyResult {
@@ -32,6 +33,8 @@ interface InboundPolicyResponse {
 const POLICY_CHECK_TIMEOUT_MS = 1_500;
 const DEFAULT_MAX_CONCURRENT_RPCS = 16;
 const DEFAULT_MAX_QUEUED_RPCS = 256;
+const INITIAL_RECONNECT_BACKOFF_MS = 250;
+const MAX_RECONNECT_BACKOFF_MS = 5_000;
 const DEFAULT_POLICY_ALLOW: NavigationPolicyResult = {
   allowed: true,
   preferSystem: false,
@@ -43,11 +46,12 @@ export class NativeTabsRpcClient {
   private readonly getDownloadsDir: () => string | undefined;
   private readonly maxConcurrentRpcs: number;
   private readonly maxQueuedRpcs: number;
+  private readonly random: () => number;
 
   private socket: WebSocket | null = null;
   private running = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private backoffMs = 250;
+  private backoffMs = INITIAL_RECONNECT_BACKOFF_MS;
   private readyResolvers: Array<(connected: boolean) => void> = [];
   private activeRpcs = 0;
   private rpcQueue: Array<{ req: InboundRpcRequest; socket: WebSocket | null }> = [];
@@ -72,6 +76,7 @@ export class NativeTabsRpcClient {
       0,
       Math.floor(options.maxQueuedRpcs ?? DEFAULT_MAX_QUEUED_RPCS)
     );
+    this.random = options.random ?? Math.random;
   }
 
   start(): void {
@@ -255,12 +260,18 @@ export class NativeTabsRpcClient {
     if (!this.running || this.reconnectTimer) {
       return;
     }
-    const delay = this.backoffMs;
-    this.backoffMs = Math.min(5_000, this.backoffMs * 2);
+    const rawRand = this.random();
+    const clampedRand = Number.isFinite(rawRand)
+      ? Math.min(1, Math.max(0, rawRand))
+      : 0.5;
+    // Full Jitter: uniform random delay in [1, backoffMs] to break reconnect storms.
+    const delay = Math.max(1, Math.round(clampedRand * this.backoffMs));
+    this.backoffMs = Math.min(MAX_RECONNECT_BACKOFF_MS, this.backoffMs * 2);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
     }, delay);
+    this.reconnectTimer.unref?.();
   }
 
   private sendJson(payload: Record<string, unknown>, targetSocket?: WebSocket | null): void {

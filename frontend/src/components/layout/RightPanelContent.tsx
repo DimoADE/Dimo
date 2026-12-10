@@ -187,7 +187,7 @@ function CreateSessionOverlay({
 
   return (
     <div
-      className="collaboration-thread-overlay pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-6 backdrop-blur-md"
+      className="collaboration-thread-overlay pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-6"
       onMouseDown={(event) => {
         if (dismissible && event.target === event.currentTarget) {
           onClose();
