@@ -22,6 +22,7 @@ pub mod data_dir_migration;
 pub mod health;
 mod local_data_reset;
 pub mod models;
+pub mod wal_owner;
 pub mod workflow_queries;
 
 pub use conversation_repository::SqliteConversationRepository;
@@ -34,9 +35,13 @@ pub use health::{
     DB_RECOVERY_MARKER_FILE, DbError, DbHealthReport, DbOptimizeReport, DbRecoveryKind,
     DbRecoveryMarker, WriteCircuitBreaker, check_db_service_health, check_health,
     is_sqlite_corrupt_error, is_sqlite_full_error, optimize_wal, optimize_wal_on_pool,
-    quarantine_corrupt_database, write_disk_full_marker,
+    quarantine_corrupt_database, shrink_db_service_memory, write_disk_full_marker,
 };
 pub use local_data_reset::{clear_local_database_rows, reset_local_database};
+pub use wal_owner::{
+    SqliteVersion, WalCheckpointOwner, WalOwnerConfig, WalOwnerSnapshot, WalProbeStrategy,
+    detect_sqlite_wal_probe_strategy, shrink_pools_memory, spawn_wal_owner,
+};
 
 /// The SQLite pool every composition root hands to storage adapters.
 pub type DbPool = sqlx::SqlitePool;
@@ -1477,6 +1482,7 @@ pub struct DBService {
     pub writer: WritePool,
     pub reader: ReadPool,
     commit_fence: CommitVisibilityFence,
+    wal_owner: Option<Arc<WalCheckpointOwner>>,
 }
 
 impl DBService {
@@ -1508,9 +1514,31 @@ impl DBService {
         self.writer.circuit_breaker()
     }
 
+    /// Spawn a dedicated Orca background WAL checkpoint owner bound to this `DBService`.
+    pub fn spawn_wal_owner(&self, db_dir: Option<std::path::PathBuf>) -> WalCheckpointOwner {
+        WalCheckpointOwner::spawn(self, db_dir, WalOwnerConfig::default())
+    }
+
+    /// Spawn a dedicated Orca background WAL checkpoint owner with explicit configuration.
+    pub fn spawn_wal_owner_with_config(
+        &self,
+        db_dir: Option<std::path::PathBuf>,
+        config: WalOwnerConfig,
+    ) -> WalCheckpointOwner {
+        WalCheckpointOwner::spawn(self, db_dir, config)
+    }
+
+    /// Snapshot telemetry from the attached background WAL owner (if file-backed).
+    pub fn wal_owner_snapshot(&self) -> Option<WalOwnerSnapshot> {
+        self.wal_owner.as_ref().map(|owner| owner.snapshot())
+    }
+
     /// Close the read-only pool so idle reader connections no longer block
     /// `PRAGMA wal_checkpoint(TRUNCATE)` during graceful shutdown.
     pub async fn close_reader(&self) {
+        if let Some(owner) = self.wal_owner.as_ref() {
+            owner.cancel();
+        }
         self.reader.close().await;
     }
 
@@ -1525,6 +1553,7 @@ impl DBService {
             reader: ReadPool(pool.clone()),
             pool,
             commit_fence,
+            wal_owner: None,
         }
     }
 
@@ -1582,6 +1611,7 @@ impl DBService {
             writer,
             reader: ReadPool(reader_pool),
             commit_fence,
+            wal_owner: None,
         })
     }
 
@@ -1741,11 +1771,16 @@ impl DBService {
         let writer = WritePool::new(writer_pool.clone(), circuit_breaker);
         commit_fence.bind(writer.clone());
 
-        Ok(DBService {
+        let mut service = DBService {
             pool: writer_pool,
             writer,
             reader,
             commit_fence,
-        })
+            wal_owner: None,
+        };
+        let owner = service.spawn_wal_owner(Some(data_dir.to_path_buf()));
+        service.wal_owner = Some(Arc::new(owner));
+
+        Ok(service)
     }
 }

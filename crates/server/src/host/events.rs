@@ -13,11 +13,65 @@ use remote_protocol::{
     EventDurability, SubscriptionBootstrap, SubscriptionId, SubscriptionSnapshot,
 };
 use serde::{Deserialize, Serialize};
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinHandle,
+};
 use ts_rs::TS;
 use uuid::Uuid;
 
 pub(crate) const BUS_CAPACITY: usize = 2_048;
+pub(crate) const CONTROL_LANE_CAPACITY: usize = 512;
+pub(crate) const LIVE_DELTA_LANE_CAPACITY: usize = 1_024;
+pub(crate) const BACKGROUND_LANE_CAPACITY: usize = 256;
+const DURABLE_WAKE_CAPACITY: usize = 256;
+
+/// 3-tier delivery priority lane for [`HostEventBus`] frames.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum EventLane {
+    /// Non-droppable, prioritized control signals (turn lifecycle, reconnect,
+    /// approval/question prompts, errors, invalidations, credential revocation).
+    Control,
+    /// Bounded streaming deltas (message/thought/tool delta, PTY output, patch streams).
+    /// May lag or coalesce safely under slow subscribers.
+    LiveDelta,
+    /// Best-effort background telemetry, logs, discovery progress, catalog updates.
+    Background,
+}
+
+impl EventLane {
+    pub(crate) const fn topic_capacity(self) -> usize {
+        match self {
+            Self::Control => CONTROL_LANE_CAPACITY,
+            Self::LiveDelta => LIVE_DELTA_LANE_CAPACITY,
+            Self::Background => BACKGROUND_LANE_CAPACITY,
+        }
+    }
+}
+
+const CONTROL_BEST_EFFORT_PREFIXES: &[&str] = &[
+    "provider-bind-confirm",
+    "desktop-session-attention",
+    "workspace-focus-conversation",
+    "conversation-after-turn",
+    "conversation-runtime-event",
+    "conversation-rate-limit",
+    "terminal-exit",
+    "host-tunnel-lease-rejected",
+    "plugin-conversation-draft-insert",
+    "plugin-internal-message",
+    "plugin-notify-toast",
+];
+
+const BACKGROUND_PREFIXES: &[&str] = &[
+    "logs://appended",
+    "dimo://backup-progress",
+    "host-client-ssh-job",
+    "agent-management-discovery-progress",
+    "local-history-import-progress",
+    "local-history-scan-progress",
+    "plugin-updates-available",
+];
 
 const PATCH_STREAM_PREFIXES: &[&str] = &[
     "file-tree-stream",
@@ -85,273 +139,73 @@ pub struct WorkspaceReposChanged {
     pub repo_id: Option<Uuid>,
 }
 
+const fn ch(
+    prefix: &'static str,
+    durability: EventDurability,
+    required_scope: &'static str,
+) -> HostEventChannel {
+    HostEventChannel {
+        prefix,
+        durability,
+        required_scope,
+    }
+}
+
 /// Catalog of Host push channels. Prefix match is longest-first.
 pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
-    HostEventChannel {
-        prefix: BOT_V2_HOST_EVENT,
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "conversation-events",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "conversation-rate-limit",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "workspace-sessions-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "session-workspace-switched",
-        durability: EventDurability::Invalidation,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: PROJECT_LINKS_CHANGED_EVENT,
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
-        durability: EventDurability::Invalidation,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: WORKSPACE_REPOS_CHANGED_EVENT,
-        durability: EventDurability::Invalidation,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "workspace-focus-conversation",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "agent-management-event",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "agent-management-snapshot-invalidated",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "agent-management-discovery-progress",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "agent-capability-catalog-updated",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "agent-terminal-events",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "desktop-session-attention",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "file-tree-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "projects-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "project-workspaces-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "execution-processes-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "diff-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "conversation-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "scratch-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "slash-commands-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "log-stream",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "dimo://settings-file-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "dimo://backup-progress",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "host-client-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "host-client-ssh-job",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "dimo://remote-host-event",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "dimo://remote-subscription-event",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: LOCAL_APP_DATA_CLEARED_EVENT,
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: COLLABORATION_SPACE_CHANGED_EVENT,
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: COLLABORATION_RECEIPTS_CHANGED_EVENT,
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "theme-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "log-settings://changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "logs://appended",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "local-history-import-progress",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "local-history-scan-progress",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "host-tunnel-lease-rejected",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "agent-events",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "terminal-output",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "terminal-exit",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "plugin-contributions-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "plugin.read",
-    },
-    HostEventChannel {
-        prefix: "plugin-conversation-draft-insert",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "plugin-internal-message",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "conversation-after-turn",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "conversation-runtime-event",
-        durability: EventDurability::BestEffort,
-        required_scope: "conversation.read",
-    },
-    HostEventChannel {
-        prefix: "plugin-updates-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "plugin.read",
-    },
-    HostEventChannel {
-        prefix: "plugin-updates-available",
-        durability: EventDurability::BestEffort,
-        required_scope: "plugin.read",
-    },
-    HostEventChannel {
-        prefix: "plugin-notify-toast",
-        durability: EventDurability::BestEffort,
-        required_scope: "plugin.read",
-    },
-    HostEventChannel {
-        prefix: "provider-bind-confirm",
-        durability: EventDurability::BestEffort,
-        required_scope: "plugin.write",
-    },
-    HostEventChannel {
-        prefix: "plugin:browser",
-        durability: EventDurability::BestEffort,
-        required_scope: "application.call",
-    },
-    HostEventChannel {
-        prefix: "vibex://pulse-deck-changed",
-        durability: EventDurability::Invalidation,
-        required_scope: "automation.read",
-    },
+    ch(BOT_V2_HOST_EVENT, EventDurability::BestEffort, "application.call"),
+    ch("conversation-events", EventDurability::BestEffort, "conversation.read"),
+    ch("conversation-rate-limit", EventDurability::BestEffort, "conversation.read"),
+    ch("workspace-sessions-changed", EventDurability::Invalidation, "conversation.read"),
+    ch("session-workspace-switched", EventDurability::Invalidation, "conversation.read"),
+    ch(PROJECT_LINKS_CHANGED_EVENT, EventDurability::Invalidation, "application.call"),
+    ch(SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT, EventDurability::Invalidation, "conversation.read"),
+    ch(WORKSPACE_REPOS_CHANGED_EVENT, EventDurability::Invalidation, "conversation.read"),
+    ch("workspace-focus-conversation", EventDurability::BestEffort, "application.call"),
+    ch("agent-management-event", EventDurability::Invalidation, "application.call"),
+    ch("agent-management-snapshot-invalidated", EventDurability::Invalidation, "application.call"),
+    ch("agent-management-discovery-progress", EventDurability::BestEffort, "application.call"),
+    ch("agent-capability-catalog-updated", EventDurability::Invalidation, "application.call"),
+    ch("agent-terminal-events", EventDurability::Invalidation, "application.call"),
+    ch("desktop-session-attention", EventDurability::BestEffort, "conversation.read"),
+    ch("file-tree-stream", EventDurability::BestEffort, "application.call"),
+    ch("projects-stream", EventDurability::BestEffort, "application.call"),
+    ch("project-workspaces-stream", EventDurability::BestEffort, "application.call"),
+    ch("execution-processes-stream", EventDurability::BestEffort, "application.call"),
+    ch("diff-stream", EventDurability::BestEffort, "application.call"),
+    ch("conversation-stream", EventDurability::BestEffort, "application.call"),
+    ch("scratch-stream", EventDurability::BestEffort, "application.call"),
+    ch("slash-commands-stream", EventDurability::BestEffort, "application.call"),
+    ch("log-stream", EventDurability::BestEffort, "application.call"),
+    ch("dimo://settings-file-changed", EventDurability::Invalidation, "application.call"),
+    ch("dimo://backup-progress", EventDurability::BestEffort, "application.call"),
+    ch("host-client-changed", EventDurability::Invalidation, "application.call"),
+    ch("host-client-ssh-job", EventDurability::BestEffort, "application.call"),
+    ch("dimo://remote-host-event", EventDurability::BestEffort, "application.call"),
+    ch("dimo://remote-subscription-event", EventDurability::BestEffort, "application.call"),
+    ch(LOCAL_APP_DATA_CLEARED_EVENT, EventDurability::Invalidation, "application.call"),
+    ch(COLLABORATION_SPACE_CHANGED_EVENT, EventDurability::Invalidation, "application.call"),
+    ch(COLLABORATION_RECEIPTS_CHANGED_EVENT, EventDurability::Invalidation, "application.call"),
+    ch("theme-changed", EventDurability::Invalidation, "application.call"),
+    ch("log-settings://changed", EventDurability::Invalidation, "application.call"),
+    ch("logs://appended", EventDurability::BestEffort, "application.call"),
+    ch("local-history-import-progress", EventDurability::BestEffort, "application.call"),
+    ch("local-history-scan-progress", EventDurability::BestEffort, "application.call"),
+    ch("host-tunnel-lease-rejected", EventDurability::BestEffort, "application.call"),
+    ch("agent-events", EventDurability::BestEffort, "application.call"),
+    ch("terminal-output", EventDurability::BestEffort, "application.call"),
+    ch("terminal-exit", EventDurability::BestEffort, "application.call"),
+    ch("plugin-contributions-changed", EventDurability::Invalidation, "plugin.read"),
+    ch("plugin-conversation-draft-insert", EventDurability::BestEffort, "conversation.read"),
+    ch("plugin-internal-message", EventDurability::BestEffort, "conversation.read"),
+    ch("conversation-after-turn", EventDurability::BestEffort, "conversation.read"),
+    ch("conversation-runtime-event", EventDurability::BestEffort, "conversation.read"),
+    ch("plugin-updates-changed", EventDurability::Invalidation, "plugin.read"),
+    ch("plugin-updates-available", EventDurability::BestEffort, "plugin.read"),
+    ch("plugin-notify-toast", EventDurability::BestEffort, "plugin.read"),
+    ch("provider-bind-confirm", EventDurability::BestEffort, "plugin.write"),
+    ch("plugin:browser", EventDurability::BestEffort, "application.call"),
+    ch("vibex://pulse-deck-changed", EventDurability::Invalidation, "automation.read"),
 ];
 
 #[derive(Clone, Debug)]
@@ -362,20 +216,152 @@ pub struct HostEvent {
     pub durability: EventDurability,
 }
 
+/// Pre-serialized, zero-copy shared event frame carried across topic-partitioned
+/// channels and 3-tier delivery lanes.
+///
+/// Serializing `payload` and the `RemoteEvent` envelope ONCE into `Arc<str>` eliminates
+/// redundant `serde_json::to_string` and `serde_json::Value` deep-clones per subscriber.
+#[derive(Clone, Debug)]
+pub struct SharedHostEvent {
+    pub channel: Arc<str>,
+    /// Pre-serialized JSON text of the event payload.
+    pub payload_json: Arc<str>,
+    /// Pre-serialized JSON of `remote_protocol::RemoteEvent`:
+    /// `{"sequence":...,"kind":...,"payload":...}`.
+    pub remote_event_json: Arc<str>,
+    pub sequence: i64,
+    pub durability: EventDurability,
+    pub lane: EventLane,
+}
+
+impl SharedHostEvent {
+    fn new(
+        channel: Arc<str>,
+        payload_json: Arc<str>,
+        sequence: i64,
+        durability: EventDurability,
+        lane: EventLane,
+    ) -> Self {
+        let escaped_kind = serde_json::to_string(&*channel).unwrap_or_else(|_| "\"\"".to_string());
+        let mut buf = String::with_capacity(
+            36 + escaped_kind.len() + payload_json.len(),
+        );
+        use std::fmt::Write as _;
+        let _ = write!(
+            buf,
+            r#"{{"sequence":{sequence},"kind":{escaped_kind},"payload":{payload_json}}}"#
+        );
+        Self {
+            channel,
+            payload_json,
+            remote_event_json: Arc::from(buf),
+            sequence,
+            durability,
+            lane,
+        }
+    }
+
+    /// Assemble the exact `dimo.v1` `SubscriptionServerMessage::Event` wire JSON frame
+    /// without parsing or re-serializing `payload`.
+    pub fn format_ws_event_frame(&self, subscription_id: SubscriptionId) -> String {
+        let mut frame = String::with_capacity(64 + self.remote_event_json.len());
+        use std::fmt::Write as _;
+        let _ = write!(
+            frame,
+            r#"{{"type":"event","subscription_id":"{subscription_id}","event":{}}}"#,
+            self.remote_event_json
+        );
+        frame
+    }
+
+    /// Materialize a legacy [`HostEvent`] with parsed `serde_json::Value` payload on demand.
+    pub fn to_host_event(&self) -> HostEvent {
+        let payload =
+            serde_json::from_str(&self.payload_json).unwrap_or(serde_json::Value::Null);
+        HostEvent {
+            channel: self.channel.to_string(),
+            payload,
+            sequence: self.sequence,
+            durability: self.durability,
+        }
+    }
+}
+
+/// Subscription handle for a single topic partition on [`HostEventBus`].
+///
+/// Automatically prunes its topic bucket from the bus when the last subscriber drops.
+pub struct TopicSubscription {
+    topic: Arc<str>,
+    rx: Option<broadcast::Receiver<SharedHostEvent>>,
+    topics: Arc<RwLock<HashMap<Arc<str>, broadcast::Sender<SharedHostEvent>>>>,
+}
+
+impl TopicSubscription {
+    pub fn topic(&self) -> &str {
+        &self.topic
+    }
+
+    pub async fn recv(&mut self) -> Result<SharedHostEvent, broadcast::error::RecvError> {
+        match self.rx.as_mut() {
+            Some(rx) => rx.recv().await,
+            None => Err(broadcast::error::RecvError::Closed),
+        }
+    }
+
+    pub fn try_recv(&mut self) -> Result<SharedHostEvent, broadcast::error::TryRecvError> {
+        match self.rx.as_mut() {
+            Some(rx) => rx.try_recv(),
+            None => Err(broadcast::error::TryRecvError::Closed),
+        }
+    }
+}
+
+impl Drop for TopicSubscription {
+    fn drop(&mut self) {
+        // Drop our receiver first so `receiver_count()` reflects remaining subscribers.
+        self.rx.take();
+        if let Ok(mut topics) = self.topics.write()
+            && let Some(sender) = topics.get(&self.topic)
+            && sender.receiver_count() == 0
+        {
+            topics.remove(&self.topic);
+        }
+    }
+}
+
+/// Iterate every topic partition key that matches `channel`: `channel` itself plus
+/// every `:`-delimited prefix (ignoring URI scheme separators `://`).
+fn for_each_matching_topic(channel: &str, mut visit: impl FnMut(&str)) {
+    let bytes = channel.as_bytes();
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if byte == b':' && bytes.get(idx + 1) != Some(&b'/') {
+            visit(&channel[..idx]);
+        }
+    }
+    visit(channel);
+}
+
 #[derive(Default)]
 struct StreamTaskState {
     tasks: HashMap<String, JoinHandle<()>>,
     refs: HashMap<String, usize>,
 }
 
-/// Per-Host push surface. Desktop forwards matching channels to Tauri; Server WS
-/// attaches as `host_event`. Instances are isolated — never process-global.
+/// Per-Host push surface. Topic-partitioned with single-shot `Arc<str>` pre-serialization
+/// and 3-tier delivery lanes (`Control`, `LiveDelta`, `Background`).
+/// Instances are isolated — never process-global.
 #[derive(Clone)]
 pub struct HostEventBus {
     tx: broadcast::Sender<HostEvent>,
     patch_tx: broadcast::Sender<HostEvent>,
+    topics: Arc<RwLock<HashMap<Arc<str>, broadcast::Sender<SharedHostEvent>>>>,
+    control_tx: broadcast::Sender<SharedHostEvent>,
+    live_delta_tx: broadcast::Sender<SharedHostEvent>,
+    background_tx: broadcast::Sender<SharedHostEvent>,
+    revocation_tx: Arc<watch::Sender<u64>>,
+    durable_wake_tx: broadcast::Sender<Option<Uuid>>,
     sequence: Arc<AtomicI64>,
-    last_invalidation: Arc<RwLock<HashMap<String, HostEvent>>>,
+    last_invalidation: Arc<RwLock<HashMap<String, SharedHostEvent>>>,
     stream_state: Arc<Mutex<StreamTaskState>>,
 }
 
@@ -389,12 +375,39 @@ impl HostEventBus {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(BUS_CAPACITY);
         let (patch_tx, _) = broadcast::channel(BUS_CAPACITY);
+        let (control_tx, _) = broadcast::channel(CONTROL_LANE_CAPACITY);
+        let (live_delta_tx, _) = broadcast::channel(LIVE_DELTA_LANE_CAPACITY);
+        let (background_tx, _) = broadcast::channel(BACKGROUND_LANE_CAPACITY);
+        let (revocation_tx, _) = watch::channel(0_u64);
+        let (durable_wake_tx, _) = broadcast::channel(DURABLE_WAKE_CAPACITY);
         Self {
             tx,
             patch_tx,
+            topics: Arc::new(RwLock::new(HashMap::new())),
+            control_tx,
+            live_delta_tx,
+            background_tx,
+            revocation_tx: Arc::new(revocation_tx),
+            durable_wake_tx,
             sequence: Arc::new(AtomicI64::new(0)),
             last_invalidation: Arc::new(RwLock::new(HashMap::new())),
             stream_state: Arc::new(Mutex::new(StreamTaskState::default())),
+        }
+    }
+
+    /// Classify a channel into its 3-tier delivery lane.
+    pub fn lane_for(channel: &str) -> EventLane {
+        let Some(descriptor) = Self::descriptor(channel) else {
+            return EventLane::Background;
+        };
+        if descriptor.durability == EventDurability::Invalidation
+            || CONTROL_BEST_EFFORT_PREFIXES.contains(&descriptor.prefix)
+        {
+            EventLane::Control
+        } else if BACKGROUND_PREFIXES.contains(&descriptor.prefix) {
+            EventLane::Background
+        } else {
+            EventLane::LiveDelta
         }
     }
 
@@ -462,11 +475,96 @@ impl HostEventBus {
         self.sequence.load(Ordering::SeqCst)
     }
 
+    /// Number of active partitioned topic buckets with at least one subscriber.
+    pub fn active_topic_count(&self) -> usize {
+        self.topics.read().map(|map| map.len()).unwrap_or(0)
+    }
+
     pub fn has_subscribers(&self) -> bool {
-        self.tx.receiver_count() > 0 || self.patch_tx.receiver_count() > 0
+        self.tx.receiver_count() > 0
+            || self.patch_tx.receiver_count() > 0
+            || self.control_tx.receiver_count() > 0
+            || self.live_delta_tx.receiver_count() > 0
+            || self.background_tx.receiver_count() > 0
+            || self
+                .topics
+                .read()
+                .map(|topics| topics.values().any(|tx| tx.receiver_count() > 0))
+                .unwrap_or(false)
+    }
+
+    /// Notify all connected WebSocket clients in-process that a device/token credential
+    /// was revoked so they immediately re-verify without polling SQLite.
+    pub fn notify_credential_revoked(&self) {
+        let next = self.revocation_tx.borrow().wrapping_add(1);
+        let _ = self.revocation_tx.send(next);
+    }
+
+    /// Subscribe to in-process credential revocation wakeups.
+    pub fn subscribe_revocation(&self) -> watch::Receiver<u64> {
+        self.revocation_tx.subscribe()
+    }
+
+    /// Notify durable subscription listeners (`Conversation` / `WorkflowRun`) that new
+    /// durable events were committed.
+    pub fn notify_durable_wake(&self, conversation_id: Option<Uuid>) {
+        if self.durable_wake_tx.receiver_count() > 0 {
+            let _ = self.durable_wake_tx.send(conversation_id);
+        }
+    }
+
+    /// Subscribe to in-process durable subscription wakeups.
+    pub fn subscribe_durable_wake(&self) -> broadcast::Receiver<Option<Uuid>> {
+        self.durable_wake_tx.subscribe()
+    }
+
+    /// Subscribe to a single topic partition (exact channel or `:`-delimited prefix)
+    /// receiving zero-copy pre-serialized [`SharedHostEvent`] frames.
+    pub fn subscribe_topic(&self, topic: &str) -> TopicSubscription {
+        let lane = Self::lane_for(topic);
+        let (topic_key, rx) = if let Ok(mut topics) = self.topics.write() {
+            if let Some((existing_key, sender)) = topics.get_key_value(topic) {
+                (Arc::clone(existing_key), sender.subscribe())
+            } else {
+                let key: Arc<str> = Arc::from(topic);
+                let (sender, rx) = broadcast::channel(lane.topic_capacity());
+                topics.insert(Arc::clone(&key), sender);
+                (key, rx)
+            }
+        } else {
+            let (_tx, rx) = broadcast::channel(lane.topic_capacity());
+            (Arc::from(topic), rx)
+        };
+        TopicSubscription {
+            topic: topic_key,
+            rx: Some(rx),
+            topics: Arc::clone(&self.topics),
+        }
+    }
+
+    /// Subscribe to all events on a specific [`EventLane`].
+    pub fn subscribe_lane(&self, lane: EventLane) -> broadcast::Receiver<SharedHostEvent> {
+        match lane {
+            EventLane::Control => self.control_tx.subscribe(),
+            EventLane::LiveDelta => self.live_delta_tx.subscribe(),
+            EventLane::Background => self.background_tx.subscribe(),
+        }
     }
 
     pub fn emit(&self, channel: impl Into<String>, payload: impl Serialize) {
+        let channel = channel.into();
+        let lane = Self::lane_for(&channel);
+        self.emit_with_lane(channel, lane, payload);
+    }
+
+    /// Emit an event on an explicit delivery lane, pre-serializing `payload` ONCE into
+    /// shared `Arc<str>` across all topic and lane subscribers.
+    pub fn emit_with_lane(
+        &self,
+        channel: impl Into<String>,
+        lane: EventLane,
+        payload: impl Serialize,
+    ) {
         let channel = channel.into();
         let descriptor = Self::descriptor(&channel);
         let durability = descriptor
@@ -475,21 +573,127 @@ impl HostEventBus {
         let is_patch_stream =
             descriptor.is_some_and(|descriptor| PATCH_STREAM_PREFIXES.contains(&descriptor.prefix));
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
+
         let has_tx_receivers = self.tx.receiver_count() > 0;
         let has_patch_receivers = is_patch_stream && self.patch_tx.receiver_count() > 0;
-        if durability != EventDurability::Invalidation && !has_tx_receivers && !has_patch_receivers
+        let lane_tx = match lane {
+            EventLane::Control => &self.control_tx,
+            EventLane::LiveDelta => &self.live_delta_tx,
+            EventLane::Background => &self.background_tx,
+        };
+        let has_lane_receivers = lane_tx.receiver_count() > 0;
+
+        let topic_senders = self.collect_matching_topic_senders(&channel);
+        if durability != EventDurability::Invalidation
+            && !has_tx_receivers
+            && !has_patch_receivers
+            && !has_lane_receivers
+            && topic_senders.is_empty()
         {
             return;
         }
-        let Ok(payload) = serde_json::to_value(payload) else {
+
+        let Ok(payload_string) = serde_json::to_string(&payload) else {
             return;
         };
-        let event = HostEvent {
-            channel: channel.clone(),
-            payload,
+        let payload_json: Arc<str> = Arc::from(payload_string);
+        self.dispatch_serialized(
+            channel,
+            payload_json,
             sequence,
             durability,
+            lane,
+            has_tx_receivers,
+            has_patch_receivers,
+            has_lane_receivers,
+            topic_senders,
+        );
+    }
+
+    /// Emit an already-serialized JSON payload (`Arc<str>`) without re-serializing.
+    pub fn emit_raw_json(
+        &self,
+        channel: impl Into<String>,
+        lane: EventLane,
+        payload_json: Arc<str>,
+    ) {
+        let channel = channel.into();
+        let descriptor = Self::descriptor(&channel);
+        let durability = descriptor
+            .map(|descriptor| descriptor.durability)
+            .unwrap_or(EventDurability::BestEffort);
+        let is_patch_stream =
+            descriptor.is_some_and(|descriptor| PATCH_STREAM_PREFIXES.contains(&descriptor.prefix));
+        let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
+
+        let has_tx_receivers = self.tx.receiver_count() > 0;
+        let has_patch_receivers = is_patch_stream && self.patch_tx.receiver_count() > 0;
+        let lane_tx = match lane {
+            EventLane::Control => &self.control_tx,
+            EventLane::LiveDelta => &self.live_delta_tx,
+            EventLane::Background => &self.background_tx,
         };
+        let has_lane_receivers = lane_tx.receiver_count() > 0;
+        let topic_senders = self.collect_matching_topic_senders(&channel);
+        if durability != EventDurability::Invalidation
+            && !has_tx_receivers
+            && !has_patch_receivers
+            && !has_lane_receivers
+            && topic_senders.is_empty()
+        {
+            return;
+        }
+
+        self.dispatch_serialized(
+            channel,
+            payload_json,
+            sequence,
+            durability,
+            lane,
+            has_tx_receivers,
+            has_patch_receivers,
+            has_lane_receivers,
+            topic_senders,
+        );
+    }
+
+    fn collect_matching_topic_senders(
+        &self,
+        channel: &str,
+    ) -> Vec<broadcast::Sender<SharedHostEvent>> {
+        let Ok(topics) = self.topics.read() else {
+            return Vec::new();
+        };
+        if topics.is_empty() {
+            return Vec::new();
+        }
+        let mut matched = Vec::new();
+        for_each_matching_topic(channel, |key| {
+            if let Some(sender) = topics.get(key)
+                && sender.receiver_count() > 0
+            {
+                matched.push(sender.clone());
+            }
+        });
+        matched
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_serialized(
+        &self,
+        channel: String,
+        payload_json: Arc<str>,
+        sequence: i64,
+        durability: EventDurability,
+        lane: EventLane,
+        has_tx_receivers: bool,
+        has_patch_receivers: bool,
+        has_lane_receivers: bool,
+        topic_senders: Vec<broadcast::Sender<SharedHostEvent>>,
+    ) {
+        let channel_arc: Arc<str> = Arc::from(channel.as_str());
+        let shared = SharedHostEvent::new(channel_arc, payload_json, sequence, durability, lane);
+
         if durability == EventDurability::Invalidation
             && let Ok(mut last) = self.last_invalidation.write()
         {
@@ -503,18 +707,36 @@ impl HostEventBus {
             {
                 last.remove(&evict_key);
             }
-            last.insert(channel, event.clone());
+            last.insert(channel, shared.clone());
         }
-        if has_patch_receivers {
-            if has_tx_receivers {
-                let _ = self.patch_tx.send(event.clone());
-            } else {
-                let _ = self.patch_tx.send(event);
-                return;
+
+        for sender in topic_senders {
+            let _ = sender.send(shared.clone());
+        }
+        if has_lane_receivers {
+            let lane_tx = match lane {
+                EventLane::Control => &self.control_tx,
+                EventLane::LiveDelta => &self.live_delta_tx,
+                EventLane::Background => &self.background_tx,
+            };
+            let _ = lane_tx.send(shared.clone());
+        }
+
+        // Only materialize `serde_json::Value` when legacy `subscribe()` / `subscribe_patch_streams()`
+        // receivers are actually attached.
+        if has_patch_receivers || has_tx_receivers {
+            let legacy = shared.to_host_event();
+            if has_patch_receivers {
+                if has_tx_receivers {
+                    let _ = self.patch_tx.send(legacy.clone());
+                } else {
+                    let _ = self.patch_tx.send(legacy);
+                    return;
+                }
             }
-        }
-        if has_tx_receivers {
-            let _ = self.tx.send(event);
+            if has_tx_receivers {
+                let _ = self.tx.send(legacy);
+            }
         }
     }
 
@@ -541,6 +763,19 @@ impl HostEventBus {
         exact: bool,
         after_sequence: i64,
     ) -> Vec<HostEvent> {
+        self.latest_shared_invalidations_for(channel, exact, after_sequence)
+            .into_iter()
+            .map(|event| event.to_host_event())
+            .collect()
+    }
+
+    /// Zero-copy [`SharedHostEvent`] variant of [`Self::latest_invalidations_for`].
+    pub fn latest_shared_invalidations_for(
+        &self,
+        channel: &str,
+        exact: bool,
+        after_sequence: i64,
+    ) -> Vec<SharedHostEvent> {
         let Ok(last) = self.last_invalidation.read() else {
             return Vec::new();
         };
@@ -548,7 +783,7 @@ impl HostEventBus {
             .values()
             .filter(|event| {
                 event.sequence > after_sequence
-                    && (event.channel == channel
+                    && (event.channel.as_ref() == channel
                         || (!exact
                             && event
                                 .channel
@@ -605,7 +840,8 @@ impl HostEventBus {
                 .and_then(|last| last.get(channel).cloned())
                 .map(|event| SubscriptionSnapshot {
                     through_sequence: event.sequence,
-                    payload: event.payload,
+                    payload: serde_json::from_str(&event.payload_json)
+                        .unwrap_or(serde_json::Value::Null),
                 }),
             EventDurability::BestEffort | EventDurability::Durable => None,
         };
