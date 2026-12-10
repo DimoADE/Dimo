@@ -2,6 +2,7 @@ mod connections;
 mod controls;
 mod event_pump;
 mod event_sink;
+pub mod prewarm;
 mod prompts;
 mod sessions;
 mod state_ops;
@@ -12,11 +13,20 @@ mod tests;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 pub use event_sink::{NoopEventSink, RuntimeEventSink, runtime_event_channel};
+pub use prewarm::{
+    AgentPrewarmPool, PREWARM_DEFAULT_IDLE_TTL_SECS, PREWARM_DEFAULT_MAX_TOTAL_SLOTS,
+    PREWARM_ELEVATED_IDLE_TTL_SECS, PREWARM_MAX_SLOTS_ENV, PREWARM_MAX_SLOTS_PER_ENGINE,
+    PREWARM_PRESSURE_IDLE_TTL_SECS, PrewarmPoolConfig, PrewarmPoolMetrics, PrewarmSlotKey,
+    canonical_prewarm_engine_id, is_prewarm_eligible, is_prewarm_eligible_for_launch,
+};
 pub(crate) use state_ops::is_live_bound_session_id;
 use state_ops::{active_permissions_from_events, workbench_snapshot_events};
 pub use state_ops::{is_placeholder_acp_session_id, is_restorable_acp_session_id};
@@ -29,7 +39,8 @@ pub use types::{
 use types::{ColdSpawnSemaphores, EnsureSessionLocks, RuntimeState};
 
 use crate::{
-    AgentConnectionId, AgentConnectionManager, AgentEvent, AgentEventEnvelope, AgentSessionId,
+    AgentConnectionId, AgentConnectionManager, AgentEvent, AgentEventEnvelope, AgentResult,
+    AgentSessionId,
 };
 
 pub struct AgentRuntime {
@@ -46,6 +57,11 @@ pub struct AgentRuntime {
     /// activity; the UI only adds and removes ids.
     keepalive_sessions: Arc<Mutex<HashSet<AgentSessionId>>>,
     idle_extension: crate::idle_sweep::IdleExtension,
+    /// Demand-driven warm standby pool for high-frequency lightweight/native engines.
+    prewarm_pool: Arc<AgentPrewarmPool>,
+    /// Controls whether successful session connects trigger background replenishment.
+    /// Defaults to `driver_enabled` so in-memory unit tests stay deterministic.
+    auto_prewarm_enabled: Arc<AtomicBool>,
     driver_enabled: bool,
 }
 
@@ -73,6 +89,8 @@ impl AgentRuntime {
         ));
         let keepalive_sessions = Arc::new(Mutex::new(HashSet::new()));
         let idle_extension = crate::idle_sweep::IdleExtension::default();
+        let prewarm_pool = Arc::new(AgentPrewarmPool::from_env());
+        let auto_prewarm_enabled = Arc::new(AtomicBool::new(driver_enabled));
         let runtime = Self {
             state: Arc::clone(&state),
             connection_manager: Arc::clone(&connection_manager),
@@ -82,11 +100,14 @@ impl AgentRuntime {
             cold_spawn_semaphores,
             keepalive_sessions: Arc::clone(&keepalive_sessions),
             idle_extension: idle_extension.clone(),
+            prewarm_pool: Arc::clone(&prewarm_pool),
+            auto_prewarm_enabled,
             driver_enabled,
         };
         Self::spawn_manager_event_pump(
             Arc::clone(&state),
             Arc::clone(&connection_manager),
+            Arc::clone(&prewarm_pool),
             event_sink,
             event_tx,
             manager_event_rx,
@@ -101,12 +122,13 @@ impl AgentRuntime {
                     Self::dispatch_idle_compactions(&state, &manager).await;
                 })
             });
-            tokio::spawn(crate::idle_sweep::idle_sweep_task(
+            tokio::spawn(crate::idle_sweep::idle_sweep_task_with_policy(
                 Arc::clone(&connection_manager),
-                idle_timeout,
+                crate::idle_sweep::DynamicIdlePolicy::from_base_ttl(idle_timeout),
                 Duration::from_secs(crate::idle_sweep::SWEEP_INTERVAL_SECS),
                 idle_extension,
                 Some(compact_trigger),
+                Some(Arc::clone(&prewarm_pool)),
             ));
             Self::spawn_keepalive_touch(
                 keepalive_sessions,
@@ -116,6 +138,34 @@ impl AgentRuntime {
             );
         }
         runtime
+    }
+
+    pub fn prewarm_pool(&self) -> &Arc<AgentPrewarmPool> {
+        &self.prewarm_pool
+    }
+
+    pub fn set_auto_prewarm_enabled(&self, enabled: bool) {
+        self.auto_prewarm_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Explicitly prewarms at most 1 standby slot for `input` if eligible.
+    /// Guaranteed no-op returning `Ok(false)` for Antigravity and heavy engines.
+    pub async fn prewarm_standby(&self, input: ConnectAgentInput) -> AgentResult<bool> {
+        if !is_prewarm_eligible_for_launch(input.agent_id.as_str(), &input.env) {
+            return self
+                .prewarm_pool
+                .prewarm_slot(&self.connection_manager, None, input)
+                .await;
+        }
+        let permit = self.acquire_cold_spawn_permit(&input.agent_id).await;
+        self.prewarm_pool
+            .prewarm_slot(&self.connection_manager, permit, input)
+            .await
+    }
+
+    /// Cleanly terminates all warm standby slots and cancels background replenishment.
+    pub async fn shutdown_prewarm_pool(&self) -> usize {
+        self.prewarm_pool.shutdown(&self.connection_manager).await
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<AgentEventEnvelope> {
