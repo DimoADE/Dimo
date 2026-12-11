@@ -1333,4 +1333,140 @@ describe('SessionCanvasView', () => {
       expect(onSelectedSessionChange).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('deletes selected canvas cards and group nodes on Backspace even when card surface or group title button has focus, while preserving inner inputs and buttons', () => {
+    let api: SessionCanvasApi | null = null;
+    const { container } = renderCanvas(
+      <SessionCanvasView
+        projectId="p1"
+        sessions={[session('s1', new Date().toISOString())]}
+        sessionsReady
+        listWidth={280}
+        list={<div>list</div>}
+        onApiReady={(next) => {
+          api = next;
+        }}
+      />
+    );
+
+    act(() => {
+      api?.addSession('s1');
+    });
+
+    const savedBefore = JSON.parse(
+      window.localStorage.getItem('dimo:kanban-canvas:p1') ?? '{}'
+    ) as { nodes: Array<{ id: string; sessionId: string }> };
+    const nodeId = savedBefore.nodes.find((n) => n.sessionId === 's1')?.id;
+    expect(nodeId).toBeTruthy();
+
+    act(() => {
+      latestOnNodesChange?.([{ type: 'select', id: nodeId, selected: true }]);
+    });
+
+    const surface = container.querySelector('.canvas-surface') as HTMLElement;
+
+    // 1. Inner rename input or action button inside a card must STILL block Backspace
+    const cardWrapper = document.createElement('div');
+    cardWrapper.className = 'canvas-session-card';
+    const cardSurface = document.createElement('div');
+    cardSurface.className = 'session-hub-card';
+    cardSurface.setAttribute('role', 'button');
+    cardSurface.tabIndex = 0;
+    const innerInput = document.createElement('input');
+    const innerAction = document.createElement('button');
+    cardSurface.appendChild(innerInput);
+    cardSurface.appendChild(innerAction);
+    cardWrapper.appendChild(cardSurface);
+    surface.appendChild(cardWrapper);
+
+    const inputBackspace = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    });
+    innerInput.dispatchEvent(inputBackspace);
+    expect(inputBackspace.defaultPrevented).toBe(false);
+
+    const actionBackspace = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    });
+    innerAction.dispatchEvent(actionBackspace);
+    expect(actionBackspace.defaultPrevented).toBe(false);
+
+    // Floating list .session-hub-card (outside .canvas-session-card) must STILL block Backspace
+    const floatingPanel = document.createElement('div');
+    floatingPanel.className = 'session-canvas-floating-panel';
+    const listCard = document.createElement('div');
+    listCard.className = 'session-hub-card';
+    listCard.setAttribute('role', 'button');
+    floatingPanel.appendChild(listCard);
+    surface.appendChild(floatingPanel);
+
+    const listBackspace = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    });
+    listCard.dispatchEvent(listBackspace);
+    expect(listBackspace.defaultPrevented).toBe(false);
+    floatingPanel.remove();
+
+    // 2. Focused collapsed card surface (.canvas-session-card .session-hub-card[role="button"]) MUST delete on Backspace
+    const cardBackspace = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      cardSurface.dispatchEvent(cardBackspace);
+    });
+    expect(cardBackspace.defaultPrevented).toBe(true);
+    cardWrapper.remove();
+
+    const afterCardDelete = JSON.parse(
+      window.localStorage.getItem('dimo:kanban-canvas:p1') ?? '{}'
+    ) as { nodes: Array<{ id: string }> };
+    expect(afterCardDelete.nodes.some((n) => n.id === nodeId)).toBe(false);
+
+    // 3. Re-add node, select it, and verify Backspace from a group header title button also deletes selection
+    act(() => {
+      api?.addSession('s1');
+    });
+    const savedAgain = JSON.parse(
+      window.localStorage.getItem('dimo:kanban-canvas:p1') ?? '{}'
+    ) as { nodes: Array<{ id: string; sessionId: string }> };
+    const secondId = savedAgain.nodes.find((n) => n.sessionId === 's1')?.id;
+    expect(secondId).toBeTruthy();
+
+    act(() => {
+      latestOnNodesChange?.([{ type: 'select', id: secondId, selected: true }]);
+    });
+
+    const groupEl = document.createElement('div');
+    groupEl.className = 'canvas-session-group';
+    const groupHeader = document.createElement('div');
+    groupHeader.className = 'canvas-card-drag-handle';
+    const groupTitleBtn = document.createElement('button');
+    groupHeader.appendChild(groupTitleBtn);
+    groupEl.appendChild(groupHeader);
+    surface.appendChild(groupEl);
+
+    const groupBackspace = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      groupTitleBtn.dispatchEvent(groupBackspace);
+    });
+    expect(groupBackspace.defaultPrevented).toBe(true);
+    groupEl.remove();
+
+    const afterGroupDelete = JSON.parse(
+      window.localStorage.getItem('dimo:kanban-canvas:p1') ?? '{}'
+    ) as { nodes: Array<{ id: string }> };
+    expect(afterGroupDelete.nodes.some((n) => n.id === secondId)).toBe(false);
+  });
 });

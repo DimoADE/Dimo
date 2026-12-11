@@ -988,13 +988,46 @@ mod tests {
     use crate::projection::{ConversationEventAppender, ConversationProjector};
 
     async fn create_test_session(pool: &SqlitePool) -> Uuid {
+        let project_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let workspace_id = Uuid::new_v4();
         let conv_id = Uuid::new_v4();
+        let root_path = format!("/tmp/fold-{project_id}");
+        sqlx::query(
+            "INSERT INTO projects (id, name, root_path, created_at, updated_at) \
+             VALUES (?, 'Fold Project', ?, datetime('now'), datetime('now'))",
+        )
+        .bind(project_id)
+        .bind(&root_path)
+        .execute(pool)
+        .await
+        .expect("insert project");
+        sqlx::query(
+            "INSERT INTO tasks (id, project_id, title, status, created_at, updated_at) \
+             VALUES (?, ?, 'Fold Task', 'todo', datetime('now'), datetime('now'))",
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .execute(pool)
+        .await
+        .expect("insert task");
+        sqlx::query(
+            "INSERT INTO workspaces (id, project_id, task_id, container_ref, branch, use_worktree, archived, pinned, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, 'main', 0, 0, 0, datetime('now'), datetime('now'))",
+        )
+        .bind(workspace_id)
+        .bind(project_id)
+        .bind(task_id)
+        .bind(&root_path)
+        .execute(pool)
+        .await
+        .expect("insert workspace");
         sqlx::query(
             "INSERT INTO sessions (id, workspace_id, name, status, created_at, updated_at) \
              VALUES (?, ?, 'Fold Test', 'todo', datetime('now'), datetime('now'))",
         )
         .bind(conv_id)
-        .bind(Uuid::new_v4())
+        .bind(workspace_id)
         .execute(pool)
         .await
         .expect("insert session");

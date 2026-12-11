@@ -1052,7 +1052,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
         onOpen={vi.fn()}
         onInspect={vi.fn()}
         onCancel={vi.fn()}
-        onHandOver={vi.fn()}
+        onTransfer={vi.fn()}
       />,
       transport
     );

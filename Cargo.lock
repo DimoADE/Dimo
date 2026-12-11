@@ -1058,6 +1058,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dimo-cli"
+version = "0.5.5"
+dependencies = [
+ "delegation-proto",
+ "dirs",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "utils",
+ "uuid",
+]
+
+[[package]]
 name = "dimo-mcp"
 version = "0.5.5"
 dependencies = [

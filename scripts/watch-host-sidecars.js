@@ -2,8 +2,21 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const HOST_SIDECAR_PACKAGES = ['dimo-mcp'];
+const HOST_SIDECAR_BINS = ['dimo', 'dimo-mcp'];
+const HOST_SIDECAR_CARGO_ARGS = [
+  'build',
+  '-p',
+  'dimo-mcp',
+  '--bin',
+  'dimo-mcp',
+  '-p',
+  'dimo-cli',
+  '--bin',
+  'dimo',
+];
 const HOST_SIDECAR_WATCH_DIRS = [
+  'crates/dimo-cli',
+  'crates/dimo-host-client',
   'crates/dimo-mcp',
   'crates/delegation-proto',
 ];
@@ -22,6 +35,13 @@ function sidecarDebugBinary(
 
 function applySidecarDevEnv(env = {}, { repo, platform = process.platform } = {}) {
   const next = { ...env };
+  if (!next.DIMO_CLI_BIN) {
+    next.DIMO_CLI_BIN = sidecarDebugBinary('dimo', {
+      repo,
+      env: next,
+      platform,
+    });
+  }
   if (!next.DIMO_MCP_BIN) {
     next.DIMO_MCP_BIN = sidecarDebugBinary('dimo-mcp', {
       repo,
@@ -104,7 +124,7 @@ function freeLockedSidecarOutputs({
     }
   }
 
-  for (const name of HOST_SIDECAR_PACKAGES) {
+  for (const name of HOST_SIDECAR_BINS) {
     const stem = name.replace(/-/g, '_');
     // Vacate `deps/<stem>.exe` (and hashed `deps/<stem>-<hash>.exe`) BEFORE the
     // outer hardlink `debug/<name>.exe`. On Windows NTFS, unlinking only the
@@ -139,10 +159,10 @@ function rebuildHostSidecars({
   const cargoEnv = withDevSidecarStageEnv(env);
   freeLockedSidecarOutputs({ repo, env: cargoEnv, platform });
   const cargo = cargoEnv.CARGO || 'cargo';
-  console.log('Rebuilding official product MCP sidecars...');
+  console.log('Rebuilding official host sidecars (dimo & dimo-mcp)...');
   const result = spawnSyncFn(
     cargo,
-    ['build', '-p', 'dimo-mcp'],
+    HOST_SIDECAR_CARGO_ARGS,
     {
       cwd: repo,
       env: cargoEnv,
@@ -152,14 +172,14 @@ function rebuildHostSidecars({
   );
   if (result.status !== 0) {
     console.warn(
-      'Warning: cargo build -p dimo-mcp returned non-zero status.'
+      `Warning: cargo ${HOST_SIDECAR_CARGO_ARGS.join(' ')} returned non-zero status.`
     );
     return false;
   }
   if (stageFn) {
     stageFn(cargoEnv);
   } else {
-    require('./stage-host-sidecars').main(cargoEnv, ['--mcp-only']);
+    require('./stage-host-sidecars').main(cargoEnv, ['--companions-only']);
   }
   return true;
 }
@@ -230,6 +250,8 @@ function watchHostSidecars({
 }
 
 module.exports = {
+  HOST_SIDECAR_BINS,
+  HOST_SIDECAR_CARGO_ARGS,
   HOST_SIDECAR_WATCH_DIRS,
   applySidecarDevEnv,
   freeLockedSidecarOutputs,

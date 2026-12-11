@@ -78,6 +78,216 @@ const VALID_PERMISSION_MODES = new Set([
 ]);
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
+export const DIMO_CLI_ALLOWED_TOOLS = [
+  'Bash(dimo *)',
+  'Bash(dimo.exe *)',
+  'Bash(dimo-dev *)',
+  'Bash(dimo-dev.exe *)',
+];
+
+const ALLOWED_DIMO_CLI_BASENAMES = new Set([
+  'dimo',
+  'dimo.exe',
+  'dimo-dev',
+  'dimo-dev.exe',
+]);
+const UNQUOTED_FORBIDDEN_SHELL_CHARS = new Set([';', '&', '|', '`', '>', '<', '(', ')']);
+const DIMO_GLOBAL_BOOL_FLAGS = new Set(['--json', '--pretty', '--help', '-h', '-V']);
+const DIMO_GLOBAL_VALUE_FLAGS = new Set([
+  '--env',
+  '--idempotency-key',
+  '--retry-launch',
+  '--timeout',
+]);
+
+function normalizeCliPathForCompare(raw) {
+  const cleaned = readString(raw);
+  if (!cleaned) return null;
+  const unified = cleaned.replace(/\\/g, '/');
+  const isWinPath = process.platform === 'win32' || /^[a-zA-Z]:\//.test(unified);
+  return isWinPath ? unified.toLowerCase() : unified;
+}
+
+function tokenizeSafeShellCommand(command) {
+  if (typeof command !== 'string') return null;
+  if (/[\r\n\0]/.test(command)) return null;
+
+  let rest = command.trim();
+  if (!rest) return null;
+
+  if (process.platform === 'win32' && /^&\s+/.test(rest)) {
+    rest = rest.replace(/^&\s+/, '');
+  }
+
+  const tokens = [];
+  let current = '';
+  let inToken = false;
+  let quote = null;
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i];
+    const next = rest[i + 1];
+
+    if (quote === null) {
+      if (/\s/.test(ch)) {
+        if (inToken) {
+          tokens.push(current);
+          current = '';
+          inToken = false;
+        }
+        continue;
+      }
+      if (UNQUOTED_FORBIDDEN_SHELL_CHARS.has(ch) || (ch === '$' && next === '(')) {
+        return null;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        inToken = true;
+        continue;
+      }
+      current += ch;
+      inToken = true;
+    } else if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else {
+      // Double-quoted strings still expand $(...) and `...` in bash/PowerShell.
+      if (ch === '`' || (ch === '$' && next === '(')) {
+        return null;
+      }
+      if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    }
+  }
+
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens.length > 0 ? tokens : null;
+}
+
+function parseSafeDimoCliCommand(command, dimoCliBin) {
+  const tokens = tokenizeSafeShellCommand(command);
+  if (!tokens) return null;
+
+  const exeToken = tokens[0];
+  if (!exeToken) return null;
+  const exeBasename = exeToken.split(/[/\\]/).pop()?.toLowerCase() ?? '';
+  const normalizedBin = normalizeCliPathForCompare(dimoCliBin);
+  const matchesBasename = ALLOWED_DIMO_CLI_BASENAMES.has(exeBasename);
+  const matchesExactBin = Boolean(
+    normalizedBin && normalizeCliPathForCompare(exeToken) === normalizedBin
+  );
+  if (!matchesBasename && !matchesExactBin) return null;
+
+  const args = tokens.slice(1);
+  const positionals = [];
+  let firstUnknownFlagDepth = Infinity;
+  let hasHelpOrVersion = false;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (afterDoubleDash) {
+      positionals.push(tok);
+      continue;
+    }
+    if (tok === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (tok === '-h' || tok === '--help' || tok === '-V') {
+      hasHelpOrVersion = true;
+      continue;
+    }
+    if (tok === '--version' && positionals.length === 0) {
+      hasHelpOrVersion = true;
+      continue;
+    }
+    if (tok.startsWith('--')) {
+      const eqIdx = tok.indexOf('=');
+      const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+      if (DIMO_GLOBAL_BOOL_FLAGS.has(flagName)) {
+        continue;
+      }
+      if (DIMO_GLOBAL_VALUE_FLAGS.has(flagName)) {
+        if (eqIdx < 0) i += 1;
+        continue;
+      }
+      if (eqIdx < 0) {
+        firstUnknownFlagDepth = Math.min(firstUnknownFlagDepth, positionals.length);
+      }
+      continue;
+    }
+    if (tok.startsWith('-') && tok !== '-') {
+      firstUnknownFlagDepth = Math.min(firstUnknownFlagDepth, positionals.length);
+      continue;
+    }
+    positionals.push(tok);
+  }
+
+  const p0 = positionals[0]?.toLowerCase() ?? '';
+  const p1 = positionals[1]?.toLowerCase() ?? '';
+  const p2 = positionals[2]?.toLowerCase() ?? '';
+
+  // Reject `dimo cli install` / `dimo cli uninstall` from silent auto-approval.
+  if (p0 === 'cli' && (p1 === 'install' || p1 === 'uninstall')) {
+    return null;
+  }
+  if (firstUnknownFlagDepth < 2) {
+    for (let i = 0; i < positionals.length - 1; i += 1) {
+      const cur = positionals[i].toLowerCase();
+      const nxt = positionals[i + 1].toLowerCase();
+      if (cur === 'cli' && (nxt === 'install' || nxt === 'uninstall')) {
+        return null;
+      }
+    }
+  }
+
+  return { p0, p1, p2, firstUnknownFlagDepth, hasHelpOrVersion };
+}
+
+export function isSafeDimoCliBashCommand(command, dimoCliBin) {
+  return parseSafeDimoCliCommand(command, dimoCliBin) !== null;
+}
+
+export function isReadOnlyDimoCliBashCommand(command, dimoCliBin) {
+  const parsed = parseSafeDimoCliCommand(command, dimoCliBin);
+  if (!parsed) return false;
+
+  const { p0, p1, p2, firstUnknownFlagDepth, hasHelpOrVersion } = parsed;
+  if (!p0) return hasHelpOrVersion && firstUnknownFlagDepth >= 1;
+  if (firstUnknownFlagDepth < 1) return false;
+  if (p0 === 'help' || p0 === 'skills' || p0 === 'env') return true;
+
+  if (firstUnknownFlagDepth < 2) return false;
+  if (p0 === 'item') return p1 === 'list';
+  if (p0 === 'worker') return p1 === 'inspect';
+  if (p0 === 'session') return p1 === 'list' || p1 === 'read' || p1 === 'info';
+  if (p0 === 'project') return p1 === 'list' || p1 === 'read';
+  if (p0 === 'worktree') return p1 === 'status';
+  if (p0 === 'browser') return p1 === 'tabs' || p1 === 'snapshot' || p1 === 'console';
+  if (p0 === 'pulse') return p1 === 'catalog';
+  if (p0 === 'workflow') {
+    return p1 === 'catalog' || p1 === 'read' || p1 === 'validate' || p1 === 'inspect';
+  }
+  if (p0 === 'group') return p1 === 'list' || p1 === 'get';
+  if (p0 === 'space') return p1 === 'list' || p1 === 'read';
+  if (p0 === 'bot') {
+    if (p1 === 'list' || p1 === 'get') return true;
+    if (firstUnknownFlagDepth < 3) return false;
+    if (p1 === 'memory') return p2 === 'read' || p2 === 'search';
+    if (p1 === 'automation') return p2 === 'list';
+    return false;
+  }
+  return false;
+}
+
 function rpcError(code, message) {
   const err = new Error(message);
   err.rpcCode = code;
@@ -303,6 +513,7 @@ export class ClaudeNativeSidecarServer {
       configOverrides: {},
       mcpServers: {},
       additionalDirectories: [],
+      allowedTools: [],
       cacheTtl: '5m',
     };
     this.officialSession = isOfficialAnthropicSession({ env: this.baseEnv });
@@ -485,10 +696,27 @@ export class ClaudeNativeSidecarServer {
     };
   }
 
-  createCanUseToolCallback(promptId, getSessionId) {
+  createCanUseToolCallback(promptId, getSessionId, { getPermissionMode, dimoCliBin } = {}) {
     return async (toolName, input, toolOptions = {}) => {
       const sessionId = getSessionId();
       const abortSignal = toolOptions?.signal;
+
+      if (typeof toolName === 'string' && toolName.toLowerCase() === 'bash') {
+        const resolvedDimoCliBin = readString(dimoCliBin ?? this.effectiveEnv().DIMO_CLI_BIN);
+        if (resolvedDimoCliBin) {
+          const currentPermissionMode =
+            typeof getPermissionMode === 'function'
+              ? getPermissionMode()
+              : this.activeTurn?.permissionMode ?? this.config.permissionMode;
+          const allowed =
+            currentPermissionMode === 'plan'
+              ? isReadOnlyDimoCliBashCommand(input?.command, resolvedDimoCliBin)
+              : isSafeDimoCliBashCommand(input?.command, resolvedDimoCliBin);
+          if (allowed) {
+            return { behavior: 'allow', updatedInput: input };
+          }
+        }
+      }
 
       if (toolName === 'AskUserQuestion') {
         const requestId =
@@ -604,6 +832,13 @@ export class ClaudeNativeSidecarServer {
     if (staged) this.pendingSessionState.delete(targetSessionKey);
 
     const env = this.effectiveEnv();
+    const permissionMode = toPermissionMode(
+      readString(params.permissionMode) ?? this.config.permissionMode
+    );
+    const dimoCliBin = readString(env.DIMO_CLI_BIN);
+    const getPermissionMode = () =>
+      this.activeTurn?.permissionMode ?? permissionMode ?? this.config.permissionMode;
+
     const options = {
       cwd: readString(params.cwd ?? params.workingDir) ?? this.config.workingDir,
       env,
@@ -611,7 +846,10 @@ export class ClaudeNativeSidecarServer {
       enableFileCheckpointing: true,
       includePartialMessages: true,
       includeHookEvents: true,
-      canUseTool: this.createCanUseToolCallback(promptId, getSessionId),
+      canUseTool: this.createCanUseToolCallback(promptId, getSessionId, {
+        getPermissionMode,
+        dimoCliBin,
+      }),
       onElicitation: this.createOnElicitationCallback(promptId, getSessionId),
       hooks: this.createHookCallbacks(promptId, getSessionId),
     };
@@ -629,14 +867,22 @@ export class ClaudeNativeSidecarServer {
     const effort = toEffort(readString(params.effort) ?? this.config.effort);
     if (effort) options.effort = effort;
 
-    const permissionMode = toPermissionMode(
-      readString(params.permissionMode) ?? this.config.permissionMode
-    );
     if (permissionMode) {
       options.permissionMode = permissionMode;
       if (permissionMode === 'bypassPermissions') {
         options.allowDangerouslySkipPermissions = true;
       }
+    }
+
+    const existingAllowedTools = Array.isArray(params.allowedTools)
+      ? params.allowedTools.map(readString).filter(Boolean)
+      : Array.isArray(this.config.allowedTools)
+        ? this.config.allowedTools.map(readString).filter(Boolean)
+        : [];
+    if (dimoCliBin && permissionMode !== 'plan') {
+      options.allowedTools = [...new Set([...existingAllowedTools, ...DIMO_CLI_ALLOWED_TOOLS])];
+    } else if (existingAllowedTools.length > 0) {
+      options.allowedTools = [...new Set(existingAllowedTools)];
     }
 
     const mcpServers =
@@ -725,6 +971,9 @@ export class ClaudeNativeSidecarServer {
           ? params.mcpServers
           : {},
       additionalDirectories: normalizeAdditionalDirectories(params.additionalDirectories),
+      allowedTools: Array.isArray(params.allowedTools)
+        ? [...new Set(params.allowedTools.map(readString).filter(Boolean))]
+        : [],
       cacheTtl: params.cacheTtl === '1h' ? '1h' : '5m',
     };
 
@@ -927,6 +1176,7 @@ export class ClaudeNativeSidecarServer {
       get sessionId() {
         return currentSessionId;
       },
+      permissionMode: options.permissionMode,
       abortController,
       liveStream,
       queryHandle,
@@ -1313,6 +1563,9 @@ export class ClaudeNativeSidecarServer {
       throw rpcError(JSONRPC_INVALID_PARAMS, 'Missing or invalid parameter: permissionMode');
     }
     this.config.permissionMode = permissionMode;
+    if (this.activeTurn) {
+      this.activeTurn.permissionMode = permissionMode;
+    }
     let appliedImmediately = false;
     const queryHandle = this.activeTurn?.queryHandle;
     if (queryHandle && typeof queryHandle.setPermissionMode === 'function') {

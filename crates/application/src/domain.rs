@@ -710,6 +710,8 @@ domain_commands! {
     BotV2WorkerSteer => "bot_v2.worker_steer" / "conversation.steer",
     BotV2WorkerCancel => "bot_v2.worker_cancel" / "conversation.cancel",
     BotV2WorkerHandOver => "bot_v2.worker_hand_over" / "conversation.write",
+    BotV2WorkerTransfer => "bot_v2.worker_transfer" / "conversation.write",
+    BotV2SessionHandToBot => "bot_v2.session_hand_to_bot" / "conversation.write",
     BotV2WorkspaceTopology => "bot_v2.workspace_topology" / "conversation.read",
     BotV2MemoryGet => "bot_v2.memory_get" / "automation.read",
     BotV2MemoryTidyRun => "bot_v2.memory_tidy_run" / "automation.write",
@@ -770,6 +772,21 @@ domain_commands! {
     BrowserSettingsGet => "browser.settings_get" / "application.call",
     BrowserSettingsUpdate => "browser.settings_update" / "application.call",
     BrowserCapabilities => "browser.capabilities" / "application.call",
+    WorkspacePs => "workspace_ps" / "application.call",
+    WorktreeCreate => "worktree_create" / "application.call",
+    UiOpenFile => "ui.open_file" / "application.call",
+    UiOpenDiff => "ui.open_diff" / "application.call",
+    UiOpenChangedFiles => "ui.open_changed_files" / "application.call",
+    TerminalList => "terminal_list" / "application.call",
+    TerminalSend => "terminal_send" / "application.call",
+    TerminalWait => "terminal_wait" / "application.call",
+    ConnectorList => "connector.list" / "application.call",
+    ConnectorCall => "connector.call" / "application.call",
+    PluginCliCatalog => "plugin_cli_catalog" / "plugin.read",
+    PluginCliInvoke => "plugin_cli_invoke" / "plugin.cli",
+    PluginCliAliasList => "plugin_cli_alias_list" / "plugin.read",
+    PluginCliAliasSet => "plugin_cli_alias_set" / "plugin.write",
+    PluginCliAliasClear => "plugin_cli_alias_clear" / "plugin.write",
 }
 
 #[async_trait]
@@ -873,5 +890,29 @@ mod tests {
         );
         assert_eq!(DomainCommand::FileTrash.as_str(), "trash_item");
         assert!(DomainCommand::ALL.contains(&DomainCommand::FileTrash));
+    }
+
+    #[test]
+    fn workbench_and_connector_cli_commands_are_registered() {
+        let expected = [
+            ("workspace_ps", DomainCommand::WorkspacePs),
+            ("worktree_create", DomainCommand::WorktreeCreate),
+            ("ui.open_file", DomainCommand::UiOpenFile),
+            ("ui.open_diff", DomainCommand::UiOpenDiff),
+            ("ui.open_changed_files", DomainCommand::UiOpenChangedFiles),
+            ("terminal_list", DomainCommand::TerminalList),
+            ("terminal_send", DomainCommand::TerminalSend),
+            ("terminal_wait", DomainCommand::TerminalWait),
+            ("connector.list", DomainCommand::ConnectorList),
+            ("connector.call", DomainCommand::ConnectorCall),
+        ];
+        for (wire_name, variant) in expected {
+            assert_eq!(
+                wire_name.parse::<DomainCommand>().expect(wire_name),
+                variant
+            );
+            assert_eq!(variant.as_str(), wire_name);
+            assert_eq!(variant.required_scope(), "application.call");
+        }
     }
 }

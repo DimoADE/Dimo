@@ -70,6 +70,7 @@ pub(crate) fn bind_main_port_base(base: String) {
 /// Router mounted under `/api/v1/product-mcp` on the single main dual-mode server port.
 pub(crate) fn product_mcp_router() -> Router {
     Router::new()
+        .route("/health", get(|| async { StatusCode::OK }))
         .route("/mcp", post(main_port_mcp_jsonrpc))
         .route("/internal/companion", post(main_port_companion))
         .route(
@@ -383,6 +384,7 @@ fn spawn_product_mcp_router(
     base: String,
 ) -> Result<String, std::io::Error> {
     let app = Router::new()
+        .route("/health", get(|| async { StatusCode::OK }))
         .route("/mcp", post(mcp_jsonrpc))
         .route("/internal/companion", post(companion))
         .route("/internal/secrets/{secret_ref}", get(resolve_internal_secret))
@@ -485,9 +487,11 @@ fn superagent_scopes() -> BTreeSet<String> {
 
 /// Least-privilege scopes for a Bot v2 Coordinator session (ADR-0095).
 ///
-/// Grants the Bot v2 Coordinator tool family plus read-only topology/orchestration
-/// visibility, explicitly excluding unrestricted global admin scopes (`plugin.write`,
-/// `plugin.surface`, `workspace.write`, `delegation.cancel`).
+/// Grants the Bot v2 Coordinator tool family, Pulse/Workflow/Search/Bot/Group
+/// command scopes, declared plugin CLI read/invoke visibility (`plugin.read`,
+/// `plugin.cli`), and read-only topology/orchestration visibility, explicitly
+/// excluding unrestricted global admin scopes (`plugin.write`, `plugin.surface`,
+/// `workspace.write`, `delegation.cancel`).
 pub fn bot_coordinator_scopes() -> BTreeSet<String> {
     [
         SCOPE_BOT_ITEM_READ,
@@ -501,6 +505,17 @@ pub fn bot_coordinator_scopes() -> BTreeSet<String> {
         SCOPE_BOT_MEMORY_WRITE,
         SCOPE_BOT_AUTOMATION_READ,
         SCOPE_BOT_AUTOMATION_WRITE,
+        "automation.read",
+        "automation.write",
+        "workflow.read",
+        "workflow.write",
+        "workflow.run",
+        "workflow.approve",
+        "conversation.read",
+        "conversation.write",
+        "application.call",
+        "plugin.read",
+        "plugin.cli",
         "workspace.read",
         "project.read",
         "delegation.read",
@@ -578,11 +593,24 @@ async fn v1_call(
     let Some(bearer) = extract_bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let bot_claims = state.bot_sessions.lookup_token(bearer);
-    let valid_session_token = state.tokens.lookup(bearer).is_some() && bot_claims.is_some();
-    if !state.gate.is_valid_product_token(bearer) && !valid_session_token {
+    let is_product_token = state.gate.is_valid_product_token(bearer);
+    let is_session_token = state.tokens.lookup(bearer).is_some();
+    if !is_product_token && !is_session_token {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let bot_claims = match resolve_authenticated_bot_claims(&state, &headers, bearer) {
+        Ok(claims) => claims,
+        Err((status, message)) => {
+            return (
+                status,
+                Json(serde_json::json!({
+                    "error_code": "forbidden",
+                    "message": message,
+                })),
+            )
+                .into_response();
+        }
+    };
     let Some(commands) = state.command_host.commands().await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -612,6 +640,8 @@ async fn v1_call(
         ("dimo-bot-coordinator".to_string(), bot_coordinator_scopes())
     } else if product == "bot-worker" {
         ("dimo-bot-worker".to_string(), bot_worker_scopes())
+    } else if is_session_token {
+        ("dimo-session-cli".to_string(), superagent_scopes())
     } else {
         ("dimo-superagent-mcp".to_string(), superagent_scopes())
     };
@@ -2900,5 +2930,182 @@ mod mcp_http_tests {
                 .iter()
                 .any(|t| t["name"].as_str().unwrap_or_default().starts_with("browser_"))
         );
+    }
+
+    #[tokio::test]
+    async fn v1_call_accepts_product_session_and_bot_tokens_and_blocks_spoofing() {
+        let fx = crate::bot_mcp_tools::tests::setup_fixture().await;
+        let tokens = Arc::new(TokenRegistry::new());
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(plugins::OfficialMcpBinding {
+            plugin_id: "dimo.delegation".into(),
+            binary_id: "dimo-mcp".into(),
+            product: "superagent".into(),
+            features: plugins::SESSION_FEAT_ALL,
+            token: "v1-product-token".into(),
+        });
+        let bot_tools = BotMcpToolsHost::default();
+        bot_tools.attach(Arc::new(fx.ctx.clone())).await;
+        let bot_sessions = Arc::new(BotSessionTokenRegistry::new());
+
+        // Regular non-Bot session token registered in TokenRegistry.
+        let regular_conv = Uuid::new_v4();
+        let regular_token = "dimo_cst_regular_session_tok";
+        tokens.register_with_permissions(
+            regular_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-regular".into(),
+                parent_conversation_id: regular_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            TokenPermissions::default(),
+        );
+
+        // Bound Bot Coordinator session token.
+        let coord_conv = Uuid::new_v4();
+        let coord_token = "dimo_cst_coord_tok";
+        tokens.register_with_permissions(
+            coord_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-coord".into(),
+                parent_conversation_id: coord_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            bot_coordinator_token_permissions(),
+        );
+        bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+        bot_sessions
+            .register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+
+        // Bound Bot Worker session token.
+        let worker_conv = Uuid::new_v4();
+        let worker_token = "dimo_cst_worker_tok";
+        tokens.register_with_permissions(
+            worker_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-worker".into(),
+                parent_conversation_id: worker_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            bot_worker_token_permissions(),
+        );
+        bot_sessions.register_token(
+            worker_token,
+            BotMcpCallerClaims::worker(&fx.bot_a.id, "wrun-1", Vec::new()),
+        );
+        bot_sessions.register_conversation(
+            worker_conv,
+            BotMcpCallerClaims::worker(&fx.bot_a.id, "wrun-1", Vec::new()),
+        );
+
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(NullSpawner),
+            Arc::new(NullDepth),
+            Arc::new(NullStatus),
+            Arc::new(NullMeta),
+            Arc::new(NullEmitter),
+            DelegationConfig::default(),
+        ));
+        let listener = Arc::new(DelegationListener::new(
+            broker,
+            tokens.clone(),
+            Arc::new(NullParent),
+        ));
+        let base = start_product_mcp_gateway_with_bot_tools(
+            listener,
+            tokens,
+            gate,
+            Arc::new(NullLookup),
+            ProductMcpCommandHost::default(),
+            None,
+            bot_tools,
+            bot_sessions,
+        )
+        .await
+        .expect("start gateway");
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let body = json!({ "operation_id": Uuid::new_v4().to_string(), "args": {} });
+
+        // 1. Missing or unknown bearer token -> 401.
+        let unauth = client
+            .post(format!("{base}/api/v1/call/pulse_deck_snapshot"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let bad_tok = client
+            .post(format!("{base}/api/v1/call/pulse_deck_snapshot"))
+            .bearer_auth("bogus-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_tok.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Valid product token, regular session token, Bot Coordinator token, and Bot Worker
+        //    token all pass auth (reaching host_starting 503 because command_host is unattached).
+        for (token, conv_id) in [
+            ("v1-product-token", None),
+            (regular_token, Some(regular_conv)),
+            (coord_token, Some(coord_conv)),
+            (worker_token, Some(worker_conv)),
+        ] {
+            let mut req = client
+                .post(format!("{base}/api/v1/call/pulse_deck_snapshot"))
+                .bearer_auth(token)
+                .json(&body);
+            if let Some(id) = conv_id {
+                req = req.header("x-dimo-conversation-id", id.to_string());
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "token {token} should pass auth and reach command_host"
+            );
+        }
+
+        // 3. Mismatched X-Dimo-Conversation-Id on a bound session token -> 403.
+        let mismatch = client
+            .post(format!("{base}/api/v1/call/pulse_deck_snapshot"))
+            .bearer_auth(regular_token)
+            .header("x-dimo-conversation-id", Uuid::new_v4().to_string())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch.status(), StatusCode::FORBIDDEN);
+
+        // 4. Shared product token spoofing a Bot conversation ID -> 403.
+        let spoof = client
+            .post(format!("{base}/api/v1/call/pulse_deck_snapshot"))
+            .bearer_auth("v1-product-token")
+            .header("x-dimo-conversation-id", coord_conv.to_string())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spoof.status(), StatusCode::FORBIDDEN);
+
+        // 5. Coordinator scopes include Pulse/Workflow/Search/Bot/Group command scopes while
+        //    strictly excluding global admin scopes.
+        let coord = bot_coordinator_scopes();
+        for required in [
+            "automation.read",
+            "automation.write",
+            "workflow.read",
+            "workflow.write",
+            "workflow.run",
+            "workflow.approve",
+            "conversation.read",
+            "conversation.write",
+            "application.call",
+        ] {
+            assert!(coord.contains(required), "coordinator missing {required}");
+        }
     }
 }

@@ -50,6 +50,7 @@ impl EventLane {
 }
 
 const CONTROL_BEST_EFFORT_PREFIXES: &[&str] = &[
+    "workbench-ui-intent",
     "provider-bind-confirm",
     "desktop-session-attention",
     "workspace-focus-conversation",
@@ -154,6 +155,7 @@ const fn ch(
 /// Catalog of Host push channels. Prefix match is longest-first.
 pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
     ch(BOT_V2_HOST_EVENT, EventDurability::BestEffort, "application.call"),
+    ch("workbench-ui-intent", EventDurability::BestEffort, "application.call"),
     ch("conversation-events", EventDurability::BestEffort, "conversation.read"),
     ch("conversation-rate-limit", EventDurability::BestEffort, "conversation.read"),
     ch("workspace-sessions-changed", EventDurability::Invalidation, "conversation.read"),

@@ -1,5 +1,5 @@
 import { Check, ChevronDown } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentSessionConfigOption, AgentSessionMode } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
@@ -32,10 +32,7 @@ import {
   resolvedConfigOptionChoices,
   visibleSessionConfigOptions,
 } from './SessionConfigOptionSelectors';
-import {
-  isDangerousPermissionsMode,
-  presentableSessionModes,
-} from './SessionModeSelector';
+import { presentableSessionModes } from './SessionModeSelector';
 import { resolveComposerPermissionControl } from './ComposerContextFooter';
 import i18n from '@/i18n';
 
@@ -242,24 +239,9 @@ export function SessionSettingsSummary({
       ),
     [onSelectMode, options, sessionModes?.modes]
   );
-  const [dangerousOperationsAllowed, setDangerousOperationsAllowed] = useState(
-    () => isDangerousPermissionsMode(activeModeId)
-  );
-
-  useEffect(() => {
-    if (isDangerousPermissionsMode(activeModeId)) {
-      setDangerousOperationsAllowed(true);
-    }
-  }, [activeModeId]);
-
   const presentableModes = useMemo(
-    () =>
-      presentableSessionModes(
-        sessionModes?.modes ?? [],
-        dangerousOperationsAllowed,
-        activeModeId
-      ),
-    [activeModeId, dangerousOperationsAllowed, sessionModes?.modes]
+    () => presentableSessionModes(sessionModes?.modes ?? []),
+    [sessionModes?.modes]
   );
   const activeMode = presentableModes.find((mode) => mode.id === activeModeId);
 
@@ -399,7 +381,6 @@ export function SessionSettingsSummary({
         selectedMode,
         sessionConfigOptions: options,
         selectedConfigValues: pending,
-        dangerousOperationsAllowed,
         defaultTitle: t('sessionModeSelector.title'),
       })
     : null;
@@ -483,11 +464,6 @@ export function SessionSettingsSummary({
           activeModeId={activeModeId}
           onSelect={onSelectMode}
           disabled={disabled}
-          hasDangerousMode={(sessionModes?.modes ?? []).some((mode) =>
-            isDangerousPermissionsMode(mode.id)
-          )}
-          dangerousOperationsAllowed={dangerousOperationsAllowed}
-          setDangerousOperationsAllowed={setDangerousOperationsAllowed}
         />
       ) : null}
       {configRows.map((row) =>
@@ -699,17 +675,11 @@ function ModeRow({
   activeModeId,
   onSelect,
   disabled,
-  hasDangerousMode,
-  dangerousOperationsAllowed,
-  setDangerousOperationsAllowed,
 }: {
   modes: AgentSessionMode[];
   activeModeId: string | null;
   onSelect: (modeId: string) => void;
   disabled: boolean;
-  hasDangerousMode: boolean;
-  dangerousOperationsAllowed: boolean;
-  setDangerousOperationsAllowed: (value: boolean) => void;
 }) {
   const { t } = useTranslation(['tasks', 'common']);
   const [open, setOpen] = useState(false);
@@ -749,31 +719,6 @@ function ModeRow({
             </DropdownMenuItem>
           );
         })}
-        {hasDangerousMode ? (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              setDangerousOperationsAllowed(!dangerousOperationsAllowed);
-            }}
-            className="mt-1 border-t border-border/60"
-          >
-            <span className="min-w-0 flex-1 text-muted-foreground">
-              {t('sessionModeSelector.allowDangerousOperations')}
-            </span>
-            <span
-              className={cn(
-                'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                dangerousOperationsAllowed
-                  ? 'bg-primary/12 text-primary'
-                  : 'bg-muted text-muted-foreground'
-              )}
-            >
-              {dangerousOperationsAllowed
-                ? t('sessionSettings.on')
-                : t('sessionSettings.off')}
-            </span>
-          </DropdownMenuItem>
-        ) : null}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );

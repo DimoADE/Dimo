@@ -634,23 +634,32 @@ fn dimo_bot_skill_states_space_protocol_and_core_tools() {
             && skill.contains("dismissed"),
         "SKILL.md must document worktree strategies, inheritable connector grants, and dismissed status"
     );
-    for tool in [
-        "bot_item_create",
-        "bot_item_update",
-        "bot_item_list",
-        "worker_dispatch",
-        "worker_batch_dispatch",
-        "worker_inspect",
-        "worker_steer",
-        "worker_respond",
-        "worker_cancel",
-        "workspace_topology",
-        "connector_offer",
-        "memory_read",
-        "memory_write",
-        "memory_search",
+    for cmd in [
+        "dimo item create",
+        "dimo item update",
+        "dimo item list",
+        "dimo item resolve",
+        "dimo worker dispatch",
+        "dimo worker batch-dispatch",
+        "dimo worker inspect",
+        "dimo worker steer",
+        "dimo worker respond",
+        "dimo worker cancel",
+        "dimo worker transfer",
+        "dimo session hand-to-bot",
+        "dimo env topology",
+        "dimo bot offer",
+        "dimo bot google-setup",
+        "dimo bot automation",
+        "dimo bot memory read",
+        "dimo bot memory write",
+        "dimo bot memory search",
+        "dimo browser",
+        "dimo ask",
+        "dimo secret offer",
+        "dimo skills get",
     ] {
-        assert!(skill.contains(tool), "missing Bot MCP tool {tool}");
+        assert!(skill.contains(cmd), "missing Bot CLI command `{cmd}`");
     }
     // GroupSpace playbook invariants
     assert!(
@@ -664,9 +673,10 @@ fn dimo_bot_skill_states_space_protocol_and_core_tools() {
     assert!(
         playbook.contains("collection/")
             && playbook.contains("group_id")
-            && playbook.contains("Workspace Hand-over")
+            && playbook.contains("dimo worker transfer")
+            && playbook.contains("dimo session hand-to-bot")
             && playbook.contains("WhoCanAsk"),
-        "SPACE-RULES.md must document collection handoffs, shared BotItems, Hand-over, and IM WhoCanAsk"
+        "SPACE-RULES.md must document collection handoffs, shared BotItems, CLI handoffs, and IM WhoCanAsk"
     );
     assert!(
         playbook.contains("【已完成】")
@@ -684,22 +694,24 @@ fn dimo_bot_skill_states_space_protocol_and_core_tools() {
         "MEMORY.md must document all 4 Bot Home memory tiers and prompt-injection fence"
     );
     assert!(
-        memory.contains("memory_read")
-            && memory.contains("memory_write")
-            && memory.contains("memory_search")
+        memory.contains("dimo bot memory read")
+            && memory.contains("dimo bot memory write")
+            && memory.contains("dimo bot memory search")
             && memory.contains("match_text")
             && memory.contains("SecretScanner")
             && memory.contains("Re-add Guard")
             && memory.contains("builtin:memory-tidy-up"),
-        "MEMORY.md must document real memory tool schemas, SecretScanner, Re-add Guard, and memory-tidy-up"
+        "MEMORY.md must document CLI memory contracts, SecretScanner, Re-add Guard, and memory-tidy-up"
     );
-    // Ensure zero V1 tool/path drift remains in dimo-bot skill docs
+    // Ensure zero V1 / legacy MCP drift remains in dimo-bot skill docs
     for body in [skill, playbook, memory] {
         for obsolete in [
             "post_space_message",
             "read_space_messages",
             "~/.dimo/spaces/<space_id>",
             "fact_id",
+            "Dimo-superagent-mcp",
+            "Workspace Hand-over",
         ] {
             assert!(
                 !body.contains(obsolete),
@@ -860,6 +872,8 @@ fn sync_builtin_workflow_pulse_skills_projects_into_store_and_agents() {
     sync_builtin_workflow_pulse_skills_with_layout(&layout).unwrap();
 
     for skill_id in [
+        "dimo-cli",
+        "dimo-browser",
         "dimo-workflow-creator",
         "pulse-workflow-author",
         "pulse-automation-architect",
@@ -869,12 +883,165 @@ fn sync_builtin_workflow_pulse_skills_projects_into_store_and_agents() {
     }
     let updated =
         std::fs::read_to_string(codex_dir.join("dimo-workflow-creator/SKILL.md")).unwrap();
-    assert!(updated.contains("Dimo-superagent-mcp"));
+    assert!(updated.contains("dimo workflow"));
+    assert!(!updated.contains("Dimo-superagent-mcp"));
     assert!(
         !codex_dir
             .join("dimo-workflow-creator/.dimo-plugin-owner")
             .exists()
     );
+}
+
+#[test]
+fn sync_builtin_dimo_cli_updates_owned_copies_and_respects_user_owned_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    let codex_dir = temp.path().join("codex");
+    let gemini_dir = temp.path().join("gemini");
+    let agents_dir = temp.path().join("agents");
+
+    // Stale built-in-owned copy in codex must be upgraded cleanly.
+    let stale_builtin = codex_dir.join("dimo-cli");
+    std::fs::create_dir_all(&stale_builtin).unwrap();
+    std::fs::write(stale_builtin.join("SKILL.md"), "stale dimo-cli").unwrap();
+    std::fs::write(
+        stale_builtin.join(".dimo-builtin-owner"),
+        "host.workflow-pulse",
+    )
+    .unwrap();
+
+    // User-owned custom dimo-cli directory in gemini (no owner marker) must never be overwritten.
+    let user_custom = gemini_dir.join("dimo-cli");
+    std::fs::create_dir_all(&user_custom).unwrap();
+    std::fs::write(user_custom.join("SKILL.md"), "# User Custom dimo-cli\n").unwrap();
+
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([
+            ("claude_code".to_string(), claude_dir.clone()),
+            ("codex".to_string(), codex_dir.clone()),
+            ("gemini".to_string(), gemini_dir.clone()),
+            ("agents".to_string(), agents_dir.clone()),
+        ]),
+    };
+
+    sync_builtin_workflow_pulse_skills_with_layout(&layout).unwrap();
+
+    let expected = include_str!("dimo-cli/SKILL.md");
+    assert_eq!(
+        std::fs::read_to_string(layout.store.join("dimo-cli/SKILL.md")).unwrap(),
+        expected
+    );
+    for dir in [&claude_dir, &codex_dir, &agents_dir] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join("dimo-cli/SKILL.md")).unwrap(),
+            expected,
+            "{} should receive latest dimo-cli SKILL.md",
+            dir.display()
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(user_custom.join("SKILL.md")).unwrap(),
+        "# User Custom dimo-cli\n",
+        "non-Dimo user-owned dimo-cli directory must not be overwritten"
+    );
+}
+
+#[test]
+fn sync_bot_home_skills_projects_dimo_bot_browser_and_dimo_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let skills_store = temp.path().join("dimo-home/skills");
+    let layout = SkillHostingLayout {
+        store: skills_store.clone(),
+        agent_dirs: BTreeMap::new(),
+    };
+    let host_bot_skill_dir = skills_store.join("dimo-bot");
+    sync_host_multi_agent_skill_with_layout(true, &layout, &host_bot_skill_dir).unwrap();
+    sync_builtin_workflow_pulse_skills_with_layout(&layout).unwrap();
+
+    let bot_home = temp.path().join("bot-home");
+    std::fs::create_dir_all(&bot_home).unwrap();
+
+    sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_bot_skill_dir).unwrap();
+
+    for dot_root in [".agents", ".claude", ".codex"] {
+        let skills_root = bot_home.join(dot_root).join("skills");
+        for skill_id in ["dimo-bot", "dimo-browser", "dimo-cli"] {
+            let md = skills_root.join(skill_id).join("SKILL.md");
+            assert!(
+                md.is_file(),
+                "{dot_root} in Bot Home must project {skill_id}/SKILL.md"
+            );
+        }
+        assert!(
+            std::fs::read_to_string(skills_root.join("dimo-cli/SKILL.md"))
+                .unwrap()
+                .contains("dimo skills get")
+        );
+        assert!(
+            std::fs::read_to_string(skills_root.join("dimo-browser/SKILL.md"))
+                .unwrap()
+                .contains("dimo browser")
+        );
+    }
+}
+
+#[test]
+fn embedded_dimo_cli_skill_matches_repo_copy_and_all_builtins_are_cli_first() {
+    let embedded_cli = include_str!("dimo-cli/SKILL.md");
+    let repo_cli_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.agents/skills/dimo-cli/SKILL.md");
+    let repo_cli = std::fs::read_to_string(&repo_cli_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read repo dimo-cli skill at {}: {err}",
+            repo_cli_path.display()
+        )
+    });
+    assert_eq!(
+        embedded_cli.replace("\r\n", "\n"),
+        repo_cli.replace("\r\n", "\n"),
+        "crates/agents/src/skills/dimo-cli/SKILL.md must stay 100% identical to .agents/skills/dimo-cli/SKILL.md"
+    );
+
+    let all_builtins = [
+        ("dimo-cli/SKILL.md", embedded_cli),
+        ("dimo-bot/SKILL.md", include_str!("dimo-bot/SKILL.md")),
+        (
+            "dimo-bot/SPACE-RULES.md",
+            include_str!("dimo-bot/SPACE-RULES.md"),
+        ),
+        ("dimo-bot/MEMORY.md", include_str!("dimo-bot/MEMORY.md")),
+        (
+            "dimo-browser/SKILL.md",
+            include_str!("dimo-browser/SKILL.md"),
+        ),
+        (
+            "dimo-workflow-creator/SKILL.md",
+            include_str!("dimo-workflow-creator/SKILL.md"),
+        ),
+        (
+            "pulse-automation-architect/SKILL.md",
+            include_str!("pulse-automation-architect/SKILL.md"),
+        ),
+        (
+            "pulse-workflow-author/SKILL.md",
+            include_str!("pulse-workflow-author/SKILL.md"),
+        ),
+    ];
+
+    for (name, body) in all_builtins {
+        assert!(
+            !body.contains("Dimo-superagent-mcp"),
+            "{name} must not reference legacy Dimo-superagent-mcp"
+        );
+    }
+
+    assert!(include_str!("dimo-browser/SKILL.md").contains("dimo browser tabs"));
+    assert!(include_str!("dimo-browser/SKILL.md").contains("dimo secret offer"));
+    assert!(include_str!("dimo-workflow-creator/SKILL.md").contains("dimo workflow patch"));
+    assert!(include_str!("pulse-automation-architect/SKILL.md").contains("dimo pulse rule-save"));
+    assert!(include_str!("pulse-workflow-author/SKILL.md").contains("dimo workflow patch"));
+    assert!(include_str!("pulse-workflow-author/SKILL.md").contains("dimo pulse rule-save"));
 }
 
 #[test]

@@ -1698,6 +1698,15 @@ html[data-gpu-mode='software']
     opacity 0.15s ease;
 }
 
+/* Internal horizontal split sashes inside WorkspaceSidebar can expand the outer
+   sidebar into Zone B even when adjacent sidebar columns are at minimum width. */
+.workspace-sidebar-dockview
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash:is(.dv-disabled, .dv-minimum, .dv-maximum, .dv-enabled) {
+  cursor: ew-resize;
+}
+
 /* Invisible grab zone: the visual divider is 1px, matching the retired
    custom right-panel handle's 11px hit area so sashes stay draggable. */
 [class*='dockview-theme-ayu']

@@ -279,6 +279,19 @@ impl DefaultBotV2Migrator {
             report.copied_files += copied;
         }
 
+        // 1b. Merge and clean up orphaned home directories left by previously duplicated legacy Bots.
+        if !dry_run {
+            for (dup_home, canonical_home) in &db_report.merged_bot_homes {
+                let copied = merge_and_prune_duplicate_bot_home(
+                    &self.config.bots_root,
+                    Path::new(dup_home),
+                    Path::new(canonical_home),
+                    &mut report.warnings,
+                );
+                report.copied_files += copied;
+            }
+        }
+
         // 2. Filesystem migration for each Group Home.
         for group_entry in &db_report.group_mappings {
             if group_entry.newly_migrated {
@@ -851,6 +864,57 @@ fn migrate_bot_home_assets(
     render_bootstrap_files(&home_dir, &manifest, &refreshed_summaries)?;
 
     Ok(copied_files)
+}
+
+fn merge_and_prune_duplicate_bot_home(
+    bots_root: &Path,
+    dup_home: &Path,
+    canonical_home: &Path,
+    warnings: &mut Vec<String>,
+) -> usize {
+    if dup_home == canonical_home || !dup_home.is_dir() {
+        return 0;
+    }
+    let Ok(canon_root) = fs::canonicalize(bots_root) else {
+        return 0;
+    };
+    let Ok(canon_dup) = fs::canonicalize(dup_home) else {
+        return 0;
+    };
+    // Safety guard: never remove directories outside `bots_root`.
+    if !canon_dup.starts_with(&canon_root) || canon_dup == canon_root {
+        return 0;
+    }
+
+    let mut copied = 0usize;
+    if canonical_home.is_dir() {
+        for rel_dir in [
+            MEMORY_TOPICS_DIR,
+            COLLECTION_DIR,
+            "artifacts",
+            "automations",
+            "skills",
+        ] {
+            match copy_dir_tree_atomic_if_missing(&dup_home.join(rel_dir), canonical_home, rel_dir)
+            {
+                Ok(n) => copied += n,
+                Err(err) => warnings.push(format!(
+                    "failed to merge `{}` from duplicate bot home `{}`: {err}",
+                    rel_dir,
+                    dup_home.display()
+                )),
+            }
+        }
+    }
+
+    if let Err(err) = fs::remove_dir_all(&canon_dup) {
+        warnings.push(format!(
+            "failed to remove orphaned duplicate bot home `{}`: {err}",
+            canon_dup.display()
+        ));
+    }
+
+    copied
 }
 
 fn migrate_group_home_assets(

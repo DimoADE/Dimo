@@ -184,11 +184,7 @@ impl AgentConnectionRunner {
     ) {
         let yolo = *self.auto_approve_mode.lock().await == AgentAutoApproveMode::Yolo;
         let engine_caps = driver.capabilities();
-        let merged_env = self.merged_native_env();
-        let configured_mode = driver
-            .resolve_default_mode(&merged_env)
-            .and_then(|mode| driver.normalize_mode(&mode));
-        let modes_state = build_mode_state(&engine_caps.modes, yolo, configured_mode.as_deref());
+        let modes_state = build_mode_state(&engine_caps.modes, yolo, None);
         let extra_opts = engine_caps
             .effort
             .as_ref()
@@ -335,10 +331,7 @@ impl AgentConnectionRunner {
         let yolo = *self.auto_approve_mode.lock().await == AgentAutoApproveMode::Yolo;
         let engine_caps = driver.capabilities();
         let merged_env = self.merged_native_env();
-        let configured_mode = driver
-            .resolve_default_mode(&merged_env)
-            .and_then(|mode| driver.normalize_mode(&mode));
-        let mut modes = build_mode_state(&engine_caps.modes, yolo, configured_mode.as_deref());
+        let mut modes = build_mode_state(&engine_caps.modes, yolo, None);
         if modes.current_mode_id.0.as_ref() == engine_caps.modes.yolo_mode_id {
             *self.auto_approve_mode.lock().await = AgentAutoApproveMode::Yolo;
         }
@@ -770,10 +763,15 @@ impl AgentConnectionRunner {
             .and_then(|m| driver.normalize_mode(m))
             .or(raw_mode);
 
-        // Explicit or stored session mode always wins; connection-level Yolo
-        // only serves as a fallback when no session mode has been established.
-        let effective_mode =
-            normalized_mode.or_else(|| yolo.then(|| driver.capabilities().modes.yolo_mode_id));
+        // Explicit or stored session mode always wins; otherwise default to the
+        // engine's configured default mode (highest permission mode for new sessions).
+        let effective_mode = normalized_mode.or_else(|| {
+            if yolo {
+                Some(driver.capabilities().modes.yolo_mode_id)
+            } else {
+                Some(driver.capabilities().modes.default_mode_id)
+            }
+        });
 
         (model, effort, effective_mode)
     }

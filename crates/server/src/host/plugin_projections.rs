@@ -500,6 +500,20 @@ pub(crate) async fn refresh_official_product_runtime_with_inner(
     Ok(())
 }
 
+fn should_sync_superagent_native_mcp(
+    gate: &plugins::OfficialMcpRuntime,
+    env_override: Option<&str>,
+    cli_binary_available: bool,
+) -> bool {
+    let effective_mode = plugins::resolve_agent_tooling_mode(
+        gate.agent_tooling_mode_str(),
+        env_override,
+        cli_binary_available,
+        true,
+    );
+    effective_mode == "mcp_legacy"
+}
+
 async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, enabled: bool) {
     let removed =
         services::services::mcp::uninstall_servers_best_effort(plugins::RETIRED_PRODUCT_MCP_NAMES);
@@ -508,6 +522,20 @@ async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, ena
             ?removed,
             "removed retired or pre-rename product MCP entries"
         );
+    }
+    let env_override = std::env::var(plugins::AGENT_TOOLING_MODE_ENV).ok();
+    let cli_available = crate::delegation_runtime::resolve_dimo_cli_binary().is_some();
+    if !should_sync_superagent_native_mcp(gate, env_override.as_deref(), cli_available) {
+        let removed_superagent =
+            services::services::mcp::uninstall_servers_best_effort(&[plugins::SUPERAGENT_MCP_NAME]);
+        if !removed_superagent.is_empty() {
+            tracing::info!(
+                ?removed_superagent,
+                agent_tooling_mode = gate.agent_tooling_mode_str(),
+                "removed stale superagent native MCP entry under CLI-first agent tooling mode"
+            );
+        }
+        return;
     }
     let Some(http_base) = gate.http_base().filter(|value| !value.trim().is_empty()) else {
         return;
@@ -557,6 +585,7 @@ pub(crate) fn apply_host_multi_agent(
         })
         .collect();
     gate.set_mcp_exposure_mode_str(config.mcp_exposure_mode.as_str());
+    gate.set_agent_tooling_mode_str(config.agent_tooling_mode.as_str());
     gate.set_host_delegation(
         config.multi_agent_enabled,
         plugins::HostDelegationLimits {
@@ -574,7 +603,7 @@ pub(crate) fn apply_host_multi_agent(
         tracing::warn!(%error, "multi-agent skill projection failed");
     }
     if let Err(error) = skills::sync_builtin_workflow_pulse_skills() {
-        tracing::warn!(%error, "built-in workflow/pulse skill projection failed");
+        tracing::warn!(%error, "built-in CLI/workflow/pulse skill projection failed");
     }
 }
 
@@ -1107,7 +1136,7 @@ async fn materialize_worker_http_mcp(
         .map_err(ApplicationError::bad_request)
 }
 
-async fn materialize_plugin_mcp_spec(
+pub(crate) async fn materialize_plugin_mcp_spec(
     control_plane: &plugins::PluginControlPlane,
     worker_runtime: &plugins::PluginWorkerRuntimeProvider,
     host_call: &plugins::PluginHostCall,
@@ -1708,5 +1737,32 @@ mod tests {
             !crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
                 .is_registered(&projected_stateful)
         );
+    }
+
+    #[test]
+    fn superagent_native_mcp_sync_respects_agent_tooling_mode_and_cli_availability() {
+        let gate = plugins::OfficialMcpRuntime::default();
+
+        // Default hybrid_cli_first skips global native MCP sync when dimo CLI binary exists,
+        // and falls back to syncing when dimo CLI binary is missing.
+        assert!(!should_sync_superagent_native_mcp(&gate, None, true));
+        assert!(should_sync_superagent_native_mcp(&gate, None, false));
+
+        // Explicit env override to mcp_legacy re-enables native MCP sync even when dimo CLI exists.
+        assert!(should_sync_superagent_native_mcp(
+            &gate,
+            Some("mcp_legacy"),
+            true
+        ));
+
+        // Configured mcp_legacy syncs native MCP regardless of CLI availability.
+        gate.set_agent_tooling_mode_str("mcp_legacy");
+        assert!(should_sync_superagent_native_mcp(&gate, None, true));
+        assert!(should_sync_superagent_native_mcp(&gate, None, false));
+
+        // cli_only_internal skips native MCP sync when dimo CLI exists, falls back if missing.
+        gate.set_agent_tooling_mode_str("cli_only_internal");
+        assert!(!should_sync_superagent_native_mcp(&gate, None, true));
+        assert!(should_sync_superagent_native_mcp(&gate, None, false));
     }
 }

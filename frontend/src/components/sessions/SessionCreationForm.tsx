@@ -28,6 +28,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { TerminalProfileControls } from '@/components/tasks/TerminalProfileControls';
+import { selectHighestPermissionMode } from '@/components/tasks/follow-up/SessionModeSelector';
 import {
   advertisedSessionConfigValues,
   presentableSessionConfigOptions,
@@ -93,18 +94,10 @@ function isLocalHistoryMeta(meta: unknown): boolean {
 }
 
 function preferredCreationMode(
-  executor: ExecutorProfileId['executor'] | null,
-  modes: Array<{ id: string }>,
+  modes: Array<{ id: string; label?: string | null }>,
   advertisedCurrentMode: string | null
 ): string | null {
-  if (executor !== 'codex') return advertisedCurrentMode;
-
-  return (
-    modes.find(
-      (mode) =>
-        mode.id.replace(/[^a-z0-9]/gi, '').toLowerCase() === 'agentfullaccess'
-    )?.id ?? advertisedCurrentMode
-  );
+  return selectHighestPermissionMode(modes) ?? advertisedCurrentMode;
 }
 
 interface SessionCreationFormProps {
@@ -410,7 +403,6 @@ export function SessionCreationForm({
     )
   );
   const defaultMode = preferredCreationMode(
-    executor,
     activeControls?.modes ?? [],
     activeControls?.current_mode ?? null
   );

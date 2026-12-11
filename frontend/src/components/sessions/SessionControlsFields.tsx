@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next';
-import { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { AgentSessionConfigOption, AgentSessionMode } from 'shared/types';
 import { Button } from '@/components/ui/button';
@@ -20,7 +19,6 @@ import {
   type DisplayChoice,
 } from '@/components/tasks/follow-up/SessionConfigOptionSelectors';
 import {
-  isDangerousPermissionsMode,
   presentableSessionModes,
   presentedActiveModeId,
 } from '@/components/tasks/follow-up/SessionModeSelector';
@@ -62,22 +60,7 @@ export function SessionControlsFields({
   const { t } = useTranslation(['tasks', 'common']);
 
   const activeModeId = selectedModeId ?? currentModeId;
-  const hasDangerousPermissionsMode = modes.some((mode) =>
-    isDangerousPermissionsMode(mode.id)
-  );
-  const [dangerousOperationsAllowed, setDangerousOperationsAllowed] = useState(
-    () => isDangerousPermissionsMode(activeModeId)
-  );
-  useEffect(() => {
-    if (isDangerousPermissionsMode(activeModeId)) {
-      setDangerousOperationsAllowed(true);
-    }
-  }, [activeModeId]);
-  const presentableModes = presentableSessionModes(
-    modes,
-    dangerousOperationsAllowed,
-    activeModeId
-  );
+  const presentableModes = presentableSessionModes(modes);
   const showModeField = presentableModes.length > 0;
   const visibleConfigOptions = visibleSessionConfigOptions(configOptions);
   const dedupedOptions = presentableSessionConfigOptions(
@@ -109,23 +92,6 @@ export function SessionControlsFields({
           dropdownSide={dropdownSide}
           groupProviders={false}
         />
-      ) : null}
-      {hasDangerousPermissionsMode ? (
-        <div className="flex h-8 items-center justify-between rounded-md border border-input bg-background px-3">
-          <span className="truncate text-sm">
-            {t('sessionModeSelector.allowDangerousOperations', {
-              defaultValue: '允许危险操作',
-            })}
-          </span>
-          <Switch
-            checked={dangerousOperationsAllowed}
-            onCheckedChange={setDangerousOperationsAllowed}
-            disabled={disabled}
-            aria-label={t('sessionModeSelector.allowDangerousOperations', {
-              defaultValue: '允许危险操作',
-            })}
-          />
-        </div>
       ) : null}
       {dedupedOptions.map((option) => {
         if (typeof option.value === 'boolean') {

@@ -713,3 +713,232 @@ async function catalogFixture({
   }
   return root;
 }
+
+describe('cli.command validation', () => {
+  async function cliFixture({
+    namespace = 'mytool',
+    resource = 'contents/cli/mytool.json',
+    cliSpec,
+    mcpTools = ['mytool_ping'],
+    withWorker = false,
+  }: {
+    namespace?: string;
+    resource?: string;
+    cliSpec?: unknown;
+    mcpTools?: string[];
+    withWorker?: boolean;
+  } = {}) {
+    const integrations: Record<string, unknown>[] = [
+      {
+        id: 'mytool-cli',
+        kind: 'cli.command',
+        namespace,
+        resource,
+      },
+    ];
+    if (mcpTools.length > 0) {
+      integrations.push({
+        id: 'mytool-mcp',
+        kind: 'content.mcp',
+        resource: 'contents/mcps/mytool.json',
+      });
+    }
+    const extra: Record<string, unknown> = { integrations };
+    if (withWorker) {
+      extra.entrypoints = {
+        worker: {
+          path: 'runtime/worker.mjs',
+          runtime: 'node',
+          protocol: '1.1',
+        },
+      };
+    }
+    const root = await fixture(extra);
+    if (withWorker) {
+      await mkdir(join(root, 'runtime'), { recursive: true });
+      await writeFile(join(root, 'runtime/worker.mjs'), 'export default {};\n');
+    }
+    if (mcpTools.length > 0) {
+      await mkdir(join(root, 'contents/mcps'), { recursive: true });
+      await mkdir(join(root, 'dist/mcp'), { recursive: true });
+      await writeFile(join(root, 'dist/mcp/mytool.mjs'), 'export {};\n');
+      await writeFile(
+        join(root, 'contents/mcps/mytool.json'),
+        JSON.stringify({
+          managedRuntime: {
+            entrypoint: 'dist/mcp/mytool.mjs',
+            protocolRevision: '2026-07-28',
+            defaultBinding: 'all-compatible-agents',
+          },
+          tools: mcpTools.map((name) => ({ name, group: 'mytool' })),
+        })
+      );
+    }
+    await mkdir(join(root, 'contents/cli'), { recursive: true });
+    await writeFile(
+      join(root, 'contents/cli/mytool.json'),
+      JSON.stringify(
+        cliSpec ?? {
+          schemaVersion: 1,
+          summary: 'My tool CLI',
+          commands: [
+            {
+              name: 'ping',
+              summary: 'Ping the tool',
+              binding: { type: 'mcp', tool: 'mytool_ping' },
+              flags: [
+                {
+                  name: 'target',
+                  type: 'string',
+                  required: true,
+                  description: 'Target id',
+                },
+              ],
+            },
+          ],
+        }
+      )
+    );
+    return root;
+  }
+
+  it('accepts a valid cli.command bound to the plugin own content.mcp tool', async () => {
+    const root = await cliFixture();
+    const result = await validatePlugin(root);
+    expect(result).toMatchObject({ valid: true, diagnostics: [] });
+  });
+
+  it('accepts a valid cli.command bound to the plugin own worker entrypoint', async () => {
+    const root = await cliFixture({
+      mcpTools: [],
+      withWorker: true,
+      cliSpec: {
+        schemaVersion: 1,
+        commands: [
+          {
+            name: 'run',
+            summary: 'Run worker handler',
+            binding: { type: 'worker', handler: 'cli.run' },
+          },
+        ],
+      },
+    });
+    const result = await validatePlugin(root);
+    expect(result).toMatchObject({ valid: true, diagnostics: [] });
+  });
+
+  it('rejects reserved official CLI domains as namespace', async () => {
+    for (const reserved of ['browser', 'google', 'status', 'x', 'ext', 'plugin']) {
+      const root = await cliFixture({ namespace: reserved });
+      const result = await validatePlugin(root);
+      expect(result.valid).toBe(false);
+      expect(result.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'cli_command_namespace_reserved',
+            severity: 'error',
+          }),
+        ])
+      );
+    }
+  });
+
+  it('rejects namespaces with slashes or invalid characters', async () => {
+    for (const bad of ['dimo/foo', 'BadCaps', 'a', '1abc']) {
+      const root = await cliFixture({ namespace: bad });
+      const result = await validatePlugin(root);
+      expect(result.valid).toBe(false);
+      expect(result.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'cli_command_namespace_invalid',
+            severity: 'error',
+          }),
+        ])
+      );
+    }
+  });
+
+  it('rejects unowned MCP tool bindings and worker bindings without worker entrypoint', async () => {
+    const unownedMcp = await cliFixture({
+      cliSpec: {
+        schemaVersion: 1,
+        commands: [
+          {
+            name: 'steal',
+            summary: 'References another plugin tool',
+            binding: { type: 'mcp', tool: 'other_plugin_tool' },
+          },
+        ],
+      },
+    });
+    const mcpResult = await validatePlugin(unownedMcp);
+    expect(mcpResult.valid).toBe(false);
+    expect(mcpResult.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'cli_command_binding_unowned' }),
+      ])
+    );
+
+    const missingWorker = await cliFixture({
+      withWorker: false,
+      cliSpec: {
+        schemaVersion: 1,
+        commands: [
+          {
+            name: 'run',
+            summary: 'Needs worker',
+            binding: { type: 'worker', handler: 'cli.run' },
+          },
+        ],
+      },
+    });
+    const workerResult = await validatePlugin(missingWorker);
+    expect(workerResult.valid).toBe(false);
+    expect(workerResult.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'cli_command_binding_unowned' }),
+      ])
+    );
+  });
+
+  it('rejects duplicate command names and invalid flag schemas', async () => {
+    const root = await cliFixture({
+      cliSpec: {
+        schemaVersion: 1,
+        commands: [
+          {
+            name: 'ping',
+            summary: 'First',
+            binding: { type: 'mcp', tool: 'mytool_ping' },
+            flags: [{ name: 'badFlag', type: 'unknown-type' }],
+          },
+          {
+            name: 'ping',
+            summary: 'Duplicate',
+            binding: { type: 'mcp', tool: 'mytool_ping' },
+          },
+        ],
+      },
+    });
+    const result = await validatePlugin(root);
+    expect(result.valid).toBe(false);
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'cli_command_duplicate_name' }),
+        expect.objectContaining({ code: 'cli_command_flag_invalid' }),
+      ])
+    );
+  });
+
+  it('rejects cli.command resources outside contents/cli/*.json', async () => {
+    const root = await cliFixture({ resource: 'contents/mcps/mytool.json' });
+    const result = await validatePlugin(root);
+    expect(result.valid).toBe(false);
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'integration_resource_invalid' }),
+      ])
+    );
+  });
+});

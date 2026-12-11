@@ -15,10 +15,11 @@ import {
   useBotTopologyQuery,
   useBotV2Api,
   useCancelWorkerMutation,
-  useHandOverWorkerMutation,
   type BotItemWithWorkers,
   type WorkerHandOverResult,
+  type WorkerTransferResult,
 } from '@/features/bots/api';
+import { BotHandoffDialog } from '@/features/bots/items-workers/BotHandoffDialog';
 import { WorkerInspectorDrawer } from '@/features/bots/items-workers/WorkerInspectorDrawer';
 import { WorkerSessionRow } from '@/features/bots/items-workers/WorkerSessionRow';
 
@@ -40,6 +41,7 @@ export interface GroupSharedItemsPanelProps {
     targetEnvironmentId: string | null
   ) => ReactNode;
   onWorkerHandedOver?: (result: WorkerHandOverResult) => void;
+  onWorkerTransferred?: (result: WorkerTransferResult) => void;
 }
 
 interface GroupWorkerSessionEntry {
@@ -55,24 +57,26 @@ export function GroupSharedItemsPanel({
   nowMs,
   onOpenConversation,
   renderConversationTimeline,
-  onWorkerHandedOver,
+  onWorkerTransferred,
 }: GroupSharedItemsPanelProps) {
   const { t } = useTranslation('bots');
   const api = useBotV2Api();
 
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [transferTarget, setTransferTarget] =
+    useState<GroupWorkerSessionEntry | null>(null);
   const [pendingWorkerId, setPendingWorkerId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedWorkerId(null);
+    setTransferTarget(null);
     setActionError(null);
   }, [groupId]);
 
   const itemsQuery = useGroupSharedItems(groupId);
   const topologyQuery = useBotTopologyQuery();
   const cancelMutation = useCancelWorkerMutation();
-  const handOverMutation = useHandOverWorkerMutation();
 
   const sharedItems = useMemo(
     () => (Array.isArray(itemsQuery.data) ? itemsQuery.data : []),
@@ -185,23 +189,6 @@ export function GroupSharedItemsPanel({
     }
   };
 
-  const handleHandOverWorker = async (worker: BotWorkerRunRecord) => {
-    setActionError(null);
-    setPendingWorkerId(worker.id);
-    try {
-      const result = await handOverMutation.mutateAsync(worker.id);
-      onWorkerHandedOver?.(result);
-    } catch (error) {
-      setActionError(
-        error instanceof Error
-          ? error.message
-          : t('workers.inspector.handOverError')
-      );
-    } finally {
-      setPendingWorkerId(null);
-    }
-  };
-
   return (
     <div
       className="relative flex min-h-full flex-1 flex-col gap-3"
@@ -255,7 +242,7 @@ export function GroupSharedItemsPanel({
                 onOpen={handleOpenWorker}
                 onInspect={handleInspectWorker}
                 onCancel={(w) => void handleCancelWorker(w)}
-                onHandOver={(w) => void handleHandOverWorker(w)}
+                onTransfer={() => setTransferTarget({ worker, item })}
               />
             );
           })}
@@ -275,10 +262,43 @@ export function GroupSharedItemsPanel({
               )
             }
             renderConversationTimeline={renderConversationTimeline}
-            onHandedOver={onWorkerHandedOver}
+            onTransferred={(result) => {
+              setSelectedWorkerId(null);
+              onWorkerTransferred?.(result);
+            }}
           />
         </div>
       )}
+
+      {transferTarget ? (
+        <BotHandoffDialog
+          open={Boolean(transferTarget)}
+          onOpenChange={(open) => {
+            if (!open) setTransferTarget(null);
+          }}
+          mode="bot-to-bot"
+          title={
+            transferTarget.item.title.trim() ||
+            transferTarget.worker.roleLabel ||
+            t('workers.defaultName', {
+              id: transferTarget.worker.id.slice(0, 8),
+            })
+          }
+          subtitle={
+            transferTarget.worker.gitBranch ??
+            transferTarget.worker.worktreePath
+          }
+          workerRunId={transferTarget.worker.id}
+          excludeBotId={transferTarget.worker.botId}
+          bots={availableBots}
+          onSuccess={(result) => {
+            setSelectedWorkerId((current) =>
+              current === transferTarget.worker.id ? null : current
+            );
+            onWorkerTransferred?.(result as WorkerTransferResult);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

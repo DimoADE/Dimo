@@ -124,6 +124,7 @@ impl AgentConnectionRunner {
                         response.meta.as_ref(),
                         raw_models.as_ref(),
                         session_model_ids(raw_models.as_ref()),
+                        false,
                     )
                     .await;
                     *self.pending_session_id.lock().await = None;
@@ -204,6 +205,7 @@ impl AgentConnectionRunner {
                     response.meta.as_ref(),
                     raw_models.as_ref(),
                     session_model_ids(raw_models.as_ref()),
+                    false,
                 )
                 .await;
                 *self.pending_session_id.lock().await = None;
@@ -545,6 +547,7 @@ impl AgentConnectionRunner {
             meta,
             raw_models,
             session_model_ids(raw_models),
+            false,
         )
         .await;
     }
@@ -644,6 +647,7 @@ impl AgentConnectionRunner {
             response.meta.as_ref(),
             raw_models.as_ref(),
             session_model_ids(raw_models.as_ref()),
+            true,
         )
         .await;
         if self.snapshot.agent_id.as_str() == "zcode"

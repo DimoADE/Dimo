@@ -32,7 +32,7 @@ pub use hosting::{
     BOT_SKILL_MANAGED_MARKER, BOT_SKILL_PROJECTION_MARKER, HOST_MULTI_AGENT_PLUGIN_ID,
     HOST_MULTI_AGENT_SKILL_ID, dimo_bot_skill_dir, project_plugin_skills,
     remove_plugin_skill_projections, set_skill_hosting_with_custom_targets, sync_bot_home_skills,
-    sync_builtin_workflow_pulse_skills, sync_host_multi_agent_skill,
+    sync_builtin_host_skills, sync_builtin_workflow_pulse_skills, sync_host_multi_agent_skill,
     uninstall_skill_with_custom_targets,
 };
 pub use market::{

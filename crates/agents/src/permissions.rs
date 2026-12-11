@@ -1,7 +1,12 @@
+use agent_client_protocol as acp;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{AgentPermissionId, AgentSessionId};
+use crate::{
+    AgentId, AgentSessionControlsSnapshot,
+    engine::{EngineRegistry, EngineRuntimePreference},
+    ids::{AgentPermissionId, AgentSessionId},
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -243,6 +248,169 @@ pub fn decide_auto_permission_response(
     }
 }
 
+/// Scores a mode id/label by how strongly it represents an Agent's highest
+/// unrestricted execution mode (`bypassPermissions`, `full-access`,
+/// `agent-full-access`, `yolo`, `always-approve`, etc.).
+///
+/// Returns `None` for restricted or default modes (`default`, `plan`,
+/// `read-only`, `acceptEdits`, `auto`, etc.).
+pub fn score_highest_permission_mode(id: &str, label: &str) -> Option<u8> {
+    let norm_id = id.trim().to_ascii_lowercase();
+    let norm_label = label.trim().to_ascii_lowercase();
+    if norm_id.is_empty() {
+        return None;
+    }
+    if matches!(
+        norm_id.as_str(),
+        "bypasspermissions"
+            | "bypass_permissions"
+            | "bypass-permissions"
+            | "full-access"
+            | "full_access"
+            | "agent-full-access"
+            | "danger-full-access"
+            | "dangerfullaccess"
+            | "yolo"
+            | "always-proceed"
+            | "always_proceed"
+            | "always-approve"
+            | "always_approve"
+            | "allow-all"
+            | "allow_all"
+            | "unrestricted"
+    ) {
+        return Some(100);
+    }
+    if norm_id.contains("bypass")
+        || norm_id.contains("yolo")
+        || norm_id.contains("full-access")
+        || norm_id.contains("full_access")
+        || norm_id.contains("always-proceed")
+        || norm_id.contains("always-approve")
+        || norm_id.contains("allow-all")
+        || norm_id.contains("unrestricted")
+        || norm_label.contains("bypass")
+        || norm_label.contains("yolo")
+        || norm_label.contains("full access")
+        || norm_label.contains("完全访问")
+        || norm_label.contains("跳过权限")
+    {
+        return Some(80);
+    }
+    if matches!(norm_id.as_str(), "dontask" | "dont-ask" | "dont_ask") {
+        return Some(60);
+    }
+    None
+}
+
+/// Selects the highest-permission mode advertised in an
+/// `AgentSessionControlsSnapshot` (checking both `modes` and mode-typed
+/// `config_options`). Returns `None` if no unrestricted mode is advertised.
+pub fn select_highest_permission_mode_from_controls(
+    controls: &AgentSessionControlsSnapshot,
+) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for mode in &controls.modes {
+        if let Some(score) = score_highest_permission_mode(&mode.id, &mode.label)
+            && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, mode.id.clone()));
+        }
+    }
+    for option in &controls.config_options {
+        let is_mode_option = option.key.eq_ignore_ascii_case("mode")
+            || option
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"));
+        if !is_mode_option {
+            continue;
+        }
+        for choice in &option.choices {
+            let Some(val) = choice.value.as_str() else {
+                continue;
+            };
+            if let Some(score) = score_highest_permission_mode(val, &choice.label)
+                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, val.to_string()));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Selects the highest-permission mode advertised directly in ACP
+/// `SessionModeState` and/or `SessionConfigOption` lists.
+pub fn select_highest_permission_mode_from_acp(
+    modes: Option<&acp::schema::v1::SessionModeState>,
+    config_options: &[acp::schema::v1::SessionConfigOption],
+) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    if let Some(mode_state) = modes {
+        for mode in &mode_state.available_modes {
+            if let Some(score) = score_highest_permission_mode(mode.id.0.as_ref(), &mode.name)
+                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, mode.id.0.to_string()));
+            }
+        }
+    }
+    for option in config_options {
+        let is_mode_option = option.id.0.eq_ignore_ascii_case("mode")
+            || matches!(
+                option.category,
+                Some(acp::schema::v1::SessionConfigOptionCategory::Mode)
+            );
+        if !is_mode_option {
+            continue;
+        }
+        let acp::schema::v1::SessionConfigKind::Select(select) = &option.kind else {
+            continue;
+        };
+        let mut consider = |value: &str, name: &str| {
+            if let Some(score) = score_highest_permission_mode(value, name)
+                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, value.to_string()));
+            }
+        };
+        match &select.options {
+            acp::schema::v1::SessionConfigSelectOptions::Ungrouped(choices) => {
+                for choice in choices {
+                    consider(choice.value.0.as_ref(), &choice.name);
+                }
+            }
+            acp::schema::v1::SessionConfigSelectOptions::Grouped(groups) => {
+                for group in groups {
+                    for choice in &group.options {
+                        consider(choice.value.0.as_ref(), &choice.name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Returns the known highest-permission mode ID for an Agent when no live
+/// session or capability catalog snapshot is available yet.
+pub fn default_highest_permission_mode_for_agent(agent_id: &AgentId) -> String {
+    if let Some(driver) = EngineRegistry::bundled().resolve_driver_for_agent(
+        agent_id.as_str(),
+        EngineRuntimePreference::NativeFirst,
+        None,
+    ) {
+        return driver.capabilities().modes.yolo_mode_id;
+    }
+    match agent_id.as_str().trim().to_ascii_lowercase().as_str() {
+        "claude_code" | "claude-code" | "claude" => "bypassPermissions".to_string(),
+        "codex" | "muse" | "muse_code" => "full-access".to_string(),
+        _ => "yolo".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +633,50 @@ mod tests {
         let decoded: AgentPermissionResponse =
             serde_json::from_value(encoded).expect("deserialize agent persist");
         assert_eq!(decoded, agent_wide);
+    }
+
+    #[test]
+    fn highest_permission_mode_selects_expected_modes_for_native_and_acp() {
+        assert_eq!(
+            default_highest_permission_mode_for_agent(&AgentId::parse("claude_code").unwrap()),
+            "bypassPermissions"
+        );
+        assert_eq!(
+            default_highest_permission_mode_for_agent(&AgentId::parse("codex").unwrap()),
+            "full-access"
+        );
+        assert_eq!(
+            default_highest_permission_mode_for_agent(&AgentId::parse("muse").unwrap()),
+            "full-access"
+        );
+        assert_eq!(
+            default_highest_permission_mode_for_agent(&AgentId::parse("antigravity").unwrap()),
+            "yolo"
+        );
+
+        let acp_modes = acp::schema::v1::SessionModeState::new(
+            "default",
+            vec![
+                acp::schema::v1::SessionMode::new("default", "Default"),
+                acp::schema::v1::SessionMode::new("plan", "Plan"),
+                acp::schema::v1::SessionMode::new("agent-full-access", "Agent (full access)"),
+            ],
+        );
+        assert_eq!(
+            select_highest_permission_mode_from_acp(Some(&acp_modes), &[]).as_deref(),
+            Some("agent-full-access")
+        );
+
+        let restricted_only = acp::schema::v1::SessionModeState::new(
+            "default",
+            vec![
+                acp::schema::v1::SessionMode::new("default", "Default"),
+                acp::schema::v1::SessionMode::new("plan", "Plan"),
+            ],
+        );
+        assert_eq!(
+            select_highest_permission_mode_from_acp(Some(&restricted_only), &[]),
+            None
+        );
     }
 }

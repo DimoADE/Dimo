@@ -1,18 +1,18 @@
 ---
 name: pulse-workflow-author
-description: Dual-Primitive Pulse workflow graph composition and patching. Use when authoring *.dimo-workflow.json graphs, mixing ephemeral Session and persistent Bot steps, adding BoundedLoop/WaitForEvent/UserGate/OutboxAction nodes, or calling workflow_graph_patch.
+description: Dual-Primitive Pulse workflow graph composition and patching via `dimo workflow` and `dimo pulse` CLI. Use when authoring *.dimo-workflow.json graphs, mixing ephemeral Session and persistent Bot steps, adding BoundedLoop/WaitForEvent/UserGate/OutboxAction nodes, or patching workflow DAGs.
 ---
 
 # Pulse Workflow Author
 
-Compose and patch Dual-Primitive Pulse workflows (`*.dimo-workflow.json`) using `workflow_graph_patch` and wire trigger rules with `pulse_rule_propose_or_save` from `Dimo-superagent-mcp`. For single-target event rules without a multi-step DAG, use `pulse-automation-architect`.
+Compose and patch Dual-Primitive Pulse workflows (`*.dimo-workflow.json`) using `dimo workflow patch --json` and wire trigger rules with `dimo pulse rule-save --json` (pass JSON specs via `--file @<path>` or `--file -` stdin; run `dimo skills get workflow` / `dimo skills get pulse` for flag details). For single-target event rules without a multi-step DAG, use `pulse-automation-architect`.
 
 ## Composition Sequence
 
-1. **Read or scaffold**: Call `workflow_source_read` on an existing `*.dimo-workflow.json` to capture its `sha256:<hex>` `revision`, or start a new graph with `workflow_graph_patch` `op: "apply_preset"`.
+1. **Read or scaffold**: Run `dimo workflow read <path> --json` on an existing `*.dimo-workflow.json` to capture its `sha256:<hex>` `revision`, or start a new graph with `dimo workflow patch <path> --file @preset.json --json` using `op: "apply_preset"`.
 2. **Assign primitives per step**: Partition work cleanly between `session` (ephemeral clean context + isolated worktree) and `bot` (persistent Bot Coordinator rooted at its Bot Home). Bound retries with `bounded_loop` (`maxIterations: 1..=50`) and async waits with `wait_for_event` (`timeoutSeconds >= 5`).
-3. **Patch in one batch**: Call `workflow_graph_patch` with `operations` (`add_step`, `update_step`, `remove_step`, `connect_steps`, `disconnect_steps`) and `expectedRevision` when editing an existing file. If `valid: false`, fix every reported violation in the immediate next call.
-4. **Publish & sync trigger**: Publish with `workflow_publish`, verify sources with `pulse_catalog_inspect`, and save the matching `PulseRuleSpec` (`kind: "workflow"`, `workflowId`, `pinnedVersion`, plus `not_bot_actor` on external webhooks) via `pulse_rule_propose_or_save`.
+3. **Patch in one batch**: Run `dimo workflow patch <path> --file @ops.json --expected-revision <sha256:...> --json` with `operations` (`add_step`, `update_step`, `remove_step`, `connect_steps`, `disconnect_steps`). If `valid: false` (or exit code `2`), inspect all reported violations and fix them in the immediate next call.
+4. **Publish & sync trigger**: Publish with `dimo workflow publish <path> --json`, verify sources with `dimo pulse catalog --json`, and save the matching `PulseRuleSpec` (`kind: "workflow"`, `workflowId`, `pinnedVersion`, plus `not_bot_actor` on external webhooks) via `dimo pulse rule-save --file @rule.json --json`.
 
 ## Dual-Primitive Split: `session` vs `bot`
 
@@ -55,4 +55,4 @@ Scaffold with `{ "op": "apply_preset", "preset": "<kind>", "params": { "agentId"
 - **Acyclic `dependsOn`**: Express loops exclusively via `bounded_loop.bodyStepIds`.
 - **Explicit `inputBindings`**: Pass `bindingKey` and `bindingExpr` (e.g. `"steps.triage_bot.output"`) on `connect_steps`.
 - **Human-first card copy**: Populate `[dimo-studio:v1]` titles and `outputDescription` fields in concise natural language (no raw `{{payload.*}}` or internal IDs).
-- **Honor CAS `expectedRevision`**: On `cas_revision_mismatch`, re-read via `workflow_source_read` and reconcile before patching.
+- **Honor CAS `--expected-revision`**: On exit code `5` (`cas_revision_mismatch`), re-read via `dimo workflow read <path> --json` and reconcile before patching.

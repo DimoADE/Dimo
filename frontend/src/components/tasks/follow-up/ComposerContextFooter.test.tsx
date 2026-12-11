@@ -75,7 +75,7 @@ describe('ComposerContextFooter', () => {
     expect(permission).not.toHaveAttribute('data-permission-unrestricted');
   });
 
-  it('lets the user switch permission modes from the footer menu and respects the dangerous gate', async () => {
+  it('lets the user switch permission modes directly from the footer menu without an extra gate', async () => {
     const user = userEvent.setup();
     const onSelectMode = vi.fn();
 
@@ -100,9 +100,9 @@ describe('ComposerContextFooter', () => {
     );
 
     await user.click(screen.getByTestId('composer-footer-permission'));
-    expect(screen.queryByText('Bypass Permissions')).not.toBeInTheDocument();
-
-    await user.click(await screen.findByText(/允许危险操作|Allow dangerous/i));
+    expect(
+      screen.queryByText(/允许危险操作|Allow dangerous/i)
+    ).not.toBeInTheDocument();
     await user.click(await screen.findByText('Bypass Permissions'));
     expect(onSelectMode).toHaveBeenCalledWith('bypassPermissions');
   });

@@ -3,10 +3,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { PluginMcpStatusReport } from '@/lib/api/plugins';
+import type {
+  PluginCliCatalog,
+  PluginMcpStatusReport,
+} from '@/lib/api/plugins';
 import { HOST_MULTI_AGENT_ID } from '@/lib/api/plugins';
 
 const mcpStatus = vi.fn<() => Promise<PluginMcpStatusReport>>();
+const cliCatalog = vi.fn<() => Promise<PluginCliCatalog>>();
 const setEnabled = vi.fn<(id: string, enabled: boolean) => Promise<unknown>>();
 const scanLocal = vi.hoisted(() => vi.fn<() => Promise<unknown[]>>());
 const uninstallLocal = vi.hoisted(() =>
@@ -35,6 +39,7 @@ vi.mock('@/lib/api/plugins', async () => {
     ...actual,
     createPluginControlApi: () => ({
       mcpStatus: () => mcpStatus(),
+      cliCatalog: () => cliCatalog(),
       setEnabled: (id: string, enabled: boolean) => setEnabled(id, enabled),
       ensureMcpRunning: () => Promise.resolve({ listening: true }),
     }),
@@ -108,12 +113,18 @@ describe('StatusBarMcp', () => {
   beforeEach(() => {
     mockConfigState.current = { multi_agent_enabled: true };
     mcpStatus.mockReset();
+    cliCatalog.mockReset();
     setEnabled.mockReset();
     scanLocal.mockReset();
     uninstallLocal.mockReset();
     updateAndSaveConfig.mockReset();
     openSettingsSurface.mockReset();
     mcpStatus.mockResolvedValue(report());
+    cliCatalog.mockResolvedValue({
+      canonicalEntries: [],
+      namespaces: {},
+      conflicts: [],
+    });
     setEnabled.mockResolvedValue({});
     scanLocal.mockResolvedValue([]);
     uninstallLocal.mockResolvedValue([]);
@@ -421,5 +432,133 @@ describe('StatusBarMcp', () => {
         mcp_exposure_mode: 'deferred_proxy',
       })
     );
+  });
+
+  it('defaults Agent Tooling Mode to CLI-First and persists switching to Legacy MCP', async () => {
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
+
+    const cliFirstRadio = await screen.findByRole('radio', {
+      name: 'CLI 优先',
+    });
+    const mcpLegacyRadio = screen.getByRole('radio', { name: '传统 MCP' });
+
+    expect(cliFirstRadio).toHaveAttribute('aria-checked', 'true');
+    expect(mcpLegacyRadio).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('host-cli-status')).toHaveTextContent('CLI 就绪');
+
+    fireEvent.click(mcpLegacyRadio);
+    await waitFor(() =>
+      expect(updateAndSaveConfig).toHaveBeenCalledWith({
+        agent_tooling_mode: 'mcp_legacy',
+      })
+    );
+  });
+
+  it('renders configured mcp_legacy mode and persists switching back to hybrid_cli_first', async () => {
+    mockConfigState.current = {
+      multi_agent_enabled: true,
+      agent_tooling_mode: 'mcp_legacy',
+    };
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
+
+    const cliFirstRadio = await screen.findByRole('radio', {
+      name: 'CLI 优先',
+    });
+    const mcpLegacyRadio = screen.getByRole('radio', { name: '传统 MCP' });
+
+    expect(mcpLegacyRadio).toHaveAttribute('aria-checked', 'true');
+    expect(cliFirstRadio).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('host-cli-status')).toHaveTextContent('传统 MCP');
+
+    fireEvent.click(cliFirstRadio);
+    await waitFor(() =>
+      expect(updateAndSaveConfig).toHaveBeenCalledWith({
+        agent_tooling_mode: 'hybrid_cli_first',
+      })
+    );
+  });
+
+  it('treats cli_only_internal as CLI-First in the indicator', async () => {
+    mockConfigState.current = {
+      multi_agent_enabled: true,
+      agent_tooling_mode: 'cli_only_internal',
+    };
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
+
+    expect(
+      await screen.findByRole('radio', { name: 'CLI 优先' })
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('host-cli-status')).toHaveTextContent(
+      '仅内部 CLI'
+    );
+  });
+
+  it('renders Plugin CLI Extensions (dimo x) with expandable subcommands and conflict badges', async () => {
+    cliCatalog.mockResolvedValue({
+      canonicalEntries: [
+        {
+          canonicalKey: 'dimo/dimo-plugin-computer-use',
+          pluginId: 'dimo-plugin-computer-use',
+          publisher: 'dimo',
+          namespace: 'computer',
+          summary: 'Inspect and operate shared desktop windows',
+          commands: [
+            { name: 'windows', summary: 'List shared windows' },
+            { name: 'snapshot', summary: 'Capture accessibility tree' },
+          ],
+        },
+        {
+          canonicalKey: 'acme/alt-computer',
+          pluginId: 'alt-computer',
+          publisher: 'acme',
+          namespace: 'computer',
+          summary: 'Third-party computer plugin',
+          commands: [{ name: 'ping', summary: 'Check plugin' }],
+        },
+      ],
+      namespaces: {
+        computer: {
+          status: 'conflict',
+          canonicalKey: null,
+          candidates: [
+            'acme/alt-computer',
+            'dimo/dimo-plugin-computer-use',
+          ],
+        },
+      },
+      conflicts: [
+        {
+          namespace: 'computer',
+          candidates: [
+            'acme/alt-computer',
+            'dimo/dimo-plugin-computer-use',
+          ],
+          disambiguationCommand:
+            'dimo plugin cli-alias set computer <publisher>/<plugin-id>',
+        },
+      ],
+    });
+
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
+
+    const section = await screen.findByTestId('plugin-cli-extensions-section');
+    expect(section).toHaveTextContent('插件 CLI 扩展 (dimo x)');
+    expect(section).toHaveTextContent('dimo/dimo-plugin-computer-use');
+    expect(section).toHaveTextContent('2 个命令');
+    expect(
+      screen.getAllByTestId('plugin-cli-conflict-computer').length
+    ).toBeGreaterThanOrEqual(1);
+
+    const buttons = screen.getAllByRole('button', { name: 'dimo x computer' });
+    fireEvent.click(buttons[0]);
+    expect(await screen.findByText('windows')).toBeInTheDocument();
+    expect(screen.getByText('snapshot')).toBeInTheDocument();
+    expect(
+      screen.getByText(/请用 dimo x dimo\/dimo-plugin-computer-use/)
+    ).toBeInTheDocument();
   });
 });

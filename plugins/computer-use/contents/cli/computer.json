@@ -1,0 +1,640 @@
+{
+  "schemaVersion": 1,
+  "summary": "Inspect and operate shared desktop windows, apps, and clipboard via Dimo Computer Control",
+  "commands": [
+    {
+      "name": "apps",
+      "summary": "List running desktop applications and their whole-app sharing status",
+      "binding": { "type": "worker", "handler": "cli.apps" },
+      "positionals": [],
+      "flags": [],
+      "examples": [
+        "dimo x computer apps --json"
+      ]
+    },
+    {
+      "name": "windows",
+      "summary": "List desktop windows with targetIds, bounds, and sharing grant levels",
+      "binding": { "type": "worker", "handler": "cli.windows" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "pid",
+          "type": "u64",
+          "description": "Filter windows to a single application process ID"
+        }
+      ],
+      "examples": [
+        "dimo x computer windows --json",
+        "dimo x computer windows --pid 12345 --json"
+      ]
+    },
+    {
+      "name": "snapshot",
+      "summary": "Read the accessibility tree of a shared window with numbered element refs and a generation token",
+      "binding": { "type": "worker", "handler": "cli.snapshot" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Shared window targetId from `dimo x computer windows` (e.g. w1)"
+        },
+        {
+          "name": "max-chars",
+          "param": "maxChars",
+          "type": "u64",
+          "description": "Maximum character budget for the rendered accessibility tree"
+        },
+        {
+          "name": "max-depth",
+          "param": "maxDepth",
+          "type": "u64",
+          "description": "Maximum tree depth to traverse"
+        },
+        {
+          "name": "max-elements",
+          "param": "maxElements",
+          "type": "u64",
+          "description": "Maximum number of accessibility elements to return"
+        },
+        {
+          "name": "query",
+          "type": "string",
+          "description": "Optional search query to filter matching accessibility elements"
+        }
+      ],
+      "examples": [
+        "dimo x computer snapshot --target-id w1 --json",
+        "dimo x computer snapshot --target-id w1 --max-chars 12000 --query Save --json"
+      ]
+    },
+    {
+      "name": "screenshot",
+      "summary": "Capture a PNG screenshot or multi-frame contact sheet of a shared window or screen",
+      "binding": { "type": "worker", "handler": "cli.screenshot" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Shared window targetId (e.g. w1) or `screen` when entire screen is shared"
+        },
+        {
+          "name": "max-dimension",
+          "param": "maxDimension",
+          "type": "u64",
+          "description": "Maximum pixel dimension (longest edge) for the output image"
+        },
+        {
+          "name": "over-ms",
+          "param": "overMs",
+          "type": "u64",
+          "description": "Contact-sheet burst window in milliseconds (50..=10000; must pair with --every-ms)"
+        },
+        {
+          "name": "every-ms",
+          "param": "everyMs",
+          "type": "u64",
+          "description": "Contact-sheet frame sampling interval in milliseconds (50..=10000; must pair with --over-ms)"
+        }
+      ],
+      "examples": [
+        "dimo x computer screenshot --target-id w1 --json",
+        "dimo x computer screenshot --target-id w1 --over-ms 500 --every-ms 100 --json"
+      ]
+    },
+    {
+      "name": "verify",
+      "summary": "Evaluate expect predicates against the live accessibility tree of a shared window",
+      "binding": { "type": "worker", "handler": "cli.verify" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Shared window targetId"
+        },
+        {
+          "name": "expect",
+          "type": "json",
+          "required": true,
+          "description": "JSON array of 1..=8 verification predicates"
+        },
+        {
+          "name": "timeout-ms",
+          "param": "timeoutMs",
+          "type": "u64",
+          "description": "Maximum time in milliseconds to wait for predicates to hold"
+        },
+        {
+          "name": "stable-samples",
+          "param": "stableSamples",
+          "type": "u64",
+          "description": "Number of consecutive matching samples required to confirm stability"
+        }
+      ],
+      "examples": [
+        "dimo x computer verify --target-id w1 --expect '[{\"role\":\"button\",\"title\":\"Saved\"}]' --json"
+      ]
+    },
+    {
+      "name": "click",
+      "summary": "Click an element ref or screenshot coordinate inside a Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.click" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId (or `screen`)"
+        },
+        {
+          "name": "ref",
+          "type": "u64",
+          "description": "Element reference number from the latest snapshot (mutually exclusive with --coordinate)"
+        },
+        {
+          "name": "coordinate",
+          "type": "json",
+          "description": "JSON [x, y] pixel coordinate from the latest screenshot (mutually exclusive with --ref)"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "required": true,
+          "description": "Exact generation token returned by the latest snapshot or screenshot"
+        },
+        {
+          "name": "button",
+          "type": "string",
+          "enum": ["left", "right", "middle"],
+          "description": "Pointer button (defaults to left)"
+        },
+        {
+          "name": "count",
+          "type": "u64",
+          "description": "Click count (1 or 2; double-click requires left button)"
+        },
+        {
+          "name": "modifiers",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Modifier keys held during click (e.g. shift, ctrl, alt, meta)"
+        },
+        {
+          "name": "delivery",
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "description": "Delivery mode (background by default; foreground only when allowed)"
+        }
+      ],
+      "examples": [
+        "dimo x computer click --target-id w1 --ref 12 --generation 1.2 --json",
+        "dimo x computer click --target-id w1 --coordinate '[320, 180]' --generation 1.2 --json"
+      ]
+    },
+    {
+      "name": "drag",
+      "summary": "Drag between two screenshot coordinates inside a Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.drag" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId (or `screen`)"
+        },
+        {
+          "name": "from",
+          "type": "json",
+          "required": true,
+          "description": "Starting [x, y] pixel coordinate from the latest screenshot"
+        },
+        {
+          "name": "to",
+          "type": "json",
+          "required": true,
+          "description": "Ending [x, y] pixel coordinate from the latest screenshot"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "required": true,
+          "description": "Exact generation token from the latest screenshot"
+        },
+        {
+          "name": "button",
+          "type": "string",
+          "enum": ["left", "right", "middle"],
+          "description": "Pointer button held during drag"
+        },
+        {
+          "name": "modifiers",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Modifier keys held during drag"
+        },
+        {
+          "name": "duration-ms",
+          "param": "durationMs",
+          "type": "u64",
+          "description": "Optional drag duration in milliseconds"
+        },
+        {
+          "name": "delivery",
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "description": "Delivery mode"
+        }
+      ],
+      "examples": [
+        "dimo x computer drag --target-id w1 --from '[100, 200]' --to '[400, 200]' --generation 1.3 --json"
+      ]
+    },
+    {
+      "name": "scroll",
+      "summary": "Scroll in a direction inside a Control-shared window or element",
+      "binding": { "type": "worker", "handler": "cli.scroll" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId (or `screen`)"
+        },
+        {
+          "name": "direction",
+          "type": "string",
+          "required": true,
+          "enum": ["up", "down", "left", "right"],
+          "description": "Scroll direction"
+        },
+        {
+          "name": "amount",
+          "type": "u64",
+          "description": "Scroll step count (defaults to 3)"
+        },
+        {
+          "name": "unit",
+          "type": "string",
+          "enum": ["line", "page"],
+          "description": "Scroll unit (line or page)"
+        },
+        {
+          "name": "ref",
+          "type": "u64",
+          "description": "Optional target element ref from snapshot"
+        },
+        {
+          "name": "coordinate",
+          "type": "json",
+          "description": "Optional [x, y] pixel coordinate from screenshot"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "description": "Generation token required when --ref or --coordinate is supplied"
+        },
+        {
+          "name": "delivery",
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "description": "Delivery mode"
+        }
+      ],
+      "examples": [
+        "dimo x computer scroll --target-id w1 --direction down --amount 5 --json"
+      ]
+    },
+    {
+      "name": "type",
+      "summary": "Type text into an element inside a Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.type" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        },
+        {
+          "name": "ref",
+          "type": "u64",
+          "required": true,
+          "description": "Target element reference from the latest snapshot"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "required": true,
+          "description": "Exact generation token from the latest snapshot"
+        },
+        {
+          "name": "text",
+          "type": "payload",
+          "required": true,
+          "description": "Text to type (literal string, @file, or - for stdin)"
+        },
+        {
+          "name": "submit",
+          "type": "bool",
+          "description": "Press Return after typing"
+        },
+        {
+          "name": "delivery",
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "description": "Delivery mode"
+        }
+      ],
+      "examples": [
+        "dimo x computer type --target-id w1 --ref 7 --generation 1.2 --text 'Hello world' --submit --json"
+      ]
+    },
+    {
+      "name": "press-key",
+      "summary": "Press a key or key chord in a Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.pressKey" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "required": true,
+          "description": "Key name (e.g. Enter, Escape, Tab, ArrowDown, a)"
+        },
+        {
+          "name": "modifiers",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Modifier keys held with --key"
+        },
+        {
+          "name": "repeat",
+          "type": "u64",
+          "description": "Number of times to press the key"
+        },
+        {
+          "name": "ref",
+          "type": "u64",
+          "description": "Optional element ref to target (required for character keys)"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "description": "Generation token required when --ref is supplied"
+        },
+        {
+          "name": "delivery",
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "description": "Delivery mode"
+        }
+      ],
+      "examples": [
+        "dimo x computer press-key --target-id w1 --key Enter --json",
+        "dimo x computer press-key --target-id w1 --key s --modifiers ctrl --ref 4 --generation 1.2 --json"
+      ]
+    },
+    {
+      "name": "hold-key",
+      "summary": "Hold a key or key chord down for a bounded duration in milliseconds",
+      "binding": { "type": "worker", "handler": "cli.holdKey" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "required": true,
+          "description": "Key name to hold"
+        },
+        {
+          "name": "duration-ms",
+          "param": "durationMs",
+          "type": "u64",
+          "required": true,
+          "description": "Hold duration in milliseconds"
+        },
+        {
+          "name": "modifiers",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Modifier keys held alongside --key"
+        },
+        {
+          "name": "ref",
+          "type": "u64",
+          "description": "Optional element ref to target"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "description": "Generation token required when --ref is supplied"
+        },
+        {
+          "name": "delivery",
+          "type": "string",
+          "enum": ["background", "foreground"],
+          "description": "Delivery mode"
+        }
+      ],
+      "examples": [
+        "dimo x computer hold-key --target-id w1 --key ArrowRight --duration-ms 400 --json"
+      ]
+    },
+    {
+      "name": "set-value",
+      "summary": "Set the accessibility value of an element directly in a Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.setValue" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        },
+        {
+          "name": "ref",
+          "type": "u64",
+          "required": true,
+          "description": "Element reference number from the latest snapshot"
+        },
+        {
+          "name": "generation",
+          "type": "string",
+          "required": true,
+          "description": "Exact generation token from the latest snapshot"
+        },
+        {
+          "name": "value",
+          "type": "payload",
+          "required": true,
+          "description": "Value to set (literal string, @file, or - for stdin)"
+        }
+      ],
+      "examples": [
+        "dimo x computer set-value --target-id w1 --ref 9 --generation 1.2 --value 'https://example.com' --json"
+      ]
+    },
+    {
+      "name": "restore",
+      "summary": "Unminimize or restore a minimized Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.restore" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        }
+      ],
+      "examples": [
+        "dimo x computer restore --target-id w1 --json"
+      ]
+    },
+    {
+      "name": "invoke-menu",
+      "summary": "Invoke a menu bar item by title path in a Control-shared window",
+      "binding": { "type": "worker", "handler": "cli.invokeMenu" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        },
+        {
+          "name": "path",
+          "type": "string[]",
+          "required": true,
+          "repeatable": true,
+          "description": "Menu titles from menu bar down to the command (e.g. --path File --path Save)"
+        }
+      ],
+      "examples": [
+        "dimo x computer invoke-menu --target-id w1 --path File --path Export --json"
+      ]
+    },
+    {
+      "name": "launch-app",
+      "summary": "Launch a desktop application by name or key when allowed by Computer Control settings",
+      "binding": { "type": "worker", "handler": "cli.launchApp" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "Application display name as listed by the OS"
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "description": "Application bundle identifier or executable path"
+        }
+      ],
+      "examples": [
+        "dimo x computer launch-app --name Calculator --json"
+      ]
+    },
+    {
+      "name": "set-window-frame",
+      "summary": "Move or resize a Control-shared window when allowed by Computer Control settings",
+      "binding": { "type": "worker", "handler": "cli.setWindowFrame" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "target-id",
+          "param": "targetId",
+          "type": "string",
+          "required": true,
+          "description": "Control-shared window targetId"
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "description": "New left X coordinate in desktop points/pixels"
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "description": "New top Y coordinate in desktop points/pixels"
+        },
+        {
+          "name": "width",
+          "type": "number",
+          "description": "New window width"
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "description": "New window height"
+        }
+      ],
+      "examples": [
+        "dimo x computer set-window-frame --target-id w1 --x 100 --y 100 --width 1280 --height 800 --json"
+      ]
+    },
+    {
+      "name": "clipboard-read",
+      "summary": "Read text from the system clipboard when allowed by Computer Control settings",
+      "binding": { "type": "worker", "handler": "cli.clipboardRead" },
+      "positionals": [],
+      "flags": [],
+      "examples": [
+        "dimo x computer clipboard-read --json"
+      ]
+    },
+    {
+      "name": "clipboard-write",
+      "summary": "Write text to the system clipboard when allowed by Computer Control settings",
+      "binding": { "type": "worker", "handler": "cli.clipboardWrite" },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "text",
+          "type": "payload",
+          "required": true,
+          "description": "Text to write to the clipboard (literal string, @file, or - for stdin)"
+        }
+      ],
+      "examples": [
+        "dimo x computer clipboard-write --text 'Copied from Dimo' --json"
+      ]
+    }
+  ]
+}

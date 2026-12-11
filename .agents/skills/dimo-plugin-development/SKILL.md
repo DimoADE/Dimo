@@ -1,6 +1,6 @@
 ---
 name: dimo-plugin-development
-description: Build, migrate, test, link, debug, or package full-trust Dimo v4 product plugins with README summaries, contents, root config, dependencies, App surfaces, editable file tabs, Agent Skills, workflows, MCP, Workers, and Runtimes. Use for .dimo-plugin/plugin.json, @dimoai/plugin-sdk, dimo-plugin CLI, or linked plugin development.
+description: Build, migrate, test, link, debug, or package full-trust Dimo v4 product plugins with README summaries, contents, root config, dependencies, App surfaces, editable file tabs, Agent Skills, workflows, MCP, Workers, Runtimes, and `cli.command` (`dimo x`) extensions. Use for `.dimo-plugin/plugin.json`, `@dimoai/plugin-sdk`, `dimo plugin` / `dimo-plugin` CLI, `contents/cli/*.json`, or linked plugin development.
 ---
 
 # Dimo Plugin Development
@@ -31,6 +31,12 @@ Completion criterion: every integration used by the package exists in the local 
 - Declare every integration statically. A Skill is optional; at least one real integration is required.
 - Use `file.opener + artifact.preview` for Runtime-backed read-only previews.
 - Use `file.opener.editorSurface + app.surface(slot: artifact.editor)` for an editable UTF-8 file tab. Read and save through `bridge.artifact`; the App never needs a Host path.
+- **Plugin CLI Extensions (`cli.command` → `dimo x`)**:
+  - Declare `{ "id": "<id>", "kind": "cli.command", "namespace": "<ns>", "resource": "contents/cli/<ns>.json" }` in `integrations` and list the resource in `.dimo-plugin/content.index.json`.
+  - Namespace rules: lowercase ASCII `[a-z0-9-]{2,32}`, MUST NOT collide with official `dimo` top-level domains (`RESERVED_OFFICIAL_DOMAINS`).
+  - Command binding: prefer `{ "type": "worker", "handler": "<handler>" }` whenever the plugin already runs a persistent Worker (avoids cold process spawn & MCP handshake per call); use `{ "type": "mcp", "tool": "<tool>" }` for MCP-only plugins (must reference a tool declared in the plugin's own `content.mcp`).
+  - Invocation & collision safety (Option A): users/agents invoke `dimo x <namespace> <subcommand> --json` or collision-free canonical `dimo x <publisher>/<plugin-id> <subcommand> --json`. Same-namespace collisions fail closed (`exit 5`) until resolved via canonical address or `dimo plugin cli-alias set <ns> <publisher>/<plugin-id>`.
+  - Official reference dogfood: `plugins/computer-use/contents/cli/computer.json` + `plugins/computer-use/runtime/worker.mjs`.
 - In non-Worker tests, read and validate the real `.dimo-plugin/plugin.json` directly rather than converting `plugin.json` into a static fixture export.
 
 Use only `@dimoai/plugin-sdk`, `/worker`, `/app`, `/testing`, `/protocol`, and `/stdio`. If the public SDK cannot express the product, add a generic Host capability, expose it through the SDK, test it, and then consume it from the plugin.
@@ -47,19 +53,17 @@ Dimo v4 executes installed plugin code with the user's trust. There is no permis
 
 ## Verify the real journey
 
-Run from the plugin root:
+Run from the plugin root via the unified `dimo plugin` CLI (`dimo-plugin` remains a standalone alias):
 
 ```text
-dimo plugin run server --http://127.0.0.1:17891 --token <token>
-dimo-plugin init . --template host-chrome   # or provider-import / full / …
-dimo plugin run build
-dimo-plugin validate
-dimo plugin run test
-dimo plugin add --dev .
-dimo plugin run dev
-dimo plugin run test --host
+dimo plugin init . --template host-chrome   # or provider-import / full / …
+dimo plugin build
+dimo plugin validate
+dimo plugin test
+dimo plugin install .                       # or linked dev: dimo plugin dev
+dimo plugin test --host
 dimo plugin pack
-dimo plugin publish
+dimo plugin cli-alias list                  # inspect dimo x namespace resolution
 ```
 
 `host-chrome` writes one contribution per chrome slot (`app.command` /

@@ -183,26 +183,35 @@ Dimo 提供两套互补的 CLI 入口，均通过 `~/.dimo/pluginrc` 与标准 R
 
 `init --template` 支持全部 16 个模板：`skill`、`mcp`、`file-tab`、`editor-tab`、`full`、`ts-worker`、`node-worker`、`python-worker`、`rust-worker`、`host-service`、`hooks`、`host-chrome`、`provider-import`、`provider-catalog`、`panel`、`kanban-view`。
 
-### 5.2 `dimo plugin`（`npx-cli`）— 统一用户与开发者入口
+### 5.2 `dimo plugin` 与 `dimo x` — 统一原生 CLI 入口
+
+统一原生 `dimo` 二进制同时承接插件运行时管理（直连 `HostCommandRegistry`）、本地开发作者轨道（透传内置 `plugin-cli`）与插件 CLI 扩展执行面（`dimo x`）：
 
 ```bash
-# 开发者工作流
-dimo plugin run server --http://127.0.0.1:17891 --token <token>
-dimo plugin add --dev .                  # 仅链接目录并立即返回（不启动 HMR）
-dimo plugin run dev                      # 构建、监听源码变更并驱动热更新 / Vite HMR
-dimo plugin run build
-dimo plugin run test --host
-dimo plugin publish                      # 发布至插件市场
+# 运行时生命周期与诊断（--json 输出标准信封）
+dimo plugin list --json
+dimo plugin info <plugin-id> --json
+dimo plugin install <path|owner/name> [--tag <tag>] [--conflict keep|replace] --json
+dimo plugin enable <plugin-id> --json
+dimo plugin disable <plugin-id> --json
+dimo plugin update <plugin-id> --json
+dimo plugin uninstall <plugin-id> [--delete-data] --json
+dimo plugin logs <plugin-id> [--tail <n>] --json
+dimo plugin doctor <plugin-id> --json
+dimo plugin cli-alias list|set <ns> <publisher/plugin-id>|clear <ns> --json
 
-# 用户安装与生命周期管理
-dimo plugin add --web <git-or-url>#<tag> [-y]
-dimo plugin add --profile <file.vxp>
-dimo plugin list
-dimo plugin enable <plugin-id>
-dimo plugin disable <plugin-id>
-dimo plugin update <plugin-id> [--ref <tag>] [--yes]
-dimo plugin remove <plugin-id> [--delete-data]
-dimo plugin gc-runtimes
+# 本地开发与构建轨道（透传内置 @dimoai/plugin-cli）
+dimo plugin init . --template host-chrome
+dimo plugin validate
+dimo plugin build
+dimo plugin test [--host]
+dimo plugin dev
+dimo plugin pack
+
+# 隔离插件 CLI 扩展执行面（cli.command 贡献点）
+dimo x list --json
+dimo x <namespace> <subcommand> [--flag val] --json
+dimo x <publisher>/<plugin-id> <subcommand> [--flag val] --json
 ```
 
 ## 6. 离线测试 Harness（`@dimoai/plugin-sdk/testing`）

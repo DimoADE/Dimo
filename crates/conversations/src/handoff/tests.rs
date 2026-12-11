@@ -97,6 +97,44 @@ async fn append_turn(
     turn_id
 }
 
+async fn seed_test_workspace(pool: &SqlitePool) -> Uuid {
+    let project_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    let workspace_id = Uuid::new_v4();
+    let root_path = format!("/tmp/handoff-{project_id}");
+    let container_ref = std::env::temp_dir().to_string_lossy().to_string();
+    sqlx::query(
+        "INSERT INTO projects (id, name, root_path, created_at, updated_at) \
+         VALUES (?, 'Handoff Project', ?, datetime('now'), datetime('now'))",
+    )
+    .bind(project_id)
+    .bind(&root_path)
+    .execute(pool)
+    .await
+    .expect("project");
+    sqlx::query(
+        "INSERT INTO tasks (id, project_id, title, status, created_at, updated_at) \
+         VALUES (?, ?, 'Handoff Task', 'todo', datetime('now'), datetime('now'))",
+    )
+    .bind(task_id)
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .expect("task");
+    sqlx::query(
+        "INSERT INTO workspaces (id, project_id, task_id, container_ref, branch, use_worktree, archived, pinned, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, 'main', 0, 0, 0, datetime('now'), datetime('now'))",
+    )
+    .bind(workspace_id)
+    .bind(project_id)
+    .bind(task_id)
+    .bind(&container_ref)
+    .execute(pool)
+    .await
+    .expect("workspace");
+    workspace_id
+}
+
 #[tokio::test]
 async fn deterministic_handoff_packs_recent_turns_and_error_first_and_reads_omitted() {
     let db = DBService::new_in_memory_for_tests()
@@ -104,7 +142,7 @@ async fn deterministic_handoff_packs_recent_turns_and_error_first_and_reads_omit
         .expect("in-memory db");
     let pool = db.writer().as_pool();
     let conv_id = Uuid::new_v4();
-    let ws_id = Uuid::new_v4();
+    let ws_id = seed_test_workspace(pool).await;
 
     sqlx::query(
         "INSERT INTO sessions (id, workspace_id, name, status, executor, created_at, updated_at) \
@@ -189,7 +227,7 @@ async fn confirm_engine_handoff_syncs_session_bot_persona_and_preserves_source_b
         .expect("in-memory db");
     let pool = db.writer().as_pool();
 
-    let workspace_id = Uuid::new_v4();
+    let workspace_id = seed_test_workspace(pool).await;
     let conversation_id = Uuid::new_v4();
     let claude = AgentId::parse("claude_code").expect("claude");
     sqlx::query(
@@ -361,7 +399,7 @@ async fn confirm_engine_handoff_treats_same_agent_instance_switch_as_full_handof
     .await
     .expect("create custom codex instance");
 
-    let workspace_id = Uuid::new_v4();
+    let workspace_id = seed_test_workspace(pool).await;
     let conversation_id = Uuid::new_v4();
     let codex = AgentId::parse("codex").expect("codex");
     sqlx::query(
@@ -544,7 +582,7 @@ async fn read_history_items_by_ids_reconstructs_truncated_turn_from_targeted_eve
         .expect("in-memory db");
     let pool = db.writer().as_pool();
     let conv_id = Uuid::new_v4();
-    let ws_id = Uuid::new_v4();
+    let ws_id = seed_test_workspace(pool).await;
 
     sqlx::query(
         "INSERT INTO sessions (id, workspace_id, name, status, executor, created_at, updated_at) \

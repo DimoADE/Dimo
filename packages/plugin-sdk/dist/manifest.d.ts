@@ -370,7 +370,62 @@ export interface RemoteProvisionerIntegrationManifest extends IntegrationBase {
     /** 5–600. Default 120. Used by the plugin's repair handler. */
     timeoutSeconds?: number;
 }
-export type IntegrationManifest = SkillIntegrationManifest | McpIntegrationManifest | HookIntegrationManifest | WorkflowIntegrationManifest | FileOpenerIntegrationManifest | PreviewIntegrationManifest | AppSurfaceIntegrationManifest | CommandIntegrationManifest | ToolbarIntegrationManifest | StatusIntegrationManifest | ComposerSlashIntegrationManifest | TimelineCardIntegrationManifest | SettingsSectionIntegrationManifest | HostServiceIntegrationManifest | ProviderImportSourceIntegrationManifest | ProviderCatalogIntegrationManifest | PanelIntegrationManifest | TabIntegrationManifest | KanbanViewIntegrationManifest | SettingsPageIntegrationManifest | ComposerActionIntegrationManifest | RemoteProvisionerIntegrationManifest | RailSectionIntegrationManifest;
+/**
+ * Built-in Dimo CLI domains and reserved routing prefixes that plugins may
+ * never claim as a `cli.command` short namespace under `dimo x`.
+ * Mirrored in Rust (`crates/plugins/src/cli_extensions.rs`).
+ */
+export declare const RESERVED_OFFICIAL_DOMAINS: readonly ["status", "open", "serve", "host", "agent", "search", "ask", "agent-context", "skills", "cli", "item", "worker", "bot", "group", "session", "task", "worktree", "file", "terminal", "project", "env", "space", "feedback", "approval", "secret", "browser", "pulse", "workflow", "connector", "google", "slack", "linear", "github", "plugin", "x", "ext", "help", "version"];
+export type ReservedOfficialDomain = (typeof RESERVED_OFFICIAL_DOMAINS)[number];
+export declare const CLI_COMMAND_FLAG_TYPES: readonly ["bool", "string", "u64", "i64", "number", "payload", "string[]", "json"];
+export type CliCommandFlagType = (typeof CLI_COMMAND_FLAG_TYPES)[number];
+export interface CliCommandFlagSpec {
+    name: string;
+    type: CliCommandFlagType;
+    required?: boolean;
+    repeatable?: boolean;
+    description?: string;
+    enum?: string[];
+    /** Target MCP/Worker parameter key when distinct from the CLI flag name. */
+    param?: string;
+}
+export interface CliCommandPositionalSpec {
+    name: string;
+    required?: boolean;
+    description?: string;
+}
+export type CliCommandBinding = {
+    type: 'mcp';
+    tool: string;
+} | {
+    type: 'worker';
+    handler: string;
+};
+export interface CliCommandSpec {
+    name: string;
+    summary: string;
+    binding: CliCommandBinding;
+    positionals?: CliCommandPositionalSpec[];
+    flags?: CliCommandFlagSpec[];
+    examples?: string[];
+}
+export interface CliCommandResourceFile {
+    schemaVersion: 1;
+    summary?: string;
+    commands: CliCommandSpec[];
+}
+/**
+ * Declares CLI subcommands exposed strictly under `dimo x <namespace>` and
+ * canonically under `dimo x <publisher>/<plugin-id>` (Option A isolation).
+ */
+export interface CliCommandIntegrationManifest extends IntegrationBase {
+    kind: 'cli.command';
+    /** Short namespace (`^[a-z][a-z0-9-]{1,31}$`), never in `RESERVED_OFFICIAL_DOMAINS`. */
+    namespace: string;
+    /** Package-relative CLI command spec file under `contents/cli/*.json`. */
+    resource: string;
+}
+export type IntegrationManifest = SkillIntegrationManifest | McpIntegrationManifest | HookIntegrationManifest | WorkflowIntegrationManifest | FileOpenerIntegrationManifest | PreviewIntegrationManifest | AppSurfaceIntegrationManifest | CommandIntegrationManifest | ToolbarIntegrationManifest | StatusIntegrationManifest | ComposerSlashIntegrationManifest | TimelineCardIntegrationManifest | SettingsSectionIntegrationManifest | HostServiceIntegrationManifest | ProviderImportSourceIntegrationManifest | ProviderCatalogIntegrationManifest | PanelIntegrationManifest | TabIntegrationManifest | KanbanViewIntegrationManifest | SettingsPageIntegrationManifest | ComposerActionIntegrationManifest | RemoteProvisionerIntegrationManifest | RailSectionIntegrationManifest | CliCommandIntegrationManifest;
 export declare const pluginManifestSchema: {
     readonly $schema: "https://json-schema.org/draft/2020-12/schema";
     readonly $id: "https://schemas.vibex.dev/plugin/v4/plugin.schema.json";
@@ -595,7 +650,11 @@ export declare const pluginManifestSchema: {
                         readonly pattern: "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$";
                     };
                     readonly kind: {
-                        readonly enum: readonly ["content.skill", "content.mcp", "content.hook", "workflow.binding", "file.opener", "artifact.preview", "app.surface", "app.command", "app.toolbar", "app.status", "app.composer.slash", "app.timeline.card", "app.settings.section", "host.service", "provider.model.importSource", "provider.model.catalog", "app.panel", "app.tab", "app.kanban.view", "app.settings.page", "app.composer.action", "app.rail.section", "provider.remote.provisioner"];
+                        readonly enum: readonly ["content.skill", "content.mcp", "content.hook", "workflow.binding", "file.opener", "artifact.preview", "app.surface", "app.command", "app.toolbar", "app.status", "app.composer.slash", "app.timeline.card", "app.settings.section", "host.service", "provider.model.importSource", "provider.model.catalog", "app.panel", "app.tab", "app.kanban.view", "app.settings.page", "app.composer.action", "app.rail.section", "provider.remote.provisioner", "cli.command"];
+                    };
+                    readonly namespace: {
+                        readonly type: "string";
+                        readonly pattern: "^[a-z][a-z0-9-]{1,31}$";
                     };
                     readonly resource: {
                         readonly type: "string";

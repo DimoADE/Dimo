@@ -99,7 +99,7 @@ import {
   BotInlineNeedsYouCards,
   type BotWakeFailureNotice,
 } from './BotInlineNeedsYouCards';
-import { BotTaskPlanCard } from './BotTaskPlanCard';
+import { BotWorkersComposerDock } from './BotWorkersComposerDock';
 import { useBotHostEvents } from '../api/useBotHostEvents';
 import {
   BotV2SessionSettings,
@@ -1675,7 +1675,6 @@ export function BotChatTab({
             ) : resolvedMessages.length === 0 &&
               !showWorkingBubble &&
               !activeTurnError &&
-              activeItems.length === 0 &&
               needsYouItems.length === 0 &&
               wakeFailures.length === 0 &&
               visibleOffers.length === 0 &&
@@ -1984,30 +1983,6 @@ export function BotChatTab({
                     ) : null}
                   </div>
                 ) : null}
-
-                {activeItems.length > 0 && (
-                  <div
-                    className="space-y-2.5 pt-2"
-                    aria-label={t('chat.taskPlansAria')}
-                  >
-                    <div className="text-xs font-medium text-muted-foreground">
-                      {t('chat.taskPlansHeading')}
-                    </div>
-                    {activeItems.map(({ item, workers }) => (
-                      <BotTaskPlanCard
-                        key={item.id}
-                        item={item}
-                        workers={workers}
-                        onOpenWorkerTimeline={
-                          onOpenWorkerTimeline
-                            ? handleOpenWorkerTimeline
-                            : undefined
-                        }
-                        onSelectItem={onSelectItem}
-                      />
-                    ))}
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -2094,6 +2069,18 @@ export function BotChatTab({
             replyingTo={replyingTo}
             onDismissReply={handleDismissReply}
             overlay={composerOverlay}
+            tabs={
+              activeItems.length > 0 ? (
+                <BotWorkersComposerDock
+                  scopeKey={bot.id}
+                  items={activeItems}
+                  onOpenWorkerTimeline={
+                    onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
+                  }
+                  onSelectItem={onSelectItem}
+                />
+              ) : null
+            }
             sessionSettingsSlot={
               <BotV2SessionSettings
                 bot={bot}

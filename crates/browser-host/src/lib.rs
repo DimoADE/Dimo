@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod capture;
+pub mod cli_ops;
 pub mod confirm;
 pub mod console;
 pub mod error;

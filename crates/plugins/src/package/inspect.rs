@@ -258,7 +258,17 @@ impl PluginPackage {
         }
         let entrypoints = parse_entrypoints(root, object, &mut warnings);
         let mut permissions = parse_permissions(object, &mut warnings);
-        let app = parse_app_contributions(root, object, &mut warnings);
+        let mut app = parse_app_contributions(root, object, &mut warnings);
+        let mcp = canonical_contribution(object, "agent.mcp")
+            .or_else(|| agent_contribution(object, "mcp"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        app.cli_commands = crate::cli_extensions::parse_cli_command_contributions(
+            root,
+            object,
+            &entrypoints,
+            &mcp,
+        )?;
         if manifest_version >= 4 {
             validate_v4_contract(V4Contract {
                 object,
@@ -292,10 +302,6 @@ impl PluginPackage {
                 }
             }
         }
-        let mcp = canonical_contribution(object, "agent.mcp")
-            .or_else(|| agent_contribution(object, "mcp"))
-            .cloned()
-            .unwrap_or(Value::Null);
         let has_mcp = mcp.as_object().is_some_and(|mcp| !mcp.is_empty());
         let has_v2_app_entry = api_version == "2.0"
             && (entrypoints.app.is_some()

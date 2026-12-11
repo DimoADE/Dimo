@@ -360,6 +360,13 @@ impl ServerApplicationDomains {
             .uninstall(&args.plugin_id)
             .await
             .map_err(plugin_error)?;
+        let canonical_key = format!(
+            "{}/{}",
+            plugin.package.publisher.as_deref().unwrap_or("local"),
+            plugin.id()
+        );
+        let _ = self.cli_alias_store().prune_for_plugin(&canonical_key);
+        let _ = self.cli_alias_store().prune_for_plugin(&args.plugin_id);
         if !retain_data {
             let _ = self.plugin_control_plane.kv_clear(&args.plugin_id).await;
             for source in snapshots {

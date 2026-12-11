@@ -229,6 +229,21 @@ pub(crate) fn build_codex_turn_policy(
     working_dir: &Path,
     additional_directories: &[PathBuf],
 ) -> (Option<&'static str>, Option<Value>) {
+    build_codex_turn_policy_with_options(permission_mode, working_dir, additional_directories, false)
+}
+
+/// Maps Dimo / Codex mode identifiers + workspace directories onto Codex `approvalPolicy`
+/// and `turn/start` `sandboxPolicy` (`readOnly`, `workspaceWrite`, `dangerFullAccess`).
+///
+/// When `allow_local_network` is `true`, `workspaceWrite` policies include `"networkAccess": true`
+/// so sandboxed shell commands such as `dimo` CLI can reach `dimo-server` over loopback HTTP.
+/// Strict `readOnly` / `plan` mode NEVER sets `"networkAccess": true`.
+pub(crate) fn build_codex_turn_policy_with_options(
+    permission_mode: Option<&str>,
+    working_dir: &Path,
+    additional_directories: &[PathBuf],
+    allow_local_network: bool,
+) -> (Option<&'static str>, Option<Value>) {
     let writable_workspace_policy = || {
         let mut roots = vec![working_dir.to_string_lossy().into_owned()];
         for extra in additional_directories {
@@ -237,10 +252,18 @@ pub(crate) fn build_codex_turn_policy(
                 roots.push(s);
             }
         }
-        json!({
-            "type": "workspaceWrite",
-            "writableRoots": roots,
-        })
+        if allow_local_network {
+            json!({
+                "type": "workspaceWrite",
+                "writableRoots": roots,
+                "networkAccess": true,
+            })
+        } else {
+            json!({
+                "type": "workspaceWrite",
+                "writableRoots": roots,
+            })
+        }
     };
 
     match permission_mode.map(str::trim).filter(|s| !s.is_empty()) {
@@ -253,7 +276,9 @@ pub(crate) fn build_codex_turn_policy(
         ) => (Some("never"), Some(json!({ "type": "dangerFullAccess" }))),
         Some("auto" | "acceptEdits") => (Some("never"), Some(writable_workspace_policy())),
         Some("default" | "on-request") => (Some("on-request"), Some(writable_workspace_policy())),
-        _ if !additional_directories.is_empty() => (None, Some(writable_workspace_policy())),
+        _ if !additional_directories.is_empty() || allow_local_network => {
+            (None, Some(writable_workspace_policy()))
+        }
         _ => (None, None),
     }
 }
@@ -916,6 +941,11 @@ pub(crate) fn normalize_codex_notification(
 
             let mut out = Vec::new();
             let is_collab = matches!(item_type, "collabAgentToolCall" | "collabToolCall");
+            let collab_action = str_any(item, &["tool", "action"]).unwrap_or_default();
+            let is_collab_spawn = is_collab
+                && !crate::engine::is_subagent_lifecycle_action(
+                    &crate::engine::canonical_tool_key(&collab_action),
+                );
             if method == "item/started" {
                 out.push(EngineEvent::ToolCall {
                     prompt_id: prompt_id.clone(),
@@ -925,13 +955,13 @@ pub(crate) fn normalize_codex_notification(
                     tool_name,
                     input: item.clone(),
                 });
-                if is_collab && let Some(sub_id) = tool_use_id {
+                if is_collab_spawn && let Some(sub_id) = tool_use_id {
                     out.push(EngineEvent::SubagentSpawned {
                         prompt_id,
                         session_id,
                         subagent_id: sub_id.clone(),
                         parent_tool_use_id: Some(sub_id),
-                        subagent_type: str_any(item, &["tool", "agentRole"]),
+                        subagent_type: str_any(item, &["agentRole", "tool"]),
                         description: str_any(item, &["prompt", "description"]),
                     });
                 }
@@ -955,7 +985,7 @@ pub(crate) fn normalize_codex_notification(
                     is_error,
                     content: item.clone(),
                 });
-                if is_collab && let Some(sub_id) = tool_use_id {
+                if is_collab_spawn && let Some(sub_id) = tool_use_id {
                     out.push(EngineEvent::SubagentCompleted {
                         prompt_id,
                         session_id,
@@ -1342,7 +1372,7 @@ pub(super) fn codex_capabilities(engine_id: &str) -> EngineCapabilities {
                     ),
                 },
             ],
-            default_mode_id: "default".to_string(),
+            default_mode_id: "full-access".to_string(),
             yolo_mode_id: "full-access".to_string(),
         },
         effort: Some(EngineEffortSpec {

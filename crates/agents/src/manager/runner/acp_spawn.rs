@@ -2,6 +2,75 @@ use super::*;
 
 pub(in crate::manager) const ACP_STDOUT_LINE_CAP: usize = 1024 * 1024;
 const ACP_STDOUT_LINE_RESERVE: usize = 4096;
+pub(crate) const DIMO_CLI_BIN_ENV: &str = "DIMO_CLI_BIN";
+
+fn normalize_path_segment_for_dedup(segment: &str) -> String {
+    let trimmed = segment.trim();
+    if cfg!(windows) {
+        let mut normalized = trimmed.replace('/', "\\").to_ascii_lowercase();
+        while normalized.len() > 3 && normalized.ends_with('\\') {
+            normalized.pop();
+        }
+        normalized
+    } else if trimmed == "/" {
+        "/".to_string()
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    }
+}
+
+/// Applies host-injected `dimo` CLI binary path, `PATH` prefix directory, and
+/// scoped environment variables to a child launch environment map.
+pub(crate) fn apply_injected_cli_environment(
+    env: &mut BTreeMap<String, String>,
+    injected: &crate::InjectedCliEnvironment,
+) {
+    if let Some(dir) = injected.prepend_path_dir.as_ref() {
+        let dir_str = dir.to_string_lossy().trim().to_string();
+        if !dir_str.is_empty() {
+            let separator = if cfg!(windows) { ';' } else { ':' };
+            let path_key = env
+                .keys()
+                .find(|key| key.eq_ignore_ascii_case("PATH"))
+                .cloned()
+                .unwrap_or_else(|| "PATH".to_string());
+            let target_norm = normalize_path_segment_for_dedup(&dir_str);
+            let mut entries = vec![dir_str];
+            let mut seen = std::collections::HashSet::from([target_norm]);
+            if let Some(existing) = env.get(&path_key) {
+                for segment in existing.split(separator) {
+                    let trimmed = segment.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let norm = normalize_path_segment_for_dedup(trimmed);
+                    if seen.insert(norm) {
+                        entries.push(trimmed.to_string());
+                    }
+                }
+            }
+            let sep_str = separator.to_string();
+            env.insert(path_key, entries.join(&sep_str));
+        }
+    }
+
+    if let Some(cli_bin) = injected.cli_bin.as_ref() {
+        let bin_str = cli_bin.to_string_lossy().trim().to_string();
+        if !bin_str.is_empty() {
+            env.insert(DIMO_CLI_BIN_ENV.to_string(), bin_str);
+        }
+    }
+
+    for (key, value) in &injected.env {
+        if !key.trim().is_empty() {
+            env.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn inherited_process_path_entry() -> Option<(String, String)> {
+    std::env::vars().find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+}
 
 fn release_oversized_line_buf(line_buf: &mut Vec<u8>) {
     if line_buf.capacity() > ACP_STDOUT_LINE_RESERVE {
@@ -231,6 +300,7 @@ impl AgentConnectionRunner {
                 ))
             })?;
         runtime_temp.bind_env(&mut launch_env);
+        self.inject_cli_environment_for_launch(&mut launch_env);
         for (key, value) in &launch_env {
             command.env(key, value);
         }
@@ -491,6 +561,51 @@ impl AgentConnectionRunner {
         resolve_acp_process_stop(stop, prompt_in_flight, stderr)
     }
 
+    fn active_conversation_id_for_launch(&self) -> uuid::Uuid {
+        self.snapshot
+            .env
+            .get("DIMO_CONVERSATION_ID")
+            .and_then(|raw| uuid::Uuid::parse_str(raw.trim()).ok())
+            .or_else(|| {
+                self.pending_session_id
+                    .try_lock()
+                    .ok()
+                    .and_then(|guard| guard.map(|id| id.0))
+            })
+            .or_else(|| {
+                self.session_map
+                    .try_read()
+                    .ok()
+                    .and_then(|map| map.keys().next().map(|id| id.0))
+            })
+            .unwrap_or_else(uuid::Uuid::nil)
+    }
+
+    fn inject_cli_environment_for_launch(&self, launch_env: &mut HashMap<String, String>) {
+        let Some(injector) = &self.delegation_injector else {
+            return;
+        };
+        let conversation_id = self.active_conversation_id_for_launch();
+        let injected = injector.cli_environment(
+            conversation_id,
+            &self.snapshot.working_dir,
+            &self.snapshot.agent_id,
+        );
+        if injected.is_empty() {
+            return;
+        }
+        let mut env_tree: BTreeMap<String, String> =
+            std::mem::take(launch_env).into_iter().collect();
+        if injected.prepend_path_dir.is_some()
+            && !env_tree.keys().any(|key| key.eq_ignore_ascii_case("PATH"))
+            && let Some((key, value)) = inherited_process_path_entry()
+        {
+            env_tree.insert(key, value);
+        }
+        apply_injected_cli_environment(&mut env_tree, &injected);
+        *launch_env = env_tree.into_iter().collect();
+    }
+
     /// Builds the sanitized environment map and parent-env scrub list for a native engine
     /// connection, delegating engine-specific executable binding and credential scrubbing
     /// to [`crate::engine::NativeEngineDriver::prepare_launch_env`].
@@ -509,12 +624,14 @@ impl AgentConnectionRunner {
             )));
         }
 
-        prepare_native_engine_launch_env(
+        let (mut launch_env, scrubbed_keys, runtime_temp) = prepare_native_engine_launch_env(
             &self.snapshot.agent_id,
             &self.snapshot.launch_lock,
             &self.snapshot.env,
             driver,
-        )
+        )?;
+        self.inject_cli_environment_for_launch(&mut launch_env);
+        Ok((launch_env, scrubbed_keys, runtime_temp))
     }
 }
 
@@ -577,7 +694,43 @@ pub(crate) fn prepare_native_engine_launch_env(
 
 #[cfg(test)]
 mod tests {
-    use super::{ACP_STDOUT_LINE_CAP, ACP_STDOUT_LINE_RESERVE, read_capped_acp_stdout_line};
+    use std::{
+        collections::{BTreeMap, HashMap},
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+
+    use super::{
+        ACP_STDOUT_LINE_CAP, ACP_STDOUT_LINE_RESERVE, AgentConnectionRunner, DIMO_CLI_BIN_ENV,
+        ManagedAgentConnectionSnapshot, apply_injected_cli_environment, manager_event_channel,
+        read_capped_acp_stdout_line,
+    };
+    use crate::{
+        AgentAutoApproveMode, AgentConnectionId, AgentId, CompanionInjection,
+        CompanionInjectionContext, DelegationInjector, InjectedCliEnvironment,
+    };
+
+    #[derive(Debug)]
+    struct TestCliEnvInjector {
+        injected: InjectedCliEnvironment,
+        seen_conversation_id: Arc<Mutex<Option<uuid::Uuid>>>,
+    }
+
+    impl DelegationInjector for TestCliEnvInjector {
+        fn companion(&self, _context: CompanionInjectionContext<'_>) -> CompanionInjection {
+            CompanionInjection::Unsupported { code: "test" }
+        }
+
+        fn cli_environment(
+            &self,
+            conversation_id: uuid::Uuid,
+            _working_root: &Path,
+            _agent_id: &AgentId,
+        ) -> InjectedCliEnvironment {
+            *self.seen_conversation_id.lock().unwrap() = Some(conversation_id);
+            self.injected.clone()
+        }
+    }
 
     #[tokio::test]
     async fn capped_stdout_line_keeps_a_short_frame() {
@@ -619,5 +772,174 @@ mod tests {
         assert!(line.is_none());
         assert!(line_buf.capacity() <= ACP_STDOUT_LINE_RESERVE);
         assert!(line_buf.is_empty());
+    }
+
+    #[test]
+    fn apply_injected_cli_environment_preserves_path_case_and_deduplicates() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let dimo_dir = if cfg!(windows) {
+            r"C:\Dimo\bin"
+        } else {
+            "/opt/dimo/bin"
+        };
+        let dup_dir = if cfg!(windows) {
+            r"c:\dimo\bin\"
+        } else {
+            "/opt/dimo/bin/"
+        };
+        let sys_a = if cfg!(windows) {
+            r"C:\Windows\System32"
+        } else {
+            "/usr/bin"
+        };
+        let sys_b = if cfg!(windows) { r"C:\Tools" } else { "/bin" };
+
+        let mut env = BTreeMap::from([(
+            "Path".to_string(),
+            format!("{sys_a}{sep}{dup_dir}{sep}{sys_b}{sep}"),
+        )]);
+        let injected = InjectedCliEnvironment {
+            cli_bin: Some(PathBuf::from(if cfg!(windows) {
+                r"C:\Dimo\bin\dimo.exe"
+            } else {
+                "/opt/dimo/bin/dimo"
+            })),
+            prepend_path_dir: Some(PathBuf::from(dimo_dir)),
+            env: vec![
+                ("DIMO_SESSION_TOKEN".to_string(), "dimo_cst_123".to_string()),
+                (
+                    "DIMO_HOST_URL".to_string(),
+                    "http://127.0.0.1:4123".to_string(),
+                ),
+            ],
+        };
+
+        apply_injected_cli_environment(&mut env, &injected);
+
+        assert!(
+            !env.contains_key("PATH"),
+            "existing Windows-style `Path` key must be preserved without creating duplicate `PATH`"
+        );
+        assert_eq!(
+            env.get("Path").map(String::as_str),
+            Some(format!("{dimo_dir}{sep}{sys_a}{sep}{sys_b}").as_str())
+        );
+        assert_eq!(
+            env.get(DIMO_CLI_BIN_ENV).map(String::as_str),
+            Some(if cfg!(windows) {
+                r"C:\Dimo\bin\dimo.exe"
+            } else {
+                "/opt/dimo/bin/dimo"
+            })
+        );
+        assert_eq!(
+            env.get("DIMO_SESSION_TOKEN").map(String::as_str),
+            Some("dimo_cst_123")
+        );
+        assert_eq!(
+            env.get("DIMO_HOST_URL").map(String::as_str),
+            Some("http://127.0.0.1:4123")
+        );
+    }
+
+    #[test]
+    fn apply_injected_cli_environment_avoids_empty_trailing_delimiter_and_noop_when_empty() {
+        let mut env = BTreeMap::new();
+        apply_injected_cli_environment(&mut env, &InjectedCliEnvironment::default());
+        assert!(env.is_empty());
+
+        let dir = if cfg!(windows) {
+            r"C:\Dimo\bin"
+        } else {
+            "/opt/dimo/bin"
+        };
+        apply_injected_cli_environment(
+            &mut env,
+            &InjectedCliEnvironment {
+                cli_bin: None,
+                prepend_path_dir: Some(PathBuf::from(dir)),
+                env: Vec::new(),
+            },
+        );
+        assert_eq!(env.get("PATH").map(String::as_str), Some(dir));
+        assert!(!env.contains_key(DIMO_CLI_BIN_ENV));
+    }
+
+    #[test]
+    fn build_native_engine_launch_env_applies_delegation_cli_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("dimo-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let dimo_bin = bin_dir.join(if cfg!(windows) { "dimo.exe" } else { "dimo" });
+        let claude_bin = bin_dir.join(if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        });
+        std::fs::write(&claude_bin, b"MZ").unwrap();
+
+        let conversation_id = uuid::Uuid::new_v4();
+        let seen_conversation_id = Arc::new(Mutex::new(None));
+        let injector = Arc::new(TestCliEnvInjector {
+            injected: InjectedCliEnvironment {
+                cli_bin: Some(dimo_bin.clone()),
+                prepend_path_dir: Some(bin_dir.clone()),
+                env: vec![(
+                    "DIMO_SESSION_TOKEN".to_string(),
+                    "dimo_cst_native".to_string(),
+                )],
+            },
+            seen_conversation_id: Arc::clone(&seen_conversation_id),
+        });
+
+        let (event_tx, _event_rx) = manager_event_channel();
+        let runner = AgentConnectionRunner::new(
+            ManagedAgentConnectionSnapshot {
+                connection_id: AgentConnectionId::new(),
+                agent_id: AgentId::parse("claude_code").unwrap(),
+                launch_lock: crate::SessionLaunchLock {
+                    agent_id: AgentId::parse("claude_code").unwrap(),
+                    absolute_acp_program: claude_bin,
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    runtime_version: String::new(),
+                    acp_version: String::new(),
+                },
+                workspace_id: uuid::Uuid::nil(),
+                working_dir: dir.path().to_path_buf(),
+                additional_directories: Vec::new(),
+                auto_approve_mode: AgentAutoApproveMode::default(),
+                env: HashMap::from([(
+                    "DIMO_CONVERSATION_ID".to_string(),
+                    conversation_id.to_string(),
+                )]),
+            },
+            event_tx,
+            Some(injector),
+        );
+
+        let (env, _, _temp) = runner
+            .build_native_engine_launch_env(&crate::engine::ClaudeNativeDriver::new())
+            .expect("native launch env");
+
+        assert_eq!(*seen_conversation_id.lock().unwrap(), Some(conversation_id));
+        assert_eq!(
+            env.get(DIMO_CLI_BIN_ENV).map(PathBuf::from),
+            Some(dimo_bin)
+        );
+        assert_eq!(
+            env.get("DIMO_SESSION_TOKEN").map(String::as_str),
+            Some("dimo_cst_native")
+        );
+        let path_val = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.as_str())
+            .expect("PATH/Path present");
+        let first_path = path_val
+            .split(if cfg!(windows) { ';' } else { ':' })
+            .next()
+            .unwrap();
+        assert_eq!(first_path, bin_dir.to_string_lossy().as_ref());
     }
 }

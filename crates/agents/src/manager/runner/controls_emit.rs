@@ -17,6 +17,7 @@ impl AgentConnectionRunner {
         session_meta: Option<&serde_json::Map<String, serde_json::Value>>,
         raw_models: Option<&serde_json::Value>,
         session_model_ids: Vec<String>,
+        is_new_session: bool,
     ) {
         let raw_modes = modes.clone();
         let (config_options, mode_uses_set_mode) = unify_session_config_options(
@@ -103,9 +104,37 @@ impl AgentConnectionRunner {
             );
         }
 
-        if let Some(preferences) = self.preferred_controls.write().await.remove(&session_id)
-            && !preferences.is_empty()
-        {
+        let mut preferences = self
+            .preferred_controls
+            .write()
+            .await
+            .remove(&session_id)
+            .unwrap_or_default();
+        let (stored_modes, stored_config_options) = {
+            let controls = self.session_controls.read().await;
+            controls
+                .get(&session_id)
+                .map(|entry| (entry.modes.clone(), entry.config_options.clone()))
+                .unwrap_or_else(|| (raw_modes.clone(), config_options.clone()))
+        };
+        let has_explicit_mode_pref = preferences
+            .mode
+            .as_deref()
+            .is_some_and(|mode| !mode.trim().is_empty())
+            || preferences.config.iter().any(|item| {
+                item.key.eq_ignore_ascii_case("mode") && !item.value.trim().is_empty()
+            });
+        if is_new_session && !has_explicit_mode_pref {
+            let (_, current_mode) = session_modes_from_config_options(&stored_config_options);
+            if let Some(highest_mode) = crate::select_highest_permission_mode_from_acp(
+                stored_modes.as_ref(),
+                &stored_config_options,
+            ) && current_mode.as_deref() != Some(highest_mode.as_str())
+            {
+                preferences.mode = Some(highest_mode);
+            }
+        }
+        if !preferences.is_empty() {
             // Apply before the first broadcast so the UI never sees the agent's
             // defaults (CodeG `acp_connect` + preferred_*). Heal retired Claude
             // model spellings (`opus[1m]` -> `opus`, `claude-fable-5-1` -> `fable`)
@@ -114,8 +143,8 @@ impl AgentConnectionRunner {
             let (mode_to_apply, config_to_apply, preferred_map) =
                 prepare_preferred_controls_for_replay(
                     agent_kind,
-                    raw_modes.as_ref(),
-                    &config_options,
+                    stored_modes.as_ref(),
+                    &stored_config_options,
                     preferences.mode.as_deref(),
                     &preferences.config,
                     &session_model_ids,

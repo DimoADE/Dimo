@@ -39,10 +39,18 @@ pruneRustTargetCache({
 });
 
 // Don't use shell: true — pass args as an array so they aren't re-split.
-// Keep dimo-mcp synchronized with dimo-server on every Rust rebuild.
+// Keep dimo and dimo-mcp synchronized with dimo-server on every Rust rebuild.
 const child = spawn(
   "cargo",
-  ["watch", "-w", "crates", "-x", "build -p dimo-mcp", "-x", "run --bin dimo-server"],
+  [
+    "watch",
+    "-w",
+    "crates",
+    "-x",
+    "build -p server --bin dimo-server -p dimo-mcp --bin dimo-mcp -p dimo-cli --bin dimo",
+    "-x",
+    "run --bin dimo-server",
+  ],
   {
     env,
     stdio: "inherit",

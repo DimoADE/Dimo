@@ -65,7 +65,7 @@ describe('SessionModeSelector', () => {
     expect(onSelect).toHaveBeenCalledWith('code');
   });
 
-  it('requires separately enabling dangerous permissions before bypass is selectable', async () => {
+  it('presents bypassPermissions directly without requiring an extra safety toggle', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(
@@ -81,8 +81,9 @@ describe('SessionModeSelector', () => {
     );
 
     await user.click(screen.getByTitle('会话模式: Default'));
-    expect(screen.queryByText('Bypass permissions')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('switch', { name: '允许危险操作' }));
+    expect(
+      screen.queryByRole('switch', { name: '允许危险操作' })
+    ).not.toBeInTheDocument();
     await user.click(await screen.findByText('Bypass permissions'));
     expect(onSelect).toHaveBeenCalledWith('bypassPermissions');
   });

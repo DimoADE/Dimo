@@ -244,9 +244,20 @@ impl AgentConnectionRunner {
                     let tool_name = turn_state.tool_names.remove(&id);
                     let buffered = turn_state.terminal_buffers.remove(&id);
                     let status = derive_native_tool_result_status(is_error, &content);
-                    let sandbox_blocked = if driver.kind()
-                        == Some(crate::engine::NativeEngineKind::CodexNative)
-                        && (is_error || matches!(status.as_str(), "failed" | "denied"))
+                    let is_failed = is_error || matches!(status.as_str(), "failed" | "denied");
+                    let cli_transport_blocked = if is_failed {
+                        crate::engine::detect_dimo_cli_sandbox_transport_blocked(
+                            tool_name.as_deref(),
+                            Some(&id),
+                            &content,
+                            buffered.as_deref(),
+                        )
+                    } else {
+                        None
+                    };
+                    let sandbox_blocked = if cli_transport_blocked.is_none()
+                        && driver.kind() == Some(crate::engine::NativeEngineKind::CodexNative)
+                        && is_failed
                     {
                         let additional_dirs = self.current_additional_directories().await;
                         crate::engine::detect_codex_cross_directory_sandbox_blocked(
@@ -263,6 +274,13 @@ impl AgentConnectionRunner {
                     let formatted =
                         format_tool_result_content(tool_name.as_deref(), &content, buffered);
                     let mut meta_obj = self.fold_air_tool_meta(&id, None, false).await;
+                    if let Some(ref blocked) = cli_transport_blocked
+                        && let Ok(blocked_value) = serde_json::to_value(blocked)
+                    {
+                        meta_obj
+                            .get_or_insert_with(Map::new)
+                            .insert("dimoCliSandboxTransportBlocked".to_string(), blocked_value);
+                    }
                     if let Some(ref blocked) = sandbox_blocked
                         && let Ok(blocked_value) = serde_json::to_value(blocked)
                     {
@@ -286,6 +304,17 @@ impl AgentConnectionRunner {
                             },
                         },
                     );
+                    if let Some(blocked) = cli_transport_blocked {
+                        self.emit(
+                            Some(session_id),
+                            Some(prompt_id),
+                            AgentEvent::RawAcpDiagnostic {
+                                raw: crate::engine::dimo_cli_sandbox_transport_blocked_diagnostic(
+                                    &blocked,
+                                ),
+                            },
+                        );
+                    }
                     if let Some(blocked) = sandbox_blocked {
                         self.emit(
                             Some(session_id),
@@ -698,23 +727,112 @@ impl AgentConnectionRunner {
             EngineEvent::SubagentSpawned {
                 subagent_id,
                 parent_tool_use_id,
+                subagent_type,
                 description,
                 ..
             } => {
-                let target_id = parent_tool_use_id.unwrap_or(subagent_id);
+                let target_id = parent_tool_use_id.clone().unwrap_or_else(|| subagent_id.clone());
+                let already_opened = parent_tool_use_id.is_some()
+                    || turn_state.tool_names.contains_key(&target_id);
                 turn_state.running_tool_calls.insert(target_id.clone());
-                if let Some(desc) = description.filter(|d| !d.trim().is_empty()) {
-                    let meta = self
-                        .append_subagent_chunk(&target_id, "text", &desc)
-                        .await
-                        .map(Value::Object);
+
+                let clean_desc = description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string);
+                let clean_type = subagent_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
+
+                let mut subagent_obj = serde_json::Map::new();
+                subagent_obj.insert("subagentId".to_string(), Value::String(subagent_id.clone()));
+                if let Some(ref st) = clean_type {
+                    subagent_obj.insert("subagentType".to_string(), Value::String(st.clone()));
+                }
+                if let Some(ref desc) = clean_desc {
+                    subagent_obj.insert("description".to_string(), Value::String(desc.clone()));
+                }
+                if !already_opened {
+                    subagent_obj.insert("rawToolName".to_string(), Value::String("subagent".to_string()));
+                }
+                let mut frame = serde_json::Map::new();
+                frame.insert("subagent".to_string(), Value::Object(subagent_obj));
+
+                let mut folded = self
+                    .fold_air_tool_meta(&target_id, Some(frame.clone()), !already_opened)
+                    .await
+                    .unwrap_or(frame);
+                if let Some(ref desc) = clean_desc {
+                    if let Some(mut updated) = self.append_subagent_chunk(&target_id, "text", desc).await {
+                        if let Some(incoming_sub) = folded
+                            .get("subagent")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            && let Some(target_sub) = updated
+                                .entry("subagent".to_string())
+                                .or_insert_with(|| Value::Object(serde_json::Map::new()))
+                                .as_object_mut()
+                        {
+                            for (k, v) in incoming_sub {
+                                target_sub.entry(k).or_insert(v);
+                            }
+                        }
+                        for (k, v) in folded {
+                            if k != "subagent" {
+                                updated.entry(k).or_insert(v);
+                            }
+                        }
+                        folded = updated;
+                    } else {
+                        crate::air_contract::append_subagent_chunk_to_meta(&mut folded, "text", desc);
+                    }
+                }
+                let meta = Some(Value::Object(folded));
+
+                if !already_opened {
+                    turn_state
+                        .tool_names
+                        .insert(target_id.clone(), "subagent".to_string());
+                    let title = clean_desc
+                        .as_deref()
+                        .or(clean_type.as_deref())
+                        .map(|s| s.chars().take(80).collect::<String>())
+                        .unwrap_or_else(|| "Subagent".to_string());
+                    let mut input_obj = serde_json::Map::new();
+                    input_obj.insert("subagent_id".to_string(), Value::String(subagent_id));
+                    if let Some(st) = clean_type {
+                        input_obj.insert("subagent_type".to_string(), Value::String(st));
+                    }
+                    if let Some(desc) = clean_desc {
+                        input_obj.insert("description".to_string(), Value::String(desc));
+                    }
+                    self.emit(
+                        Some(session_id),
+                        Some(prompt_id),
+                        AgentEvent::ToolCall {
+                            tool_call: AgentToolCall {
+                                id: target_id,
+                                title,
+                                status: Some("in_progress".to_string()),
+                                content: None,
+                                kind: Some("subagent".to_string()),
+                                input_preview: serde_json::to_string(&Value::Object(input_obj)).ok(),
+                                meta,
+                                images: Vec::new(),
+                            },
+                        },
+                    );
+                } else {
                     self.emit(
                         Some(session_id),
                         Some(prompt_id),
                         AgentEvent::ToolCallUpdate {
                             update: AgentToolCallUpdate {
                                 id: target_id,
-                                title: Some(desc),
+                                title: None,
                                 status: Some("in_progress".to_string()),
                                 content: None,
                                 input_preview: None,

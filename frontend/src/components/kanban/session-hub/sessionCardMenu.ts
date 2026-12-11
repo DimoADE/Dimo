@@ -16,6 +16,8 @@ export interface BuildSessionCardMenuItemsParams {
   t: TFunction;
   /** Bot sessions: open the Bot's chat in the collaboration space. */
   openCollaboration?: { label: string; onSelect: () => void };
+  /** Regular workspace sessions: hand off to an assistant (Bot) to adopt and continue. */
+  onHandOffToBot?: () => void;
   onRename?: () => void;
   onCopySessionInfo: () => void;
   onCopySessionName: () => void;
@@ -32,6 +34,7 @@ export interface BuildSessionCardMenuItemsParams {
 export function buildSessionCardMenuItems({
   t,
   openCollaboration,
+  onHandOffToBot,
   onRename,
   onCopySessionInfo,
   onCopySessionName,
@@ -61,6 +64,15 @@ export function buildSessionCardMenuItems({
       label: openCollaboration.label,
       icon: Bot,
       onSelect: openCollaboration.onSelect,
+    });
+  }
+
+  if (onHandOffToBot) {
+    items.push({
+      id: 'hand-off-to-bot',
+      label: t('tasks:hubListItem.handOffToBot'),
+      icon: Bot,
+      onSelect: onHandOffToBot,
     });
   }
 

@@ -49,8 +49,10 @@ import {
   type BotItemWithWorkers,
   type BotMigrationStatusResult,
   type RawBotItemsListResponse,
+  type SessionHandToBotResult,
   type WorkerHandOverResult,
   type WorkerInspectionSnapshot,
+  type WorkerTransferResult,
 } from './botV2Types';
 
 export interface AcceptConnectorOfferInput
@@ -157,6 +159,19 @@ export interface BotV2CommandMap {
   'bot_v2.worker_hand_over': {
     args: { workerRunId: string };
     result: WorkerHandOverResult;
+  };
+  'bot_v2.worker_transfer': {
+    args: { workerRunId: string; targetBotId: string; note?: string | null };
+    result: WorkerTransferResult;
+  };
+  'bot_v2.session_hand_to_bot': {
+    args: {
+      conversationId: string;
+      targetBotId: string;
+      title?: string | null;
+      note?: string | null;
+    };
+    result: SessionHandToBotResult;
   };
   'bot_v2.workspace_topology': {
     args: Record<string, never>;
@@ -394,6 +409,36 @@ export function handOverWorker(
   });
 }
 
+export function transferWorker(
+  transport: BackendTransport,
+  workerRunId: string,
+  targetBotId: string,
+  note?: string | null
+): Promise<WorkerTransferResult> {
+  return callBotV2Command(transport, 'bot_v2.worker_transfer', {
+    workerRunId,
+    targetBotId,
+    note: note ?? null,
+  });
+}
+
+export function handSessionToBot(
+  transport: BackendTransport,
+  input: {
+    conversationId: string;
+    targetBotId: string;
+    title?: string | null;
+    note?: string | null;
+  }
+): Promise<SessionHandToBotResult> {
+  return callBotV2Command(transport, 'bot_v2.session_hand_to_bot', {
+    conversationId: input.conversationId,
+    targetBotId: input.targetBotId,
+    title: input.title ?? null,
+    note: input.note ?? null,
+  });
+}
+
 export function getWorkspaceTopology(
   transport: BackendTransport
 ): Promise<WorkspaceTopologySnapshot> {
@@ -627,6 +672,17 @@ export function createBotV2Api(transport: BackendTransport) {
       cancelWorker(transport, workerRunId, reason),
     handOverWorker: (workerRunId: string) =>
       handOverWorker(transport, workerRunId),
+    transferWorker: (
+      workerRunId: string,
+      targetBotId: string,
+      note?: string | null
+    ) => transferWorker(transport, workerRunId, targetBotId, note),
+    handSessionToBot: (input: {
+      conversationId: string;
+      targetBotId: string;
+      title?: string | null;
+      note?: string | null;
+    }) => handSessionToBot(transport, input),
     getWorkspaceTopology: () => getWorkspaceTopology(transport),
     listConnectorOffers: (botId: string) =>
       listConnectorOffers(transport, botId),

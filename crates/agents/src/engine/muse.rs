@@ -1251,12 +1251,12 @@ impl NativeEngineDriver for MuseNativeDriver {
     }
 
     async fn start(&self, spec: EngineStartSpec) -> Result<EngineHandle, EngineError> {
-        let default_mode = resolve_muse_default_mode(&spec.env);
+        let default_mode_id = self.capabilities().modes.default_mode_id;
         let initial_mode = spec
             .config_overrides
             .get("permissionMode")
             .and_then(Value::as_str)
-            .or(default_mode.as_deref());
+            .or(Some(default_mode_id.as_str()));
         let disable_sandbox = is_muse_full_access(initial_mode);
         let lease = get_or_spawn_workspace_server(&spec, disable_sandbox).await?;
         Ok(self.bind_leased_server(spec, lease, None))

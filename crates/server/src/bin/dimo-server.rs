@@ -198,6 +198,7 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
                 return ExitCode::from(1);
             }
         };
+        spawn_startup_cli_and_skill_provisioning();
         spawn_desktop_watchdogs(launch.parent_pid, Arc::clone(&shutdown_notify));
         let signal_shutdown = async move {
             let _ = tokio::signal::ctrl_c().await;
@@ -257,6 +258,7 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
             return ExitCode::from(1);
         }
     };
+    spawn_startup_cli_and_skill_provisioning();
     if let Some(token) = headless.take_issued_token() {
         if let Err(error) = write_host_token(&data_dir, &token) {
             eprintln!("could not save host token: {error}");
@@ -396,4 +398,290 @@ fn sibling_web_root() -> Option<PathBuf> {
     let directory = executable.parent()?;
     let web = directory.join("web");
     web.join("index.html").is_file().then_some(web)
+}
+
+const CLI_AUTO_INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliAutoInstallDecision {
+    Install { stale: bool, target_bin: String },
+    UpToDate { target_bin: String },
+    SkipConflict { target_bin: String },
+    InvalidPayload,
+}
+
+fn evaluate_cli_auto_install(status_envelope: &serde_json::Value) -> CliAutoInstallDecision {
+    if status_envelope
+        .get("ok")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return CliAutoInstallDecision::InvalidPayload;
+    }
+    let Some(data) = status_envelope
+        .get("data")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return CliAutoInstallDecision::InvalidPayload;
+    };
+    let installed = data
+        .get("installed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let stale = data
+        .get("stale")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let conflict = data
+        .get("conflict")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let target_bin = data
+        .get("targetBin")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    if conflict {
+        CliAutoInstallDecision::SkipConflict { target_bin }
+    } else if !installed || stale {
+        CliAutoInstallDecision::Install { stale, target_bin }
+    } else {
+        CliAutoInstallDecision::UpToDate { target_bin }
+    }
+}
+
+fn resolve_bundled_dimo_cli_binary() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("DIMO_CLI_BIN") {
+        let trimmed = raw.to_string_lossy().trim().to_string();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+                return Some(path);
+            }
+        }
+    }
+    utils::host_bin::locate_runnable_host_family_binary("dimo")
+}
+
+async fn run_cli_json_command(
+    cli_bin: &std::path::Path,
+    args: &[&str],
+) -> Result<serde_json::Value, String> {
+    let mut cmd = tokio::process::Command::new(cli_bin);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = tokio::time::timeout(CLI_AUTO_INSTALL_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| format!("timed out running `{}`", args.join(" ")))?
+        .map_err(|error| format!("failed to spawn `{}`: {error}", cli_bin.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "command `{}` exited with {}: {}",
+            args.join(" "),
+            output.status,
+            stderr.trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("invalid JSON from `{}`: {error}", args.join(" ")))
+}
+
+async fn auto_install_bundled_dimo_cli() {
+    if cfg!(test) {
+        return;
+    }
+    if std::env::var("DIMO_SKIP_CLI_AUTO_INSTALL").as_deref() == Ok("1") {
+        tracing::debug!("skipping bundled dimo CLI PATH auto-install (DIMO_SKIP_CLI_AUTO_INSTALL=1)");
+        return;
+    }
+    let Some(cli_bin) = resolve_bundled_dimo_cli_binary() else {
+        tracing::debug!("bundled dimo CLI sidecar not found; skipping PATH auto-install");
+        return;
+    };
+
+    let status_json = match run_cli_json_command(&cli_bin, &["cli", "status", "--json"]).await {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::debug!(
+                cli_bin = %cli_bin.display(),
+                %error,
+                "bundled dimo CLI status probe skipped"
+            );
+            return;
+        }
+    };
+
+    match evaluate_cli_auto_install(&status_json) {
+        CliAutoInstallDecision::UpToDate { target_bin } => {
+            tracing::debug!(
+                %target_bin,
+                "bundled dimo CLI is already installed and up to date"
+            );
+        }
+        CliAutoInstallDecision::SkipConflict { target_bin } => {
+            tracing::info!(
+                %target_bin,
+                "skipping dimo CLI auto-install because a non-Dimo binary already occupies the target path"
+            );
+        }
+        CliAutoInstallDecision::InvalidPayload => {
+            tracing::debug!(
+                cli_bin = %cli_bin.display(),
+                "unexpected JSON from `dimo cli status --json`; skipping PATH auto-install"
+            );
+        }
+        CliAutoInstallDecision::Install { stale, target_bin } => {
+            match run_cli_json_command(&cli_bin, &["cli", "install", "--json"]).await {
+                Ok(result) => {
+                    let data = result.get("data");
+                    let strategy = data
+                        .and_then(|d| d.get("strategy"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    let path_updated = data
+                        .and_then(|d| d.get("pathUpdated"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let installed_target = data
+                        .and_then(|d| d.get("targetBin"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&target_bin);
+                    tracing::info!(
+                        target_bin = installed_target,
+                        strategy,
+                        path_updated,
+                        upgraded = stale,
+                        "provisioned bundled dimo CLI into user PATH"
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        cli_bin = %cli_bin.display(),
+                        %target_bin,
+                        %error,
+                        "bundled dimo CLI auto-install did not complete"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn spawn_startup_cli_and_skill_provisioning() {
+    tokio::spawn(async {
+        match tokio::task::spawn_blocking(agents::skills::sync_builtin_workflow_pulse_skills).await
+        {
+            Ok(Ok(())) => {
+                tracing::debug!("synced built-in CLI/workflow/pulse skills on startup");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    %error,
+                    "built-in CLI/workflow/pulse skill projection failed on startup"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "built-in startup skill projection task failed");
+            }
+        }
+
+        auto_install_bundled_dimo_cli().await;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{CliAutoInstallDecision, evaluate_cli_auto_install};
+
+    #[test]
+    fn evaluate_cli_auto_install_installs_when_missing_or_stale() {
+        let missing = json!({
+            "ok": true,
+            "data": {
+                "installed": false,
+                "stale": false,
+                "conflict": false,
+                "targetBin": "/usr/local/bin/dimo"
+            }
+        });
+        assert_eq!(
+            evaluate_cli_auto_install(&missing),
+            CliAutoInstallDecision::Install {
+                stale: false,
+                target_bin: "/usr/local/bin/dimo".to_string(),
+            }
+        );
+
+        let stale = json!({
+            "ok": true,
+            "data": {
+                "installed": true,
+                "stale": true,
+                "conflict": false,
+                "targetBin": "/usr/local/bin/dimo"
+            }
+        });
+        assert_eq!(
+            evaluate_cli_auto_install(&stale),
+            CliAutoInstallDecision::Install {
+                stale: true,
+                target_bin: "/usr/local/bin/dimo".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn evaluate_cli_auto_install_skips_when_up_to_date_or_conflicting() {
+        let up_to_date = json!({
+            "ok": true,
+            "data": {
+                "installed": true,
+                "stale": false,
+                "conflict": false,
+                "targetBin": "/usr/local/bin/dimo"
+            }
+        });
+        assert_eq!(
+            evaluate_cli_auto_install(&up_to_date),
+            CliAutoInstallDecision::UpToDate {
+                target_bin: "/usr/local/bin/dimo".to_string(),
+            }
+        );
+
+        let conflict = json!({
+            "ok": true,
+            "data": {
+                "installed": false,
+                "stale": false,
+                "conflict": true,
+                "targetBin": "/usr/local/bin/dimo"
+            }
+        });
+        assert_eq!(
+            evaluate_cli_auto_install(&conflict),
+            CliAutoInstallDecision::SkipConflict {
+                target_bin: "/usr/local/bin/dimo".to_string(),
+            }
+        );
+
+        let error_envelope = json!({
+            "ok": false,
+            "error": { "code": "runtime_error" }
+        });
+        assert_eq!(
+            evaluate_cli_auto_install(&error_envelope),
+            CliAutoInstallDecision::InvalidPayload
+        );
+    }
 }

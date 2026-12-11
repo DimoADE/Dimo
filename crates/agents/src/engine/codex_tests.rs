@@ -1256,3 +1256,173 @@ fn serialize_codex_session_mcp_maps_http_headers_and_strips_type_field() {
     assert_eq!(stdio.get("env"), None);
 }
 
+#[test]
+fn build_codex_turn_policy_sets_network_access_only_on_workspace_write_never_readonly() {
+    let working_dir = Path::new("/workspace/project");
+    let extra_dirs = [PathBuf::from("/workspace/shared")];
+
+    // 1. Default helper (allow_local_network = false) omits networkAccess.
+    let (approval, policy) = build_codex_turn_policy(Some("default"), working_dir, &extra_dirs);
+    assert_eq!(approval, Some("on-request"));
+    assert_eq!(
+        policy,
+        Some(json!({
+            "type": "workspaceWrite",
+            "writableRoots": ["/workspace/project", "/workspace/shared"],
+        }))
+    );
+
+    let (none_approval, none_policy) = build_codex_turn_policy(None, working_dir, &[]);
+    assert_eq!(none_approval, None);
+    assert_eq!(none_policy, None);
+
+    // 2. allow_local_network = true adds `"networkAccess": true` to workspaceWrite policies
+    //    (explicit default/auto and implicit None permission_mode).
+    for (mode, expected_approval) in [
+        (Some("default"), Some("on-request")),
+        (Some("on-request"), Some("on-request")),
+        (Some("auto"), Some("never")),
+        (Some("acceptEdits"), Some("never")),
+        (None, None),
+    ] {
+        let (ap, sp) = build_codex_turn_policy_with_options(mode, working_dir, &extra_dirs, true);
+        assert_eq!(ap, expected_approval, "mode={mode:?}");
+        assert_eq!(
+            sp,
+            Some(json!({
+                "type": "workspaceWrite",
+                "writableRoots": ["/workspace/project", "/workspace/shared"],
+                "networkAccess": true,
+            })),
+            "mode={mode:?}"
+        );
+    }
+
+    // 3. Strict readOnly / plan mode MUST NEVER set `"networkAccess": true`.
+    for mode in ["plan", "read-only", "readOnly"] {
+        let (ap, sp) =
+            build_codex_turn_policy_with_options(Some(mode), working_dir, &extra_dirs, true);
+        assert_eq!(ap, Some("on-request"), "mode={mode}");
+        let sp = sp.expect("readOnly sandbox policy");
+        assert_eq!(sp, json!({ "type": "readOnly" }), "mode={mode}");
+        assert!(
+            sp.get("networkAccess").is_none(),
+            "readOnly/plan mode must never enable networkAccess"
+        );
+    }
+
+    // 4. dangerFullAccess stays unchanged and does not inject workspaceWrite fields.
+    let (full_ap, full_sp) =
+        build_codex_turn_policy_with_options(Some("full-access"), working_dir, &[], true);
+    assert_eq!(full_ap, Some("never"));
+    assert_eq!(full_sp, Some(json!({ "type": "dangerFullAccess" })));
+}
+
+#[tokio::test]
+async fn codex_send_prompt_attaches_network_access_when_dimo_cli_bin_present() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, mut w) = tokio::io::split(server_io);
+
+    let captured_turns = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured_peer = Arc::clone(&captured_turns);
+
+    let mock_peer = tokio::spawn(async move {
+        let mut lines = BufReader::new(server_read).lines();
+        let mut turn_count = 0usize;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let req: Value = serde_json::from_str(&line).expect("valid jsonrpc");
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            let id = req.get("id").cloned();
+            match method {
+                "initialize" => {
+                    reply(&mut w, &id, json!({ "serverInfo": { "name": "codex" } })).await;
+                }
+                "initialized" => {}
+                "thread/start" => {
+                    reply(&mut w, &id, json!({ "thread": { "id": "thr-net-1" } })).await;
+                }
+                "turn/start" => {
+                    turn_count += 1;
+                    captured_peer.lock().unwrap().push(req["params"].clone());
+                    let turn_id = format!("turn-net-{turn_count}");
+                    reply(&mut w, &id, json!({ "turn": { "id": turn_id } })).await;
+                    notif(
+                        &mut w,
+                        "turn/completed",
+                        json!({
+                            "threadId": "thr-net-1",
+                            "turn": { "id": turn_id, "status": "completed" }
+                        }),
+                    )
+                    .await;
+                    if turn_count >= 2 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let mut spec = test_start_spec();
+    spec.working_dir = PathBuf::from("/workspace/app");
+    spec.env
+        .insert("DIMO_CLI_BIN".to_string(), "/opt/dimo/bin/dimo".to_string());
+    let app = CodexAppServer::connect_over_io(spec.workspace_id, client_read, client_write, None);
+    app.handshake().await.expect("handshake succeeds");
+
+    let driver = CodexNativeDriver::new();
+    let handle = driver.bind_existing_server(spec, Arc::clone(&app), None);
+
+    // Turn 1: default (None) mode with DIMO_CLI_BIN -> workspaceWrite + networkAccess: true
+    let _events: Vec<EngineEvent> = driver
+        .send_prompt(
+            &handle,
+            EnginePromptRequest {
+                prompt_id: Uuid::new_v4(),
+                blocks: vec![ContentBlock::Text {
+                    text: "Run dimo".into(),
+                }],
+                permission_mode: None,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("turn 1 starts")
+        .collect()
+        .await;
+
+    // Turn 2: plan (readOnly) mode with DIMO_CLI_BIN -> strictly readOnly, NO networkAccess
+    let _events: Vec<EngineEvent> = driver
+        .send_prompt(
+            &handle,
+            EnginePromptRequest {
+                prompt_id: Uuid::new_v4(),
+                blocks: vec![ContentBlock::Text {
+                    text: "Plan only".into(),
+                }],
+                permission_mode: Some("plan".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("turn 2 starts")
+        .collect()
+        .await;
+
+    mock_peer.await.expect("mock peer finished cleanly");
+
+    let turns = captured_turns.lock().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[0]["sandboxPolicy"],
+        json!({
+            "type": "workspaceWrite",
+            "writableRoots": ["/workspace/app"],
+            "networkAccess": true,
+        })
+    );
+    assert_eq!(turns[1]["sandboxPolicy"], json!({ "type": "readOnly" }));
+}
+

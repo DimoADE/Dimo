@@ -602,10 +602,21 @@ impl HeadlessServer {
             )
             .await;
         if config.server.listen_addr.port() != 0 {
-            crate::product_mcp::bind_main_port_base(format!(
+            let product_mcp_base = format!(
                 "http://127.0.0.1:{}/api/v1/product-mcp",
                 config.server.listen_addr.port()
-            ));
+            );
+            crate::product_mcp::bind_main_port_base(product_mcp_base.clone());
+            if let Err(error) = crate::delegation_runtime::persist_runtime_endpoint(
+                &config.data_dir,
+                &product_mcp_base,
+            ) {
+                tracing::warn!(
+                    %error,
+                    data_dir = %config.data_dir.display(),
+                    "failed to persist runtime-endpoint.json"
+                );
+            }
         }
         collaboration_host.install_companion_memory(companion_memory.clone());
         let plugin_startup_ctx = PluginStartupContext {
@@ -1049,8 +1060,19 @@ impl HeadlessServer {
         let listener = tokio::net::TcpListener::bind(listen_addr).await?;
         let bound_addr = listener.local_addr()?;
         let loopback_origin = format!("http://127.0.0.1:{}", bound_addr.port());
+        let product_mcp_base = format!("{loopback_origin}/api/v1/product-mcp");
         plugins::set_artifact_origin(format!("{loopback_origin}/api/v1/plugin-artifacts"));
-        crate::product_mcp::bind_main_port_base(format!("{loopback_origin}/api/v1/product-mcp"));
+        crate::product_mcp::bind_main_port_base(product_mcp_base.clone());
+        if let Err(error) = crate::delegation_runtime::persist_runtime_endpoint(
+            &self.data_dir,
+            &product_mcp_base,
+        ) {
+            tracing::warn!(
+                %error,
+                data_dir = %self.data_dir.display(),
+                "failed to persist runtime-endpoint.json"
+            );
+        }
         if let Some(plugin_dev) = self.plugin_dev_server.as_mut() {
             plugin_dev.bind_endpoint(&loopback_origin);
         }

@@ -68,6 +68,20 @@ pub trait NativeTabs: Send + Sync {
             "screenshots are not available on this surface",
         ))
     }
+    async fn print_to_pdf(&self, _tab_id: &str) -> Result<Option<Vec<u8>>, BrowserHostError> {
+        Ok(None)
+    }
+    /// Optional native Chromium cookie-jar bridge (supports `HttpOnly`, `Secure`,
+    /// `SameSite`, and cross-path cookies via Electron `session.cookies`). Returns
+    /// `Ok(None)` when the surface does not implement native cookie access, allowing
+    /// callers to fall back to `document.cookie`.
+    async fn cookies_op(
+        &self,
+        _tab_id: &str,
+        _request: Value,
+    ) -> Result<Option<Value>, BrowserHostError> {
+        Ok(None)
+    }
     async fn clear_profile(&self, _profile_id: &str) -> Result<(), BrowserHostError> {
         Ok(())
     }
@@ -187,6 +201,8 @@ struct TabRecord {
     /// `grant.set` or a `none` default turns sharing off.
     share_level: GrantLevel,
     console: ConsoleRing,
+    dialog_disposition: Option<(String, Option<String>)>,
+    annotations: Vec<Value>,
 }
 
 pub struct BrowserService {
@@ -452,6 +468,8 @@ impl BrowserService {
                 nav_epoch: 0,
                 share_level,
                 console: ConsoleRing::default(),
+                dialog_disposition: None,
+                annotations: Vec::new(),
             },
         );
         tab
@@ -606,6 +624,8 @@ impl BrowserService {
                 nav_epoch: 0,
                 share_level,
                 console: ConsoleRing::default(),
+                dialog_disposition: None,
+                annotations: Vec::new(),
             },
         );
         Ok(tab)
@@ -679,7 +699,7 @@ impl BrowserService {
             .ok_or_else(|| BrowserHostError::new("browser_no_such_tab", format!("no tab {tab_id}")))
     }
 
-    fn resolve_tab_id(&self, explicit: Option<&str>) -> Result<String, BrowserHostError> {
+    pub(crate) fn resolve_tab_id(&self, explicit: Option<&str>) -> Result<String, BrowserHostError> {
         if let Some(tab_id) = explicit.map(str::trim).filter(|id| !id.is_empty()) {
             let _ = self.tab(tab_id)?;
             return Ok(tab_id.to_owned());
@@ -700,7 +720,7 @@ impl BrowserService {
         ))
     }
 
-    fn require_grant(
+    pub(crate) fn require_grant(
         &self,
         tab: &BrowserTab,
         required: GrantLevel,
@@ -730,7 +750,7 @@ impl BrowserService {
         Ok(())
     }
 
-    fn ensure_tools(&self) -> Result<(), BrowserHostError> {
+    pub(crate) fn ensure_tools(&self) -> Result<(), BrowserHostError> {
         if self.settings().tools_enabled {
             Ok(())
         } else {
@@ -753,7 +773,7 @@ impl BrowserService {
         }
     }
 
-    fn note_activity(&self, tab_id: &str, action: &str, outcome: &str) {
+    pub(crate) fn note_activity(&self, tab_id: &str, action: &str, outcome: &str) {
         self.native.notify(json!({
             "kind": "agent.activity",
             "tabId": tab_id,
@@ -761,6 +781,68 @@ impl BrowserService {
             "outcome": outcome,
             "at": now_ms(),
         }));
+    }
+
+    pub(crate) fn set_dialog_disposition(&self, tab_id: &str, action: String, text: Option<String>) {
+        if let Some(record) = self
+            .tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(tab_id)
+        {
+            record.dialog_disposition = Some((action, text));
+        }
+    }
+
+    pub(crate) fn tab_annotations(&self, tab_id: &str) -> Vec<Value> {
+        self.tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(tab_id)
+            .map(|record| record.annotations.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn push_tab_annotation(&self, tab_id: &str, annotation: Value) {
+        if let Some(record) = self
+            .tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(tab_id)
+        {
+            record.annotations.push(annotation);
+        }
+    }
+
+    pub(crate) fn set_tab_profile(
+        &self,
+        tab_id: &str,
+        profile_id: &str,
+    ) -> Result<(), BrowserHostError> {
+        let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
+        let record = tabs
+            .get_mut(tab_id)
+            .ok_or_else(|| BrowserHostError::new("browser_no_such_tab", format!("no tab {tab_id}")))?;
+        record.tab.profile_id = profile_id.to_owned();
+        Ok(())
+    }
+
+    pub(crate) async fn remove_tabs_for_profile(&self, profile_id: &str) {
+        let removed_tabs: Vec<(String, Arc<tokio::sync::Mutex<()>>)> = {
+            let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
+            let ids: Vec<String> = tabs
+                .values()
+                .filter(|record| record.tab.profile_id == profile_id)
+                .map(|record| record.tab.tab_id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| tabs.remove(&id).map(|record| (id, record.surface_lock)))
+                .collect()
+        };
+        for (tab_id, surface_lock) in removed_tabs {
+            let _guard = surface_lock.lock().await;
+            let _ = self.native.close(&tab_id).await;
+        }
     }
 
     fn apply_grant(tab: &mut BrowserTab, level: GrantLevel) {
@@ -1271,7 +1353,7 @@ pub async fn dispatch(
         }
         "eval.request" => {
             service.ensure_eval()?;
-            let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
+            let tab_id = service.resolve_tab_id(crate::cli_ops::extract_tab_id(&input))?;
             let code = required_string(&input, "code")?;
             eval::validate_code(&code).map_err(|bad| {
                 BrowserHostError::new(
@@ -1284,11 +1366,12 @@ pub async fn dispatch(
             })?;
             let tab = service.tab(&tab_id)?;
             service.require_grant(&tab, GrantLevel::Control, "eval")?;
+            crate::cli_ops::enforce_expect_url(service, &tab_id, &input).await?;
             eval_ask(service, &tab, &code).await
         }
         "eval.run" => {
             service.ensure_eval()?;
-            let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
+            let tab_id = service.resolve_tab_id(crate::cli_ops::extract_tab_id(&input))?;
             let code = required_string(&input, "code")?;
             eval::validate_code(&code).map_err(|bad| {
                 BrowserHostError::new(
@@ -1301,6 +1384,7 @@ pub async fn dispatch(
             })?;
             let tab = service.tab(&tab_id)?;
             service.require_grant(&tab, GrantLevel::Control, "eval")?;
+            crate::cli_ops::enforce_expect_url(service, &tab_id, &input).await?;
             let silent = service.settings().eval_approval == EvalApprovalMode::Silent;
             eval_run(service, &tab, &code, silent).await
         }
@@ -1438,6 +1522,14 @@ window.__codegPicker && window.__codegPicker.start({id_json});
             let _ = service.native.inject(&tab_id, script).await;
             Ok(json!({ "ok": true, "hidden": hidden }))
         }
+        "browser_upload" | "upload" => crate::cli_ops::upload(service, &input).await,
+        "browser_dialog" | "dialog" => crate::cli_ops::dialog(service, &input).await,
+        "browser_wait" | "wait" => crate::cli_ops::wait(service, &input).await,
+        "browser_storage" | "storage" => crate::cli_ops::storage(service, &input).await,
+        "browser_cookie" | "cookie" => crate::cli_ops::cookie(service, &input).await,
+        "browser_pdf" | "pdf" => crate::cli_ops::pdf(service, &input).await,
+        "browser_profile" | "profile" => crate::cli_ops::profile(service, &input).await,
+        "browser_annotations" | "annotations" => crate::cli_ops::annotations(service, &input).await,
         op if op.starts_with("userdata.") => {
             crate::userdata_dispatch::dispatch_userdata(service, op, input).await
         }
@@ -1499,16 +1591,22 @@ async fn snapshot(service: &BrowserService, input: &Value) -> Result<Value, Brow
 }
 
 async fn act(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
-    let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
+    let tab_id = service.resolve_tab_id(crate::cli_ops::extract_tab_id(input))?;
     let tab = service.tab(&tab_id)?;
-    let action: BrowserAction = serde_json::from_value(input.clone())
+    let mut action: BrowserAction = serde_json::from_value(input.clone())
         .map_err(|error| BrowserHostError::new("browser_invalid", error.to_string()))?;
+    match action.kind.trim() {
+        "press_key" => action.kind = "press".to_owned(),
+        "select_option" => action.kind = "select".to_owned(),
+        _ => {}
+    }
     let kind = if action.kind.trim().is_empty() {
         "click"
     } else {
         action.kind.trim()
     };
     service.require_grant(&tab, GrantLevel::Control, kind)?;
+    crate::cli_ops::enforce_expect_url(service, &tab_id, input).await?;
     let generation = action
         .generation
         .as_deref()
@@ -2112,7 +2210,7 @@ async fn eval_run(
     .map_err(|error| BrowserHostError::new("browser_invalid", error.to_string()))
 }
 
-fn slugify_profile_id(raw: &str) -> String {
+pub(crate) fn slugify_profile_id(raw: &str) -> String {
     let mut slug = String::new();
     for ch in raw.trim().chars() {
         if ch.is_ascii_alphanumeric() {

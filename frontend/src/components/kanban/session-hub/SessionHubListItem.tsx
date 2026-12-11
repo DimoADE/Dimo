@@ -43,6 +43,7 @@ import { sessionTitleIsCjk } from '@/lib/sessionTitle';
 import { cn } from '@/lib/utils';
 import { writeClipboardViaBridge } from '@/vscode/bridge';
 import { SessionCardContextMenu } from './SessionCardContextMenu';
+import { BotHandoffDialog } from '@/features/bots/items-workers/BotHandoffDialog';
 import {
   SessionCardHoverCard,
   useSessionCardHoverDetails,
@@ -113,6 +114,7 @@ export function SessionHubListItem({
   const renameInputRef = useRef<HTMLInputElement>(null);
   const disarmRenameRef = useRef<(() => void) | null>(null);
   const [isForking, setIsForking] = useState(false);
+  const [handoffDialogOpen, setHandoffDialogOpen] = useState(false);
   const [draftName, setDraftName] = useState(session.fullName);
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
@@ -627,6 +629,11 @@ export function SessionHubListItem({
             session.id,
             session.collaboration
           )}
+          onHandOffToBot={
+            !session.collaboration && !onRestoreFromArchive
+              ? () => setHandoffDialogOpen(true)
+              : undefined
+          }
           onRename={canRename ? beginRename : undefined}
           onCopySessionInfo={() => {
             void writeClipboardViaBridge(formatSessionInfoForCopy(session));
@@ -663,6 +670,16 @@ export function SessionHubListItem({
                 }
               : undefined
           }
+        />
+      ) : null}
+      {handoffDialogOpen ? (
+        <BotHandoffDialog
+          open={handoffDialogOpen}
+          onOpenChange={setHandoffDialogOpen}
+          mode="session-to-bot"
+          title={session.fullName}
+          subtitle={session.branch || session.workspace.name}
+          conversationId={session.id}
         />
       ) : null}
     </div>

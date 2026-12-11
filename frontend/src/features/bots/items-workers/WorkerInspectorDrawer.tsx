@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, ExternalLink, GitBranch, Send, Server, Square, X } from 'lucide-react';
+import { ArrowRightLeft, ExternalLink, GitBranch, Send, Server, Square, X } from 'lucide-react';
 import type { BotWorkerRunRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { useCancelWorkerMutation, useHandOverWorkerMutation, useSteerWorkerMutation, useWorkerInspectQuery, type WorkerHandOverResult } from '../api';
+import {
+  useCancelWorkerMutation,
+  useSteerWorkerMutation,
+  useWorkerInspectQuery,
+  type WorkerTransferResult,
+} from '../api';
+import { BotHandoffDialog } from './BotHandoffDialog';
 import { WORKER_STATUS_META, isTerminalWorkerStatus } from './statusMeta';
 
 export interface WorkerInspectorDrawerProps {
@@ -22,7 +28,7 @@ export interface WorkerInspectorDrawerProps {
     conversationId: string,
     targetEnvironmentId: string | null
   ) => ReactNode;
-  onHandedOver?: (result: WorkerHandOverResult) => void;
+  onTransferred?: (result: WorkerTransferResult) => void;
 }
 
 export function WorkerInspectorDrawer({
@@ -31,18 +37,18 @@ export function WorkerInspectorDrawer({
   onClose,
   onOpenConversation,
   renderConversationTimeline,
-  onHandedOver,
+  onTransferred,
 }: WorkerInspectorDrawerProps) {
   const { t } = useTranslation('bots');
   const [instruction, setInstruction] = useState('');
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const steerInputRef = useRef<HTMLInputElement | null>(null);
 
   const inspectQuery = useWorkerInspectQuery(worker.id);
   const steerMutation = useSteerWorkerMutation();
   const cancelMutation = useCancelWorkerMutation();
-  const handOverMutation = useHandOverWorkerMutation();
 
   const liveWorker = inspectQuery.data?.worker ?? worker;
   const statusMeta = WORKER_STATUS_META[liveWorker.status];
@@ -51,10 +57,7 @@ export function WorkerInspectorDrawer({
   const isRemoteHost = Boolean(
     remoteEnvId && remoteEnvId.toLowerCase() !== 'local'
   );
-  const canHandOver =
-    liveWorker.status !== 'handed_over' &&
-    liveWorker.status !== 'cancelled' &&
-    Boolean(liveWorker.conversationId);
+  const canTransfer = liveWorker.status !== 'cancelled';
 
   useEffect(() => {
     if (focusSteer) {
@@ -94,15 +97,6 @@ export function WorkerInspectorDrawer({
       await cancelMutation.mutateAsync({ workerRunId: liveWorker.id });
       return t('workers.inspector.cancelled');
     }, t('workers.inspector.cancelError'));
-
-  const handleHandOver = () =>
-    void runAction(async () => {
-      const result = await handOverMutation.mutateAsync(liveWorker.id);
-      onHandedOver?.(result);
-      return t('workers.inspector.handOverPromoted', {
-        id: result.promotedConversationId,
-      });
-    }, t('workers.inspector.handOverError'));
 
   const workerName =
     liveWorker.roleLabel ??
@@ -192,11 +186,11 @@ export function WorkerInspectorDrawer({
           type="button"
           variant="secondary"
           size="sm"
-          disabled={!canHandOver || handOverMutation.isPending}
-          onClick={handleHandOver}
+          disabled={!canTransfer}
+          onClick={() => setTransferDialogOpen(true)}
         >
-          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-          {t('workers.inspector.handOverToWorkspace')}
+          <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          {t('workers.transferToBot')}
         </Button>
         {!terminal && (
           <Button
@@ -301,6 +295,24 @@ export function WorkerInspectorDrawer({
           </Button>
         </div>
       </form>
+
+      {transferDialogOpen ? (
+        <BotHandoffDialog
+          open={transferDialogOpen}
+          onOpenChange={setTransferDialogOpen}
+          mode="bot-to-bot"
+          title={workerName}
+          subtitle={liveWorker.gitBranch ?? liveWorker.worktreePath}
+          workerRunId={liveWorker.id}
+          excludeBotId={liveWorker.botId}
+          onSuccess={(result, targetBot) => {
+            setFeedbackMessage(
+              t('workers.inspector.transferSuccess', { name: targetBot.name })
+            );
+            onTransferred?.(result as WorkerTransferResult);
+          }}
+        />
+      ) : null}
     </aside>
   );
 }

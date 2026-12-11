@@ -10,6 +10,7 @@ import {
   panelComponents,
 } from '@/components/layout/panels/PanelRegistry';
 import { WorkspaceActivityRail } from '@/components/layout/WorkspaceActivityRail';
+import { installSidebarHorizontalSashResize } from '@/components/layout/workspaceSidebarHorizontalSash';
 import { setDockviewGroupRole } from '@/utils/dockviewGroupRole';
 import { applyLeftGroupHeaderHiding } from '@/utils/dockviewHelpers';
 import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
@@ -427,6 +428,9 @@ interface WorkspaceSidebarProps {
   onReady: (api: DockviewApi) => void;
   onDispose: () => void;
   onLayoutChange: (layout: SerializedDockview) => void;
+  onResizeStart?: () => void;
+  onWidthChange?: (width: number) => void;
+  onResizeEnd?: (width: number) => void;
 }
 
 export function WorkspaceSidebar({
@@ -441,13 +445,25 @@ export function WorkspaceSidebar({
   onReady,
   onDispose,
   onLayoutChange,
+  onResizeStart,
+  onWidthChange,
+  onResizeEnd,
 }: WorkspaceSidebarProps) {
   const { t } = useTranslation('panels');
   const isPanelVisible = mode === 'workspace' && visible;
+  const sideRef = useRef(side);
+  sideRef.current = side;
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const onLayoutChangeRef = useRef(onLayoutChange);
   onLayoutChangeRef.current = onLayoutChange;
+  const onResizeStartRef = useRef(onResizeStart);
+  onResizeStartRef.current = onResizeStart;
+  const onWidthChangeRef = useRef(onWidthChange);
+  onWidthChangeRef.current = onWidthChange;
+  const onResizeEndRef = useRef(onResizeEnd);
+  onResizeEndRef.current = onResizeEnd;
+  const sidebarApiRef = useRef<DockviewApi | null>(null);
   const layoutDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const dockviewRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -455,6 +471,14 @@ export function WorkspaceSidebar({
     const root = dockviewRootRef.current;
     if (!root) return;
     const disposable = installDockviewPointerTabDnd(root);
+    const sashResizeDisposable = installSidebarHorizontalSashResize({
+      rootElement: root,
+      getApi: () => sidebarApiRef.current,
+      getSide: () => sideRef.current,
+      onResizeStart: () => onResizeStartRef.current?.(),
+      onWidthChange: (nextWidth) => onWidthChangeRef.current?.(nextWidth),
+      onResizeEnd: (finalWidth) => onResizeEndRef.current?.(finalWidth),
+    });
     const preventGroupDrag = (event: PointerEvent) => {
       if (
         event.target instanceof Element &&
@@ -465,6 +489,7 @@ export function WorkspaceSidebar({
     };
     root.addEventListener('pointerdown', preventGroupDrag, true);
     return () => {
+      sashResizeDisposable.dispose();
       disposable.dispose();
       root.removeEventListener('pointerdown', preventGroupDrag, true);
     };
@@ -472,6 +497,7 @@ export function WorkspaceSidebar({
 
   useEffect(
     () => () => {
+      sidebarApiRef.current = null;
       layoutDisposableRef.current?.dispose();
       layoutDisposableRef.current = null;
       onDispose();
@@ -481,6 +507,7 @@ export function WorkspaceSidebar({
 
   const handleReady = (event: DockviewReadyEvent) => {
     const api = event.api;
+    sidebarApiRef.current = api;
     const markSidebarGroup = (group: (typeof api.groups)[number]) => {
       setDockviewGroupRole(group, 'left');
       group.header.hidden = true;

@@ -220,6 +220,7 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
       [remoteSender, 'host-remote-1'],
     ]);
 
+    const invokeDesktopCommand = vi.fn();
     const fetchCapabilities = vi.fn();
     const getCachedCapabilities = vi.fn(() => cachedCaps);
     const reportStall = vi.fn(async () => ({
@@ -227,6 +228,7 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
       incarnation: 'inc-2',
     }));
     const broadcastEvent = vi.fn();
+    const openOrFocusHostWindow = vi.fn();
 
     const context = {
       appVersion: '0.5.4',
@@ -238,6 +240,7 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
         isDeveloperModeEnabled: () => false,
         isDevSession: () => false,
         broadcastEvent,
+        openOrFocusHostWindow,
       },
       sidecar: {
         getConnectionOrNull: () => ({
@@ -253,6 +256,7 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
         getCachedCapabilities,
         fetchCapabilities,
         reportStall,
+        invokeDesktopCommand,
       },
       assetScope: {},
       toast: {},
@@ -270,10 +274,12 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
       mainSender,
       settingsSender,
       remoteSender,
+      invokeDesktopCommand,
       fetchCapabilities,
       getCachedCapabilities,
       reportStall,
       broadcastEvent,
+      openOrFocusHostWindow,
     };
   }
 
@@ -945,5 +951,119 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     await windowSetZoomHandler(createInvokeEvent({ sender: remoteSender }), 1.1);
     expect(setZoomFactor).toHaveBeenCalledWith(1.25);
     expect(setZoomFactor).toHaveBeenCalledWith(1.1);
+  });
+
+  it('forwards host_client_identity, host_client_lookup_beacon, and custom public origin commands to the sidecar', async () => {
+    const { mainSender, invokeDesktopCommand, broadcastEvent } =
+      setupIpcHarness(null);
+    const shellHandler = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+
+    invokeDesktopCommand.mockResolvedValueOnce({
+      publicKeyEd25519: 'pk-test-123',
+      fingerprint: 'fp-123',
+    });
+    const identity = await shellHandler(
+      createInvokeEvent({ sender: mainSender }),
+      'host_client_identity'
+    );
+    expect(identity).toEqual({
+      publicKeyEd25519: 'pk-test-123',
+      fingerprint: 'fp-123',
+    });
+    expect(invokeDesktopCommand).toHaveBeenLastCalledWith(
+      'host_client_identity',
+      undefined,
+      'main'
+    );
+
+    invokeDesktopCommand.mockResolvedValueOnce({ hostId: 'host-1' });
+    const beacon = await shellHandler(
+      createInvokeEvent({ sender: mainSender }),
+      'host_client_lookup_beacon',
+      { relayOrigin: 'https://relay.example', pairingCode: 'ABCD-1234' }
+    );
+    expect(beacon).toEqual({ hostId: 'host-1' });
+    expect(invokeDesktopCommand).toHaveBeenLastCalledWith(
+      'host_client_lookup_beacon',
+      { relayOrigin: 'https://relay.example', pairingCode: 'ABCD-1234' },
+      'main'
+    );
+
+    invokeDesktopCommand.mockResolvedValueOnce([]);
+    const origins = await shellHandler(
+      createInvokeEvent({ sender: mainSender }),
+      'list_custom_public_origins'
+    );
+    expect(origins).toEqual([]);
+    expect(invokeDesktopCommand).toHaveBeenLastCalledWith(
+      'list_custom_public_origins',
+      undefined,
+      'main'
+    );
+    expect(broadcastEvent).not.toHaveBeenCalled();
+  });
+
+  it('opens the host window and broadcasts host-client-changed on host_client_connect_with_grant', async () => {
+    const {
+      mainSender,
+      invokeDesktopCommand,
+      openOrFocusHostWindow,
+      broadcastEvent,
+    } = setupIpcHarness(null);
+    const shellHandler = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+
+    const connectResult = {
+      profile: { id: 'remote-42', name: 'Office Mac' },
+      stopped_host: false,
+    };
+    invokeDesktopCommand.mockResolvedValueOnce(connectResult);
+
+    const result = await shellHandler(
+      createInvokeEvent({ sender: mainSender }),
+      'host_client_connect_with_grant',
+      { request: { hostId: 'remote-42', grantToken: 'grant-xyz', endpoints: [] } }
+    );
+
+    expect(result).toEqual(connectResult);
+    expect(invokeDesktopCommand).toHaveBeenCalledWith(
+      'host_client_connect_with_grant',
+      { request: { hostId: 'remote-42', grantToken: 'grant-xyz', endpoints: [] } },
+      'main'
+    );
+    expect(openOrFocusHostWindow).toHaveBeenCalledWith({
+      id: 'remote-42',
+      name: 'Office Mac',
+    });
+    expect(broadcastEvent).toHaveBeenCalledWith('host-client-changed', undefined);
+  });
+
+  it('rolls back host_client_connect_with_grant via host_client_disconnect if opening the host window throws', async () => {
+    const { mainSender, invokeDesktopCommand, openOrFocusHostWindow } =
+      setupIpcHarness(null);
+    const shellHandler = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+
+    invokeDesktopCommand
+      .mockResolvedValueOnce({
+        profile: { id: 'remote-err', name: 'Broken Host' },
+      })
+      .mockResolvedValueOnce(null);
+    openOrFocusHostWindow.mockImplementationOnce(() => {
+      throw new Error('window creation failed');
+    });
+
+    await expect(
+      shellHandler(
+        createInvokeEvent({ sender: mainSender }),
+        'host_client_connect_with_grant',
+        { request: { hostId: 'remote-err', grantToken: 'grant-xyz', endpoints: [] } }
+      )
+    ).rejects.toThrow('window creation failed');
+
+    expect(invokeDesktopCommand).toHaveBeenNthCalledWith(
+      2,
+      'host_client_disconnect',
+      {},
+      'host-remote-err'
+    );
   });
 });

@@ -1,5 +1,6 @@
 import type { JsonValue } from 'shared/types';
 import type { ToolResultBlock, ToolUseBlock } from '../messageTurnBlocks';
+import { mapDimoCliToSyntheticDelegation } from './dimoCliCardModel';
 import { isRecord, readString } from './jsonValue';
 
 export type SubagentStatus = 'running' | 'background' | 'completed' | 'failed';
@@ -284,6 +285,10 @@ export function peelHostDelegationCall(use: ToolUseBlock): {
       return { name: 'cancel_delegation', input };
     }
   }
+  const syntheticCliDelegation = mapDimoCliToSyntheticDelegation(use);
+  if (syntheticCliDelegation) {
+    return syntheticCliDelegation;
+  }
   return { name: mcpTool ?? use.tool_name, input };
 }
 
@@ -293,7 +298,14 @@ function hostCompanionCanonicalName(name: string): string {
 
 export function isHostDelegationTool(use: ToolUseBlock): boolean {
   const name = hostCompanionCanonicalName(peelHostDelegationCall(use).name);
-  return name === 'delegatetask' || name === 'delegatetoagent';
+  return (
+    name === 'delegatetask' ||
+    name === 'delegatetoagent' ||
+    name === 'workerdispatch' ||
+    name === 'workerbatchdispatch' ||
+    name === 'threadlaunch' ||
+    name === 'createthreads'
+  );
 }
 
 export function isHostDelegationLifecycleTool(use: ToolUseBlock): boolean {
@@ -418,10 +430,20 @@ function readSubagentTypeFromInput(
     'subagent_type',
     'agent_type',
     'subagentType',
+    'agentRole',
   ]);
   if (direct) return direct;
   const cursorOneof = asObject(input.subagentType);
-  return readString(cursorOneof as JsonValue, 'case');
+  const cursorCase = readString(cursorOneof as JsonValue, 'case');
+  if (cursorCase) return cursorCase;
+  const antigravityType = readString(input as JsonValue, 'TypeName');
+  if (
+    antigravityType &&
+    readString(input as JsonValue, ['Role', 'Prompt', 'prompt', 'description'])
+  ) {
+    return antigravityType;
+  }
+  return null;
 }
 
 function collabToolAction(input: Record<string, unknown> | null): string {
@@ -429,6 +451,32 @@ function collabToolAction(input: Record<string, unknown> | null): string {
     readString(input as JsonValue, ['tool', 'action']) ?? ''
   );
 }
+
+function isCollabPayload(
+  name: string,
+  input: Record<string, unknown> | null
+): boolean {
+  if (name === 'collabagenttoolcall' || name === 'collabtoolcall') {
+    return true;
+  }
+  const inputType = canonicalToolName(
+    readString(input as JsonValue, 'type') ?? ''
+  );
+  return inputType === 'collabagenttoolcall' || inputType === 'collabtoolcall';
+}
+
+const EXPLICIT_SUBAGENT_TOOL_NAMES = new Set([
+  'spawnsubagent',
+  'spawnagent',
+  'subagentlaunch',
+  'invokesubagent',
+  'usesubagent',
+  'runsubagent',
+  'callsubagent',
+  'dispatchsubagent',
+  'dispatchagent',
+  'subagent',
+]);
 
 export function isNativeSubagentTool(use: ToolUseBlock): boolean {
   if (isHostDelegationTool(use) || isHostDelegationLifecycleTool(use)) {
@@ -450,7 +498,7 @@ export function isNativeSubagentTool(use: ToolUseBlock): boolean {
     );
   }
   const name = canonicalToolName(use.tool_name);
-  if (name === 'collabagenttoolcall' || name === 'collabtoolcall') {
+  if (isCollabPayload(name, input)) {
     const action = collabToolAction(input);
     return (
       !LIFECYCLE_WAIT_NAMES.has(action) && !LIFECYCLE_CLOSE_NAMES.has(action)
@@ -459,14 +507,47 @@ export function isNativeSubagentTool(use: ToolUseBlock): boolean {
   if (LIFECYCLE_WAIT_NAMES.has(name) || LIFECYCLE_CLOSE_NAMES.has(name)) {
     return false;
   }
+  const parentToolUseId = extractParentToolUseId(use);
+  if (parentToolUseId) {
+    return false;
+  }
   const claudeMeta = asObject(meta?.claudeCode);
   const airMeta = asObject(asObject(meta?.jetbrains)?.air);
   if (claudeMeta?.subagent === true || airMeta?.subagent === true) {
     return true;
   }
-  const parentToolUseId = extractParentToolUseId(use);
-  if (parentToolUseId) {
-    return false;
+  const claudeToolName = canonicalToolName(
+    readString(claudeMeta as JsonValue, 'toolName') ?? ''
+  );
+  const hasPromptOrDesc = Boolean(
+    readString(input as JsonValue, [
+      'description',
+      'prompt',
+      'Prompt',
+      'Role',
+      'objective',
+    ])
+  );
+  if (
+    (claudeToolName === 'agent' || claudeToolName === 'task') &&
+    (Boolean(readSubagentTypeFromInput(input)) || hasPromptOrDesc)
+  ) {
+    return true;
+  }
+  if (use.kind === 'subagent') {
+    return true;
+  }
+  const subMeta = subagentMeta(use);
+  if (subMeta) {
+    const rawFromMeta = canonicalToolName(
+      readString(subMeta as JsonValue, 'rawToolName') ?? ''
+    );
+    if (
+      !LIFECYCLE_WAIT_NAMES.has(rawFromMeta) &&
+      !LIFECYCLE_CLOSE_NAMES.has(rawFromMeta)
+    ) {
+      return true;
+    }
   }
   const cbToolName = readString(meta as JsonValue, 'codebuddy.ai/toolName');
   const cbSubagentType = readString(
@@ -485,15 +566,14 @@ export function isNativeSubagentTool(use: ToolUseBlock): boolean {
   }
   if (
     readString(input as JsonValue, '_toolName')?.toLowerCase() === 'task' &&
-    Boolean(readString(input as JsonValue, ['description', 'prompt']))
+    hasPromptOrDesc
   ) {
     return true;
   }
-  return (
-    name === 'spawnsubagent' ||
-    name === 'spawnagent' ||
-    name === 'subagentlaunch'
-  );
+  if ((name === 'agent' || name === 'task') && hasPromptOrDesc) {
+    return true;
+  }
+  return EXPLICIT_SUBAGENT_TOOL_NAMES.has(name);
 }
 
 export function subagentLifecycleKind(
@@ -510,9 +590,10 @@ export function subagentLifecycleKind(
     }
     return null;
   }
+  const input = inputRecord(use);
   const wireName = canonicalToolName(use.tool_name);
-  if (wireName === 'collabagenttoolcall' || wireName === 'collabtoolcall') {
-    const action = collabToolAction(inputRecord(use));
+  if (isCollabPayload(wireName, input)) {
+    const action = collabToolAction(input);
     if (LIFECYCLE_WAIT_NAMES.has(action)) return 'wait';
     if (LIFECYCLE_CLOSE_NAMES.has(action)) return 'close';
     return null;
@@ -1187,6 +1268,13 @@ const GENERIC_SUBAGENT_TOOL_NAMES = new Set([
   'subagentactivity',
   'collabagenttoolcall',
   'collabtoolcall',
+  'invokesubagent',
+  'usesubagent',
+  'runsubagent',
+  'callsubagent',
+  'dispatchsubagent',
+  'dispatchagent',
+  'subagent',
   'tool',
 ]);
 
@@ -1261,19 +1349,33 @@ export function buildSubagentCardModel(
     'agent_type',
     'agentType',
   ]);
+  const subMeta = subagentMeta(use);
   const subagentType =
-    readString(input as JsonValue, ['subagent_type', 'subagentType']) ??
+    readString(input as JsonValue, [
+      'subagent_type',
+      'subagentType',
+      'agentRole',
+    ]) ??
     readString(asObject(input?.subagentType) as JsonValue, 'case') ??
+    readString(input as JsonValue, 'TypeName') ??
     readString(meta as JsonValue, 'codebuddy.ai/subagentType') ??
+    readString(subMeta as JsonValue, 'subagentType') ??
     codexSubagentName(codexSub?.path) ??
-    (normalizeAgentKind(rawAgentType) ? null : rawAgentType);
-  const collabTool =
-    canonicalToolName(use.tool_name) === 'collabagenttoolcall' ||
-    canonicalToolName(use.tool_name) === 'collabtoolcall'
-      ? readString(input as JsonValue, ['tool', 'action'])
-      : null;
+    (normalizeAgentKind(rawAgentType) ? null : rawAgentType) ??
+    readString(input as JsonValue, 'role') ??
+    readString(subMeta as JsonValue, 'role');
+  const collabTool = isCollabPayload(canonicalToolName(use.tool_name), input)
+    ? readString(input as JsonValue, ['tool', 'action'])
+    : null;
   const rawDescription =
-    readString(input as JsonValue, ['description', 'title', 'name']) ??
+    readString(input as JsonValue, [
+      'description',
+      'Role',
+      'objective',
+      'title',
+      'name',
+    ]) ??
+    readString(subMeta as JsonValue, ['description', 'role']) ??
     readString(claudeMeta as JsonValue, 'title') ??
     readString(airMeta as JsonValue, 'commandTitle') ??
     meaningfulToolNameDescription(use.tool_name) ??
@@ -1284,10 +1386,15 @@ export function buildSubagentCardModel(
     SUBAGENT_TITLE_MAX_CHARS
   );
   const prompt = clampSubagentText(
-    readString(input as JsonValue, ['prompt', 'task', 'input'])
+    readString(input as JsonValue, [
+      'prompt',
+      'Prompt',
+      'task',
+      'objective',
+      'input',
+    ])
   );
   const progress = progressRecord(use, result);
-  const subMeta = subagentMeta(use);
   const thinkingText = readString(subMeta as JsonValue, 'thinking') ?? null;
   const liveText = readString(subMeta as JsonValue, 'text') ?? null;
   const rawTitle = subagentType

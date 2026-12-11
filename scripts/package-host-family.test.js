@@ -4,13 +4,15 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { packageHostFamily } = require("./package-host-family");
+const { packageHostFamily, parseArgs } = require("./package-host-family");
 
-test("packages server, companion, web UI, and official catalog without plugin packages", () => {
+test("packages server, dimo CLI, companion, web UI, and official catalog without plugin packages", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dimo-host-family-"));
   const server = path.join(root, "dimo-server");
+  const cli = path.join(root, "dimo");
   const mcp = path.join(root, "dimo-mcp");
   fs.writeFileSync(server, "server-bin");
+  fs.writeFileSync(cli, "cli-bin");
   fs.writeFileSync(mcp, "mcp-bin");
   fs.mkdirSync(path.join(root, "web"));
   fs.writeFileSync(path.join(root, "web", "index.html"), "<html></html>");
@@ -66,6 +68,7 @@ test("packages server, companion, web UI, and official catalog without plugin pa
 
   const output = packageHostFamily({
     server,
+    cli,
     mcp,
     web: path.join(root, "web"),
     plugins: path.join(root, "plugins"),
@@ -73,6 +76,7 @@ test("packages server, companion, web UI, and official catalog without plugin pa
   });
 
   assert.equal(fs.readFileSync(path.join(output, "dimo-server"), "utf8"), "server-bin");
+  assert.equal(fs.readFileSync(path.join(output, "dimo"), "utf8"), "cli-bin");
   assert.equal(fs.readFileSync(path.join(output, "dimo-mcp"), "utf8"), "mcp-bin");
   assert.equal(
     fs.readFileSync(path.join(output, "web", "index.html"), "utf8"),
@@ -111,6 +115,7 @@ test("packages server, companion, web UI, and official catalog without plugin pa
 
   const checksums = fs.readFileSync(path.join(output, "SHA256SUMS"), "utf8");
   assert.match(checksums, /  dimo-server\n/);
+  assert.match(checksums, /  dimo\n/);
   assert.match(checksums, /  dimo-mcp\n/);
   assert.match(checksums, /  web\/index\.html\n/);
   assert.match(checksums, /  scripts\/claude-native-driver\.mjs\n/);
@@ -119,4 +124,57 @@ test("packages server, companion, web UI, and official catalog without plugin pa
   assert.match(checksums, /  scripts\/claude-native-models\.mjs\n/);
   assert.doesNotMatch(checksums, /claude-native-driver\.test\.mjs/);
   assert.doesNotMatch(checksums, /scratch/);
+});
+
+test("auto-discovers sibling dimo.exe and parses optional --cli argument", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dimo-host-family-win-"));
+  const server = path.join(root, "dimo-server.exe");
+  const cli = path.join(root, "dimo.exe");
+  const mcp = path.join(root, "dimo-mcp.exe");
+  fs.writeFileSync(server, "server-exe");
+  fs.writeFileSync(cli, "cli-exe");
+  fs.writeFileSync(mcp, "mcp-exe");
+  fs.mkdirSync(path.join(root, "web"));
+  fs.writeFileSync(path.join(root, "web", "index.html"), "<html></html>");
+  fs.mkdirSync(path.join(root, "plugins"), { recursive: true });
+
+  const parsedWithCli = parseArgs([
+    "--server",
+    server,
+    "--cli",
+    cli,
+    "--mcp",
+    mcp,
+    "--web",
+    path.join(root, "web"),
+    "--plugins",
+    path.join(root, "plugins"),
+    "--output",
+    path.join(root, "out-explicit"),
+  ]);
+  assert.equal(parsedWithCli.cli, cli);
+
+  const parsedWithoutCli = parseArgs([
+    "--server",
+    server,
+    "--mcp",
+    mcp,
+    "--web",
+    path.join(root, "web"),
+    "--plugins",
+    path.join(root, "plugins"),
+    "--output",
+    path.join(root, "out-auto"),
+  ]);
+  assert.equal(parsedWithoutCli.cli, null);
+
+  const output = packageHostFamily(parsedWithoutCli);
+  assert.equal(fs.readFileSync(path.join(output, "dimo-server.exe"), "utf8"), "server-exe");
+  assert.equal(fs.readFileSync(path.join(output, "dimo.exe"), "utf8"), "cli-exe");
+  assert.equal(fs.readFileSync(path.join(output, "dimo-mcp.exe"), "utf8"), "mcp-exe");
+
+  const checksums = fs.readFileSync(path.join(output, "SHA256SUMS"), "utf8");
+  assert.match(checksums, /  dimo-server\.exe\n/);
+  assert.match(checksums, /  dimo\.exe\n/);
+  assert.match(checksums, /  dimo-mcp\.exe\n/);
 });

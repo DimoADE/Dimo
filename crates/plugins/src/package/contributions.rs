@@ -71,6 +71,8 @@ pub struct PackageAppContributions {
     pub remote_provisioners: Vec<RemoteProvisionerContribution>,
     #[serde(default)]
     pub rail_sections: Vec<AppRailSectionContribution>,
+    #[serde(default)]
+    pub cli_commands: Vec<crate::CliCommandContribution>,
 }
 
 impl PackageAppContributions {
@@ -94,6 +96,7 @@ impl PackageAppContributions {
             && self.composer_actions.is_empty()
             && self.remote_provisioners.is_empty()
             && self.rail_sections.is_empty()
+            && self.cli_commands.is_empty()
     }
 }
 

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import {
-  ArrowUpRight,
+  ArrowRightLeft,
   Bot,
   Clock,
   Eye,
@@ -50,7 +50,7 @@ export interface WorkerSessionRowProps {
   onOpen: (worker: BotWorkerRunRecord) => void;
   onInspect: (worker: BotWorkerRunRecord) => void;
   onCancel: (worker: BotWorkerRunRecord) => void;
-  onHandOver: (worker: BotWorkerRunRecord) => void;
+  onTransfer?: (worker: BotWorkerRunRecord) => void;
 }
 
 function workerStatusToSessionTone(
@@ -125,7 +125,7 @@ export function WorkerSessionRow({
   onOpen,
   onInspect,
   onCancel,
-  onHandOver,
+  onTransfer,
 }: WorkerSessionRowProps) {
   const { t } = useTranslation('bots');
   const avatarVersion = useBotAvatarVersion();
@@ -147,10 +147,8 @@ export function WorkerSessionRow({
       ? formatUsageLimitCountdown(item.waitingUntil, t, nowMs)
       : null;
 
-  const canHandOver =
-    worker.status !== 'handed_over' &&
-    worker.status !== 'cancelled' &&
-    Boolean(worker.conversationId);
+  const canTransfer =
+    worker.status !== 'cancelled' && Boolean(onTransfer);
 
   const subtitleNote =
     worker.errorMessage ||
@@ -357,19 +355,19 @@ export function WorkerSessionRow({
             </button>
           ) : null}
 
-          {canHandOver ? (
+          {canTransfer ? (
             <button
               type="button"
               className="workspace-session-row-action"
-              aria-label={t('workers.handOver')}
-              title={t('workers.handOver')}
+              aria-label={t('workers.transferToBot')}
+              title={t('workers.transferToBot')}
               disabled={isActionPending}
               onClick={(event) => {
                 event.stopPropagation();
-                onHandOver(worker);
+                onTransfer?.(worker);
               }}
             >
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           ) : null}
         </span>

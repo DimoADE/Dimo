@@ -284,15 +284,54 @@ impl AcpClientBridge {
                                 acp_tool_content_preview(&tool_call.content)
                             }
                         });
+                    let effective_input = peeled
+                        .raw_input
+                        .as_ref()
+                        .or(tool_call.raw_input.as_ref())
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    let mut final_kind = acp_enum_label(&tool_call.kind);
+                    let mut final_meta = meta;
+                    if let Some(sub_cls) = crate::engine::classify_subagent_tool_call(
+                        &peeled.title,
+                        &effective_input,
+                        final_meta.as_ref().and_then(serde_json::Value::as_object),
+                    ) {
+                        final_kind = sub_cls.semantic_kind;
+                        if let Some(sub_meta_obj) = sub_cls
+                            .meta
+                            .as_ref()
+                            .and_then(|m| m.get("subagent"))
+                            .and_then(serde_json::Value::as_object)
+                        {
+                            let mut root_obj = match final_meta {
+                                Some(serde_json::Value::Object(obj)) => obj,
+                                _ => serde_json::Map::new(),
+                            };
+                            let mut merged_sub = root_obj
+                                .get("subagent")
+                                .and_then(serde_json::Value::as_object)
+                                .cloned()
+                                .unwrap_or_default();
+                            for (k, v) in sub_meta_obj {
+                                merged_sub.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
+                            root_obj.insert(
+                                "subagent".to_string(),
+                                serde_json::Value::Object(merged_sub),
+                            );
+                            final_meta = Some(serde_json::Value::Object(root_obj));
+                        }
+                    }
                     Some(AgentEvent::ToolCall {
                         tool_call: AgentToolCall {
                             status,
                             content,
                             id: call_id,
                             title: peeled.title,
-                            kind: Some(acp_enum_label(&tool_call.kind)),
+                            kind: Some(final_kind),
                             input_preview,
-                            meta,
+                            meta: final_meta,
                             images: acp_tool_images(&tool_call.content),
                         },
                     })
@@ -399,11 +438,50 @@ impl AcpClientBridge {
                             &peeled.title,
                         ))
                     .then_some(peeled.title);
+                    let effective_update_title = title
+                        .as_deref()
+                        .or(update.fields.title.as_deref())
+                        .unwrap_or("");
+                    let effective_update_input = peeled
+                        .raw_input
+                        .as_ref()
+                        .or(update.fields.raw_input.as_ref())
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    let mut final_meta = meta;
+                    if let Some(sub_cls) = crate::engine::classify_subagent_tool_call(
+                        effective_update_title,
+                        &effective_update_input,
+                        final_meta.as_ref().and_then(serde_json::Value::as_object),
+                    ) && let Some(sub_meta_obj) = sub_cls
+                        .meta
+                        .as_ref()
+                        .and_then(|m| m.get("subagent"))
+                        .and_then(serde_json::Value::as_object)
+                    {
+                        let mut root_obj = match final_meta {
+                            Some(serde_json::Value::Object(obj)) => obj,
+                            _ => serde_json::Map::new(),
+                        };
+                        let mut merged_sub = root_obj
+                            .get("subagent")
+                            .and_then(serde_json::Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        for (k, v) in sub_meta_obj {
+                            merged_sub.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                        root_obj.insert(
+                            "subagent".to_string(),
+                            serde_json::Value::Object(merged_sub),
+                        );
+                        final_meta = Some(serde_json::Value::Object(root_obj));
+                    }
                     let images = acp_tool_images(content_blocks);
                     let is_noop_non_terminal = title.is_none()
                         && content.is_none()
                         && input_preview.is_none()
-                        && meta.is_none()
+                        && final_meta.is_none()
                         && images.is_empty()
                         && matches!(
                             status.as_deref(),
@@ -419,7 +497,7 @@ impl AcpClientBridge {
                                 status,
                                 content,
                                 input_preview,
-                                meta,
+                                meta: final_meta,
                                 images,
                             },
                         })

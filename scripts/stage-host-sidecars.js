@@ -41,12 +41,22 @@ function resolveSidecarBinDir({
   };
 }
 
+const CLI_SIDECAR_BINS = [
+  "dimo",
+];
+
 const MCP_SIDECAR_BINS = [
   "dimo-mcp",
 ];
 
+const COMPANION_SIDECAR_BINS = [
+  ...CLI_SIDECAR_BINS,
+  ...MCP_SIDECAR_BINS,
+];
+
 const ELECTRON_SIDECAR_BINS = [
   "dimo-server",
+  ...CLI_SIDECAR_BINS,
   ...MCP_SIDECAR_BINS,
 ];
 
@@ -75,6 +85,7 @@ function sidecarBinsExist({
   env = process.env,
   hostTriple,
   platform,
+  bins = COMPANION_SIDECAR_BINS,
 } = {}) {
   const { triple, binDir, nativeBinDir } = resolveSidecarBinDir({
     repo,
@@ -83,7 +94,7 @@ function sidecarBinsExist({
   });
   const effectivePlatform =
     platform || platformForTargetTriple(triple, process.platform);
-  return MCP_SIDECAR_BINS.every((name) => {
+  return bins.every((name) => {
     const file = sidecarFileName(name, effectivePlatform);
     return (
       isBuiltSidecar(path.join(binDir, file)) ||
@@ -182,12 +193,43 @@ function copyPlainSidecar(name, sourcePath, destinationDir, platform = process.p
   return copyBinaryAtomic(sourcePath, destinationDir, baseFileName);
 }
 
+function stagePluginCli({ repo, destinationDir } = {}) {
+  const resolvedRepo = repo || path.resolve(__dirname, "..");
+  const sourceRoot = path.join(resolvedRepo, "packages", "plugin-cli");
+  const sourceDistDir = path.join(sourceRoot, "dist");
+  const sourceCliEntry = path.join(sourceDistDir, "cli.js");
+  if (!isBuiltSidecar(sourceCliEntry)) {
+    return null;
+  }
+
+  const targetDir =
+    destinationDir ||
+    path.join(resolvedRepo, "electron", "resources", "plugin-cli");
+  const targetDistDir = path.join(targetDir, "dist");
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.rmSync(targetDistDir, { recursive: true, force: true });
+  fs.cpSync(sourceDistDir, targetDistDir, { recursive: true, force: true });
+
+  const sourcePackageJson = path.join(sourceRoot, "package.json");
+  if (isBuiltSidecar(sourcePackageJson)) {
+    fs.copyFileSync(sourcePackageJson, path.join(targetDir, "package.json"));
+  }
+
+  const stagedEntry = path.join(targetDistDir, "cli.js");
+  if (!isBuiltSidecar(stagedEntry)) {
+    throw new Error(`staged plugin-cli entry is empty: ${stagedEntry}`);
+  }
+  return stagedEntry;
+}
+
 function stageElectronSidecars({
   repo,
   env = process.env,
   hostTriple,
   platform,
   destinationDir,
+  pluginCliDestinationDir,
+  includePluginCli = true,
   bins = ELECTRON_SIDECAR_BINS,
 } = {}) {
   const resolvedRepo = repo || path.resolve(__dirname, "..");
@@ -205,6 +247,12 @@ function stageElectronSidecars({
     const src = resolveSidecarSource(name, binDir, nativeBinDir, effectivePlatform);
     staged.push(copyPlainSidecar(name, src, targetDir, effectivePlatform));
   }
+  if (includePluginCli && bins.includes("dimo")) {
+    stagePluginCli({
+      repo: resolvedRepo,
+      destinationDir: pluginCliDestinationDir,
+    });
+  }
   return staged;
 }
 
@@ -212,12 +260,18 @@ function parseCliArgs(argv) {
   let target = null;
   let profile = null;
   let mcpOnly = false;
+  let cliOnly = false;
+  let companionsOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--electron") {
       // Accepted for backwards compatibility; Electron staging is the default.
     } else if (arg === "--mcp-only") {
       mcpOnly = true;
+    } else if (arg === "--cli-only") {
+      cliOnly = true;
+    } else if (arg === "--companions-only") {
+      companionsOnly = true;
     } else if (arg === "--target" && argv[i + 1]) {
       target = argv[i + 1];
       i += 1;
@@ -230,7 +284,7 @@ function parseCliArgs(argv) {
       profile = arg.slice("--profile=".length);
     }
   }
-  return { target, profile, mcpOnly };
+  return { target, profile, mcpOnly, cliOnly, companionsOnly };
 }
 
 function main(env = process.env, argv = process.argv.slice(2)) {
@@ -241,10 +295,27 @@ function main(env = process.env, argv = process.argv.slice(2)) {
     ...(parsed.profile ? { CARGO_PROFILE: parsed.profile } : {}),
   };
   const repo = path.resolve(__dirname, "..");
-  const bins = parsed.mcpOnly ? MCP_SIDECAR_BINS : ELECTRON_SIDECAR_BINS;
-  const staged = stageElectronSidecars({ repo, env: effectiveEnv, bins });
+  const bins = parsed.companionsOnly
+    ? COMPANION_SIDECAR_BINS
+    : parsed.cliOnly
+      ? CLI_SIDECAR_BINS
+      : parsed.mcpOnly
+        ? MCP_SIDECAR_BINS
+        : ELECTRON_SIDECAR_BINS;
+  const staged = stageElectronSidecars({
+    repo,
+    env: effectiveEnv,
+    bins,
+    includePluginCli: false,
+  });
   for (const file of staged) {
     console.log(`[stage-electron-sidecars] staged ${file}`);
+  }
+  if (bins.includes("dimo")) {
+    const stagedPluginCli = stagePluginCli({ repo });
+    if (stagedPluginCli) {
+      console.log(`[stage-electron-sidecars] staged ${stagedPluginCli}`);
+    }
   }
 }
 
@@ -253,13 +324,17 @@ if (require.main === module) {
 }
 
 module.exports = {
+  CLI_SIDECAR_BINS,
+  COMPANION_SIDECAR_BINS,
   ELECTRON_SIDECAR_BINS,
   MCP_SIDECAR_BINS,
   main,
   copySidecar,
   copyPlainSidecar,
+  parseCliArgs,
   platformForTargetTriple,
   stageElectronSidecars,
+  stagePluginCli,
   isBuiltSidecar,
   resolveSidecarBinDir,
   resolveSidecarSource,

@@ -2,7 +2,7 @@ import { useEffect, type MutableRefObject, type RefObject } from 'react';
 import { isGroupNode } from '../canvasGrouping';
 import type { SessionCanvasDocument } from '../canvasStorage';
 import {
-  INTERACTIVE_ANCESTOR_SELECTOR,
+  isCanvasShortcutBlockedByTarget,
   isCanvasSurfaceVisible,
 } from './flowHelpers';
 import type { CanvasHistoryStack } from './types';
@@ -43,10 +43,7 @@ export function useCanvasKeyboardShortcuts({
             ? event.target.parentElement
             : null;
       if (!target || !surface.contains(target)) return;
-      if (
-        target.isContentEditable ||
-        Boolean(target.closest(INTERACTIVE_ANCESTOR_SELECTOR))
-      ) {
+      if (isCanvasShortcutBlockedByTarget(target)) {
         return;
       }
 

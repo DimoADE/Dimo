@@ -90,7 +90,68 @@ export async function dispatchWorkerRpc(method, rawParams, env) {
   return await callDaemon(env, method, params);
 }
 
+export const COMPUTER_CLI_HANDLERS = {
+  'cli.apps': 'computer_list_apps',
+  'cli.windows': 'computer_list_windows',
+  'cli.snapshot': 'computer_snapshot',
+  'cli.screenshot': 'computer_screenshot',
+  'cli.verify': 'computer_verify',
+  'cli.click': 'computer_click',
+  'cli.drag': 'computer_drag',
+  'cli.scroll': 'computer_scroll',
+  'cli.type': 'computer_type',
+  'cli.pressKey': 'computer_press_key',
+  'cli.holdKey': 'computer_hold_key',
+  'cli.setValue': 'computer_set_value',
+  'cli.restore': 'computer_restore',
+  'cli.invokeMenu': 'computer_invoke_menu',
+  'cli.launchApp': 'computer_launch_app',
+  'cli.setWindowFrame': 'computer_set_window_frame',
+  'cli.clipboardRead': 'computer_clipboard_read',
+  'cli.clipboardWrite': 'computer_clipboard_write',
+};
+
+function unwrapDaemonToolResult(result) {
+  if (!result || typeof result !== 'object') {
+    return result ?? {};
+  }
+  if (result.structuredContent && typeof result.structuredContent === 'object') {
+    return result.structuredContent;
+  }
+  if (
+    Array.isArray(result.content) &&
+    result.content.length === 1 &&
+    result.content[0]?.type === 'text' &&
+    typeof result.content[0].text === 'string'
+  ) {
+    const trimmed = result.content[0].text.trim();
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        // Fall through and return the full content envelope.
+      }
+    }
+  }
+  return result;
+}
+
 export default definePluginWorker((plugin) => {
+  for (const [handlerId, toolName] of Object.entries(COMPUTER_CLI_HANDLERS)) {
+    plugin.handle(handlerId, async (input, env) => {
+      const args =
+        input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+      const raw = await callDaemon(env, 'mcp.callTool', {
+        name: toolName,
+        arguments: args,
+      });
+      return unwrapDaemonToolResult(raw);
+    });
+  }
+
   plugin.handle('surface.createSession', async (input, env) => {
     const params =
       input && typeof input === 'object' && !Array.isArray(input) ? input : {};

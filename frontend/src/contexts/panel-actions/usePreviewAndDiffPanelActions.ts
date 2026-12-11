@@ -1,11 +1,13 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { backendListen } from '@/lib/backendTransport';
 import { fileContentKeys } from '@/hooks/useFileContent';
 import {
   deriveRelativeFilePath,
   isAbsoluteFilePath,
   normalizeFilePath,
   replaceFilePathPrefix,
+  resolveFilePathFromRoot,
 } from '@/utils/filePaths';
 import { PANEL_IDS, useLayoutStore } from '@/stores/useLayoutStore';
 import { useCommitDiffStore } from '@/stores/useCommitDiffStore';
@@ -15,10 +17,12 @@ import {
   buildExternalDirectoryPanelParams,
   buildPreviewPanelParams,
   type OpenDirectoryExplorerOptions,
+  type PreviewDiffViewMode,
   type PreviewPanelParams,
   type OpenFilePreviewOptions,
   type OpenFilePreviewResult,
 } from '@/types/panels';
+import type { FileOpenLocation } from '@/components/file-tree/file-tree-types';
 import { useGitDiffNavigationStore } from '@/stores/useGitDiffNavigationStore';
 import {
   drainDesktopOpenFiles,
@@ -34,6 +38,86 @@ import {
   MAX_OPEN_DIFF_PREVIEW_PANELS,
 } from './panelHelpers';
 import type { DockviewCore, RevealInFileTreeOptions } from './types';
+
+export const WORKBENCH_UI_INTENT_EVENT = 'workbench-ui-intent';
+export const UI_OPEN_FILE_EVENT = 'ui.open_file';
+export const UI_OPEN_DIFF_EVENT = 'ui.open_diff';
+export const UI_OPEN_CHANGED_FILES_EVENT = 'ui.open_changed_files';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readTrimmedString(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): string | null {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return null;
+}
+
+function readOptionalString(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string') return val;
+  }
+  return undefined;
+}
+
+function readBoolean(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): boolean | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'boolean') return val;
+  }
+  return undefined;
+}
+
+function readPositiveInt(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): number | null {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 1) {
+      return Math.floor(val);
+    }
+    if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+      const parsed = Number.parseInt(val.trim(), 10);
+      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    }
+  }
+  return null;
+}
+
+function readDiffViewMode(
+  record: Record<string, unknown>
+): PreviewDiffViewMode | undefined {
+  const mode = readTrimmedString(record, 'diffViewMode', 'diff_view_mode');
+  if (mode === 'inline' || mode === 'split') return mode;
+  return undefined;
+}
+
+function resolveIntentPath(rawPath: string): {
+  resolvedPath: string;
+  defaultDisplayPath?: string;
+} {
+  const rootPath = useFileTreeStore.getState().rootPath;
+  const resolvedPath = resolveFilePathFromRoot(rawPath, rootPath);
+  const defaultDisplayPath = isAbsoluteFilePath(rawPath) ? undefined : rawPath;
+  return { resolvedPath, defaultDisplayPath };
+}
 
 interface PreviewAndDiffPanelDeps {
   showFileTree: () => void;
@@ -134,6 +218,7 @@ export function usePreviewAndDiffPanelActions(
         component: PANEL_IDS.PREVIEW,
         title,
         params,
+        ...(activate ? {} : { inactive: true }),
       });
 
       if (!panel) return 'unavailable';
@@ -458,6 +543,8 @@ export function usePreviewAndDiffPanelActions(
       const dockviewApi = apiRef.current;
       if (!dockviewApi && !canvasController) return;
 
+      const activate = options?.activate ?? true;
+
       clearCommitDiff();
       clearGitDiffTargetPath();
 
@@ -468,6 +555,7 @@ export function usePreviewAndDiffPanelActions(
         diffViewMode: options?.diffViewMode,
         modifiedContent: options?.modifiedContent,
         originalContent: options?.originalContent,
+        displayPath: options?.displayPath,
       });
 
       if (canvasController) {
@@ -488,7 +576,9 @@ export function usePreviewAndDiffPanelActions(
           existingPanel.api.setTitle(fileName);
         }
         existingPanel.group.api.setVisible(true);
-        existingPanel.api.setActive();
+        if (activate) {
+          existingPanel.api.setActive();
+        }
         markDiffPreviewPanelAsRecent(panelId);
         return;
       }
@@ -498,11 +588,14 @@ export function usePreviewAndDiffPanelActions(
         component: PANEL_IDS.PREVIEW,
         title: fileName,
         params,
+        ...(activate ? {} : { inactive: true }),
       });
 
       if (!panel) return;
 
-      panel.api.setActive();
+      if (activate) {
+        panel.api.setActive();
+      }
       markDiffPreviewPanelAsRecent(panelId);
       enforceDiffPreviewPanelLimit(panelId);
     },
@@ -551,6 +644,236 @@ export function usePreviewAndDiffPanelActions(
     flushPendingOpenFiles();
     return subscribeDesktopOpenFiles(flushPendingOpenFiles);
   }, [apiRef, dockviewEpoch, openFilePreview]);
+
+  const uiIntentActionsRef = useRef({
+    openFilePreview,
+    openDiffPreviewAtPath,
+    openDiffPreview,
+  });
+  uiIntentActionsRef.current = {
+    openFilePreview,
+    openDiffPreviewAtPath,
+    openDiffPreview,
+  };
+
+  useEffect(() => {
+    const ensureWorkspaceTabWhenFocused = (focus: boolean) => {
+      if (
+        focus &&
+        !getCanvasWorkspaceController() &&
+        useLayoutStore.getState().activeTab !== 'workspace'
+      ) {
+        useLayoutStore.getState().setActiveTab('workspace');
+      }
+    };
+
+    const handleOpenFileIntent = (payload: unknown) => {
+      if (!isRecord(payload)) return;
+      const rawPath = readTrimmedString(payload, 'path', 'filePath', 'file_path');
+      if (!rawPath) return;
+
+      const focus = readBoolean(payload, 'focus', 'activate') ?? false;
+      const line = readPositiveInt(payload, 'line', 'lineNumber', 'line_number');
+      const column = readPositiveInt(
+        payload,
+        'column',
+        'col',
+        'columnNumber',
+        'column_number'
+      );
+      const endLine = readPositiveInt(payload, 'endLine', 'end_line');
+      const location: FileOpenLocation | undefined =
+        line !== null
+          ? {
+              line,
+              column: column ?? 1,
+              ...(endLine !== null ? { endLine } : {}),
+            }
+          : undefined;
+      const { resolvedPath, defaultDisplayPath } = resolveIntentPath(rawPath);
+      const displayPath =
+        readTrimmedString(payload, 'displayPath', 'display_path') ??
+        defaultDisplayPath;
+      const title = readTrimmedString(payload, 'title');
+
+      ensureWorkspaceTabWhenFocused(focus);
+      uiIntentActionsRef.current.openFilePreview(resolvedPath, {
+        activate: focus,
+        ...(location ? { location } : {}),
+        ...(displayPath ? { displayPath } : {}),
+        ...(title ? { title } : {}),
+      });
+    };
+
+    const handleOpenDiffIntent = (payload: unknown) => {
+      if (!isRecord(payload)) return;
+      const rawPath = readTrimmedString(payload, 'path', 'filePath', 'file_path');
+      if (!rawPath) return;
+
+      const focus = readBoolean(payload, 'focus', 'activate') ?? false;
+      const { resolvedPath, defaultDisplayPath } = resolveIntentPath(rawPath);
+      const displayPath =
+        readTrimmedString(payload, 'displayPath', 'display_path') ??
+        defaultDisplayPath;
+      const title = readTrimmedString(payload, 'title');
+      const diffViewMode = readDiffViewMode(payload);
+      const originalContent = readOptionalString(
+        payload,
+        'originalContent',
+        'original_content'
+      );
+      const modifiedContent = readOptionalString(
+        payload,
+        'modifiedContent',
+        'modified_content'
+      );
+
+      ensureWorkspaceTabWhenFocused(focus);
+      uiIntentActionsRef.current.openDiffPreviewAtPath(resolvedPath, {
+        activate: focus,
+        ...(diffViewMode ? { diffViewMode } : {}),
+        ...(originalContent !== undefined ? { originalContent } : {}),
+        ...(modifiedContent !== undefined ? { modifiedContent } : {}),
+        ...(displayPath ? { displayPath } : {}),
+        ...(title ? { title } : {}),
+      });
+    };
+
+    const handleOpenChangedFilesIntent = (payload: unknown) => {
+      if (!isRecord(payload)) return;
+      const focus = readBoolean(payload, 'focus', 'activate') ?? false;
+      const rawMode = readTrimmedString(payload, 'mode')?.toLowerCase() ?? 'diff';
+      const mode =
+        rawMode === 'edit' || rawMode === 'editor'
+          ? 'edit'
+          : rawMode === 'both'
+            ? 'both'
+            : 'diff';
+
+      const rawList =
+        payload.files ??
+        payload.paths ??
+        payload.changedFiles ??
+        payload.changed_files;
+
+      if (rawList === undefined) {
+        if (mode !== 'edit') {
+          ensureWorkspaceTabWhenFocused(focus);
+          uiIntentActionsRef.current.openDiffPreview();
+        }
+        return;
+      }
+
+      if (!Array.isArray(rawList) || rawList.length === 0) {
+        return;
+      }
+
+      ensureWorkspaceTabWhenFocused(focus);
+
+      let openedCount = 0;
+      for (const entry of rawList) {
+        const entryRecord = isRecord(entry) ? entry : null;
+        const rawPath =
+          typeof entry === 'string'
+            ? entry.trim()
+            : entryRecord
+              ? readTrimmedString(entryRecord, 'path', 'filePath', 'file_path')
+              : null;
+        if (!rawPath) continue;
+
+        const { resolvedPath, defaultDisplayPath } = resolveIntentPath(rawPath);
+        const displayPath =
+          (entryRecord
+            ? readTrimmedString(entryRecord, 'displayPath', 'display_path')
+            : null) ?? defaultDisplayPath;
+        const title = entryRecord ? readTrimmedString(entryRecord, 'title') : null;
+        const diffViewMode = entryRecord
+          ? readDiffViewMode(entryRecord)
+          : undefined;
+        const originalContent = entryRecord
+          ? readOptionalString(entryRecord, 'originalContent', 'original_content')
+          : undefined;
+        const modifiedContent = entryRecord
+          ? readOptionalString(entryRecord, 'modifiedContent', 'modified_content')
+          : undefined;
+        const shouldActivate = focus && openedCount === 0;
+        openedCount += 1;
+
+        if (mode === 'edit') {
+          uiIntentActionsRef.current.openFilePreview(resolvedPath, {
+            activate: shouldActivate,
+            ...(displayPath ? { displayPath } : {}),
+            ...(title ? { title } : {}),
+          });
+        } else if (mode === 'both') {
+          uiIntentActionsRef.current.openFilePreview(resolvedPath, {
+            activate: false,
+            ...(displayPath ? { displayPath } : {}),
+            ...(title ? { title } : {}),
+          });
+          uiIntentActionsRef.current.openDiffPreviewAtPath(resolvedPath, {
+            activate: shouldActivate,
+            ...(diffViewMode ? { diffViewMode } : {}),
+            ...(originalContent !== undefined ? { originalContent } : {}),
+            ...(modifiedContent !== undefined ? { modifiedContent } : {}),
+            ...(displayPath ? { displayPath } : {}),
+            ...(title ? { title } : {}),
+          });
+        } else {
+          uiIntentActionsRef.current.openDiffPreviewAtPath(resolvedPath, {
+            activate: shouldActivate,
+            ...(diffViewMode ? { diffViewMode } : {}),
+            ...(originalContent !== undefined ? { originalContent } : {}),
+            ...(modifiedContent !== undefined ? { modifiedContent } : {}),
+            ...(displayPath ? { displayPath } : {}),
+            ...(title ? { title } : {}),
+          });
+        }
+      }
+    };
+
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    const register = (eventName: string, handler: (payload: unknown) => void) => {
+      void backendListen<unknown>(eventName, (payload) => {
+        if (!disposed) {
+          handler(payload);
+        }
+      })
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch(() => {
+          // Ignore listener registration errors outside a live Host transport.
+        });
+    };
+
+    register(WORKBENCH_UI_INTENT_EVENT, (payload) => {
+      if (!isRecord(payload)) return;
+      const kind = readTrimmedString(payload, 'kind');
+      if (kind === 'open_file') {
+        handleOpenFileIntent(payload);
+      } else if (kind === 'open_diff') {
+        handleOpenDiffIntent(payload);
+      } else if (kind === 'open_changed_files') {
+        handleOpenChangedFilesIntent(payload);
+      }
+    });
+    register(UI_OPEN_FILE_EVENT, handleOpenFileIntent);
+    register(UI_OPEN_DIFF_EVENT, handleOpenDiffIntent);
+    register(UI_OPEN_CHANGED_FILES_EVENT, handleOpenChangedFilesIntent);
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, []);
 
   return {
     openFilePreview,

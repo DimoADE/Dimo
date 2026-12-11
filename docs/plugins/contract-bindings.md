@@ -18,7 +18,7 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 - binding entries: 189 (157 op, 32 capability)
 - host-api ops with `reaches_core=true`: **19 / 157**
 - implementation files containing `sqlx::`: **1** (`crates/plugins/src/control_plane.rs` 3)
-- contribution kinds: 23 catalogued, 13 used by official plugins
+- contribution kinds: 24 catalogued, 14 used by official plugins
 - official plugins scanned: 13
 
 ## 1. Unregistered but used
@@ -39,7 +39,7 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 | `provider.model.importSource` | preview | `frontend/src/pages/settings/AgentModelProviderManager.tsx` | no official plugin declares it |
 | `provider.model.catalog` | preview | `frontend/src/features/plugins/providers/hostProviderServices.ts` | no official plugin declares it |
 | `app.tab` | preview | `frontend/src/components/layout/Toolbar.tsx` | no official plugin declares it |
-| `app.rail.section` | ready | `frontend/src/components/layout/RightPanelSidebar.tsx` | no official plugin declares it |
+| `app.rail.section` | preview | `frontend/src/components/layout/RightPanelSidebar.tsx` | no official plugin declares it |
 | `provider.remote.provisioner` | preview | `frontend/src/pages/settings/RemoteClientSettings.tsx` | no official plugin declares it |
 
 Capabilities declared but never called by an official plugin (informational, not a
@@ -88,7 +88,7 @@ failure by itself — some are host-side only):
 
 - no contribution binding has an unknown consumer or example plugin
 
-- contribution-bindings status matches contribution-kinds for every kind
+- `app.rail.section`: contribution-bindings says `ready`, contribution-kinds says `preview`
 
 ## Appendix: host-api op bindings
 

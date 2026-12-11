@@ -37,6 +37,7 @@ const INTEGRATION_KIND_CONTENT_SKILL: &str = "content.skill";
 const INTEGRATION_KIND_CONTENT_MCP: &str = "content.mcp";
 const INTEGRATION_KIND_WORKFLOW_BINDING: &str = "workflow.binding";
 const INTEGRATION_KIND_FILE_OPENER: &str = "file.opener";
+const INTEGRATION_KIND_CLI_COMMAND: &str = "cli.command";
 
 #[cfg(test)]
 mod tests {

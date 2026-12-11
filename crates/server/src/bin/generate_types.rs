@@ -113,9 +113,10 @@ use api_types::{
         GroupChatSessionEnsureResult, GroupGovernanceMode, GroupInteractiveCardsSnapshot,
         GroupMemberRole, GroupMemberUsageSummary, GroupMembershipV2Record, GroupSpaceV2Record,
         GroupUsageSummary, MemoryReaddGuardEntry, MemoryTidyDiffSummary, MemoryTidyRunRecord,
-        MemoryTidyRunStatus, ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest,
-        WhoCanAskConfig, WhoCanAskPolicy, WorkspaceTopologyAgent, WorkspaceTopologyHost,
-        WorkspaceTopologyProject, WorkspaceTopologySnapshot,
+        MemoryTidyRunStatus, ResolveNeedsYouRequest, SessionHandToBotResult, UpdateBotItemRequest,
+        UpdateBotRequest, WhoCanAskConfig, WhoCanAskPolicy, WorkerTransferResult,
+        WorkspaceTopologyAgent, WorkspaceTopologyHost, WorkspaceTopologyProject,
+        WorkspaceTopologySnapshot,
     },
     pulse::{
         ApprovalOptionSpec, BotConversationScope, BotMailboxPolicy, EventActor, EventEnvelope,
@@ -181,8 +182,9 @@ use server::{
 };
 use services::services::{
     config::{
-        CommitReminderMode, Config, LinkOpenBehavior, McpExposureMode, MessageSendMode,
-        MultiAgentAgentDefault, MultiRepoWorktreeSettings, NotificationConfig, NotificationWhen,
+        AgentToolingMode, CommitReminderMode, Config, LinkOpenBehavior, McpExposureMode,
+        MessageSendMode, MultiAgentAgentDefault, MultiRepoWorktreeSettings, NotificationConfig,
+        NotificationWhen,
     },
     project_link::ProjectLinkValidationViolation,
     usage::{
@@ -653,6 +655,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<LinkOpenBehavior>(&mut decls);
     insert_declaration::<CommitReminderMode>(&mut decls);
     insert_declaration::<McpExposureMode>(&mut decls);
+    insert_declaration::<AgentToolingMode>(&mut decls);
     insert_declaration::<MessageSendMode>(&mut decls);
     insert_declaration::<DraftFollowUpData>(&mut decls);
     insert_declaration::<Scratch>(&mut decls);
@@ -1126,6 +1129,8 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<BotWorkerCompletionWake>(&mut decls);
     insert_declaration::<BotWorkerRunRecord>(&mut decls);
     insert_declaration::<DispatchWorkerRequest>(&mut decls);
+    insert_declaration::<WorkerTransferResult>(&mut decls);
+    insert_declaration::<SessionHandToBotResult>(&mut decls);
     insert_declaration::<ConnectorAuthKind>(&mut decls);
     insert_declaration::<ConnectorAccountStatus>(&mut decls);
     insert_declaration::<ConnectorAccountRecord>(&mut decls);

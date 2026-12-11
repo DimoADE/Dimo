@@ -66,6 +66,22 @@ pub enum CompanionInjectionList {
     Unsupported { code: &'static str },
 }
 
+/// CLI binary path, `PATH` prefix directory, and scoped environment variables
+/// injected into spawned agent child processes so `dimo` is available with zero
+/// user configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InjectedCliEnvironment {
+    pub cli_bin: Option<PathBuf>,
+    pub prepend_path_dir: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+}
+
+impl InjectedCliEnvironment {
+    pub fn is_empty(&self) -> bool {
+        self.cli_bin.is_none() && self.prepend_path_dir.is_none() && self.env.is_empty()
+    }
+}
+
 /// A forwarded stdio MCP server paired with its resolved `(KEY, VALUE)` environment entries.
 pub type ForwardedStdioServerEntry = (InjectedMcpServer, Vec<(String, String)>);
 
@@ -152,5 +168,14 @@ pub trait DelegationInjector: std::fmt::Debug + Send + Sync {
         Box::pin(std::future::ready(
             self.remote_servers_for_conversation(conversation_id),
         ))
+    }
+
+    fn cli_environment(
+        &self,
+        _conversation_id: Uuid,
+        _working_root: &Path,
+        _agent_id: &AgentId,
+    ) -> InjectedCliEnvironment {
+        InjectedCliEnvironment::default()
     }
 }
