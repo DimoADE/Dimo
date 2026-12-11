@@ -8,6 +8,7 @@ import {
   Puzzle,
   RotateCw,
   Settings2,
+  Terminal,
   Unplug,
 } from 'lucide-react';
 
@@ -23,6 +24,7 @@ import { mcpMarketApi, type LocalMcpServer } from '@/lib/api';
 import { openSettingsSurface } from '@/lib/api/settingsWindow';
 import { HOST_MULTI_AGENT_ID, createPluginControlApi } from '@/lib/api/plugins';
 import type {
+  PluginCliCatalog,
   PluginMcpPluginStatus,
   PluginMcpStatusReport,
 } from '@/lib/api/plugins';
@@ -34,8 +36,14 @@ import { pluginCatalogQueryKey } from '@/pages/plugins/pluginQueries';
 
 export type McpExposureMode = 'auto' | 'full' | 'deferred_proxy';
 
-type ConfigWithMcpExposureMode = Config & {
+export type AgentToolingMode =
+  | 'hybrid_cli_first'
+  | 'mcp_legacy'
+  | 'cli_only_internal';
+
+type ConfigWithToolingModes = Config & {
   mcp_exposure_mode?: McpExposureMode;
+  agent_tooling_mode?: AgentToolingMode;
 };
 
 const MCP_EXPOSURE_OPTIONS: ReadonlyArray<{
@@ -47,12 +55,20 @@ const MCP_EXPOSURE_OPTIONS: ReadonlyArray<{
   { value: 'full', labelKey: 'mcp.exposureMode.full' },
 ];
 
+const AGENT_TOOLING_OPTIONS: ReadonlyArray<{
+  value: 'hybrid_cli_first' | 'mcp_legacy';
+  labelKey: 'mcp.toolingMode.cliFirst' | 'mcp.toolingMode.mcpLegacy';
+}> = [
+  { value: 'hybrid_cli_first', labelKey: 'mcp.toolingMode.cliFirst' },
+  { value: 'mcp_legacy', labelKey: 'mcp.toolingMode.mcpLegacy' },
+];
+
 function isMcpExposureMode(value: unknown): value is McpExposureMode {
   return value === 'auto' || value === 'full' || value === 'deferred_proxy';
 }
 
 function readMcpExposureMode(
-  config: ConfigWithMcpExposureMode | null | undefined
+  config: ConfigWithToolingModes | null | undefined
 ): McpExposureMode {
   return isMcpExposureMode(config?.mcp_exposure_mode)
     ? config.mcp_exposure_mode
@@ -60,14 +76,38 @@ function readMcpExposureMode(
 }
 
 function createMcpExposureModePatch(mode: McpExposureMode): Partial<Config> {
-  const patch: Partial<ConfigWithMcpExposureMode> = {
+  const patch: Partial<ConfigWithToolingModes> = {
     mcp_exposure_mode: mode,
+  };
+  return patch;
+}
+
+function isAgentToolingMode(value: unknown): value is AgentToolingMode {
+  return (
+    value === 'hybrid_cli_first' ||
+    value === 'mcp_legacy' ||
+    value === 'cli_only_internal'
+  );
+}
+
+function readAgentToolingMode(
+  config: ConfigWithToolingModes | null | undefined
+): AgentToolingMode {
+  return isAgentToolingMode(config?.agent_tooling_mode)
+    ? config.agent_tooling_mode
+    : 'hybrid_cli_first';
+}
+
+function createAgentToolingModePatch(mode: AgentToolingMode): Partial<Config> {
+  const patch: Partial<ConfigWithToolingModes> = {
+    agent_tooling_mode: mode,
   };
   return patch;
 }
 
 const POLL_MS = 60_000;
 export const pluginMcpStatusQueryKey = ['plugin-mcp-status'] as const;
+export const pluginCliCatalogQueryKey = ['plugin-cli-catalog'] as const;
 export const localMcpServersQueryKey = ['local-mcp-servers'] as const;
 export const LOCAL_MCP_SERVERS_CHANGED_EVENT = 'dimo:local-mcp-servers-changed';
 
@@ -167,9 +207,13 @@ export function StatusBarMcp() {
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [pendingExposureMode, setPendingExposureMode] =
     useState<McpExposureMode | null>(null);
+  const [pendingToolingMode, setPendingToolingMode] =
+    useState<AgentToolingMode | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const exposureMode = pendingExposureMode ?? readMcpExposureMode(config);
+  const toolingMode = pendingToolingMode ?? readAgentToolingMode(config);
+  const isCliFirst = toolingMode !== 'mcp_legacy';
 
   const query = useQuery({
     queryKey: pluginMcpStatusQueryKey,
@@ -186,6 +230,28 @@ export function StatusBarMcp() {
         return (await mcpMarketApi.scanLocal()) ?? [];
       } catch {
         return [];
+      }
+    },
+    refetchInterval: POLL_MS,
+    refetchOnWindowFocus: true,
+    meta: { suppressGlobalError: true },
+  });
+
+  const cliCatalogQuery = useQuery<PluginCliCatalog>({
+    queryKey: pluginCliCatalogQueryKey,
+    queryFn: async () => {
+      if (typeof api.cliCatalog !== 'function') {
+        return { canonicalEntries: [], namespaces: {}, conflicts: [] };
+      }
+      try {
+        const res = await api.cliCatalog();
+        return {
+          canonicalEntries: res?.canonicalEntries ?? [],
+          namespaces: res?.namespaces ?? {},
+          conflicts: res?.conflicts ?? [],
+        };
+      } catch {
+        return { canonicalEntries: [], namespaces: {}, conflicts: [] };
       }
     },
     refetchInterval: POLL_MS,
@@ -252,6 +318,7 @@ export function StatusBarMcp() {
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pluginMcpStatusQueryKey }),
+        queryClient.invalidateQueries({ queryKey: pluginCliCatalogQueryKey }),
         queryClient.invalidateQueries({ queryKey: pluginCatalogQueryKey }),
       ]);
     } catch (error) {
@@ -310,9 +377,35 @@ export function StatusBarMcp() {
     }
   };
 
-  const isFetchingAny = query.isFetching || localQuery.isFetching;
-  const hasAnyItems =
+  const handleToolingModeChange = async (mode: AgentToolingMode) => {
+    if (mode === toolingMode || pendingToolingMode !== null) {
+      return;
+    }
+    setActionError(null);
+    setPendingToolingMode(mode);
+    try {
+      const saved = await updateAndSaveConfig(
+        createAgentToolingModePatch(mode)
+      );
+      if (!saved) {
+        throw new Error(t('mcp.saveFailed'));
+      }
+    } catch (error) {
+      setActionError(
+        t('mcp.actionFailed', { message: getInvokeErrorMessage(error) })
+      );
+    } finally {
+      setPendingToolingMode(null);
+    }
+  };
+
+  const cliEntries = cliCatalogQuery.data?.canonicalEntries ?? [];
+  const cliNamespaces = cliCatalogQuery.data?.namespaces ?? {};
+  const isFetchingAny =
+    query.isFetching || localQuery.isFetching || cliCatalogQuery.isFetching;
+  const hasMcpItems =
     report.plugins.length > 0 || connectedLocalServers.length > 0;
+  const hasAnyItems = hasMcpItems || cliEntries.length > 0;
   const totalTools = useMemo(
     () =>
       report.plugins.reduce(
@@ -339,6 +432,7 @@ export function StatusBarMcp() {
         if (next) {
           void query.refetch();
           void localQuery.refetch();
+          void cliCatalogQuery.refetch();
         }
       }}
     >
@@ -371,12 +465,76 @@ export function StatusBarMcp() {
             onClick={() => {
               void query.refetch();
               void localQuery.refetch();
+              void cliCatalogQuery.refetch();
             }}
           >
             <RotateCw
               className={cn('h-3.5 w-3.5', isFetchingAny && 'animate-spin')}
             />
           </button>
+        </div>
+        <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[var(--surface-control)] px-2 py-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Terminal className="h-3 w-3 shrink-0" />
+              <span className="truncate">{t('mcp.toolingMode.label')}</span>
+            </span>
+            <div
+              role="radiogroup"
+              aria-label={t('mcp.toolingMode.label')}
+              data-testid="agent-tooling-mode-selector"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-background/70 p-0.5"
+            >
+              {AGENT_TOOLING_OPTIONS.map((option) => {
+                const selected =
+                  option.value === 'hybrid_cli_first'
+                    ? isCliFirst
+                    : toolingMode === 'mcp_legacy';
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={pendingToolingMode !== null}
+                    onClick={() => void handleToolingModeChange(option.value)}
+                    className={cn(
+                      'rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      selected
+                        ? 'bg-[var(--surface-raised-control)] text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {t(option.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div
+            data-testid="host-cli-status"
+            className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+          >
+            <span className="font-mono text-[10px] text-foreground">
+              {t('mcp.hostCli.label')}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'size-1.5 rounded-full',
+                  isCliFirst
+                    ? 'bg-[hsl(var(--success))]'
+                    : 'bg-muted-foreground/40'
+                )}
+              />
+              {isCliFirst
+                ? toolingMode === 'cli_only_internal'
+                  ? t('mcp.hostCli.cliOnly')
+                  : t('mcp.hostCli.ready')
+                : t('mcp.hostCli.mcpFallback')}
+            </span>
+          </div>
         </div>
         <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[var(--surface-control)] px-2 py-1.5">
           <span className="text-xs font-medium text-muted-foreground">
@@ -411,6 +569,113 @@ export function StatusBarMcp() {
             })}
           </div>
         </div>
+        {cliEntries.length > 0 ? (
+          <div
+            data-testid="plugin-cli-extensions-section"
+            className="flex flex-col gap-1 rounded-lg border border-border bg-background"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border bg-[var(--surface-control)] px-2 py-1 text-[11px] font-medium text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <Terminal className="h-3 w-3 shrink-0" />
+                <span>{t('mcp.pluginCli.title')}</span>
+              </span>
+              <span className="font-mono text-[10px] text-foreground">
+                {cliEntries.length}
+              </span>
+            </div>
+            <div className="max-h-36 overflow-y-auto overflow-x-hidden">
+              {cliEntries.map((entry, index) => {
+                const itemKey = `cli:${entry.canonicalKey}`;
+                const isOpen = expanded === itemKey;
+                const resolution = cliNamespaces[entry.namespace];
+                const isConflict = resolution?.status === 'conflict';
+                const isPinned =
+                  resolution?.status === 'pinned' &&
+                  resolution.canonicalKey === entry.canonicalKey;
+                return (
+                  <div
+                    key={itemKey}
+                    className={cn(index > 0 && 'border-t border-border')}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      aria-label={`dimo x ${entry.namespace}`}
+                      className="flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-accent/40"
+                      onClick={() =>
+                        setExpanded((current) =>
+                          current === itemKey ? null : itemKey
+                        )
+                      }
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate font-mono text-[0.75rem] font-medium text-foreground">
+                            dimo x {entry.namespace}
+                          </span>
+                          {isConflict ? (
+                            <span
+                              data-testid={`plugin-cli-conflict-${entry.namespace}`}
+                              className="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-1.5 py-0.2 text-[10px] font-medium text-destructive"
+                            >
+                              {t('mcp.pluginCli.conflict')}
+                            </span>
+                          ) : isPinned ? (
+                            <span className="shrink-0 rounded-full border border-border bg-muted/50 px-1.5 py-0.2 text-[10px] text-muted-foreground">
+                              {t('mcp.pluginCli.pinned')}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="truncate font-mono text-[10px]">
+                            {entry.canonicalKey}
+                          </span>
+                          <span className="shrink-0">
+                            {t('mcp.pluginCli.commandCount', {
+                              count: entry.commands.length,
+                            })}
+                          </span>
+                        </span>
+                      </span>
+                      <ChevronRight
+                        className={cn(
+                          'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform',
+                          isOpen && 'rotate-90'
+                        )}
+                      />
+                    </button>
+                    {isOpen ? (
+                      <div className="space-y-1 border-t border-border bg-background px-2 py-1.5">
+                        {isConflict ? (
+                          <div className="rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 font-mono text-[10px] text-destructive">
+                            {t('mcp.pluginCli.useCanonical', {
+                              canonicalKey: entry.canonicalKey,
+                            })}
+                          </div>
+                        ) : null}
+                        <div className="max-h-36 space-y-1 overflow-y-auto overscroll-contain">
+                          {entry.commands.map((cmd) => (
+                            <div
+                              key={`${entry.canonicalKey}:${cmd.name}`}
+                              className="flex items-center gap-2 px-1 py-0.5"
+                            >
+                              <span className="shrink-0 rounded-full border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                                {cmd.name}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                                {cmd.summary}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         {query.isError ? (
           <p className="text-[0.75rem] text-destructive">
             {t('mcp.loadFailed', {
@@ -423,7 +688,7 @@ export function StatusBarMcp() {
           <p className="text-[0.75rem] text-muted-foreground">
             {t('mcp.hint.empty')}
           </p>
-        ) : (
+        ) : !hasMcpItems ? null : (
           <div className="min-h-0 overflow-y-auto overflow-x-hidden rounded-lg border border-border bg-background">
             {report.plugins.map((plugin, index) => {
               const isOpen = expanded === plugin.pluginId;

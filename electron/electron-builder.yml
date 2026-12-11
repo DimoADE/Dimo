@@ -19,6 +19,8 @@ extraResources:
     to: frontend-dist
   - from: resources/bin
     to: bin
+  - from: resources/plugin-cli
+    to: plugin-cli
   - from: build/icons
     to: icons
     filter:

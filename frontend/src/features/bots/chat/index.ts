@@ -11,6 +11,11 @@ export {
   type BotTaskPlanCardProps,
 } from './BotTaskPlanCard';
 export {
+  BotWorkersComposerDock,
+  type BotWorkersComposerDockItem,
+  type BotWorkersComposerDockProps,
+} from './BotWorkersComposerDock';
+export {
   BotV2SessionSettings,
   type BotV2SessionSettingsProps,
 } from './BotV2SessionSettings';

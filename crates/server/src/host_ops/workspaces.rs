@@ -98,7 +98,7 @@ impl ServerApplicationDomains {
         args: Value,
     ) -> Result<Value, ApplicationError> {
         self.git_read(
-            self.worktree_path(parse(args)?).await?,
+            self.worktree_path_optional_repo(parse(args)?).await?,
             git::GitService::get_detailed_status,
         )
         .await
@@ -177,7 +177,7 @@ impl ServerApplicationDomains {
         args: Value,
     ) -> Result<Value, ApplicationError> {
         self.git_read(
-            self.worktree_path(parse(args)?).await?,
+            self.worktree_path_optional_repo(parse(args)?).await?,
             git::GitService::get_file_diffs,
         )
         .await
@@ -536,6 +536,39 @@ impl ServerApplicationDomains {
             .ok_or_else(|| ApplicationError::not_found(format!("workspace {workspace_id}")))
     }
 
+    pub(crate) async fn worktree_path_optional_repo(
+        &self,
+        args: WorkspaceOptionalRepoArgs,
+    ) -> Result<PathBuf, ApplicationError> {
+        let repo_id = match args.repo_id {
+            Some(id) => id,
+            None => {
+                let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+                    &self.pool,
+                    args.workspace_id,
+                )
+                .await
+                .map_err(internal_error)?;
+                let primary = members
+                    .iter()
+                    .find(|m| m.is_primary)
+                    .or_else(|| members.first())
+                    .ok_or_else(|| {
+                        ApplicationError::not_found(format!(
+                            "workspace {} has no linked repository",
+                            args.workspace_id
+                        ))
+                    })?;
+                primary.repo.id
+            }
+        };
+        self.worktree_path(WorkspaceRepoArgs {
+            workspace_id: args.workspace_id,
+            repo_id,
+        })
+        .await
+    }
+
     pub(crate) async fn worktree_path(
         &self,
         args: WorkspaceRepoArgs,
@@ -667,6 +700,14 @@ struct EnsureWorkspaceArgs {
 pub(crate) struct WorkspaceRepoArgs {
     pub(crate) workspace_id: Uuid,
     pub(crate) repo_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceOptionalRepoArgs {
+    pub(crate) workspace_id: Uuid,
+    #[serde(default)]
+    pub(crate) repo_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]

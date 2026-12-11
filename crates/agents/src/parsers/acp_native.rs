@@ -1251,7 +1251,7 @@ fn upsert_tool_call(
     if hosted_chunk.is_some() {
         hosted_emitted.insert(id.to_string(), true);
     }
-    let meta = folded_map.map(serde_json::Value::Object);
+    let mut meta = folded_map.map(serde_json::Value::Object);
     let (title, raw_input_owned) = match crate::grok_mcp::unwrap_grok_use_tool(raw_input) {
         Some((inner_name, inner_input)) => (Some(inner_name), Some(inner_input)),
         None => (
@@ -1259,6 +1259,51 @@ fn upsert_tool_call(
             raw_input.cloned(),
         ),
     };
+    let mut resolved_kind: Option<String> = kind.map(str::to_string);
+    let existing_title_for_cls = title.as_deref().or_else(|| {
+        tool_use_index
+            .get(id)
+            .copied()
+            .and_then(|idx| match blocks.get(idx) {
+                Some(ContentBlock::ToolUse { tool_name, .. }) => Some(tool_name.as_str()),
+                _ => None,
+            })
+    });
+    let cls_input = raw_input_owned
+        .as_ref()
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if let Some(sub_cls) = crate::engine::classify_subagent_tool_call(
+        existing_title_for_cls.unwrap_or(""),
+        &cls_input,
+        meta.as_ref().and_then(serde_json::Value::as_object),
+    ) {
+        resolved_kind = Some(sub_cls.semantic_kind);
+        if let Some(sub_meta_obj) = sub_cls
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("subagent"))
+            .and_then(serde_json::Value::as_object)
+        {
+            let mut root_obj = match meta {
+                Some(serde_json::Value::Object(obj)) => obj,
+                _ => serde_json::Map::new(),
+            };
+            let mut merged_sub = root_obj
+                .get("subagent")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in sub_meta_obj {
+                merged_sub.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            root_obj.insert(
+                "subagent".to_string(),
+                serde_json::Value::Object(merged_sub),
+            );
+            meta = Some(serde_json::Value::Object(root_obj));
+        }
+    }
     let own_input = json_value_to_text(&raw_input_owned).filter(|t| !t.trim().is_empty());
     let synthesized_edit = if own_input.is_none() {
         synthesize_edit_input_from_diffs(content)
@@ -1349,7 +1394,9 @@ fn upsert_tool_call(
                 if let Some(s) = status.filter(|s| !s.is_empty()) {
                     *existing_status = Some(s.to_string());
                 }
-                if let Some(k) = kind.filter(|k| !k.is_empty()) {
+                if let Some(k) = resolved_kind.as_deref().filter(|k| !k.is_empty())
+                    && !(existing_kind.as_deref() == Some("subagent") && k == "other")
+                {
                     *existing_kind = Some(k.to_string());
                 }
                 if input_preview
@@ -1374,7 +1421,7 @@ fn upsert_tool_call(
                 tool_use_id: Some(id.to_string()),
                 tool_name: title.unwrap_or_else(|| "tool".to_string()),
                 status: status.map(str::to_string),
-                kind: kind.map(str::to_string),
+                kind: resolved_kind,
                 input_preview,
                 meta,
                 images: images.clone(),

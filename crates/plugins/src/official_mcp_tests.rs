@@ -246,6 +246,148 @@ fn resolve_mcp_exposure_mode_negotiates_per_agent() {
 }
 
 #[test]
+fn resolve_agent_tooling_mode_honors_env_override_and_safety_fallbacks() {
+    // 1. Env override takes precedence when valid.
+    assert_eq!(
+        resolve_agent_tooling_mode("hybrid_cli_first", Some("mcp_legacy"), true, true),
+        "mcp_legacy"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("mcp_legacy", Some("  HYBRID_CLI_FIRST "), true, true),
+        "hybrid_cli_first"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("mcp_legacy", Some("cli_only_internal"), true, true),
+        "cli_only_internal"
+    );
+
+    // 2. Invalid/blank env override is ignored and falls through to configured mode.
+    assert_eq!(
+        resolve_agent_tooling_mode("mcp_legacy", Some("not_a_mode"), true, true),
+        "mcp_legacy"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("cli_only_internal", Some("   "), true, true),
+        "cli_only_internal"
+    );
+
+    // 3. Unknown configured mode defaults to hybrid_cli_first (when binary + shell available).
+    assert_eq!(
+        resolve_agent_tooling_mode("unknown", None, true, true),
+        "hybrid_cli_first"
+    );
+
+    // 4. Missing CLI binary ALWAYS downgrades to mcp_legacy to prevent regressions.
+    assert_eq!(
+        resolve_agent_tooling_mode("hybrid_cli_first", None, false, true),
+        "mcp_legacy"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("cli_only_internal", None, false, true),
+        "mcp_legacy"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("mcp_legacy", Some("cli_only_internal"), false, true),
+        "mcp_legacy"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("hybrid_cli_first", None, false, false),
+        "mcp_legacy"
+    );
+
+    // 5. No-shell engine downgrades hybrid_cli_first to mcp_legacy, while
+    //    cli_only_internal still skips internal MCP when CLI binary is available.
+    assert_eq!(
+        resolve_agent_tooling_mode("hybrid_cli_first", None, true, false),
+        "mcp_legacy"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("cli_only_internal", None, true, false),
+        "cli_only_internal"
+    );
+    assert_eq!(
+        resolve_agent_tooling_mode("mcp_legacy", None, true, false),
+        "mcp_legacy"
+    );
+
+    // 6. Runtime atomic toggle getter/setter/reset.
+    let runtime = OfficialMcpRuntime::default();
+    assert_eq!(runtime.agent_tooling_mode_str(), "hybrid_cli_first");
+    runtime.set_agent_tooling_mode_str("mcp_legacy");
+    assert_eq!(runtime.agent_tooling_mode_str(), "mcp_legacy");
+    runtime.set_agent_tooling_mode_str(" CLI_ONLY_INTERNAL ");
+    assert_eq!(runtime.agent_tooling_mode_str(), "cli_only_internal");
+    runtime.set_agent_tooling_mode_str("unknown");
+    assert_eq!(runtime.agent_tooling_mode_str(), "hybrid_cli_first");
+    runtime.set_agent_tooling_mode_str("mcp_legacy");
+    runtime.reset();
+    assert_eq!(runtime.agent_tooling_mode_str(), "hybrid_cli_first");
+}
+
+#[test]
+fn agent_supports_cli_first_gates_incompatible_engines_and_integrates_with_tooling_mode() {
+    for supported in [
+        "claude_code",
+        "codex",
+        "antigravity",
+        "opencode",
+        "kimi_code",
+        "grok",
+        "cursor",
+        "pi",
+        "cline",
+        "openclaw",
+        "hermes",
+        "codebuddy",
+        "deepseek_harness",
+        "qoder",
+        "kiro",
+        "auggie",
+        "trae",
+        "command_code",
+        "zcode",
+        "omp",
+        "muse_code",
+        "muse-code",
+        "muse",
+        "  Muse_Code  ",
+        "custom.acp-agent",
+    ] {
+        assert!(
+            agent_supports_cli_first(supported),
+            "expected {supported} to support CLI-first"
+        );
+        assert_eq!(
+            resolve_agent_tooling_mode(
+                "hybrid_cli_first",
+                None,
+                true,
+                agent_supports_cli_first(supported)
+            ),
+            "hybrid_cli_first",
+            "expected hybrid_cli_first for {supported}"
+        );
+    }
+
+    for unsupported in ["qa_mock", "qamock", "QA_MOCK"] {
+        assert!(
+            !agent_supports_cli_first(unsupported),
+            "expected {unsupported} to opt out of CLI-first"
+        );
+        assert_eq!(
+            resolve_agent_tooling_mode(
+                "hybrid_cli_first",
+                None,
+                true,
+                agent_supports_cli_first(unsupported)
+            ),
+            "mcp_legacy",
+            "expected hybrid_cli_first to fall back to mcp_legacy for {unsupported}"
+        );
+    }
+}
+
+#[test]
 fn host_delegation_survives_plugin_sync_and_ignores_packages() {
     let runtime = OfficialMcpRuntime::default();
     let package = plugin(

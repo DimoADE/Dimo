@@ -127,6 +127,10 @@ const CONSUMERS = {
     file: 'frontend/src/pages/settings/RemoteClientSettings.tsx',
     symbol: 'provisioner',
   },
+  'cli.command': {
+    file: 'crates/plugins/src/cli_extensions.rs',
+    symbol: 'CliExtensionRegistry',
+  },
 };
 
 /** Kinds the manifest accepts but no Host runtime consumes. */

@@ -24,13 +24,15 @@ use uuid::Uuid;
 
 use crate::models::bot_v2::{
     BotDb, BotV2DbError, GroupMembershipV2Db, GroupSpaceV2Db, NewBotRow, NewGroupSpaceV2Row,
-    UpsertGroupMembershipV2Row, ensure_bot_v2_schema,
+    UpdateBotRow, UpsertGroupMembershipV2Row, ensure_bot_v2_schema,
 };
 
 /// Well-known `legacy_id` key for the top-level Bot v2 migration completion marker.
 pub const MIGRATION_RUN_MARKER_KEY: &str = "bot_v2_legacy_cutover";
 /// Well-known `legacy_id` key recording that the user completed or skipped connector inheritance.
 pub const CONNECTOR_INHERITANCE_RESOLVED_KEY: &str = "connector_inheritance_resolved";
+/// Well-known `legacy_id` key recording that legacy seat/supervisor duplicates were reconciled.
+pub const LEGACY_DEDUP_RECONCILED_KEY: &str = "bot_v2_legacy_dedup_v1";
 
 /// Entity kind discriminator persisted in `bot_v2_migration_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,10 +76,13 @@ pub struct LegacyBotSnapshot {
     pub slug_hint: String,
     pub agent_id: Option<String>,
     pub model: Option<String>,
+    pub avatar_json: Option<String>,
     pub persona_prompt: Option<String>,
     pub is_supervisor: bool,
     pub primary_conversation_id: Option<String>,
     pub legacy_direct_space_ids: Vec<String>,
+    #[serde(default)]
+    pub collapsed_legacy_member_ids: Vec<String>,
     pub created_at: String,
 }
 
@@ -145,12 +150,15 @@ pub struct DbMigrationReport {
     pub already_migrated: bool,
     pub migrated_bots: usize,
     pub skipped_bots: usize,
+    pub deduplicated_bots: usize,
     pub migrated_groups: usize,
     pub skipped_groups: usize,
     pub migrated_memberships: usize,
     pub preserved_conversation_links: usize,
     pub bot_mappings: Vec<MigratedBotRecord>,
     pub group_mappings: Vec<MigratedGroupRecord>,
+    #[serde(default)]
+    pub merged_bot_homes: Vec<(String, String)>,
     pub warnings: Vec<String>,
 }
 
@@ -328,6 +336,42 @@ pub async fn delete_migration_mapping(
     Ok(result.rows_affected() > 0)
 }
 
+/// Records a collapsed legacy bot alias in `bot_v2_migration_state`, clearing any stale
+/// `primary_conversation_id` so canonical bot conversation lookups never pick up a collapsed seat.
+async fn upsert_collapsed_bot_migration_mapping(
+    pool: &SqlitePool,
+    legacy_id: &str,
+    canonical_v2_id: &str,
+    reason: &str,
+) -> Result<(), BotV2DbError> {
+    ensure_migration_state_table(pool).await?;
+    let serialized = serde_json::to_string(&json!({
+        "collapsedInto": canonical_v2_id,
+        "reason": reason,
+    }))
+    .map_err(|err| BotV2DbError::InvalidRow {
+        column: "bot_v2_migration_state.metadata_json",
+        reason: err.to_string(),
+    })?;
+    let now = now_rfc3339();
+    sqlx::query(
+        "INSERT INTO bot_v2_migration_state (
+            entity_kind, legacy_id, v2_id, primary_conversation_id, metadata_json, migrated_at
+         ) VALUES ('bot', ?, ?, NULL, ?, ?)
+         ON CONFLICT(entity_kind, legacy_id) DO UPDATE SET
+            v2_id = excluded.v2_id,
+            primary_conversation_id = NULL,
+            metadata_json = excluded.metadata_json",
+    )
+    .bind(legacy_id)
+    .bind(canonical_v2_id)
+    .bind(&serialized)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Looks up the preserved legacy `primary_conversation_id` for a migrated v2 Bot or GroupSpace.
 pub async fn get_migrated_primary_conversation_id(
     pool: &SqlitePool,
@@ -340,7 +384,10 @@ pub async fn get_migrated_primary_conversation_id(
     let cid: Option<Option<String>> = sqlx::query_scalar(
         "SELECT primary_conversation_id
          FROM bot_v2_migration_state
-         WHERE entity_kind = ? AND v2_id = ?
+         WHERE entity_kind = ?
+           AND v2_id = ?
+           AND primary_conversation_id IS NOT NULL
+         ORDER BY (legacy_id = v2_id) DESC, migrated_at ASC
          LIMIT 1",
     )
     .bind(entity_kind.as_str())
@@ -662,6 +709,23 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
         }
     }
 
+    let mut direct_message_counts: HashMap<String, i64> = HashMap::new();
+    if table_exists(pool, "collaboration_space_messages").await? {
+        let rows = sqlx::query(
+            "SELECT space_id, COUNT(*) AS msg_count
+             FROM collaboration_space_messages
+             WHERE space_id LIKE 'direct:%'
+             GROUP BY space_id",
+        )
+        .fetch_all(pool)
+        .await?;
+        for row in rows {
+            let space_id: String = row.try_get("space_id")?;
+            let count: i64 = row.try_get("msg_count")?;
+            direct_message_counts.insert(space_id, count);
+        }
+    }
+
     let mut bots_by_id: BTreeMap<String, LegacyBotSnapshot> = BTreeMap::new();
 
     if has_members {
@@ -681,6 +745,11 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
         } else {
             "NULL AS model"
         };
+        let avatar_expr = if cols.contains("avatar") {
+            "avatar"
+        } else {
+            "NULL AS avatar"
+        };
         let persona_expr = if cols.contains("persona_prompt") {
             "persona_prompt"
         } else {
@@ -698,8 +767,8 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
         };
 
         let sql = format!(
-            "SELECT id, name, {role_expr}, {agent_expr}, {model_expr}, {persona_expr},
-                    {supervisor_expr}, {created_at_expr}
+            "SELECT id, name, {role_expr}, {agent_expr}, {model_expr}, {avatar_expr},
+                    {persona_expr}, {supervisor_expr}, {created_at_expr}
              FROM collaboration_members
              ORDER BY created_at ASC, id ASC"
         );
@@ -715,6 +784,7 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             let role_id = normalize_non_empty(row.try_get("role_id")?);
             let agent_id = normalize_non_empty(row.try_get("agent")?);
             let model = normalize_non_empty(row.try_get("model")?);
+            let avatar_json = normalize_legacy_avatar_json(row.try_get("avatar")?);
             let direct_persona = normalize_non_empty(row.try_get("persona_prompt")?);
             let is_supervisor: i64 = row.try_get("is_supervisor")?;
             let created_at: String = row.try_get("created_at")?;
@@ -762,33 +832,86 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
                     name,
                     agent_id,
                     model,
+                    avatar_json,
                     persona_prompt,
                     is_supervisor: is_supervisor != 0,
                     primary_conversation_id,
                     legacy_direct_space_ids,
+                    collapsed_legacy_member_ids: Vec::new(),
                     created_at,
                 },
             );
         }
     }
 
-    // Backfill agent members present only in `collaboration_space_members` (pre-identity schemas).
+    // Map every known legacy `conversation_id` to its canonical `collaboration_members.id`.
+    // In v1 databases, `collaboration_space_members.member_id` was often a per-space seat UUID
+    // distinct from `collaboration_members.id`, while sharing the exact same `conversation_id`
+    // as `collaboration_thread_members`. Indexing by `conversation_id` prevents spawning a
+    // duplicate ghost Bot for each legacy seat row.
+    let mut conversation_to_canonical_member_id: HashMap<String, String> = HashMap::new();
+    for tm in thread_members.iter().filter(|tm| tm.status == "active") {
+        if bots_by_id.contains_key(&tm.member_id) && !tm.conversation_id.trim().is_empty() {
+            conversation_to_canonical_member_id
+                .entry(tm.conversation_id.trim().to_string())
+                .or_insert_with(|| tm.member_id.clone());
+        }
+    }
+    for tm in &thread_members {
+        if bots_by_id.contains_key(&tm.member_id) && !tm.conversation_id.trim().is_empty() {
+            conversation_to_canonical_member_id
+                .entry(tm.conversation_id.trim().to_string())
+                .or_insert_with(|| tm.member_id.clone());
+        }
+    }
+    for bot in bots_by_id.values() {
+        if let Some(cid) = bot.primary_conversation_id.as_deref() {
+            conversation_to_canonical_member_id
+                .entry(cid.to_string())
+                .or_insert_with(|| bot.legacy_member_id.clone());
+        }
+    }
+
+    let mut seat_to_canonical_member_id: HashMap<String, String> = HashMap::new();
+
+    // Backfill agent members present only in `collaboration_space_members` (pre-identity schemas),
+    // collapsing per-space seat aliases that already correspond to a canonical `collaboration_members` Bot.
     for seat in space_members.iter().filter(|s| s.kind == "agent") {
-        if let Some(existing) = bots_by_id.get_mut(&seat.member_id) {
-            if existing.primary_conversation_id.is_none()
-                && (is_direct_space_id(&seat.space_id)
-                    || agent_members_by_space
-                        .get(&seat.space_id)
-                        .is_some_and(|list| list.len() == 1))
-            {
-                existing.primary_conversation_id = seat.conversation_id.clone();
-                push_unique_non_empty(
-                    &mut existing.legacy_direct_space_ids,
-                    seat.conversation_id.as_deref(),
-                );
+        let resolved_canonical_id = if bots_by_id.contains_key(&seat.member_id) {
+            Some(seat.member_id.clone())
+        } else {
+            seat.conversation_id
+                .as_deref()
+                .and_then(|cid| conversation_to_canonical_member_id.get(cid))
+                .cloned()
+        };
+
+        if let Some(canonical_id) = resolved_canonical_id {
+            if seat.member_id != canonical_id {
+                seat_to_canonical_member_id.insert(seat.member_id.clone(), canonical_id.clone());
             }
-            if let Some(stripped) = strip_direct_prefix(&seat.space_id) {
-                push_unique_non_empty(&mut existing.legacy_direct_space_ids, Some(stripped));
+            if let Some(existing) = bots_by_id.get_mut(&canonical_id) {
+                if seat.member_id != canonical_id {
+                    push_unique_non_empty(
+                        &mut existing.collapsed_legacy_member_ids,
+                        Some(&seat.member_id),
+                    );
+                }
+                if existing.primary_conversation_id.is_none()
+                    && (is_direct_space_id(&seat.space_id)
+                        || agent_members_by_space
+                            .get(&seat.space_id)
+                            .is_some_and(|list| list.len() == 1))
+                {
+                    existing.primary_conversation_id = seat.conversation_id.clone();
+                    push_unique_non_empty(
+                        &mut existing.legacy_direct_space_ids,
+                        seat.conversation_id.as_deref(),
+                    );
+                }
+                if let Some(stripped) = strip_direct_prefix(&seat.space_id) {
+                    push_unique_non_empty(&mut existing.legacy_direct_space_ids, Some(stripped));
+                }
             }
             continue;
         }
@@ -812,6 +935,12 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             push_unique_non_empty(&mut legacy_direct_space_ids, Some(stripped));
         }
 
+        if let Some(cid) = seat.conversation_id.as_deref() {
+            conversation_to_canonical_member_id
+                .entry(cid.to_string())
+                .or_insert_with(|| seat.member_id.clone());
+        }
+
         bots_by_id.insert(
             seat.member_id.clone(),
             LegacyBotSnapshot {
@@ -820,14 +949,138 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
                 name,
                 agent_id: None,
                 model: None,
+                avatar_json: None,
                 persona_prompt,
                 is_supervisor: false,
                 primary_conversation_id: seat.conversation_id.clone(),
                 legacy_direct_space_ids,
+                collapsed_legacy_member_ids: Vec::new(),
                 created_at: String::new(),
             },
         );
     }
+
+    // Legacy v1 seeded one `Master` supervisor (`is_supervisor = 1`) per workspace, whereas
+    // Bot v2 has a single global supervisor. Collapse extra legacy supervisors into the single
+    // canonical supervisor so upgrading from multi-workspace v1 never produces N Master bots.
+    let supervisor_ids: Vec<String> = bots_by_id
+        .values()
+        .filter(|bot| bot.is_supervisor)
+        .map(|bot| bot.legacy_member_id.clone())
+        .collect();
+    if supervisor_ids.len() > 1 {
+        let mut group_member_ids: HashSet<String> = HashSet::new();
+        for space in &spaces {
+            if is_direct_space_id(&space.id)
+                || threads_by_id.get(&space.id).map(String::as_str) == Some("direct")
+            {
+                continue;
+            }
+            if let Some(seats) = agent_members_by_space.get(&space.id) {
+                for seat in seats {
+                    let canonical = seat_to_canonical_member_id
+                        .get(&seat.member_id)
+                        .cloned()
+                        .unwrap_or_else(|| seat.member_id.clone());
+                    group_member_ids.insert(canonical);
+                }
+            }
+            for tm in thread_members
+                .iter()
+                .filter(|tm| tm.thread_id == space.id && tm.status == "active")
+            {
+                group_member_ids.insert(tm.member_id.clone());
+            }
+        }
+
+        let mut ranked = supervisor_ids;
+        ranked.sort_by(|a, b| {
+            let bot_a = &bots_by_id[a];
+            let bot_b = &bots_by_id[b];
+            let in_group_a = group_member_ids.contains(a);
+            let in_group_b = group_member_ids.contains(b);
+            let msg_a = direct_message_counts
+                .get(&format!("direct:{a}"))
+                .copied()
+                .unwrap_or(0);
+            let msg_b = direct_message_counts
+                .get(&format!("direct:{b}"))
+                .copied()
+                .unwrap_or(0);
+            in_group_b
+                .cmp(&in_group_a)
+                .then_with(|| msg_b.cmp(&msg_a))
+                .then_with(|| bot_b.agent_id.is_some().cmp(&bot_a.agent_id.is_some()))
+                .then_with(|| {
+                    bot_b
+                        .primary_conversation_id
+                        .is_some()
+                        .cmp(&bot_a.primary_conversation_id.is_some())
+                })
+                .then_with(|| {
+                    (bot_a.created_at.is_empty(), bot_a.created_at.as_str())
+                        .cmp(&(bot_b.created_at.is_empty(), bot_b.created_at.as_str()))
+                })
+                .then_with(|| a.cmp(b))
+        });
+
+        let canonical_supervisor_id = ranked[0].clone();
+        for extra_id in ranked.into_iter().skip(1) {
+            let Some(extra) = bots_by_id.remove(&extra_id) else {
+                continue;
+            };
+            for target in seat_to_canonical_member_id.values_mut() {
+                if *target == extra_id {
+                    *target = canonical_supervisor_id.clone();
+                }
+            }
+            seat_to_canonical_member_id.insert(extra_id.clone(), canonical_supervisor_id.clone());
+            for target in conversation_to_canonical_member_id.values_mut() {
+                if *target == extra_id {
+                    *target = canonical_supervisor_id.clone();
+                }
+            }
+
+            if let Some(canonical) = bots_by_id.get_mut(&canonical_supervisor_id) {
+                push_unique_non_empty(&mut canonical.collapsed_legacy_member_ids, Some(&extra_id));
+                for alias in extra.collapsed_legacy_member_ids {
+                    push_unique_non_empty(&mut canonical.collapsed_legacy_member_ids, Some(&alias));
+                }
+                for dir_id in extra.legacy_direct_space_ids {
+                    push_unique_non_empty(&mut canonical.legacy_direct_space_ids, Some(&dir_id));
+                }
+                if canonical.agent_id.is_none() {
+                    canonical.agent_id = extra.agent_id;
+                }
+                if canonical.model.is_none() {
+                    canonical.model = extra.model;
+                }
+                if canonical.avatar_json.is_none() {
+                    canonical.avatar_json = extra.avatar_json;
+                }
+                if canonical.persona_prompt.is_none() {
+                    canonical.persona_prompt = extra.persona_prompt;
+                }
+                if canonical.primary_conversation_id.is_none() {
+                    canonical.primary_conversation_id = extra.primary_conversation_id;
+                }
+            }
+        }
+    }
+
+    let canonical_bot_ids: HashSet<String> = bots_by_id.keys().cloned().collect();
+    let resolve_canonical_member = |raw_id: &str, conv_id: Option<&str>| -> String {
+        if canonical_bot_ids.contains(raw_id) {
+            return raw_id.to_string();
+        }
+        if let Some(mapped) = seat_to_canonical_member_id.get(raw_id) {
+            return mapped.clone();
+        }
+        if let Some(mapped) = conv_id.and_then(|cid| conversation_to_canonical_member_id.get(cid)) {
+            return mapped.clone();
+        }
+        raw_id.to_string()
+    };
 
     let mut groups = Vec::new();
     let mut warnings = Vec::new();
@@ -842,20 +1095,24 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
         }
 
         let mut member_conversations: BTreeMap<String, Option<String>> = BTreeMap::new();
-        if let Some(seats) = agent_members_by_space.get(&space.id) {
-            for seat in seats {
-                member_conversations
-                    .entry(seat.member_id.clone())
-                    .or_insert_with(|| seat.conversation_id.clone());
-            }
-        }
         for tm in thread_members
             .iter()
             .filter(|tm| tm.thread_id == space.id && tm.status == "active")
         {
+            let canonical_id =
+                resolve_canonical_member(&tm.member_id, Some(tm.conversation_id.as_str()));
             member_conversations
-                .entry(tm.member_id.clone())
+                .entry(canonical_id)
                 .or_insert_with(|| Some(tm.conversation_id.clone()));
+        }
+        if let Some(seats) = agent_members_by_space.get(&space.id) {
+            for seat in seats {
+                let canonical_id =
+                    resolve_canonical_member(&seat.member_id, seat.conversation_id.as_deref());
+                member_conversations
+                    .entry(canonical_id)
+                    .or_insert_with(|| seat.conversation_id.clone());
+            }
         }
 
         let is_multi_member_group = member_conversations.len() >= 2
@@ -886,6 +1143,11 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             continue;
         }
 
+        let resolved_lead_member_id = space
+            .lead_member_id
+            .as_deref()
+            .map(|lead_id| resolve_canonical_member(lead_id, None));
+
         let mut members = Vec::with_capacity(member_conversations.len());
         let mut has_supervisor = false;
         let mut has_lead = false;
@@ -897,7 +1159,7 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             let role = if is_supervisor {
                 has_supervisor = true;
                 GroupMemberRole::Supervisor
-            } else if space.lead_member_id.as_deref() == Some(member_id.as_str()) {
+            } else if resolved_lead_member_id.as_deref() == Some(member_id.as_str()) {
                 has_lead = true;
                 GroupMemberRole::Lead
             } else {
@@ -933,7 +1195,7 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             legacy_space_id: space.id.clone(),
             name: group_name,
             workspace_id: space.workspace_id.clone(),
-            lead_member_id: space.lead_member_id.clone(),
+            lead_member_id: resolved_lead_member_id,
             primary_conversation_id,
             governance_mode,
             members,
@@ -1024,6 +1286,350 @@ fn take_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn normalize_legacy_avatar_json(raw: Option<String>) -> Option<String> {
+    let trimmed = normalize_non_empty(raw)?;
+    let parsed: Value = serde_json::from_str(&trimmed).ok()?;
+    let obj = parsed.as_object()?;
+    let has_color = obj.get("color").and_then(Value::as_str).is_some();
+    let has_shape = obj.get("shape").and_then(Value::as_str).is_some();
+    let has_expression = obj.get("expression").and_then(Value::as_str).is_some();
+    if has_color && has_shape && has_expression {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+fn group_role_rank(role: GroupMemberRole) -> u8 {
+    match role {
+        GroupMemberRole::Supervisor => 3,
+        GroupMemberRole::Lead => 2,
+        GroupMemberRole::Member => 1,
+    }
+}
+
+async fn transfer_bot_references_before_delete(
+    pool: &SqlitePool,
+    dup_bot_id: &str,
+    canonical_bot_id: &str,
+) -> Result<(), BotV2DbError> {
+    if table_exists(pool, "group_memberships_v2").await? {
+        let dup_memberships = GroupMembershipV2Db::list_by_bot(pool, dup_bot_id).await?;
+        for mem in dup_memberships {
+            let existing_canonical = GroupMembershipV2Db::list_by_group(pool, &mem.group_id)
+                .await?
+                .into_iter()
+                .find(|m| m.bot_id == canonical_bot_id);
+            if let Some(existing) = existing_canonical {
+                if group_role_rank(mem.role) > group_role_rank(existing.role) {
+                    let _ = GroupMembershipV2Db::upsert(
+                        pool,
+                        UpsertGroupMembershipV2Row {
+                            id: existing.id,
+                            group_id: existing.group_id,
+                            bot_id: existing.bot_id,
+                            role: mem.role,
+                        },
+                    )
+                    .await?;
+                }
+                let _ = GroupMembershipV2Db::delete(pool, &mem.group_id, dup_bot_id).await?;
+            } else {
+                sqlx::query("UPDATE group_memberships_v2 SET bot_id = ? WHERE id = ?")
+                    .bind(canonical_bot_id)
+                    .bind(&mem.id)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+    }
+
+    if table_exists(pool, "bot_items").await? {
+        sqlx::query("UPDATE bot_items SET bot_id = ? WHERE bot_id = ?")
+            .bind(canonical_bot_id)
+            .bind(dup_bot_id)
+            .execute(pool)
+            .await?;
+    }
+
+    if table_exists(pool, "bot_worker_runs").await? {
+        sqlx::query("UPDATE bot_worker_runs SET bot_id = ? WHERE bot_id = ?")
+            .bind(canonical_bot_id)
+            .bind(dup_bot_id)
+            .execute(pool)
+            .await?;
+    }
+
+    if table_exists(pool, "memory_tidy_runs").await? {
+        sqlx::query("UPDATE memory_tidy_runs SET bot_id = ? WHERE bot_id = ?")
+            .bind(canonical_bot_id)
+            .bind(dup_bot_id)
+            .execute(pool)
+            .await?;
+    }
+
+    if table_exists(pool, "bot_connector_bindings").await? {
+        let rows = sqlx::query(
+            "SELECT id, binding_id FROM bot_connector_bindings
+             WHERE owner_kind = 'bot' AND owner_id = ?",
+        )
+        .bind(dup_bot_id)
+        .fetch_all(pool)
+        .await?;
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let binding_id: String = row.try_get("binding_id")?;
+            let conflict: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM bot_connector_bindings
+                 WHERE owner_kind = 'bot' AND owner_id = ? AND binding_id = ?
+                 LIMIT 1",
+            )
+            .bind(canonical_bot_id)
+            .bind(&binding_id)
+            .fetch_optional(pool)
+            .await?;
+            if conflict.is_some() {
+                sqlx::query("DELETE FROM bot_connector_bindings WHERE id = ?")
+                    .bind(&id)
+                    .execute(pool)
+                    .await?;
+            } else {
+                sqlx::query("UPDATE bot_connector_bindings SET owner_id = ? WHERE id = ?")
+                    .bind(canonical_bot_id)
+                    .bind(&id)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+    }
+
+    // Re-point single-bot runtime keys in `bot_v2_migration_state` (`entity_kind = 'run'`).
+    for prefix in [
+        "coordinator_chat:",
+        "coordinator_primary_chat:",
+        "worker_wake:",
+        "connector_offers:",
+    ] {
+        let dup_key = format!("{prefix}{dup_bot_id}");
+        let canonical_key = format!("{prefix}{canonical_bot_id}");
+        if get_migration_mapping(pool, MigrationEntityKind::Run, &dup_key)
+            .await?
+            .is_some()
+        {
+            if get_migration_mapping(pool, MigrationEntityKind::Run, &canonical_key)
+                .await?
+                .is_none()
+            {
+                sqlx::query(
+                    "UPDATE bot_v2_migration_state
+                     SET legacy_id = ?, v2_id = ?
+                     WHERE entity_kind = 'run' AND legacy_id = ?",
+                )
+                .bind(&canonical_key)
+                .bind(canonical_bot_id)
+                .bind(&dup_key)
+                .execute(pool)
+                .await?;
+            } else {
+                let _ = delete_migration_mapping(pool, MigrationEntityKind::Run, &dup_key).await?;
+            }
+        }
+    }
+
+    // Re-point group chat conversation keys `group_chat_conv:{group_id}:{dup_bot_id}`.
+    let dup_group_suffix = format!(":{dup_bot_id}");
+    let run_rows = sqlx::query(
+        "SELECT legacy_id FROM bot_v2_migration_state
+         WHERE entity_kind = 'run' AND legacy_id LIKE 'group_chat_conv:%'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in run_rows {
+        let legacy_id: String = row.try_get("legacy_id")?;
+        if let Some(group_prefix) = legacy_id.strip_suffix(&dup_group_suffix) {
+            let canonical_key = format!("{group_prefix}:{canonical_bot_id}");
+            if get_migration_mapping(pool, MigrationEntityKind::Run, &canonical_key)
+                .await?
+                .is_none()
+            {
+                sqlx::query(
+                    "UPDATE bot_v2_migration_state
+                     SET legacy_id = ?, v2_id = ?
+                     WHERE entity_kind = 'run' AND legacy_id = ?",
+                )
+                .bind(&canonical_key)
+                .bind(canonical_bot_id)
+                .bind(&legacy_id)
+                .execute(pool)
+                .await?;
+            } else {
+                let _ =
+                    delete_migration_mapping(pool, MigrationEntityKind::Run, &legacy_id).await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// One-time idempotent repair pass for databases previously migrated before legacy seat and
+/// multi-workspace supervisor deduplication landed. Merges duplicate ghost/supervisor bots into
+/// their canonical Bot without losing items, worker runs, memberships, connectors, or sessions.
+async fn reconcile_legacy_bot_duplicates(
+    pool: &SqlitePool,
+    snapshot: &LegacyDbSnapshot,
+    report: &mut DbMigrationReport,
+) -> Result<(), BotV2DbError> {
+    if get_migration_mapping(pool, MigrationEntityKind::Run, LEGACY_DEDUP_RECONCILED_KEY)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+
+    if !table_exists(pool, "bots").await? {
+        return Ok(());
+    }
+
+    for bot_snap in &snapshot.bots {
+        let canonical_mapping =
+            get_migration_mapping(pool, MigrationEntityKind::Bot, &bot_snap.legacy_member_id)
+                .await?;
+        let canonical_bot = if let Some(mapping) = &canonical_mapping {
+            BotDb::get_by_id(pool, &mapping.v2_id).await?
+        } else {
+            BotDb::get_by_id(pool, &bot_snap.legacy_member_id).await?
+        };
+        let Some(canonical) = canonical_bot else {
+            continue;
+        };
+
+        let mut merged_agent = canonical.default_agent_id.clone();
+        let mut merged_model = canonical.default_model.clone();
+        let mut merged_avatar = canonical.avatar_json.clone();
+        let mut promote_supervisor = false;
+
+        for dup_legacy_id in &bot_snap.collapsed_legacy_member_ids {
+            let dup_mapping =
+                get_migration_mapping(pool, MigrationEntityKind::Bot, dup_legacy_id).await?;
+            let dup_v2_id = dup_mapping
+                .as_ref()
+                .map(|m| m.v2_id.clone())
+                .unwrap_or_else(|| dup_legacy_id.clone());
+
+            if dup_v2_id != canonical.id
+                && let Some(dup_bot) = BotDb::get_by_id(pool, &dup_v2_id).await?
+            {
+                transfer_bot_references_before_delete(pool, &dup_bot.id, &canonical.id).await?;
+
+                if dup_bot.is_supervisor == Some(true) {
+                    promote_supervisor = true;
+                }
+                if merged_agent.is_none() {
+                    merged_agent = dup_bot.default_agent_id.clone();
+                }
+                if merged_model.is_none() {
+                    merged_model = dup_bot.default_model.clone();
+                }
+                if merged_avatar.is_none() {
+                    merged_avatar = dup_bot.avatar_json.clone();
+                }
+
+                // Rewrite any migration rows previously pointing at the deleted duplicate bot.
+                let collapsed_meta = json!({
+                    "collapsedInto": canonical.id,
+                    "reason": "legacy_dedup_v1",
+                })
+                .to_string();
+                sqlx::query(
+                    "UPDATE bot_v2_migration_state
+                     SET v2_id = ?, primary_conversation_id = NULL, metadata_json = ?
+                     WHERE entity_kind = 'bot' AND v2_id = ?",
+                )
+                .bind(&canonical.id)
+                .bind(&collapsed_meta)
+                .bind(&dup_bot.id)
+                .execute(pool)
+                .await?;
+
+                if dup_bot.home_path != canonical.home_path {
+                    report
+                        .merged_bot_homes
+                        .push((dup_bot.home_path.clone(), canonical.home_path.clone()));
+                }
+
+                let _ = BotDb::delete(pool, &dup_bot.id).await?;
+                report.deduplicated_bots += 1;
+            }
+
+            upsert_collapsed_bot_migration_mapping(
+                pool,
+                dup_legacy_id,
+                &canonical.id,
+                "legacy_dedup_v1",
+            )
+            .await?;
+        }
+
+        if merged_agent.is_none() {
+            merged_agent = bot_snap.agent_id.clone();
+        }
+        if merged_model.is_none() {
+            merged_model = bot_snap.model.clone();
+        }
+        if merged_avatar.is_none() {
+            merged_avatar = bot_snap.avatar_json.clone();
+        }
+        if bot_snap.is_supervisor && canonical.is_supervisor != Some(true) {
+            let another_supervisor_exists: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM bots WHERE is_supervisor = 1 AND id != ? LIMIT 1",
+            )
+            .bind(&canonical.id)
+            .fetch_optional(pool)
+            .await?;
+            if another_supervisor_exists.is_none() {
+                promote_supervisor = true;
+            }
+        }
+
+        let agent_changed = merged_agent != canonical.default_agent_id;
+        let model_changed = merged_model != canonical.default_model;
+        let avatar_changed = merged_avatar != canonical.avatar_json;
+        let supervisor_changed = promote_supervisor && canonical.is_supervisor != Some(true);
+
+        if agent_changed || model_changed || avatar_changed || supervisor_changed {
+            let _ = BotDb::update(
+                pool,
+                &canonical.id,
+                UpdateBotRow {
+                    name: None,
+                    default_agent_id: agent_changed.then_some(merged_agent),
+                    default_model: model_changed.then_some(merged_model),
+                    avatar_json: avatar_changed.then_some(merged_avatar),
+                    is_supervisor: supervisor_changed.then_some(true),
+                    status: None,
+                },
+            )
+            .await?;
+        }
+    }
+
+    upsert_migration_mapping(
+        pool,
+        MigrationEntityKind::Run,
+        LEGACY_DEDUP_RECONCILED_KEY,
+        "completed",
+        None,
+        &json!({
+            "deduplicatedBots": report.deduplicated_bots,
+            "mergedBotHomes": report.merged_bot_homes.len(),
+        }),
+    )
+    .await?;
+
+    Ok(())
+}
+
 /// Persists the `MIGRATION_RUN_MARKER_KEY = "completed"` marker in `bot_v2_migration_state`.
 ///
 /// Callers performing multi-phase migration (DB + filesystem + Vault) should invoke this only
@@ -1076,6 +1682,16 @@ pub async fn migrate_legacy_db_with_options(
     let has_groups_table = table_exists(pool, "group_spaces_v2").await?;
     let has_memberships_table = table_exists(pool, "group_memberships_v2").await?;
 
+    let mut report = DbMigrationReport {
+        dry_run,
+        warnings: snapshot.warnings.clone(),
+        ..Default::default()
+    };
+
+    if !dry_run && has_bots_table {
+        reconcile_legacy_bot_duplicates(pool, &snapshot, &mut report).await?;
+    }
+
     let mut used_bot_slugs: HashSet<String> = if has_bots_table {
         sqlx::query_scalar::<_, String>("SELECT slug FROM bots")
             .fetch_all(pool)
@@ -1086,6 +1702,15 @@ pub async fn migrate_legacy_db_with_options(
         HashSet::new()
     };
 
+    let mut has_existing_supervisor = if has_bots_table {
+        sqlx::query_scalar::<_, i64>("SELECT 1 FROM bots WHERE is_supervisor = 1 LIMIT 1")
+            .fetch_optional(pool)
+            .await?
+            .is_some()
+    } else {
+        false
+    };
+
     let mut used_group_slugs: HashSet<String> = if has_groups_table {
         sqlx::query_scalar::<_, String>("SELECT slug FROM group_spaces_v2")
             .fetch_all(pool)
@@ -1094,12 +1719,6 @@ pub async fn migrate_legacy_db_with_options(
             .collect()
     } else {
         HashSet::new()
-    };
-
-    let mut report = DbMigrationReport {
-        dry_run,
-        warnings: snapshot.warnings.clone(),
-        ..Default::default()
     };
 
     let mut legacy_to_v2_bot_id: HashMap<String, String> = HashMap::new();
@@ -1133,6 +1752,17 @@ pub async fn migrate_legacy_db_with_options(
                 )
                 .await?;
             }
+            if !dry_run {
+                for alias_id in &bot_snap.collapsed_legacy_member_ids {
+                    upsert_collapsed_bot_migration_mapping(
+                        pool,
+                        alias_id,
+                        &existing.id,
+                        "legacy_alias",
+                    )
+                    .await?;
+                }
+            }
             let preserved_cid = existing_mapping
                 .and_then(|m| m.primary_conversation_id)
                 .or_else(|| bot_snap.primary_conversation_id.clone());
@@ -1140,6 +1770,9 @@ pub async fn migrate_legacy_db_with_options(
                 report.preserved_conversation_links += 1;
             }
             legacy_to_v2_bot_id.insert(bot_snap.legacy_member_id.clone(), existing.id.clone());
+            for alias_id in &bot_snap.collapsed_legacy_member_ids {
+                legacy_to_v2_bot_id.insert(alias_id.clone(), existing.id.clone());
+            }
             report.skipped_bots += 1;
             report.bot_mappings.push(MigratedBotRecord {
                 legacy_member_id: bot_snap.legacy_member_id.clone(),
@@ -1165,6 +1798,7 @@ pub async fn migrate_legacy_db_with_options(
             .join(crate::models::bot_v2::bot_home_dir_name(&v2_id))
             .to_string_lossy()
             .into_owned();
+        let should_mark_supervisor = bot_snap.is_supervisor && !has_existing_supervisor;
 
         let bot_record = if dry_run {
             let now = now_rfc3339();
@@ -1175,8 +1809,8 @@ pub async fn migrate_legacy_db_with_options(
                 home_path,
                 default_agent_id: bot_snap.agent_id.clone(),
                 default_model: bot_snap.model.clone(),
-                avatar_json: None,
-                is_supervisor: Some(false),
+                avatar_json: bot_snap.avatar_json.clone(),
+                is_supervisor: Some(should_mark_supervisor),
                 status: BotStatus::Active,
                 created_at: now.clone(),
                 updated_at: now,
@@ -1193,12 +1827,15 @@ pub async fn migrate_legacy_db_with_options(
                     home_path,
                     default_agent_id: bot_snap.agent_id.clone(),
                     default_model: bot_snap.model.clone(),
-                    avatar_json: None,
-                    is_supervisor: false,
+                    avatar_json: bot_snap.avatar_json.clone(),
+                    is_supervisor: should_mark_supervisor,
                     status: BotStatus::Active,
                 },
             )
             .await?;
+            if should_mark_supervisor {
+                has_existing_supervisor = true;
+            }
             upsert_migration_mapping(
                 pool,
                 MigrationEntityKind::Bot,
@@ -1208,6 +1845,10 @@ pub async fn migrate_legacy_db_with_options(
                 &json!({ "legacyDirectSpaceIds": bot_snap.legacy_direct_space_ids }),
             )
             .await?;
+            for alias_id in &bot_snap.collapsed_legacy_member_ids {
+                upsert_collapsed_bot_migration_mapping(pool, alias_id, &inserted.id, "legacy_alias")
+                    .await?;
+            }
             inserted
         };
 
@@ -1215,6 +1856,9 @@ pub async fn migrate_legacy_db_with_options(
             report.preserved_conversation_links += 1;
         }
         legacy_to_v2_bot_id.insert(bot_snap.legacy_member_id.clone(), bot_record.id.clone());
+        for alias_id in &bot_snap.collapsed_legacy_member_ids {
+            legacy_to_v2_bot_id.insert(alias_id.clone(), bot_record.id.clone());
+        }
         report.migrated_bots += 1;
         report.bot_mappings.push(MigratedBotRecord {
             legacy_member_id: bot_snap.legacy_member_id.clone(),
@@ -1412,7 +2056,8 @@ pub async fn migrate_legacy_db_with_options(
     report.already_migrated = snapshot.already_completed
         && report.migrated_bots == 0
         && report.migrated_groups == 0
-        && report.migrated_memberships == 0;
+        && report.migrated_memberships == 0
+        && report.deduplicated_bots == 0;
 
     if !dry_run && write_completion_marker {
         mark_migration_run_completed(
@@ -1421,6 +2066,7 @@ pub async fn migrate_legacy_db_with_options(
                 "totalBots": report.bot_mappings.len(),
                 "totalGroups": report.group_mappings.len(),
                 "lastRunMigratedBots": report.migrated_bots,
+                "lastRunDeduplicatedBots": report.deduplicated_bots,
                 "lastRunMigratedGroups": report.migrated_groups,
                 "preservedConversationLinks": report.preserved_conversation_links,
             }),
@@ -1959,5 +2605,402 @@ mod tests {
                 .is_empty(),
             "removed memberships must not be re-added by startup migration"
         );
+    }
+
+    #[tokio::test]
+    async fn deduplicates_space_member_seat_uuids_and_collapses_multi_workspace_masters() {
+        let pool = memory_pool(true).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bots_root = tmp.path().join("bots");
+        let groups_root = tmp.path().join("groups");
+
+        let conv_master_1 = Uuid::new_v4().to_string();
+        let conv_master_2 = Uuid::new_v4().to_string();
+        let conv_push = Uuid::new_v4().to_string();
+        let conv_ui = Uuid::new_v4().to_string();
+        let conv_group_master = Uuid::new_v4().to_string();
+        let conv_group_push = Uuid::new_v4().to_string();
+
+        // Two per-workspace Master supervisors + two regular Bots in `collaboration_members`.
+        sqlx::query(
+            "INSERT INTO collaboration_members
+                (id, name, avatar, agent, model, persona_prompt, is_supervisor, created_at)
+             VALUES
+                ('mem-master-ws1', 'Master', '{\"color\":\"#000000\",\"shape\":\"circle\",\"expression\":\"neutral\"}', 'claude_code', NULL, 'Main supervisor', 1, '2026-11-17T08:00:00Z'),
+                ('mem-master-ws2', 'Master', '{\"color\":\"#000000\",\"shape\":\"circle\",\"expression\":\"neutral\"}', 'antigravity', NULL, 'Secondary workspace supervisor', 1, '2026-11-27T03:00:00Z'),
+                ('mem-push', '推送专家', '{\"color\":\"#8c8c8c\",\"shape\":\"triangle\",\"expression\":\"neutral\"}', 'antigravity', NULL, 'Daily digest', 0, '2026-11-19T13:00:00Z'),
+                ('mem-ui', 'UI大师', '{\"color\":\"#0db49b\",\"shape\":\"droplet\",\"expression\":\"neutral\"}', 'antigravity', NULL, 'UI design', 0, '2026-11-30T10:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert collaboration_members");
+
+        sqlx::query(
+            "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at)
+             VALUES
+                ('direct:mem-master-ws1', 'direct', 'Master', 'ws-1', '2026-11-17T08:00:00Z'),
+                ('direct:mem-master-ws2', 'direct', 'Master', 'ws-2', '2026-11-27T03:00:00Z'),
+                ('direct:mem-push', 'direct', '推送专家', 'ws-1', '2026-11-19T13:00:00Z'),
+                ('direct:mem-ui', 'direct', 'UI大师', 'ws-1', '2026-11-30T10:00:00Z'),
+                ('group-research', 'group', '调研与复刻组', 'ws-1', '2026-11-27T13:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert collaboration_threads");
+
+        sqlx::query(
+            "INSERT INTO collaboration_thread_members (thread_id, member_id, conversation_id, status, joined_at)
+             VALUES
+                ('direct:mem-master-ws1', 'mem-master-ws1', ?, 'active', '2026-11-17T08:00:00Z'),
+                ('direct:mem-master-ws2', 'mem-master-ws2', ?, 'active', '2026-11-27T03:00:00Z'),
+                ('direct:mem-push', 'mem-push', ?, 'active', '2026-11-19T13:00:00Z'),
+                ('direct:mem-ui', 'mem-ui', ?, 'active', '2026-11-30T10:00:00Z'),
+                ('group-research', 'mem-master-ws1', ?, 'active', '2026-11-27T13:00:00Z'),
+                ('group-research', 'mem-push', ?, 'active', '2026-11-27T13:00:00Z')",
+        )
+        .bind(&conv_master_1)
+        .bind(&conv_master_2)
+        .bind(&conv_push)
+        .bind(&conv_ui)
+        .bind(&conv_group_master)
+        .bind(&conv_group_push)
+        .execute(&pool)
+        .await
+        .expect("insert collaboration_thread_members");
+
+        sqlx::query(
+            "INSERT INTO collaboration_spaces (id, workspace_id, name, created_by_conversation_id, lead_member_id, created_at)
+             VALUES ('group-research', 'ws-1', '调研与复刻组', NULL, 'seat-group-master', '2026-11-27T13:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert collaboration_spaces");
+
+        // Legacy per-space seat UUIDs in `collaboration_space_members` (distinct from `collaboration_members.id`,
+        // sharing the exact same `conversation_id`s as `collaboration_thread_members`).
+        sqlx::query(
+            "INSERT INTO collaboration_space_members (space_id, member_id, conversation_id, nickname, kind, visible_to_agents)
+             VALUES
+                ('unassigned:ws-1', 'seat-master-ws1', ?, 'Master', 'agent', 1),
+                ('unassigned:ws-2', 'seat-master-ws2', ?, 'Master', 'agent', 1),
+                ('unassigned:ws-1', 'seat-push-dm', ?, '推送专家', 'agent', 1),
+                ('unassigned:ws-1', 'seat-ui-dm', ?, 'UI大师', 'agent', 1),
+                ('group-research', 'seat-group-master', ?, 'Master', 'agent', 1),
+                ('group-research', 'seat-group-push', ?, '推送专家', 'agent', 1)",
+        )
+        .bind(&conv_master_1)
+        .bind(&conv_master_2)
+        .bind(&conv_push)
+        .bind(&conv_ui)
+        .bind(&conv_group_master)
+        .bind(&conv_group_push)
+        .execute(&pool)
+        .await
+        .expect("insert collaboration_space_members");
+
+        let report = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
+            .await
+            .expect("fresh migration");
+        assert_eq!(report.migrated_bots, 3);
+        assert_eq!(report.migrated_groups, 1);
+        assert_eq!(report.migrated_memberships, 2);
+
+        let bots = BotDb::list(&pool, None).await.expect("list bots");
+        assert_eq!(bots.len(), 3, "must have exactly 1 Master + 2 user bots");
+
+        let master = BotDb::get_by_id(&pool, "mem-master-ws1")
+            .await
+            .expect("get master")
+            .expect("canonical ws1 master chosen");
+        assert_eq!(master.is_supervisor, Some(true));
+        assert_eq!(master.default_agent_id.as_deref(), Some("claude_code"));
+        assert!(master.avatar_json.is_some());
+
+        let push = BotDb::get_by_id(&pool, "mem-push")
+            .await
+            .expect("get push")
+            .expect("push exists");
+        assert_eq!(push.is_supervisor, Some(false));
+        assert_eq!(push.default_agent_id.as_deref(), Some("antigravity"));
+        assert!(push.avatar_json.is_some());
+
+        // Primary conversation lookup must return the DM conversation, never the group seat conversation.
+        assert_eq!(
+            get_migrated_primary_conversation_id(&pool, MigrationEntityKind::Bot, "mem-push")
+                .await
+                .expect("push primary conv")
+                .as_deref(),
+            Some(conv_push.as_str())
+        );
+
+        let memberships = GroupMembershipV2Db::list_by_group(&pool, "group-research")
+            .await
+            .expect("group memberships");
+        assert_eq!(memberships.len(), 2, "group must have 2 canonical members, not 4");
+        assert!(memberships.iter().any(|m| m.bot_id == "mem-master-ws1" && m.role == GroupMemberRole::Supervisor));
+        assert!(memberships.iter().any(|m| m.bot_id == "mem-push" && m.role == GroupMemberRole::Member));
+
+        let rerun = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
+            .await
+            .expect("idempotent rerun");
+        assert!(rerun.already_migrated);
+        assert_eq!(rerun.migrated_bots, 0);
+        assert_eq!(rerun.deduplicated_bots, 0);
+        assert_eq!(BotDb::list(&pool, None).await.expect("bots after rerun").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn reconciles_already_migrated_duplicate_bots_without_losing_references() {
+        let pool = memory_pool(true).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bots_root = tmp.path().join("bots");
+        let groups_root = tmp.path().join("groups");
+
+        let conv_master_1 = Uuid::new_v4().to_string();
+        let conv_master_2 = Uuid::new_v4().to_string();
+        let conv_push = Uuid::new_v4().to_string();
+        let conv_group_master = Uuid::new_v4().to_string();
+        let conv_group_push = Uuid::new_v4().to_string();
+        let conv_v2_coord = Uuid::new_v4().to_string();
+
+        // Seed legacy tables matching a real v1 multi-workspace DB.
+        sqlx::query(
+            "INSERT INTO collaboration_members (id, name, avatar, agent, is_supervisor, created_at)
+             VALUES
+                ('mem-master-ws1', 'Master', '{\"color\":\"#000000\",\"shape\":\"circle\",\"expression\":\"neutral\"}', 'claude_code', 1, '2026-11-17T08:00:00Z'),
+                ('mem-master-ws2', 'Master', '{\"color\":\"#000000\",\"shape\":\"circle\",\"expression\":\"neutral\"}', 'antigravity', 1, '2026-11-27T03:00:00Z'),
+                ('mem-push', '推送专家', '{\"color\":\"#8c8c8c\",\"shape\":\"triangle\",\"expression\":\"neutral\"}', 'antigravity', 0, '2026-11-19T13:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed members");
+
+        sqlx::query(
+            "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at)
+             VALUES
+                ('direct:mem-master-ws1', 'direct', 'Master', 'ws-1', '2026-11-17T08:00:00Z'),
+                ('direct:mem-master-ws2', 'direct', 'Master', 'ws-2', '2026-11-27T03:00:00Z'),
+                ('direct:mem-push', 'direct', '推送专家', 'ws-1', '2026-11-19T13:00:00Z'),
+                ('group-research', 'group', '调研与复刻组', 'ws-1', '2026-11-27T13:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed threads");
+
+        sqlx::query(
+            "INSERT INTO collaboration_thread_members (thread_id, member_id, conversation_id, status, joined_at)
+             VALUES
+                ('direct:mem-master-ws1', 'mem-master-ws1', ?, 'active', '2026-11-17T08:00:00Z'),
+                ('direct:mem-master-ws2', 'mem-master-ws2', ?, 'active', '2026-11-27T03:00:00Z'),
+                ('direct:mem-push', 'mem-push', ?, 'active', '2026-11-19T13:00:00Z'),
+                ('group-research', 'mem-master-ws1', ?, 'active', '2026-11-27T13:00:00Z'),
+                ('group-research', 'mem-push', ?, 'active', '2026-11-27T13:00:00Z')",
+        )
+        .bind(&conv_master_1)
+        .bind(&conv_master_2)
+        .bind(&conv_push)
+        .bind(&conv_group_master)
+        .bind(&conv_group_push)
+        .execute(&pool)
+        .await
+        .expect("seed thread members");
+
+        sqlx::query(
+            "INSERT INTO collaboration_spaces (id, workspace_id, name, created_by_conversation_id, lead_member_id, created_at)
+             VALUES ('group-research', 'ws-1', '调研与复刻组', NULL, 'seat-group-master', '2026-11-27T13:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed spaces");
+
+        sqlx::query(
+            "INSERT INTO collaboration_space_members (space_id, member_id, conversation_id, nickname, kind, visible_to_agents)
+             VALUES
+                ('unassigned:ws-2', 'seat-master-ws2', ?, 'Master', 'agent', 1),
+                ('unassigned:ws-1', 'seat-push-dm', ?, '推送专家', 'agent', 1),
+                ('group-research', 'seat-group-master', ?, 'Master', 'agent', 1),
+                ('group-research', 'seat-group-push', ?, '推送专家', 'agent', 1)",
+        )
+        .bind(&conv_master_2)
+        .bind(&conv_push)
+        .bind(&conv_group_master)
+        .bind(&conv_group_push)
+        .execute(&pool)
+        .await
+        .expect("seed space members");
+
+        // Simulate the buggy pre-fix migration output: 6 duplicate rows in `bots`, ghost seat
+        // `seat-master-ws2` marked as supervisor, 4 duplicate rows in `group_memberships_v2`,
+        // plus user data (bot_items + coordinator_chat) attached to a duplicate ghost bot.
+        ensure_bot_v2_schema(&pool).await.expect("bot v2 schema");
+        ensure_migration_state_table(&pool)
+            .await
+            .expect("migration state");
+
+        for (id, slug, name, agent, is_sup) in [
+            ("mem-master-ws1", "master", "Master", Some("claude_code"), false),
+            ("mem-master-ws2", "master-2", "Master", Some("antigravity"), false),
+            ("seat-master-ws2", "master-3", "Master", None, true),
+            ("seat-group-master", "master-4", "Master", None, false),
+            ("mem-push", "bot", "推送专家", Some("antigravity"), false),
+            ("seat-push-dm", "bot-2", "推送专家", None, false),
+            ("seat-group-push", "bot-3", "推送专家", None, false),
+        ] {
+            BotDb::insert(
+                &pool,
+                NewBotRow {
+                    id: id.to_string(),
+                    slug: slug.to_string(),
+                    name: name.to_string(),
+                    home_path: bots_root.join(id).to_string_lossy().into_owned(),
+                    default_agent_id: agent.map(str::to_string),
+                    default_model: None,
+                    avatar_json: None,
+                    is_supervisor: is_sup,
+                    status: BotStatus::Active,
+                },
+            )
+            .await
+            .expect("insert pre-existing bot");
+        }
+
+        for (legacy_id, cid) in [
+            ("mem-master-ws1", &conv_master_1),
+            ("mem-master-ws2", &conv_master_2),
+            ("seat-master-ws2", &conv_master_2),
+            ("seat-group-master", &conv_group_master),
+            ("mem-push", &conv_push),
+            ("seat-push-dm", &conv_push),
+            ("seat-group-push", &conv_group_push),
+        ] {
+            upsert_migration_mapping(
+                &pool,
+                MigrationEntityKind::Bot,
+                legacy_id,
+                legacy_id,
+                Some(cid),
+                &json!({}),
+            )
+            .await
+            .expect("seed bot mapping");
+        }
+
+        // Attach a V2 item & coordinator chat to the duplicate ghost bot `seat-push-dm`.
+        sqlx::query(
+            "INSERT INTO bot_items (id, bot_id, title, summary)
+             VALUES ('item-from-dup', 'seat-push-dm', 'Follow up', 'Saved on ghost bot')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed bot_items on dup");
+        upsert_migration_mapping(
+            &pool,
+            MigrationEntityKind::Run,
+            "coordinator_chat:seat-push-dm",
+            "seat-push-dm",
+            Some(&conv_v2_coord),
+            &json!({}),
+        )
+        .await
+        .expect("seed coordinator_chat on dup");
+
+        GroupSpaceV2Db::insert(
+            &pool,
+            NewGroupSpaceV2Row {
+                id: "group-research".to_string(),
+                slug: "group".to_string(),
+                name: "调研与复刻组".to_string(),
+                home_path: groups_root.join("group").to_string_lossy().into_owned(),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                tag_hue: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("seed group");
+        for (bot_id, role) in [
+            ("mem-master-ws1", GroupMemberRole::Supervisor),
+            ("seat-group-master", GroupMemberRole::Lead),
+            ("mem-push", GroupMemberRole::Member),
+            ("seat-group-push", GroupMemberRole::Member),
+        ] {
+            GroupMembershipV2Db::upsert(
+                &pool,
+                UpsertGroupMembershipV2Row {
+                    id: deterministic_membership_id("group-research", bot_id),
+                    group_id: "group-research".to_string(),
+                    bot_id: bot_id.to_string(),
+                    role,
+                },
+            )
+            .await
+            .expect("seed group membership");
+        }
+        mark_migration_run_completed(&pool, &json!({"totalBots": 7}))
+            .await
+            .expect("mark legacy cutover already done");
+
+        // Running migration on the already-upgraded DB must self-heal cleanly.
+        let repaired = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
+            .await
+            .expect("reconcile duplicates");
+        assert!(!repaired.already_migrated);
+        assert_eq!(repaired.deduplicated_bots, 5);
+        assert_eq!(repaired.merged_bot_homes.len(), 5);
+
+        let bots = BotDb::list(&pool, None).await.expect("list bots");
+        assert_eq!(bots.len(), 2, "only canonical Master and 推送专家 should remain");
+
+        let master = BotDb::get_by_id(&pool, "mem-master-ws1")
+            .await
+            .expect("get master")
+            .expect("canonical master");
+        assert_eq!(
+            master.is_supervisor,
+            Some(true),
+            "supervisor flag must transfer from deleted ghost master seat"
+        );
+        assert!(master.avatar_json.is_some(), "avatar_json must be backfilled");
+
+        let push = BotDb::get_by_id(&pool, "mem-push")
+            .await
+            .expect("get push")
+            .expect("canonical push");
+        assert!(push.avatar_json.is_some());
+
+        // User item and coordinator chat from the ghost bot must survive on the canonical bot.
+        let item_bot_id: String =
+            sqlx::query_scalar("SELECT bot_id FROM bot_items WHERE id = 'item-from-dup'")
+                .fetch_one(&pool)
+                .await
+                .expect("item still exists");
+        assert_eq!(item_bot_id, "mem-push");
+        let transferred_coord = get_migration_mapping(
+            &pool,
+            MigrationEntityKind::Run,
+            "coordinator_chat:mem-push",
+        )
+        .await
+        .expect("coord lookup")
+        .expect("coord transferred");
+        assert_eq!(
+            transferred_coord.primary_conversation_id.as_deref(),
+            Some(conv_v2_coord.as_str())
+        );
+
+        let memberships = GroupMembershipV2Db::list_by_group(&pool, "group-research")
+            .await
+            .expect("memberships after repair");
+        assert_eq!(memberships.len(), 2);
+        assert!(memberships.iter().any(|m| m.bot_id == "mem-master-ws1" && m.role == GroupMemberRole::Supervisor));
+        assert!(memberships.iter().any(|m| m.bot_id == "mem-push" && m.role == GroupMemberRole::Member));
+
+        // Subsequent startup must be a clean no-op.
+        let rerun = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
+            .await
+            .expect("rerun after repair");
+        assert!(rerun.already_migrated);
+        assert_eq!(rerun.deduplicated_bots, 0);
+        assert_eq!(BotDb::list(&pool, None).await.expect("bots").len(), 2);
     }
 }

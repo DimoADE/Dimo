@@ -159,7 +159,7 @@ pub(crate) fn muse_capabilities(engine_id: &str) -> EngineCapabilities {
                     ),
                 },
             ],
-            default_mode_id: "default".to_string(),
+            default_mode_id: "full-access".to_string(),
             yolo_mode_id: "full-access".to_string(),
         },
         effort: Some(EngineEffortSpec {

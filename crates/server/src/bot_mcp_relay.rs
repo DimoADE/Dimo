@@ -51,7 +51,6 @@ use utils::secret_scanner::SecretScanner;
 
 use crate::connector_providers::{self, BuiltinConnectorProvider};
 
-const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(3600);
 const DEFAULT_STDIO_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const STDIO_STDERR_TAIL_BYTES: usize = 4096;
@@ -59,13 +58,16 @@ const TOOL_NAMESPACE_SEPARATOR: &str = "__";
 /// Maximum upstream MCP HTTP/stdio response body size (10 MiB) to guard against memory exhaustion.
 pub const MAX_UPSTREAM_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
-/// Authenticated session claims bound to an ephemeral per-session relay bearer token.
+/// Authenticated session claims bound to a Bot or Worker relay bearer token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRelaySessionClaims {
     pub bot_id: String,
     pub worker_run_id: Option<String>,
     pub worker_connector_grants: Vec<String>,
-    pub expires_at: Instant,
+    /// Optional wall-clock expiration. `None` binds the token to the live Bot/Worker lifecycle
+    /// (revoked explicitly on Bot pause/archive/delete or Worker cancel/transfer), preventing
+    /// long-lived agent sessions from hitting 401 mid-conversation.
+    pub expires_at: Option<Instant>,
 }
 
 impl BotRelaySessionClaims {
@@ -78,13 +80,19 @@ impl BotRelaySessionClaims {
 #[derive(Debug, Default)]
 struct TokenRegistryState {
     tokens: HashMap<String, BotRelaySessionClaims>,
+    /// Stable active Coordinator token per `bot_id`, reused across turns and reconnects
+    /// (matching Orca's per-owner `RelayGrants` lifecycle) until explicitly revoked.
+    coordinator_by_bot_id: HashMap<String, String>,
     by_worker_run_id: HashMap<String, Vec<String>>,
 }
 
 impl TokenRegistryState {
     fn prune_expired_locked(&mut self, now: Instant) -> usize {
         let before = self.tokens.len();
-        self.tokens.retain(|_, claims| claims.expires_at > now);
+        self.tokens
+            .retain(|_, claims| claims.expires_at.is_none_or(|exp| exp > now));
+        self.coordinator_by_bot_id
+            .retain(|_, tok| self.tokens.contains_key(tok));
         self.by_worker_run_id.retain(|_, list| {
             list.retain(|tok| self.tokens.contains_key(tok));
             !list.is_empty()
@@ -93,11 +101,11 @@ impl TokenRegistryState {
     }
 }
 
-/// In-memory registry of short-lived per-session bearer tokens for `POST /mcp/bot/{bot_id}`.
+/// In-memory registry of Bot/Worker bearer tokens for `POST /mcp/bot/{bot_id}`.
 #[derive(Debug, Clone)]
 pub struct BotRelayTokenRegistry {
     state: Arc<RwLock<TokenRegistryState>>,
-    default_ttl: Duration,
+    default_ttl: Option<Duration>,
 }
 
 impl Default for BotRelayTokenRegistry {
@@ -107,25 +115,41 @@ impl Default for BotRelayTokenRegistry {
 }
 
 impl BotRelayTokenRegistry {
-    /// Creates a token registry with the default 1-hour TTL.
+    /// Creates a token registry whose Coordinator & Worker tokens are lifetime-bound
+    /// (`default_ttl = None`), matching Orca's `RelayGrants` so long-running sessions never
+    /// expire mid-turn. Connectors and `bot.status == Active` are checked live on every request.
     pub fn new() -> Self {
-        Self::with_default_ttl(DEFAULT_TOKEN_TTL)
-    }
-
-    /// Creates a token registry with a custom default TTL.
-    pub fn with_default_ttl(default_ttl: Duration) -> Self {
         Self {
             state: Arc::new(RwLock::new(TokenRegistryState::default())),
-            default_ttl,
+            default_ttl: None,
         }
     }
 
-    /// Issues an ephemeral Coordinator token scoped strictly to `bot_id`.
-    pub fn issue_coordinator_token(&self, bot_id: impl Into<String>) -> String {
-        self.issue_token_with_ttl(bot_id, None, Vec::new(), self.default_ttl)
+    /// Creates a token registry with a custom finite default TTL.
+    pub fn with_default_ttl(default_ttl: Duration) -> Self {
+        Self {
+            state: Arc::new(RwLock::new(TokenRegistryState::default())),
+            default_ttl: Some(default_ttl),
+        }
     }
 
-    /// Issues an ephemeral Worker token scoped strictly to `bot_id`, `worker_run_id`,
+    /// Returns the active stable Coordinator token scoped strictly to `bot_id`, reusing any
+    /// existing unexpired Coordinator token for that Bot so long-lived agent processes never
+    /// churn tokens across turns or reconnects.
+    pub fn issue_coordinator_token(&self, bot_id: impl Into<String>) -> String {
+        let bot_id = bot_id.into();
+        let now = Instant::now();
+        if let Ok(guard) = self.state.read()
+            && let Some(existing) = guard.coordinator_by_bot_id.get(&bot_id)
+            && let Some(claims) = guard.tokens.get(existing)
+            && claims.expires_at.is_none_or(|exp| exp > now)
+        {
+            return existing.clone();
+        }
+        self.issue_token_internal(bot_id, None, Vec::new(), self.default_ttl, true)
+    }
+
+    /// Issues a Worker token scoped strictly to `bot_id`, `worker_run_id`,
     /// and explicit `worker_connector_grants`.
     pub fn issue_worker_token(
         &self,
@@ -133,15 +157,16 @@ impl BotRelayTokenRegistry {
         worker_run_id: impl Into<String>,
         worker_connector_grants: Vec<String>,
     ) -> String {
-        self.issue_token_with_ttl(
-            bot_id,
+        self.issue_token_internal(
+            bot_id.into(),
             Some(worker_run_id.into()),
             worker_connector_grants,
             self.default_ttl,
+            false,
         )
     }
 
-    /// Issues an ephemeral session token with an explicit TTL, automatically pruning
+    /// Issues a session token with an explicit finite TTL, automatically pruning
     /// any previously expired tokens so the registry never grows unboundedly.
     pub fn issue_token_with_ttl(
         &self,
@@ -150,20 +175,48 @@ impl BotRelayTokenRegistry {
         worker_connector_grants: Vec<String>,
         ttl: Duration,
     ) -> String {
-        let mut raw = [0u8; 32];
-        OsRng.fill_bytes(&mut raw);
-        let token = format!("dimo_brt_{}", URL_SAFE_NO_PAD.encode(raw));
-        let now = Instant::now();
-        let worker_key = worker_run_id.clone();
-        let claims = BotRelaySessionClaims {
-            bot_id: bot_id.into(),
+        self.issue_token_internal(
+            bot_id.into(),
             worker_run_id,
             worker_connector_grants,
-            expires_at: now + ttl,
-        };
+            Some(ttl),
+            false,
+        )
+    }
+
+    fn issue_token_internal(
+        &self,
+        bot_id: String,
+        worker_run_id: Option<String>,
+        worker_connector_grants: Vec<String>,
+        ttl: Option<Duration>,
+        reuse_coordinator_slot: bool,
+    ) -> String {
+        let now = Instant::now();
         if let Ok(mut guard) = self.state.write() {
             guard.prune_expired_locked(now);
+            if reuse_coordinator_slot
+                && worker_run_id.is_none()
+                && let Some(existing) = guard.coordinator_by_bot_id.get(&bot_id)
+                && guard.tokens.contains_key(existing)
+            {
+                return existing.clone();
+            }
+
+            let mut raw = [0u8; 32];
+            OsRng.fill_bytes(&mut raw);
+            let token = format!("dimo_brt_{}", URL_SAFE_NO_PAD.encode(raw));
+            let worker_key = worker_run_id.clone();
+            let claims = BotRelaySessionClaims {
+                bot_id: bot_id.clone(),
+                worker_run_id,
+                worker_connector_grants,
+                expires_at: ttl.map(|d| now + d),
+            };
             guard.tokens.insert(token.clone(), claims);
+            if reuse_coordinator_slot && worker_key.is_none() {
+                guard.coordinator_by_bot_id.insert(bot_id, token.clone());
+            }
             if let Some(worker_id) = worker_key {
                 guard
                     .by_worker_run_id
@@ -171,8 +224,12 @@ impl BotRelayTokenRegistry {
                     .or_default()
                     .push(token.clone());
             }
+            return token;
         }
-        token
+
+        let mut raw = [0u8; 32];
+        OsRng.fill_bytes(&mut raw);
+        format!("dimo_brt_{}", URL_SAFE_NO_PAD.encode(raw))
     }
 
     /// Validates `token` and returns its bound [`BotRelaySessionClaims`] if active and unexpired.
@@ -183,7 +240,7 @@ impl BotRelayTokenRegistry {
             .read()
             .ok()
             .and_then(|guard| guard.tokens.get(token).cloned())?;
-        if entry.expires_at <= now {
+        if entry.expires_at.is_some_and(|exp| exp <= now) {
             self.revoke(token);
             return None;
         }
@@ -198,6 +255,13 @@ impl BotRelayTokenRegistry {
         let Some(removed) = guard.tokens.remove(token) else {
             return false;
         };
+        if guard
+            .coordinator_by_bot_id
+            .get(&removed.bot_id)
+            .is_some_and(|tok| tok == token)
+        {
+            guard.coordinator_by_bot_id.remove(&removed.bot_id);
+        }
         if let Some(worker_id) = removed.worker_run_id {
             let remove_entry = if let Some(list) = guard.by_worker_run_id.get_mut(&worker_id) {
                 list.retain(|tok| tok != token);
@@ -247,6 +311,7 @@ impl BotRelayTokenRegistry {
         let state = &mut *guard;
         let before = state.tokens.len();
         state.tokens.retain(|_, claims| claims.bot_id != trimmed);
+        state.coordinator_by_bot_id.remove(trimmed);
         let removed = before - state.tokens.len();
         if removed > 0 {
             state.by_worker_run_id.retain(|_, list| {
@@ -5624,5 +5689,42 @@ rl.on('line', (line) => {
         )
         .await;
         assert_eq!(other_status, StatusCode::OK);
+    }
+
+    #[test]
+    fn coordinator_tokens_are_stable_and_lifetime_bound_until_revoked() {
+        let registry = BotRelayTokenRegistry::new();
+
+        let tok_1 = registry.issue_coordinator_token("bot-stable");
+        let tok_2 = registry.issue_coordinator_token("bot-stable");
+        assert_eq!(
+            tok_1, tok_2,
+            "coordinator token must be reused per active bot across turns"
+        );
+        assert_eq!(registry.len(), 1);
+
+        let coord_claims = registry
+            .validate(&tok_1)
+            .expect("coordinator token must validate");
+        assert_eq!(coord_claims.expires_at, None);
+
+        let worker_tok = registry.issue_worker_token("bot-stable", "wrk-long", vec![]);
+        let worker_claims = registry
+            .validate(&worker_tok)
+            .expect("worker token must validate");
+        assert_eq!(worker_claims.expires_at, None);
+
+        assert_eq!(registry.prune_expired(), 0);
+        assert!(registry.validate(&tok_1).is_some());
+        assert!(registry.validate(&worker_tok).is_some());
+
+        // Explicit bot revocation invalidates both and causes a fresh token on next issue.
+        assert_eq!(registry.revoke_by_bot_id("bot-stable"), 2);
+        assert!(registry.validate(&tok_1).is_none());
+        assert!(registry.validate(&worker_tok).is_none());
+
+        let tok_after = registry.issue_coordinator_token("bot-stable");
+        assert_ne!(tok_1, tok_after);
+        assert!(registry.validate(&tok_after).is_some());
     }
 }

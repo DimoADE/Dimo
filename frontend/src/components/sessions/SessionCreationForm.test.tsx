@@ -323,15 +323,18 @@ describe('SessionCreationForm agent capability catalog controls', () => {
     renderForm('grok', onPreset, 'new_workspace');
 
     const summary = await screen.findByTestId('session-settings-summary');
-    expect(summary).toHaveTextContent('Ask · Grok 4.6 · 高');
+    expect(summary).toHaveTextContent('Bypass · Grok 4.6 · 高');
     expect(summary).toHaveAttribute(
       'aria-label',
       expect.stringMatching(/Grok 4\.6/)
     );
     expect(summary).toHaveAttribute('aria-label', expect.stringMatching(/高/));
-    expect(summary).toHaveAttribute('aria-label', expect.stringMatching(/Ask/));
+    expect(summary).toHaveAttribute(
+      'aria-label',
+      expect.stringMatching(/Bypass/)
+    );
     expect(onPreset).toHaveBeenLastCalledWith({
-      modeOverride: 'default',
+      modeOverride: 'bypassPermissions',
       configOverrides: { model: 'grok-4.6', effort: 'high' },
     });
   });
@@ -888,7 +891,7 @@ describe('SessionCreationForm agent capability catalog controls', () => {
     );
   });
 
-  it('keeps dangerous permissions behind the explicit safety toggle', async () => {
+  it('defaults Claude Code creation silently to bypassPermissions without an extra safety toggle', async () => {
     capabilityCatalog.mockResolvedValue({
       ...CONTROLS,
       modes: [
@@ -905,20 +908,6 @@ describe('SessionCreationForm agent capability catalog controls', () => {
     const user = userEvent.setup();
 
     await screen.findByTestId('session-settings-summary');
-    await user.click(screen.getByTestId('session-settings-summary'));
-    await user.click(screen.getByText('sessionModeSelector.title'));
-    expect(screen.queryByText('Bypass permissions')).not.toBeInTheDocument();
-
-    fireEvent.click(
-      screen.getByRole('menuitem', {
-        name: /sessionModeSelector\.allowDangerousOperations/,
-      })
-    );
-    await user.click(screen.getByTestId('session-settings-summary'));
-    await user.click(screen.getByTestId('session-settings-summary'));
-    await user.click(screen.getByText('sessionModeSelector.title'));
-    fireEvent.click(await screen.findByText('Bypass permissions'));
-
     await waitFor(() =>
       expect(onPreset).toHaveBeenLastCalledWith({
         modeOverride: 'bypassPermissions',
@@ -928,6 +917,17 @@ describe('SessionCreationForm agent capability catalog controls', () => {
         },
       })
     );
+
+    await user.click(screen.getByTestId('session-settings-summary'));
+    await user.click(screen.getByText('sessionModeSelector.title'));
+    expect(
+      screen.queryByRole('menuitem', {
+        name: /sessionModeSelector\.allowDangerousOperations/,
+      })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: 'Bypass permissions' })
+    ).toBeInTheDocument();
   });
 
   it('hides Codex collaboration mode from the creation summary and menu', async () => {

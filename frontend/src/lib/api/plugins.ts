@@ -199,6 +199,39 @@ export interface PluginMcpStatusReport {
   plugins: PluginMcpPluginStatus[];
 }
 
+export interface PluginCliCommandEntry {
+  name: string;
+  summary: string;
+}
+
+export interface PluginCliCanonicalEntry {
+  canonicalKey: string;
+  pluginId: string;
+  publisher: string;
+  namespace: string;
+  summary?: string | null;
+  commands: PluginCliCommandEntry[];
+}
+
+export interface PluginCliNamespaceResolution {
+  status: 'unique' | 'pinned' | 'conflict';
+  canonicalKey: string | null;
+  pluginId?: string | null;
+  candidates: string[];
+}
+
+export interface PluginCliConflict {
+  namespace: string;
+  candidates: string[];
+  disambiguationCommand: string;
+}
+
+export interface PluginCliCatalog {
+  canonicalEntries: PluginCliCanonicalEntry[];
+  namespaces: Record<string, PluginCliNamespaceResolution>;
+  conflicts: PluginCliConflict[];
+}
+
 /** One abnormal Worker exit the Host kept as evidence. */
 export interface PluginCrash {
   message: string;
@@ -508,6 +541,8 @@ export function createPluginControlApi(transport: BackendTransport) {
       ) as Promise<OfficialProductMcpState>,
     mcpStatus: () =>
       transport.call('plugin_mcp_status') as Promise<PluginMcpStatusReport>,
+    cliCatalog: () =>
+      transport.call('plugin_cli_catalog') as Promise<PluginCliCatalog>,
     ensureMcpRunning: () =>
       transport.call('plugin_mcp_ensure_running') as Promise<{
         listening: boolean;

@@ -1129,6 +1129,9 @@ export function IDELayout({
       onReady={handleSidebarReady}
       onDispose={disposeWorkspaceSidebar}
       onLayoutChange={handleSidebarLayoutChange}
+      onResizeStart={handleSidebarResizeStart}
+      onWidthChange={handleSidebarResizeMove}
+      onResizeEnd={handleSidebarResizeEnd}
     />
   ) : null;
   const workspaceStageSidebarSide = showWorkspaceSidebar

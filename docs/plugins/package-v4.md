@@ -176,13 +176,13 @@ UI 只读取经 Host 验证返回的结构化索引与文档，不在客户端�
 
 纯声明式宿主渲染槽位（如 `app.command`、`app.status`、`app.composer.slash` 等 `L1` descriptor）由宿主组件库直接渲染，无需提供 `entrypoints.app`。
 
-## 6. `integrations`（23 类贡献点）
+## 6. `integrations`（24 类贡献点）
 
 每条 integration 必须声明稳定的 `id` 与宿主识别的 `kind`。运行时 Worker / App 只能绑定清单中已声明的 integration，不得动态注册未声明的 contribution（属于契约校验）。
 
-23 类贡献点按层级划分为四组（各项的 `ready` / `preview` / `unimplemented` 状态与前端/Rust 消费入口以 [`contract-bindings.md`](contract-bindings.md) 为唯一权威）：
+24 类贡献点按层级划分为四组（各项的 `ready` / `preview` / `unimplemented` 状态与前端/Rust 消费入口以 [`contract-bindings.md`](contract-bindings.md) 为唯一权威）：
 
-- **L0 内容与 Agent 集成**：`content.skill`、`content.mcp`、`content.hook`（清单可校验，宿主无静态 Hook 运行时；动态 Turn Hook 请使用 `protocol: "2.0"` 的 `ctx.hooks`）、`workflow.binding`。
+- **L0 内容与 Agent 集成**：`content.skill`、`content.mcp`、`cli.command`（隔离插件 CLI 扩展缝，挂载于 `dimo x`）、`content.hook`（清单可校验，宿主无静态 Hook 运行时；动态 Turn Hook 请使用 `protocol: "2.0"` 的 `ctx.hooks`）、`workflow.binding`。
 - **L1 宿主渲染 UI（Descriptor 轨）**：`app.command`、`app.toolbar`、`app.status`（支持 `status.main` 与 `status.after-mcp` 槽位）、`app.composer.slash`、`app.composer.action`、`app.timeline.card`、`app.settings.section`、`app.rail.section`、`file.opener`、`artifact.preview`。
 - **L2 后台服务与 Provider 接缝**：`host.service`、`provider.model.importSource`、`provider.model.catalog`、`provider.remote.provisioner`。
 - **L3 结构面与自定义视图**：`app.panel`（Dockview 面板，支持 `multiInstance`）、`app.tab`、`app.kanban.view`、`app.settings.page`（设置侧栏整页）、`app.surface`。
@@ -198,6 +198,11 @@ UI 只读取经 Host 验证返回的结构化索引与文档，不在客户端�
   3. `managedRuntime.entrypoint`（包内 STDIO 脚本，宿主解析 Node、入口与 `host.call` 环境）；
   4. 静态 `command` + `args`（STDIO 命令，宿主补全路径与 `cwd`）。
   除 `hostFamilyBinary` 外，资源应声明 `tools` 列表以便状态栏在 Agent 连接前展示工具目录。
+- **`cli.command` 资源格式**：指向 `contents/cli/<namespace>.json`（`schemaVersion: 1`），声明隔离挂载在 `dimo x <namespace|publisher/plugin-id> <subcommand>` 下的声明式子命令集：
+  - `namespace` 为小写 ASCII `[a-z0-9-]{2,32}`，禁止占用官方保留顶层域（`RESERVED_OFFICIAL_DOMAINS`）。
+  - 每条命令必须绑定自身插件的持久化 Worker handler（`{ "type": "worker", "handler": "..." }`，推荐，避免冷启动进程）或自身 `content.mcp` 声明的工具（`{ "type": "mcp", "tool": "..." }`）。
+  - 同名命名空间冲突采用 **Fail-Closed** 策略（退出码 `5`），可通过规范地址 `dimo x <publisher>/<plugin-id>` 或 `dimo plugin cli-alias set <ns> <publisher>/<plugin-id>` 显式解冲突。
+  - 官方参考实现：`plugins/computer-use/contents/cli/computer.json`（与第三方插件完全同权）。
 
 ## 7. `dependencies`（单层扩展规则）
 

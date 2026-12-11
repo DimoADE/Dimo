@@ -3,9 +3,9 @@ use std::{fs, path::Path};
 use serde_json::{Map, Value};
 
 use super::{
-    INTEGRATION_KIND_CONTENT_MCP, INTEGRATION_KIND_CONTENT_SKILL, INTEGRATION_KIND_FILE_OPENER,
-    INTEGRATION_KIND_WORKFLOW_BINDING, manifest_parse::required_string,
-    product_contract::checked_package_path,
+    INTEGRATION_KIND_CLI_COMMAND, INTEGRATION_KIND_CONTENT_MCP, INTEGRATION_KIND_CONTENT_SKILL,
+    INTEGRATION_KIND_FILE_OPENER, INTEGRATION_KIND_WORKFLOW_BINDING,
+    manifest_parse::required_string, product_contract::checked_package_path,
 };
 use crate::PluginError;
 
@@ -191,7 +191,8 @@ pub(super) fn normalize_product_manifest(
             | "app.settings.page"
             | "app.composer.action"
             | "app.rail.section"
-            | "provider.remote.provisioner" => {}
+            | "provider.remote.provisioner"
+            | INTEGRATION_KIND_CLI_COMMAND => {}
             other => {
                 return Err(PluginError::invalid_manifest(format!(
                     "unknown v4 integration kind `{other}`"

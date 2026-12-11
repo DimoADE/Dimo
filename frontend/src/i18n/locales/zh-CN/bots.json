@@ -292,6 +292,14 @@
       "openWorker": "查看 Worker {{id}}",
       "openTimeline": "打开时间线"
     },
+    "workersDock": {
+      "regionLabel": "工作者状态",
+      "tabLabel": "工作者",
+      "collapse": "收起",
+      "expand": "展开",
+      "collapseBatch": "折叠批次 {{title}}",
+      "expandBatch": "展开批次 {{title}}"
+    },
     "forward": {
       "dialogTitle": "转发至助手",
       "dialogDescription": "选择一个或多个助手接收该消息。",
@@ -804,6 +812,8 @@
     "openTimeline": "时间线",
     "handOver": "移交工作区",
     "handingOver": "移交中…",
+    "transferToBot": "转交给其他助手",
+    "transferring": "转交中…",
     "cancel": "取消",
     "cancelling": "取消中…",
     "usageLimitedCountdown": "{{duration}} 后恢复",
@@ -831,6 +841,8 @@
       "handOverSuccess": "已移交到工作区会话。",
       "handOverPromoted": "已提升为工作区会话（{{id}}）。",
       "handOverError": "移交 Worker 失败。",
+      "transferSuccess": "已转交给 {{name}}。",
+      "transferError": "转交 Worker 失败。",
       "cancelled": "已取消 Worker。",
       "cancelError": "取消 Worker 失败。",
       "steerSent": "已向 Worker 发送引导指令。",
@@ -839,6 +851,22 @@
       "steerFinished": "Worker 已结束",
       "steerAria": "Worker 引导指令",
       "actionError": "Worker 操作失败"
+    },
+    "handoff": {
+      "transferTitle": "转交给其他助手",
+      "transferDescription": "选择一个助手接管该 Worker 及其项目 Worktree 会话。",
+      "sessionTitle": "移交给助手",
+      "sessionDescription": "选择一个助手接管该工作区会话，助手将直接跟踪并继续推进任务。",
+      "searchPlaceholder": "搜索助手…",
+      "noBots": "暂无可选的助手。",
+      "notePlaceholder": "补充交接说明或下一步指令（可选）…",
+      "cancel": "取消",
+      "confirmTransfer": "确认转交",
+      "confirmHandOff": "确认移交",
+      "submitting": "处理中…",
+      "transferSuccess": "已转交给 {{name}}",
+      "handOffSuccess": "已移交给 {{name}}",
+      "errorFallback": "操作失败，请稍后重试。"
     },
     "timelineDrawer": {
       "title": "Worker 时间线",

@@ -18328,6 +18328,16 @@ html[data-gpu-mode='software']
   box-shadow: none;
 }
 
+.canvas-surface .canvas-session-card .session-hub-card:focus,
+.canvas-surface .canvas-session-card .session-hub-card:focus-visible,
+.canvas-surface .canvas-session-group .canvas-card-drag-handle > button:focus,
+.canvas-surface
+  .canvas-session-group
+  .canvas-card-drag-handle
+  > button:focus-visible {
+  outline: none;
+}
+
 .canvas-surface
   :is(
     .canvas-session-card .session-hub-card,

@@ -258,6 +258,19 @@ impl PluginControlPlane {
         self.official_mcp.clone()
     }
 
+    /// Builds an immutable [`crate::CliExtensionRegistry`] snapshot from all
+    /// currently enabled plugins and the supplied user alias overrides.
+    pub async fn cli_extension_registry(
+        &self,
+        alias_overrides: &BTreeMap<String, String>,
+    ) -> Result<crate::CliExtensionRegistry, PluginError> {
+        let plugins = self.registry.list_plugins().await?;
+        Ok(crate::CliExtensionRegistry::from_installed_plugins(
+            &plugins,
+            alias_overrides,
+        ))
+    }
+
     pub async fn preview_import(
         &self,
         package: &PluginPackage,

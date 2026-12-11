@@ -341,8 +341,10 @@ impl ProjectionFold {
                             if let Some(title) = tool_call.title {
                                 *tool_name = title;
                             }
-                            if tool_call.kind.is_some() {
-                                *kind = tool_call.kind;
+                            if let Some(next_kind) = tool_call.kind
+                                && !(kind.as_deref() == Some("subagent") && next_kind == "other")
+                            {
+                                *kind = Some(next_kind);
                             }
                             if reported_status.is_some() {
                                 *status = reported_status.clone();
@@ -354,18 +356,7 @@ impl ProjectionFold {
                                 *input_preview = Some(cap_preview_bytes(raw.to_string()));
                             }
                             if let Some(metadata) = tool_call.metadata.clone() {
-                                let merged = match (meta.take(), metadata) {
-                                    (
-                                        Some(serde_json::Value::Object(mut existing_map)),
-                                        serde_json::Value::Object(incoming_map),
-                                    ) => {
-                                        for (k, v) in incoming_map {
-                                            existing_map.insert(k, v);
-                                        }
-                                        serde_json::Value::Object(existing_map)
-                                    }
-                                    (_, incoming) => incoming,
-                                };
+                                let merged = merge_tool_metadata_value(meta.take(), metadata);
                                 *meta = Some(cap_json_value(merged));
                             }
                             if !tool_call.images.is_empty() {
@@ -1243,6 +1234,41 @@ fn apply_session_info_patch(
     }
 }
 
+fn merge_json_objects_recursive(
+    target: &mut serde_json::Map<String, serde_json::Value>,
+    incoming: serde_json::Map<String, serde_json::Value>,
+) {
+    for (key, value) in incoming {
+        match (target.get_mut(&key), value) {
+            (
+                Some(serde_json::Value::Object(existing_child)),
+                serde_json::Value::Object(incoming_child),
+            ) => {
+                merge_json_objects_recursive(existing_child, incoming_child);
+            }
+            (_, next_value) => {
+                target.insert(key, next_value);
+            }
+        }
+    }
+}
+
+fn merge_tool_metadata_value(
+    existing: Option<serde_json::Value>,
+    incoming: serde_json::Value,
+) -> serde_json::Value {
+    match (existing, incoming) {
+        (
+            Some(serde_json::Value::Object(mut existing_map)),
+            serde_json::Value::Object(incoming_map),
+        ) => {
+            merge_json_objects_recursive(&mut existing_map, incoming_map);
+            serde_json::Value::Object(existing_map)
+        }
+        (_, incoming) => incoming,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use agents::{
@@ -1935,6 +1961,92 @@ mod tests {
                 ("q-interrupt".to_string(), Some("cancelled".to_string())),
                 ("q-fail".to_string(), Some("cancelled".to_string())),
             ]
+        );
+    }
+
+    #[test]
+    fn tool_call_upsert_deep_merges_subagent_metadata_and_preserves_subagent_kind() {
+        use agents::conversation::{ContentBlock, ConversationToolCallPatch};
+        let (cid, tid) = (Uuid::new_v4(), Uuid::new_v4());
+        let with_turn = |seq, ev: &ConversationEvent| {
+            let mut r = diagnostic_record(cid, seq, ev);
+            r.turn_id = Some(tid);
+            r
+        };
+        let ev1 = ConversationEvent::ToolCallUpsert {
+            tool_call: ConversationToolCallPatch {
+                tool_call_id: "sub-1".into(),
+                title: Some("Inspect auth".into()),
+                kind: Some("subagent".into()),
+                status: Some("in_progress".into()),
+                raw_input: Some(serde_json::json!({ "description": "Inspect auth" })),
+                raw_output: None,
+                raw_output_append: None,
+                content: None,
+                locations: None,
+                metadata: Some(serde_json::json!({
+                    "claudeCode": { "toolName": "Agent", "subagent": true },
+                    "subagent": { "rawToolName": "Agent", "subagentType": "explore" }
+                })),
+                images: Vec::new(),
+            },
+        };
+        let ev2 = ConversationEvent::ToolCallUpsert {
+            tool_call: ConversationToolCallPatch {
+                tool_call_id: "sub-1".into(),
+                title: None,
+                kind: Some("other".into()),
+                status: Some("completed".into()),
+                raw_input: None,
+                raw_output: Some(serde_json::json!("done")),
+                raw_output_append: None,
+                content: None,
+                locations: None,
+                metadata: Some(serde_json::json!({
+                    "subagent": { "text": "Found 3 handlers" }
+                })),
+                images: Vec::new(),
+            },
+        };
+        let timeline = ConversationProjector::project_records(
+            cid,
+            &[with_turn(1, &ev1), with_turn(2, &ev2)],
+        )
+        .expect("projection succeeds");
+        let block = timeline
+            .rows
+            .iter()
+            .find_map(|row| match &row.row {
+                ConversationTimelineRow::MessageTurn { turn, .. } => {
+                    turn.blocks.iter().find_map(|b| {
+                    if let ContentBlock::ToolUse {
+                        tool_use_id,
+                        kind,
+                        meta,
+                        ..
+                    } = b
+                        && tool_use_id.as_deref() == Some("sub-1")
+                    {
+                        Some((kind.clone(), meta.clone()))
+                    } else {
+                        None
+                    }
+                    })
+                }
+                _ => None,
+            })
+            .expect("tool use block exists");
+        assert_eq!(block.0.as_deref(), Some("subagent"));
+        let meta = block.1.expect("meta exists");
+        assert_eq!(meta["claudeCode"]["subagent"], serde_json::json!(true));
+        assert_eq!(meta["subagent"]["rawToolName"], serde_json::json!("Agent"));
+        assert_eq!(
+            meta["subagent"]["subagentType"],
+            serde_json::json!("explore")
+        );
+        assert_eq!(
+            meta["subagent"]["text"],
+            serde_json::json!("Found 3 handlers")
         );
     }
 }

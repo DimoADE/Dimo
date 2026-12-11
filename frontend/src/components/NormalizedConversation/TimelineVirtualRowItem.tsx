@@ -13,6 +13,7 @@ import {
 } from '@/components/NormalizedConversation/MessageTurnView';
 import { TurnFileChangesCard } from '@/components/NormalizedConversation/TurnFileChangesCard';
 import { QuestionRequestCard } from '@/components/NormalizedConversation/conversation/QuestionRequestCard';
+import { DelegationCard } from '@/components/NormalizedConversation/conversation/DelegationCard';
 import { ArtifactTimelineCard } from '@/components/NormalizedConversation/ArtifactTimelineCard';
 import {
   findMatchingAskQuestionTool,
@@ -56,6 +57,8 @@ export function InlineTimelineSideRow({
   onDismissQuestion,
   onRespondQuestion,
   onOpenConversation,
+  onOpenChild,
+  workspacePath,
   responding,
 }: {
   entry: TimelineRow;
@@ -71,9 +74,23 @@ export function InlineTimelineSideRow({
     workspaceId?: string | null,
     agentId?: string | null
   ) => void;
+  onOpenChild?: (childConversationId: string) => void;
+  workspacePath?: string | null;
   responding: boolean;
 }) {
   const row = entry.row;
+  if (row.kind === 'delegation') {
+    return (
+      <div className="min-w-0 px-4 py-1">
+        <DelegationCard
+          delegation={row.delegation}
+          onOpenChild={onOpenChild}
+          workspacePath={workspacePath}
+          expansionKey={`delegation-side:${row.delegation.delegation_id}`}
+        />
+      </div>
+    );
+  }
   if (row.kind === 'question_request') {
     if (!row.response && dismissedQuestionIds.has(row.request.question_id)) {
       return null;
@@ -370,6 +387,8 @@ export const TimelineVirtualRowItem = memo(function TimelineVirtualRowItem({
           onDismissQuestion={onDismissQuestion}
           onRespondQuestion={onRespondQuestion}
           onOpenConversation={onOpenConversation}
+          onOpenChild={onOpenChild}
+          workspacePath={workspacePath ?? attempt.container_ref}
           responding={isRespondingQuestion}
         />
       ) : null}

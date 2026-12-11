@@ -153,6 +153,75 @@ const MCP_EXPOSURE_MODE_AUTO: u8 = 0;
 const MCP_EXPOSURE_MODE_FULL: u8 = 1;
 const MCP_EXPOSURE_MODE_DEFERRED_PROXY: u8 = 2;
 
+/// Environment variable overriding the configured `agent_tooling_mode`.
+pub const AGENT_TOOLING_MODE_ENV: &str = "DIMO_AGENT_TOOLING_MODE";
+
+const AGENT_TOOLING_MODE_HYBRID_CLI_FIRST: u8 = 0;
+const AGENT_TOOLING_MODE_MCP_LEGACY: u8 = 1;
+const AGENT_TOOLING_MODE_CLI_ONLY_INTERNAL: u8 = 2;
+
+fn parse_agent_tooling_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mcp_legacy" => Some("mcp_legacy"),
+        "hybrid_cli_first" => Some("hybrid_cli_first"),
+        "cli_only_internal" => Some("cli_only_internal"),
+        _ => None,
+    }
+}
+
+/// Returns `true` when the target agent engine can reliably execute the bundled
+/// `dimo` CLI from its shell tool and reach `dimo-server` over local IPC / loopback HTTP.
+///
+/// Only engines that lack a real shell (`qa_mock`) return `false` so `hybrid_cli_first`
+/// safely falls back to `"mcp_legacy"` internal MCP injection.
+pub fn agent_supports_cli_first(agent_id: &str) -> bool {
+    let normalized = agent_id.trim().to_ascii_lowercase();
+    !matches!(normalized.as_str(), "qa_mock" | "qamock")
+}
+
+/// Resolve the effective internal agent tooling mode for a session.
+///
+/// 1. Honors `env_override` (from `DIMO_AGENT_TOOLING_MODE`) first when valid
+///    (`"mcp_legacy"`, `"hybrid_cli_first"`, or `"cli_only_internal"`).
+/// 2. Falls back to `configured` (defaulting unknown values to `"hybrid_cli_first"`).
+/// 3. Safety downgrade:
+///    - If `!cli_binary_available`, ALWAYS falls back to `"mcp_legacy"` so unit tests
+///      and environments without a staged `dimo` binary never regress.
+///    - If the requested mode is `"hybrid_cli_first"` and `!engine_supports_shell`,
+///      falls back to `"mcp_legacy"`.
+///    - `"cli_only_internal"` stays `"cli_only_internal"` whenever `cli_binary_available`
+///      is `true` (even when `!engine_supports_shell`).
+pub fn resolve_agent_tooling_mode(
+    configured: &str,
+    env_override: Option<&str>,
+    cli_binary_available: bool,
+    engine_supports_shell: bool,
+) -> &'static str {
+    let requested = env_override
+        .and_then(parse_agent_tooling_mode)
+        .or_else(|| parse_agent_tooling_mode(configured))
+        .unwrap_or("hybrid_cli_first");
+
+    match requested {
+        "mcp_legacy" => "mcp_legacy",
+        "hybrid_cli_first" => {
+            if cli_binary_available && engine_supports_shell {
+                "hybrid_cli_first"
+            } else {
+                "mcp_legacy"
+            }
+        }
+        "cli_only_internal" => {
+            if cli_binary_available {
+                "cli_only_internal"
+            } else {
+                "mcp_legacy"
+            }
+        }
+        _ => "mcp_legacy",
+    }
+}
+
 /// Resolve the effective `dimo-mcp --exposure-mode` for an agent session.
 ///
 /// - `"full"` -> `"full"`
@@ -179,6 +248,7 @@ pub struct OfficialMcpRuntime {
     bindings: Mutex<Vec<OfficialMcpBinding>>,
     session_features: AtomicU8,
     mcp_exposure_mode: AtomicU8,
+    agent_tooling_mode: AtomicU8,
     http_base: Mutex<Option<String>>,
     host_delegation: AtomicBool,
     host_limits_ready: AtomicBool,
@@ -319,6 +389,23 @@ impl OfficialMcpRuntime {
         self.mcp_exposure_mode.store(encoded, Ordering::SeqCst);
     }
 
+    pub fn agent_tooling_mode_str(&self) -> &'static str {
+        match self.agent_tooling_mode.load(Ordering::SeqCst) {
+            AGENT_TOOLING_MODE_MCP_LEGACY => "mcp_legacy",
+            AGENT_TOOLING_MODE_CLI_ONLY_INTERNAL => "cli_only_internal",
+            _ => "hybrid_cli_first",
+        }
+    }
+
+    pub fn set_agent_tooling_mode_str(&self, mode: &str) {
+        let encoded = match mode.trim().to_ascii_lowercase().as_str() {
+            "mcp_legacy" => AGENT_TOOLING_MODE_MCP_LEGACY,
+            "cli_only_internal" => AGENT_TOOLING_MODE_CLI_ONLY_INTERNAL,
+            _ => AGENT_TOOLING_MODE_HYBRID_CLI_FIRST,
+        };
+        self.agent_tooling_mode.store(encoded, Ordering::SeqCst);
+    }
+
     pub fn reset(&self) {
         self.host_delegation.store(false, Ordering::SeqCst);
         self.host_limits_ready.store(false, Ordering::SeqCst);
@@ -339,6 +426,8 @@ impl OfficialMcpRuntime {
         self.session_features.store(0, Ordering::SeqCst);
         self.mcp_exposure_mode
             .store(MCP_EXPOSURE_MODE_AUTO, Ordering::SeqCst);
+        self.agent_tooling_mode
+            .store(AGENT_TOOLING_MODE_HYBRID_CLI_FIRST, Ordering::SeqCst);
         *self.http_base.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 

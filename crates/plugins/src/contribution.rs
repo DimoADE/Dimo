@@ -38,6 +38,7 @@ pub enum ContributionKind {
     ComposerAction,
     RemoteProvisioner,
     AppRailSection,
+    CliCommand,
 }
 
 impl ContributionKind {
@@ -70,6 +71,7 @@ impl ContributionKind {
             Self::ComposerAction => "composer_action",
             Self::RemoteProvisioner => "remote_provisioner",
             Self::AppRailSection => "app_rail_section",
+            Self::CliCommand => "cli_command",
         }
     }
 }
@@ -636,6 +638,20 @@ fn plugin_templates(plugin: &InstalledPlugin) -> Vec<ContributionTemplate> {
                 "handler": provisioner.handler,
                 "icon": provisioner.icon,
                 "timeoutSeconds": provisioner.timeout_seconds,
+            }),
+        }
+    }));
+    templates.extend(plugin.app.cli_commands.iter().map(|cli| {
+        ContributionTemplate {
+            plugin_id: plugin_id.clone(),
+            id: cli.id.clone(),
+            kind: ContributionKind::CliCommand,
+            label: cli.namespace.clone(),
+            metadata: json!({
+                "namespace": cli.namespace,
+                "resource": cli.resource,
+                "summary": cli.summary,
+                "commandCount": cli.commands.len(),
             }),
         }
     }));

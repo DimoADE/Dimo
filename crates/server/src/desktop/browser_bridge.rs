@@ -465,6 +465,52 @@ impl NativeTabs for ElectronBrowserBridge {
             })
     }
 
+    async fn print_to_pdf(&self, tab_id: &str) -> Result<Option<Vec<u8>>, BrowserHostError> {
+        match self.rpc("print_to_pdf", json!({ "tabId": tab_id })).await {
+            Ok(value) => {
+                if value.is_null() {
+                    return Ok(None);
+                }
+                let b64 = value
+                    .as_str()
+                    .or_else(|| value.get("data").and_then(Value::as_str))
+                    .ok_or_else(|| {
+                        BrowserHostError::new(
+                            "browser_read_failed",
+                            "print_to_pdf returned empty payload",
+                        )
+                    })?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|error| {
+                        BrowserHostError::new(
+                            "browser_read_failed",
+                            format!("print_to_pdf invalid base64: {error}"),
+                        )
+                    })?;
+                Ok(Some(bytes))
+            }
+            Err(err) if err.code() == "capability_unimplemented" => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn cookies_op(
+        &self,
+        tab_id: &str,
+        request: Value,
+    ) -> Result<Option<Value>, BrowserHostError> {
+        match self
+            .rpc("cookies", json!({ "tabId": tab_id, "request": request }))
+            .await
+        {
+            Ok(value) if value.is_null() => Ok(None),
+            Ok(value) => Ok(Some(value)),
+            Err(err) if err.code() == "capability_unimplemented" => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     async fn clear_profile(&self, profile_id: &str) -> Result<(), BrowserHostError> {
         let _ = self
             .rpc("clear_profile", json!({ "profileId": profile_id }))
@@ -751,5 +797,82 @@ mod tests {
         let first_event = sub.recv().await.expect("event emitted");
         assert_eq!(first_event.channel, BROWSER_HOST_EVENT);
         assert_eq!(first_event.payload["kind"], "tab.open");
+    }
+
+    #[tokio::test]
+    async fn print_to_pdf_and_cookies_rpc_round_trip() {
+        let events = Arc::new(HostEventBus::new());
+        let bridge = ElectronBrowserBridge::new(events);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        bridge.install_connection(tx.clone());
+
+        let bridge_for_responder = Arc::clone(&bridge);
+        let tx_for_responder = tx.clone();
+        let responder = tokio::spawn(async move {
+            // 1. Respond to print_to_pdf
+            let raw_pdf = rx.recv().await.expect("print_to_pdf request");
+            let parsed_pdf: Value = serde_json::from_str(&raw_pdf).expect("valid json");
+            assert_eq!(parsed_pdf["method"], "print_to_pdf");
+            assert_eq!(parsed_pdf["params"]["tabId"], "tab-pdf");
+            let encoded_pdf =
+                base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\n%%EOF\n");
+            bridge_for_responder.handle_client_message(
+                &json!({
+                    "type": "rpc_response",
+                    "id": parsed_pdf["id"],
+                    "ok": true,
+                    "result": encoded_pdf,
+                })
+                .to_string(),
+                &tx_for_responder,
+            );
+
+            // 2. Respond to cookies
+            let raw_cookie = rx.recv().await.expect("cookies request");
+            let parsed_cookie: Value = serde_json::from_str(&raw_cookie).expect("valid json");
+            assert_eq!(parsed_cookie["method"], "cookies");
+            assert_eq!(parsed_cookie["params"]["tabId"], "tab-pdf");
+            assert_eq!(parsed_cookie["params"]["request"]["action"], "list");
+            bridge_for_responder.handle_client_message(
+                &json!({
+                    "type": "rpc_response",
+                    "id": parsed_cookie["id"],
+                    "ok": true,
+                    "result": {
+                        "ok": true,
+                        "url": "https://example.com/",
+                        "cookies": [{
+                            "name": "sid",
+                            "value": "opaque-token",
+                            "domain": "example.com",
+                            "httpOnly": true,
+                            "secure": true,
+                        }]
+                    }
+                })
+                .to_string(),
+                &tx_for_responder,
+            );
+        });
+
+        let pdf_bytes = bridge
+            .print_to_pdf("tab-pdf")
+            .await
+            .expect("print_to_pdf ok")
+            .expect("pdf bytes");
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+
+        let cookie_res = bridge
+            .cookies_op(
+                "tab-pdf",
+                json!({ "action": "list", "url": "https://example.com/" }),
+            )
+            .await
+            .expect("cookies_op ok")
+            .expect("cookie json");
+        assert_eq!(cookie_res["cookies"][0]["name"], "sid");
+        assert_eq!(cookie_res["cookies"][0]["httpOnly"], true);
+
+        responder.await.expect("responder finished");
     }
 }

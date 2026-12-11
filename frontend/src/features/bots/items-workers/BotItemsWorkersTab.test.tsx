@@ -19,7 +19,7 @@ import {
   type BackendTransport,
 } from '@/lib/transport';
 
-import type { WorkerHandOverResult, WorkerInspectionSnapshot } from '../api';
+import type { WorkerInspectionSnapshot, WorkerTransferResult } from '../api';
 import { BotItemsWorkersTab } from './index';
 
 const NOW_MS = Date.parse('2026-11-30T10:00:00Z');
@@ -179,17 +179,47 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
       recentTurnSummaries: ['Checked crates/bots schema', 'Running test suite'],
       pendingQuestion: null,
     };
-    const handOverResult: WorkerHandOverResult = {
+    const transferResult: WorkerTransferResult = {
       worker: {
         ...RUNNING_WORKER,
-        status: 'handed_over',
-        handedOverAt: '2026-11-30T10:01:00Z',
+        botId: 'bot-2',
+        itemId: 'item-2',
+        progressPhase: 'transferred_from:bot-1',
       },
-      promotedConversationId: 'conv-run-1',
-      worktreePath: RUNNING_WORKER.worktreePath,
+      item: {
+        ...WORKING_ITEM,
+        id: 'item-2',
+        botId: 'bot-2',
+      },
+      fromBotId: 'bot-1',
+      toBotId: 'bot-2',
     };
 
     const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.list') {
+        return [
+          {
+            id: 'bot-1',
+            name: 'Owner Bot',
+            slug: 'owner-bot',
+            status: 'active',
+            defaultAgentId: 'claude_code',
+            homePath: '/tmp/bot-1',
+            createdAt: '2026-11-30T09:00:00Z',
+            updatedAt: '2026-11-30T09:00:00Z',
+          },
+          {
+            id: 'bot-2',
+            name: 'QA Specialist',
+            slug: 'qa-specialist',
+            status: 'active',
+            defaultAgentId: 'codex',
+            homePath: '/tmp/bot-2',
+            createdAt: '2026-11-30T09:00:00Z',
+            updatedAt: '2026-11-30T09:00:00Z',
+          },
+        ];
+      }
       if (command === 'bot_v2.items_list') {
         return {
           items: [WORKING_ITEM],
@@ -207,7 +237,7 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
       if (command === 'bot_v2.worker_cancel') {
         return { ...PAUSED_WORKER, status: 'cancelled' };
       }
-      if (command === 'bot_v2.worker_hand_over') return handOverResult;
+      if (command === 'bot_v2.worker_transfer') return transferResult;
       return [];
     });
 
@@ -222,7 +252,7 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
     });
 
     const onOpenConversation = vi.fn();
-    const onWorkerHandedOver = vi.fn();
+    const onWorkerTransferred = vi.fn();
 
     render(
       <HotkeysProvider>
@@ -232,7 +262,7 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
               botId="bot-1"
               nowMs={NOW_MS}
               onOpenConversation={onOpenConversation}
-              onWorkerHandedOver={onWorkerHandedOver}
+              onWorkerTransferred={onWorkerTransferred}
               renderConversationTimeline={(convId, envId) => (
                 <div data-testid="embedded-timeline">
                   Timeline {convId}@{envId ?? 'local'}
@@ -304,15 +334,32 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
       });
     });
 
+    // Transfer to another assistant (Bot -> Bot) replaces the old hand-over-to-workspace button
+    expect(
+      screen.queryByRole('button', { name: /hand over to workspace/i })
+    ).not.toBeInTheDocument();
+
     fireEvent.click(
-      screen.getByRole('button', { name: /hand over to workspace/i })
+      within(drawer).getByRole('button', { name: /transfer to assistant/i })
     );
+    const botOption = await screen.findByTestId('bot-handoff-option-bot-2');
+    expect(
+      screen.queryByTestId('bot-handoff-option-bot-1')
+    ).not.toBeInTheDocument();
+    fireEvent.click(botOption);
+    fireEvent.change(screen.getByTestId('bot-handoff-note-input'), {
+      target: { value: 'Take over QA verification' },
+    });
+    fireEvent.click(screen.getByTestId('bot-handoff-confirm'));
+
     await waitFor(() => {
-      expect(call).toHaveBeenCalledWith('bot_v2.worker_hand_over', {
+      expect(call).toHaveBeenCalledWith('bot_v2.worker_transfer', {
         workerRunId: 'worker-run-1',
+        targetBotId: 'bot-2',
+        note: 'Take over QA verification',
       });
     });
-    expect(onWorkerHandedOver).toHaveBeenCalledWith(handOverResult);
+    expect(onWorkerTransferred).toHaveBeenCalledWith(transferResult);
 
     // 3. Cancel paused worker from row hover actions
     const pausedRow = screen.getByTestId('worker-session-row-worker-paused-2');

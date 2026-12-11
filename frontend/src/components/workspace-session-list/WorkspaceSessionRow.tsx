@@ -44,6 +44,7 @@ import { cn } from '@/lib/utils';
 import { formatRelativeTime } from '@/utils/date';
 import { writeClipboardViaBridge } from '@/vscode/bridge';
 import { SessionCardContextMenu } from '@/components/kanban/session-hub/SessionCardContextMenu';
+import { BotHandoffDialog } from '@/features/bots/items-workers/BotHandoffDialog';
 import {
   SessionCardHoverCard,
   useSessionCardHoverDetails,
@@ -143,6 +144,7 @@ export function WorkspaceSessionRow({
     x: number;
     y: number;
   } | null>(null);
+  const [handoffDialogOpen, setHandoffDialogOpen] = useState(false);
   const showRowActions = !isDeleteMode && !overlay;
   const isRowHovered = (isHovered || Boolean(contextMenu)) && !isEditing;
   const markerElement = showMarker ? (
@@ -588,6 +590,11 @@ export function WorkspaceSessionRow({
             session.id,
             session.collaboration
           )}
+          onHandOffToBot={
+            !session.collaboration && !onRestore
+              ? () => setHandoffDialogOpen(true)
+              : undefined
+          }
           onRename={
             onRename && !session.collaboration ? beginRename : undefined
           }
@@ -627,6 +634,16 @@ export function WorkspaceSessionRow({
                 }
               : undefined
           }
+        />
+      ) : null}
+      {handoffDialogOpen ? (
+        <BotHandoffDialog
+          open={handoffDialogOpen}
+          onOpenChange={setHandoffDialogOpen}
+          mode="session-to-bot"
+          title={title}
+          subtitle={session.branch || session.workspace.name}
+          conversationId={session.id}
         />
       ) : null}
     </div>

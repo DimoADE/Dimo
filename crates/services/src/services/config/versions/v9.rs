@@ -129,6 +129,36 @@ impl McpExposureMode {
     }
 }
 
+/// Controls whether Dimo exposes internal product tooling via the native `dimo`
+/// CLI + progressive skills or legacy internal MCP servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentToolingMode {
+    #[default]
+    HybridCliFirst,
+    McpLegacy,
+    CliOnlyInternal,
+}
+
+impl AgentToolingMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::HybridCliFirst => "hybrid_cli_first",
+            Self::McpLegacy => "mcp_legacy",
+            Self::CliOnlyInternal => "cli_only_internal",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mcp_legacy" => Self::McpLegacy,
+            "cli_only_internal" => Self::CliOnlyInternal,
+            "hybrid_cli_first" => Self::HybridCliFirst,
+            _ => Self::default(),
+        }
+    }
+}
+
 /// Controls how a newly submitted message is handled while the target
 /// conversation already has an active running turn.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
@@ -281,6 +311,8 @@ pub struct Config {
     pub multi_agent_agent_defaults: std::collections::BTreeMap<String, MultiAgentAgentDefault>,
     #[serde(default)]
     pub mcp_exposure_mode: McpExposureMode,
+    #[serde(default)]
+    pub agent_tooling_mode: AgentToolingMode,
     /// How newly submitted messages behave while a normal conversation turn is running.
     #[serde(default)]
     pub message_send_mode: MessageSendMode,
@@ -342,6 +374,7 @@ impl Config {
             multi_agent_delay_max_hours: default_multi_agent_delay_max_hours(),
             multi_agent_agent_defaults: std::collections::BTreeMap::new(),
             mcp_exposure_mode: McpExposureMode::default(),
+            agent_tooling_mode: AgentToolingMode::default(),
             message_send_mode: MessageSendMode::default(),
             collaboration_message_send_mode: None,
             worktree_settings: MultiRepoWorktreeSettings::default(),
@@ -446,6 +479,7 @@ impl Default for Config {
             multi_agent_delay_max_hours: default_multi_agent_delay_max_hours(),
             multi_agent_agent_defaults: std::collections::BTreeMap::new(),
             mcp_exposure_mode: McpExposureMode::default(),
+            agent_tooling_mode: AgentToolingMode::default(),
             message_send_mode: MessageSendMode::default(),
             collaboration_message_send_mode: None,
             worktree_settings: MultiRepoWorktreeSettings::default(),
@@ -639,6 +673,54 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&super::McpExposureMode::Full).expect("serialize full"),
             "\"full\""
+        );
+    }
+
+    #[test]
+    fn agent_tooling_mode_defaults_to_hybrid_cli_first_and_roundtrips_snake_case() {
+        assert_eq!(
+            Config::default().agent_tooling_mode,
+            super::AgentToolingMode::HybridCliFirst
+        );
+
+        let mut saved = serde_json::to_value(Config::default()).expect("serialize");
+        saved
+            .as_object_mut()
+            .expect("object")
+            .remove("agent_tooling_mode");
+        let loaded: Config = serde_json::from_value(saved).expect("load older v9 config");
+        assert_eq!(
+            loaded.agent_tooling_mode,
+            super::AgentToolingMode::HybridCliFirst
+        );
+
+        for (variant, expected) in [
+            (super::AgentToolingMode::HybridCliFirst, "hybrid_cli_first"),
+            (super::AgentToolingMode::McpLegacy, "mcp_legacy"),
+            (
+                super::AgentToolingMode::CliOnlyInternal,
+                "cli_only_internal",
+            ),
+        ] {
+            assert_eq!(variant.as_str(), expected);
+            let quoted = format!("\"{expected}\"");
+            assert_eq!(
+                serde_json::to_string(&variant).expect("serialize mode"),
+                quoted
+            );
+            let parsed: super::AgentToolingMode =
+                serde_json::from_str(&quoted).expect("deserialize mode");
+            assert_eq!(parsed, variant);
+            assert_eq!(super::AgentToolingMode::from_str_lossy(expected), variant);
+        }
+
+        assert_eq!(
+            super::AgentToolingMode::from_str_lossy("  MCP_LEGACY "),
+            super::AgentToolingMode::McpLegacy
+        );
+        assert_eq!(
+            super::AgentToolingMode::from_str_lossy("unknown_mode"),
+            super::AgentToolingMode::HybridCliFirst
         );
     }
 

@@ -2182,4 +2182,124 @@ describe('Electron browser host-slot lifecycle, security, and navigation hardeni
         OriginalWebSocket;
     }
   });
+
+  it('handles native print_to_pdf and session.cookies (including HttpOnly) RPCs', async () => {
+    const controller = new ElectronBrowserController({ onEvent: () => {} });
+    const storedCookies: Array<{
+      name: string;
+      value: string;
+      domain: string;
+      path: string;
+      secure: boolean;
+      httpOnly: boolean;
+      session: boolean;
+      sameSite: string;
+    }> = [
+      {
+        name: 'session_id',
+        value: 'secret-http-only',
+        domain: 'example.com',
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        session: true,
+        sameSite: 'lax',
+      },
+    ];
+
+    const fakeCookies = {
+      get: vi.fn(async (filter: { name?: string; domain?: string }) =>
+        storedCookies.filter((c) => {
+          if (filter.name && c.name !== filter.name) return false;
+          if (filter.domain && !c.domain.endsWith(filter.domain.replace(/^\./, ''))) {
+            return false;
+          }
+          return true;
+        })
+      ),
+      set: vi.fn(async (details: { name: string; value: string; domain?: string; path?: string }) => {
+        storedCookies.push({
+          name: details.name,
+          value: details.value,
+          domain: details.domain ?? 'example.com',
+          path: details.path ?? '/',
+          secure: true,
+          httpOnly: false,
+          session: true,
+          sameSite: 'lax',
+        });
+      }),
+      remove: vi.fn(async (_url: string, name: string) => {
+        const idx = storedCookies.findIndex((c) => c.name === name);
+        if (idx >= 0) storedCookies.splice(idx, 1);
+      }),
+    };
+
+    const fakeWc = {
+      id: 909,
+      isDestroyed: () => false,
+      getURL: () => 'https://example.com/dashboard',
+      getTitle: () => 'Dashboard',
+      isLoading: () => false,
+      printToPDF: vi.fn(async () => Buffer.from('%PDF-1.7\n%electron\n%%EOF\n')),
+      session: {
+        on: vi.fn(),
+        cookies: fakeCookies,
+      },
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      on: vi.fn(),
+      once: vi.fn(),
+      removeListener: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+    };
+
+    const { webContents } = await import('electron');
+    vi.mocked(webContents.fromId).mockReturnValue(
+      fakeWc as unknown as Electron.WebContents
+    );
+
+    await controller.handleRpc('open', {
+      tabId: 'tab-p1',
+      url: 'https://example.com/dashboard',
+    });
+    controller.attachWebContents({ tabId: 'tab-p1', webContentsId: 909 });
+
+    // 1. print_to_pdf returns real Chromium PDF bytes encoded as base64
+    const pdfB64 = (await controller.handleRpc('print_to_pdf', {
+      tabId: 'tab-p1',
+    })) as string;
+    expect(Buffer.from(pdfB64, 'base64').toString('utf8')).toContain('%PDF-1.7');
+    expect(fakeWc.printToPDF).toHaveBeenCalledWith({
+      printBackground: true,
+      preferCSSPageSize: true,
+    });
+
+    // 2. cookies list surfaces HttpOnly session cookies
+    const listed = (await controller.handleRpc('cookies', {
+      tabId: 'tab-p1',
+      request: { action: 'list', url: 'https://example.com/dashboard' },
+    })) as { ok: boolean; cookies: Array<{ name: string; httpOnly: boolean }> };
+    expect(listed.ok).toBe(true);
+    expect(listed.cookies).toHaveLength(1);
+    expect(listed.cookies[0].name).toBe('session_id');
+    expect(listed.cookies[0].httpOnly).toBe(true);
+
+    // 3. cookies set + get + clear round-trip
+    await controller.handleRpc('cookies', {
+      tabId: 'tab-p1',
+      request: { action: 'set', name: 'theme', value: 'dark' },
+    });
+    const fetched = (await controller.handleRpc('cookies', {
+      tabId: 'tab-p1',
+      request: { action: 'get', name: 'theme' },
+    })) as { found: boolean; value: string };
+    expect(fetched.found).toBe(true);
+    expect(fetched.value).toBe('dark');
+
+    const cleared = (await controller.handleRpc('cookies', {
+      tabId: 'tab-p1',
+      request: { action: 'clear', name: 'theme' },
+    })) as { cleared: number };
+    expect(cleared.cleared).toBe(1);
+  });
 });

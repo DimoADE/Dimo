@@ -179,7 +179,7 @@ export const SERVER_DESKTOP_COMMANDS = new Set<string>([
   'respond_host_connect_request',
   'revoke_host_device',
   'revoke_account_linked_devices',
-  // Host tunnel
+  // Host tunnel & custom public origins
   'get_host_tunnel',
   'set_host_tunnel_enabled',
   'check_existing_host_tunnel',
@@ -190,6 +190,10 @@ export const SERVER_DESKTOP_COMMANDS = new Set<string>([
   'remove_saved_host_tunnel',
   'set_account_relay_lease',
   'reconnect_host_tunnel',
+  'list_custom_public_origins',
+  'probe_custom_public_origin',
+  'add_custom_public_origin',
+  'remove_custom_public_origin',
   // Remote desktop proxy
   'remote_desktop_connect',
   'remote_desktop_disconnect',
@@ -204,6 +208,9 @@ export const SERVER_DESKTOP_COMMANDS = new Set<string>([
   'host_client_host_updates',
   'host_client_apply_host_update',
   'host_client_connect',
+  'host_client_identity',
+  'host_client_connect_with_grant',
+  'host_client_lookup_beacon',
   'host_client_disconnect',
   'host_client_delete',
   'host_client_set_sync_account',
@@ -232,6 +239,7 @@ export const SERVER_DESKTOP_COMMANDS = new Set<string>([
  */
 export const HOST_CLIENT_MUTATING_COMMANDS = new Set<string>([
   'host_client_connect',
+  'host_client_connect_with_grant',
   'host_client_disconnect',
   'host_client_delete',
   'host_client_set_sync_account',

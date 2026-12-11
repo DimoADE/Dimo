@@ -200,6 +200,13 @@ export function buildClaudeCliArgs(options = {}) {
     }
   }
 
+  if (Array.isArray(options.allowedTools) && options.allowedTools.length > 0) {
+    for (const rawTool of options.allowedTools) {
+      const tool = readString(rawTool);
+      if (tool) args.push('--allowedTools', tool);
+    }
+  }
+
   return args;
 }
 

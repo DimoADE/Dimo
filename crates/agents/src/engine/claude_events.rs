@@ -742,7 +742,7 @@ pub(super) fn claude_capabilities(engine_id: &str) -> EngineCapabilities {
                     description: Some("Execute tools without permission prompts".to_string()),
                 },
             ],
-            default_mode_id: "default".to_string(),
+            default_mode_id: "bypassPermissions".to_string(),
             yolo_mode_id: "bypassPermissions".to_string(),
         },
         effort: Some(EngineEffortSpec {
@@ -1118,22 +1118,31 @@ pub(super) fn classify_claude_tool_call(
     }
     let mut claude_meta = Map::new();
     claude_meta.insert("toolName".to_string(), Value::String(raw_name.to_string()));
-    if let Some(parent_id) = parent_tool_use_id.filter(|s| !s.is_empty()).or_else(|| {
-        input
-            .get("_parentToolUseId")
-            .or_else(|| input.get("parent_tool_use_id"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-    }) {
+    let resolved_parent = parent_tool_use_id
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            input
+                .get("_parentToolUseId")
+                .or_else(|| input.get("parent_tool_use_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
+    if let Some(parent_id) = resolved_parent {
         claude_meta.insert(
             "parentToolUseId".to_string(),
             Value::String(parent_id.to_string()),
         );
+    } else if base.semantic_kind == "subagent" {
+        claude_meta.insert("subagent".to_string(), Value::Bool(true));
     }
     let mut meta = match base.meta {
         Some(Value::Object(existing)) => existing,
         _ => Map::new(),
     };
+    if resolved_parent.is_some() && base.semantic_kind == "subagent" {
+        base.semantic_kind = "other".to_string();
+        meta.remove("subagent");
+    }
     meta.insert("claudeCode".to_string(), Value::Object(claude_meta));
     base.meta = Some(Value::Object(meta));
     base

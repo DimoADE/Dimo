@@ -709,4 +709,102 @@ describe('subagent card model', () => {
     expect(model.prompt?.length).toBeLessThanOrEqual(12_001);
     expect(model.prompt?.endsWith('…')).toBe(true);
   });
+
+  it('recognizes universal subagent kinds, meta.subagent, Claude Agent without subagent_type, Codex rewritten titles, Antigravity, and Kiro', () => {
+    const semanticSubagent: ToolUseBlock = {
+      ...use('Explore codebase', { query: 'auth' }),
+      kind: 'subagent',
+    };
+    expect(isNativeSubagentTool(semanticSubagent)).toBe(true);
+
+    const museSubagent = use(
+      'Investigate migration lock',
+      { subagent_id: 'muse-sub-1', description: 'Investigate migration lock' },
+      { subagent: { rawToolName: 'subagent', role: 'researcher' } }
+    );
+    expect(isNativeSubagentTool(museSubagent)).toBe(true);
+    expect(buildSubagentCardModel(museSubagent, null).subagentType).toBe(
+      'researcher'
+    );
+
+    const claudeAgentNoSubagentType = use(
+      'Inspect auth flow',
+      { description: 'Inspect auth flow', prompt: 'Read auth.rs' },
+      { claudeCode: { toolName: 'Agent' } }
+    );
+    expect(isNativeSubagentTool(claudeAgentNoSubagentType)).toBe(true);
+
+    const codexRewrittenTitle = use(
+      'Audit SQLite lock ordering',
+      {
+        type: 'collabAgentToolCall',
+        tool: 'spawnAgent',
+        agentRole: 'reviewer',
+        prompt: 'Audit SQLite lock ordering',
+      },
+      { subagent: { text: 'Audit SQLite lock ordering' } }
+    );
+    expect(isNativeSubagentTool(codexRewrittenTitle)).toBe(true);
+    expect(buildSubagentCardModel(codexRewrittenTitle, null).subagentType).toBe(
+      'reviewer'
+    );
+
+    const codexRewrittenWait = use('Wait for agent', {
+      type: 'collabAgentToolCall',
+      tool: 'wait',
+      receiverThreadIds: ['t-1'],
+    });
+    expect(isNativeSubagentTool(codexRewrittenWait)).toBe(false);
+
+    const antigravity = use('invoke_subagent', {
+      TypeName: 'research',
+      Role: 'Codebase Researcher',
+      Prompt: 'Find all subagent renderers',
+    });
+    expect(isNativeSubagentTool(antigravity)).toBe(true);
+    const agModel = buildSubagentCardModel(antigravity, null);
+    expect(agModel.subagentType).toBe('research');
+    expect(agModel.description).toBe('Codebase Researcher');
+    expect(agModel.prompt).toBe('Find all subagent renderers');
+
+    const kiro = use('use_subagent', { description: 'Inspect build config' });
+    expect(isNativeSubagentTool(kiro)).toBe(true);
+  });
+
+  it('recognizes Dimo CLI worker batch-dispatch, session create, and ACP rewritten shell titles as host delegation', () => {
+    const batchDispatch: ToolUseBlock = {
+      ...use('Bash', {
+        command: 'dimo worker batch-dispatch --file workers.json --json',
+      }),
+      kind: 'execute',
+    };
+    expect(isHostDelegationTool(batchDispatch)).toBe(true);
+
+    const sessionCreate: ToolUseBlock = {
+      ...use('Bash', {
+        command: 'dimo session create --agent codex --prompt "Audit logs"',
+      }),
+      kind: 'execute',
+    };
+    expect(isHostDelegationTool(sessionCreate)).toBe(true);
+
+    const rewrittenAcpShell: ToolUseBlock = {
+      ...use('Dispatch worker to inspect backend', {
+        command:
+          'dimo worker dispatch --agent codex --prompt "Inspect backend"',
+      }),
+      kind: 'other',
+    };
+    expect(isHostDelegationTool(rewrittenAcpShell)).toBe(true);
+
+    expect(
+      isHostDelegationTool(use('mcp__dimo__worker_batch_dispatch', {}))
+    ).toBe(true);
+    expect(isHostDelegationTool(use('mcp__dimo__thread_launch', {}))).toBe(
+      true
+    );
+    expect(isHostDelegationTool(use('mcp__dimo__create_threads', {}))).toBe(
+      true
+    );
+  });
 });

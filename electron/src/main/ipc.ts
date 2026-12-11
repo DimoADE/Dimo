@@ -687,8 +687,12 @@ export function registerIpcHandlers(context: IpcContext): void {
           callerLabel
         );
 
-        // Side effect: `host_client_connect` opens or focuses the dedicated `host-<id>` window.
-        if (cmd === 'host_client_connect') {
+        // Side effect: `host_client_connect` and `host_client_connect_with_grant`
+        // open or focus the dedicated `host-<id>` window.
+        if (
+          cmd === 'host_client_connect' ||
+          cmd === 'host_client_connect_with_grant'
+        ) {
           const profile = extractHostProfile(result);
           if (profile) {
             try {

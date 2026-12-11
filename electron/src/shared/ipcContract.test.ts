@@ -1,6 +1,17 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
-import { isValidHostCommandName } from './ipcContract';
+import {
+  HOST_CLIENT_MUTATING_COMMANDS,
+  SERVER_DESKTOP_COMMANDS,
+  isValidHostCommandName,
+} from './ipcContract';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..', '..', '..');
 
 describe('isValidHostCommandName', () => {
   it('accepts flat snake_case and dot-namespaced host command names', () => {
@@ -37,5 +48,55 @@ describe('isValidHostCommandName', () => {
     for (const candidate of invalid) {
       expect(isValidHostCommandName(candidate)).toBe(false);
     }
+  });
+});
+
+describe('SERVER_DESKTOP_COMMANDS parity with Rust desktop routes', () => {
+  it('covers every command dispatched by crates/server/src/desktop/routes.rs unless handled natively in ipc.ts', () => {
+    const routesSource = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates', 'server', 'src', 'desktop', 'routes.rs'),
+      'utf8'
+    );
+    const ipcSource = fs.readFileSync(
+      path.join(REPO_ROOT, 'electron', 'src', 'main', 'ipc.ts'),
+      'utf8'
+    );
+
+    const routeCommands = [
+      ...routesSource.matchAll(/^\s+"([a-z0-9_]+)"\s*=>/gm),
+    ].map((match) => match[1]);
+    expect(routeCommands.length).toBeGreaterThan(0);
+
+    const switchStart = ipcSource.indexOf('switch (cmd)');
+    const switchEnd = ipcSource.indexOf('Unsupported Electron shell command');
+    expect(switchStart).toBeGreaterThan(-1);
+    expect(switchEnd).toBeGreaterThan(switchStart);
+    const nativeShellCommands = new Set(
+      [...ipcSource.slice(switchStart, switchEnd).matchAll(/case '([a-z0-9_]+)'/g)].map(
+        (match) => match[1]
+      )
+    );
+
+    const missingInElectron = routeCommands.filter(
+      (cmd) =>
+        !SERVER_DESKTOP_COMMANDS.has(cmd) && !nativeShellCommands.has(cmd)
+    );
+    expect(missingInElectron).toEqual([]);
+
+    const staleInAllowlist = [...SERVER_DESKTOP_COMMANDS].filter(
+      (cmd) => !routeCommands.includes(cmd)
+    );
+    expect(staleInAllowlist).toEqual([]);
+  });
+
+  it('includes grant-based host connection in HOST_CLIENT_MUTATING_COMMANDS', () => {
+    expect(SERVER_DESKTOP_COMMANDS.has('host_client_identity')).toBe(true);
+    expect(SERVER_DESKTOP_COMMANDS.has('host_client_connect_with_grant')).toBe(
+      true
+    );
+    expect(SERVER_DESKTOP_COMMANDS.has('host_client_lookup_beacon')).toBe(true);
+    expect(HOST_CLIENT_MUTATING_COMMANDS.has('host_client_connect_with_grant')).toBe(
+      true
+    );
   });
 });

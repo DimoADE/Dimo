@@ -389,9 +389,10 @@ export default function WorkspaceBotsDockPanel() {
 
   const supervisorBot = useMemo(
     () =>
-      storedSupervisorId
+      (storedSupervisorId
         ? (bots.find((bot) => bot.id === storedSupervisorId) ?? null)
-        : (bots.find((bot) => bot.isSupervisor === true) ?? null),
+        : null) ??
+      (bots.find((bot) => bot.isSupervisor === true) ?? null),
     [bots, storedSupervisorId]
   );
 

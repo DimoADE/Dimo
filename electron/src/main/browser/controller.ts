@@ -543,6 +543,10 @@ export class ElectronBrowserController {
         return this.rpcFreezeFrame(params);
       case 'capture_png':
         return this.rpcCapturePng(params);
+      case 'print_to_pdf':
+        return this.rpcPrintToPdf(params);
+      case 'cookies':
+        return this.rpcCookies(params);
       case 'clear_profile':
         return this.rpcClearProfile(params);
       case 'remove_profile':
@@ -1700,6 +1704,189 @@ export class ElectronBrowserController {
     const entry = this.requireEntry(params);
     const wc = await this.waitForOrCreateWebContents(entry);
     return capturePngBase64(wc);
+  }
+
+  private async rpcPrintToPdf(
+    params: Record<string, unknown>
+  ): Promise<string> {
+    const entry = this.requireEntry(params);
+    const wc = await this.waitForOrCreateWebContents(entry);
+    if (typeof wc.printToPDF !== 'function') {
+      throw new BrowserRpcError(
+        'capability_unimplemented',
+        'printToPDF is not supported by this WebContents instance'
+      );
+    }
+    const pdfBuffer = await wc.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+    });
+    return Buffer.from(pdfBuffer).toString('base64');
+  }
+
+  private async rpcCookies(
+    params: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const entry = this.requireEntry(params);
+    const wc = await this.waitForOrCreateWebContents(entry);
+    const cookieJar = wc.session?.cookies;
+    if (!cookieJar) {
+      throw new BrowserRpcError(
+        'capability_unimplemented',
+        'session.cookies is not available for this tab'
+      );
+    }
+
+    const request =
+      params.request && typeof params.request === 'object'
+        ? (params.request as Record<string, unknown>)
+        : params;
+    const action =
+      typeof request.action === 'string'
+        ? request.action.trim().toLowerCase()
+        : 'list';
+    const name =
+      typeof request.name === 'string' && request.name.trim().length > 0
+        ? request.name.trim()
+        : undefined;
+    const value = typeof request.value === 'string' ? request.value : undefined;
+    const domain =
+      typeof request.domain === 'string' && request.domain.trim().length > 0
+        ? request.domain.trim()
+        : undefined;
+    const requestedUrl =
+      typeof request.url === 'string' && request.url.trim().length > 0
+        ? request.url.trim()
+        : undefined;
+    const activeUrl = requestedUrl || wc.getURL() || entry.url;
+    const validHttpUrl =
+      activeUrl && /^https?:\/\//i.test(activeUrl) ? activeUrl : undefined;
+
+    const serializeCookie = (c: Electron.Cookie) => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain ?? null,
+      path: c.path ?? '/',
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+      session: Boolean(c.session),
+      sameSite: c.sameSite ?? null,
+      expirationDate:
+        typeof c.expirationDate === 'number' ? c.expirationDate : null,
+    });
+
+    if (action === 'list') {
+      const filter: Electron.CookiesGetFilter = {};
+      if (domain) {
+        filter.domain = domain;
+      } else if (validHttpUrl) {
+        filter.url = validHttpUrl;
+      }
+      if (name) {
+        filter.name = name;
+      }
+      const list = await cookieJar.get(filter);
+      return {
+        ok: true,
+        url: activeUrl,
+        cookies: list.map(serializeCookie),
+      };
+    }
+
+    if (action === 'get') {
+      if (!name) {
+        throw new BrowserRpcError(
+          'browser_invalid',
+          'cookie action "get" requires name'
+        );
+      }
+      const filter: Electron.CookiesGetFilter = { name };
+      if (domain) {
+        filter.domain = domain;
+      } else if (validHttpUrl) {
+        filter.url = validHttpUrl;
+      }
+      const matches = await cookieJar.get(filter);
+      const found = matches[0] ?? null;
+      return {
+        ok: true,
+        url: activeUrl,
+        name,
+        found: found !== null,
+        value: found ? found.value : null,
+        cookie: found ? serializeCookie(found) : null,
+      };
+    }
+
+    if (action === 'set') {
+      if (!name || value === undefined) {
+        throw new BrowserRpcError(
+          'browser_invalid',
+          'cookie action "set" requires both name and value'
+        );
+      }
+      const targetUrl =
+        validHttpUrl ?? (domain ? `https://${domain.replace(/^\./, '')}/` : undefined);
+      if (!targetUrl) {
+        throw new BrowserRpcError(
+          'browser_invalid',
+          'cookie action "set" requires an http(s) tab URL or explicit --url/--domain'
+        );
+      }
+      const details: Electron.CookiesSetDetails = {
+        url: targetUrl,
+        name,
+        value,
+        path: '/',
+      };
+      if (domain) {
+        details.domain = domain;
+      }
+      await cookieJar.set(details);
+      return {
+        ok: true,
+        url: targetUrl,
+        name,
+      };
+    }
+
+    if (action === 'clear') {
+      const filter: Electron.CookiesGetFilter = {};
+      if (domain) {
+        filter.domain = domain;
+      } else if (validHttpUrl) {
+        filter.url = validHttpUrl;
+      }
+      if (name) {
+        filter.name = name;
+      }
+      const targets = await cookieJar.get(filter);
+      let cleared = 0;
+      for (const cookie of targets) {
+        const host = (cookie.domain ?? '').replace(/^\./, '');
+        const scheme = cookie.secure ? 'https' : 'http';
+        const cookiePath = cookie.path?.startsWith('/') ? cookie.path : '/';
+        const removalUrl = host
+          ? `${scheme}://${host}${cookiePath}`
+          : validHttpUrl;
+        if (!removalUrl) {
+          continue;
+        }
+        await cookieJar.remove(removalUrl, cookie.name);
+        cleared += 1;
+      }
+      return {
+        ok: true,
+        url: activeUrl,
+        name: name ?? null,
+        cleared,
+      };
+    }
+
+    throw new BrowserRpcError(
+      'browser_invalid',
+      `unsupported cookie action "${action}"`
+    );
   }
 
   private async rpcClearProfile(

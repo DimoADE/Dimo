@@ -122,6 +122,24 @@
       "compact": "Compact",
       "full": "Full"
     },
+    "toolingMode": {
+      "label": "Agent tooling",
+      "cliFirst": "CLI-First",
+      "mcpLegacy": "Legacy MCP"
+    },
+    "hostCli": {
+      "label": "Host CLI (dimo)",
+      "ready": "CLI ready",
+      "cliOnly": "CLI only",
+      "mcpFallback": "MCP fallback"
+    },
+    "pluginCli": {
+      "title": "Plugin CLI Extensions (dimo x)",
+      "commandCount": "{{count}} commands",
+      "conflict": "Conflict",
+      "pinned": "Pinned",
+      "useCanonical": "Use dimo x {{canonicalKey}}"
+    },
     "tools": {
       "orchestrator_capabilities": "Inspect agent capabilities",
       "delegate_task": "Delegate to another agent",

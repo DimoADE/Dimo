@@ -813,7 +813,7 @@ link_open_behavior: LinkOpenBehavior,
  * Host collaboration space. Default on. Only new sessions pick up
  * the MCP tools and skill.
  */
-multi_agent_enabled: boolean, multi_agent_depth_limit: number, multi_agent_completed_cache_max_mb: number, multi_agent_conversation_list_default_days: number, multi_agent_delay_max_hours: number, multi_agent_agent_defaults: { [key in string]?: MultiAgentAgentDefault }, mcp_exposure_mode: McpExposureMode,
+multi_agent_enabled: boolean, multi_agent_depth_limit: number, multi_agent_completed_cache_max_mb: number, multi_agent_conversation_list_default_days: number, multi_agent_delay_max_hours: number, multi_agent_agent_defaults: { [key in string]?: MultiAgentAgentDefault }, mcp_exposure_mode: McpExposureMode, agent_tooling_mode: AgentToolingMode,
 /**
  * How newly submitted messages behave while a normal conversation turn is running.
  */
@@ -2884,3 +2884,9 @@ export type ConnectorQuickConnectResponse = { provider: string,
  * `"completed"` | `"pending_browser"` | `"pending_device"` | `"error"`.
  */
 status: string, sessionId: string | null, authorizeUrl: string | null, userCode: string | null, accountLabel: string | null, binding: BotConnectorBindingRecord | null, errorCode: string | null, error: string | null, };
+
+export type SessionHandToBotResult = { worker: BotWorkerRunRecord, item: BotItemRecord, conversationId: string, targetBotId: string, transferredFromBotId: string | null, };
+
+export type WorkerTransferResult = { worker: BotWorkerRunRecord, item: BotItemRecord, fromBotId: string, toBotId: string, };
+
+export type AgentToolingMode = "hybrid_cli_first" | "mcp_legacy" | "cli_only_internal";

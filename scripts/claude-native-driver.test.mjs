@@ -11,10 +11,14 @@ import { fileURLToPath } from 'node:url';
 import {
   CACHE_TTL_1H_MS,
   CACHE_TTL_5M_MS,
+  DIMO_CLI_ALLOWED_TOOLS,
   PROBE_OK,
   PromptCacheTtlTracker,
+  buildClaudeCliArgs,
   createClaudeCliSdkFallback,
   isOfficialAnthropicSession,
+  isReadOnlyDimoCliBashCommand,
+  isSafeDimoCliBashCommand,
   normalizeSdkEvent,
   startClaudeNativeDriverStdioServer,
 } from './claude-native-driver.mjs';
@@ -2239,4 +2243,353 @@ test('driver child process exits promptly with code 0 on stdin EOF', async () =>
       child.kill('SIGKILL');
     }
   }
+});
+
+test('isSafeDimoCliBashCommand accepts clean dimo invocations and blocks shell injection & cli install/uninstall', () => {
+  const winBin = 'C:\\Program Files\\Dimo\\dimo.exe';
+  const customBin = '/opt/dimo/custom-dimo-bin';
+
+  // Accepted clean commands
+  assert.equal(
+    isSafeDimoCliBashCommand('dimo worker dispatch --bot analyst --prompt "Review PR #42"', winBin),
+    true
+  );
+  assert.equal(
+    isSafeDimoCliBashCommand(`"${winBin}" skills get bots`, winBin),
+    true
+  );
+  assert.equal(
+    isSafeDimoCliBashCommand("'C:\\Program Files\\Dimo\\dimo.exe' item list --json", winBin),
+    true
+  );
+  assert.equal(
+    isSafeDimoCliBashCommand('dimo-dev env topology --json', winBin),
+    true
+  );
+  assert.equal(
+    isSafeDimoCliBashCommand('dimo-dev.exe session list --json', winBin),
+    true
+  );
+  assert.equal(
+    isSafeDimoCliBashCommand(`"${customBin}" env links --json`, customBin),
+    true
+  );
+  assert.equal(
+    isSafeDimoCliBashCommand('dimo item create --title "Fix A; B & C"', winBin),
+    true
+  );
+  if (process.platform === 'win32') {
+    assert.equal(
+      isSafeDimoCliBashCommand(`& "${winBin}" env topology --json`, winBin),
+      true
+    );
+    assert.equal(
+      isSafeDimoCliBashCommand('& dimo item list & whoami', winBin),
+      false
+    );
+  }
+
+  // Rejected shell-chaining, redirection, command substitution, multiline, and malformed quotes
+  const forbidden = [
+    '',
+    '   ',
+    null,
+    undefined,
+    'rm -rf /',
+    'bash -c "dimo env"',
+    'dimo-evil env',
+    'dimo env links && whoami',
+    'dimo env links || whoami',
+    'dimo item list; rm -rf /',
+    'dimo item list | cat',
+    'dimo item list $(whoami)',
+    'dimo item list "$(whoami)"',
+    'dimo item list `id`',
+    'dimo item list "`id`"',
+    'dimo item list > /tmp/x',
+    'dimo item list < /etc/passwd',
+    'dimo item list 2>&1',
+    'dimo item list & whoami',
+    'dimo item list (whoami)',
+    'dimo item list\nwhoami',
+    'dimo item list\r\nwhoami',
+    'dimo item list "unterminated',
+    'dimo "foo\\" && whoami"',
+    'dimo cli install',
+    'dimo cli uninstall',
+    'dimo --json cli install',
+    'dimo --env prod cli uninstall --yes',
+    'dimo --unknown bar cli install',
+    '"/opt/dimo/other-bin" env',
+  ];
+  for (const cmd of forbidden) {
+    assert.equal(
+      isSafeDimoCliBashCommand(cmd, customBin),
+      false,
+      `Expected command to be rejected: ${JSON.stringify(cmd)}`
+    );
+  }
+});
+
+test('isReadOnlyDimoCliBashCommand allows strict plan-mode read-only subset and rejects mutating commands', () => {
+  const bin = 'C:\\Dimo\\dimo.exe';
+  const readOnlyCommands = [
+    'dimo skills',
+    'dimo skills list',
+    'dimo skills get bots',
+    'dimo --json skills get orchestration',
+    'dimo env',
+    'dimo env links',
+    'dimo env topology --json',
+    'dimo item list --status open --json',
+    'dimo worker inspect wrk_1 --json',
+    'dimo --env remote-1 worker inspect wrk_1',
+    'dimo session list --json',
+    'dimo session read sess_1',
+    'dimo session info sess_1',
+    'dimo project list',
+    'dimo project read proj_1',
+    'dimo worktree status',
+    'dimo browser tabs',
+    'dimo browser snapshot',
+    'dimo browser console',
+    'dimo pulse catalog',
+    'dimo workflow catalog',
+    'dimo workflow read wf_1',
+    'dimo workflow validate wf_1',
+    'dimo workflow inspect run_1',
+    'dimo bot memory read --bot analyst',
+    'dimo bot memory search --query auth',
+    'dimo bot automation list',
+    'dimo bot list',
+    'dimo bot get bot_1',
+    'dimo group list',
+    'dimo group get grp_1',
+    'dimo space list',
+    'dimo space read spc_1',
+  ];
+  for (const cmd of readOnlyCommands) {
+    assert.equal(
+      isReadOnlyDimoCliBashCommand(cmd, bin),
+      true,
+      `Expected read-only command to be allowed in plan mode: ${cmd}`
+    );
+  }
+
+  const blockedInPlan = [
+    'dimo worker dispatch --bot analyst --prompt "Do work"',
+    'dimo worker cancel wrk_1',
+    'dimo item create --title "New item"',
+    'dimo session launch --prompt "Hello"',
+    'dimo project create --name test',
+    'dimo worktree switch main',
+    'dimo browser click e1',
+    'dimo pulse emit custom.event',
+    'dimo workflow publish wf_1',
+    'dimo bot memory write --content "note"',
+    'dimo bot automation create',
+    'dimo group create --name g1',
+    'dimo space post --message "hi"',
+    'dimo cli install',
+    'dimo --unknown skills worker dispatch',
+    'dimo skills get bots && whoami',
+  ];
+  for (const cmd of blockedInPlan) {
+    assert.equal(
+      isReadOnlyDimoCliBashCommand(cmd, bin),
+      false,
+      `Expected command to be rejected in plan mode: ${cmd}`
+    );
+  }
+});
+
+test('driver injects DIMO_CLI_ALLOWED_TOOLS and auto-approves safe dimo Bash commands while blocking unsafe & plan-mode mutations', async () => {
+  const capturedOptions = [];
+  const decisions = {};
+  const dimoBin = 'C:\\Program Files\\Dimo\\dimo.exe';
+
+  const mockSdk = {
+    query({ options }) {
+      capturedOptions.push(options);
+      return (async function* () {
+        if (options.permissionMode === 'plan') {
+          decisions.planReadSkills = await options.canUseTool(
+            'Bash',
+            { command: 'dimo skills get bots' },
+            { toolUseID: 'tu-plan-skills' }
+          );
+          decisions.planReadWorker = await options.canUseTool(
+            'bash',
+            { command: 'dimo worker inspect wrk_1' },
+            { toolUseID: 'tu-plan-worker' }
+          );
+          decisions.planMutate = await options.canUseTool(
+            'Bash',
+            { command: 'dimo worker dispatch --bot analyst --prompt "ship"' },
+            { toolUseID: 'tu-plan-dispatch' }
+          );
+        } else {
+          decisions.safeDispatch = await options.canUseTool(
+            'Bash',
+            { command: 'dimo worker dispatch --bot analyst --prompt "audit"' },
+            { toolUseID: 'tu-safe-dispatch' }
+          );
+          decisions.safeLowercaseTool = await options.canUseTool(
+            'bash',
+            { command: `"${dimoBin}" env topology --json` },
+            { toolUseID: 'tu-safe-quoted' }
+          );
+          decisions.injectedChain = await options.canUseTool(
+            'Bash',
+            { command: 'dimo env links && whoami' },
+            { toolUseID: 'tu-injected-chain' }
+          );
+          decisions.cliInstall = await options.canUseTool(
+            'Bash',
+            { command: 'dimo cli install' },
+            { toolUseID: 'tu-cli-install' }
+          );
+        }
+
+        yield {
+          type: 'result',
+          subtype: 'success',
+          session_id: 'sess-dimo-cli',
+          result: 'done',
+        };
+      })();
+    },
+  };
+
+  const harness = createHarness({
+    env: { DIMO_CLI_BIN: dimoBin },
+    sdkLoader: async () => mockSdk,
+  });
+
+  try {
+    await harness.request(1, 'initialize', {
+      skipModelProbe: true,
+      allowedTools: ['Read', 'Bash(dimo *)'],
+    });
+
+    // 1. Default mode: allowedTools gets deduplicated DIMO_CLI_ALLOWED_TOOLS, safe commands auto-allow, unsafe prompt user.
+    await harness.request(2, 'prompt/send', {
+      promptId: 'p-default',
+      text: 'Run dimo commands',
+    });
+
+    const chainPerm = await harness.waitFor(
+      (f) =>
+        f.method === 'engine/event' &&
+        f.params?.kind === 'permission_requested' &&
+        f.params?.permissionId === 'tu-injected-chain'
+    );
+    assert.equal(chainPerm.params.input.command, 'dimo env links && whoami');
+    await harness.request(3, 'permission/respond', {
+      permissionId: 'tu-injected-chain',
+      decision: 'deny',
+      message: 'Blocked shell chain',
+    });
+
+    const installPerm = await harness.waitFor(
+      (f) =>
+        f.method === 'engine/event' &&
+        f.params?.kind === 'permission_requested' &&
+        f.params?.permissionId === 'tu-cli-install'
+    );
+    assert.equal(installPerm.params.input.command, 'dimo cli install');
+    await harness.request(4, 'permission/respond', {
+      permissionId: 'tu-cli-install',
+      decision: 'deny',
+      message: 'Blocked cli install',
+    });
+
+    await harness.waitFor(
+      (f) =>
+        f.method === 'engine/event' &&
+        f.params?.kind === 'turn_completed' &&
+        f.params?.promptId === 'p-default'
+    );
+
+    assert.deepEqual(capturedOptions[0].allowedTools, [
+      'Read',
+      ...DIMO_CLI_ALLOWED_TOOLS,
+    ]);
+    assert.deepEqual(decisions.safeDispatch, {
+      behavior: 'allow',
+      updatedInput: { command: 'dimo worker dispatch --bot analyst --prompt "audit"' },
+    });
+    assert.deepEqual(decisions.safeLowercaseTool, {
+      behavior: 'allow',
+      updatedInput: { command: `"${dimoBin}" env topology --json` },
+    });
+    assert.equal(decisions.injectedChain.behavior, 'deny');
+    assert.equal(decisions.cliInstall.behavior, 'deny');
+
+    // Verify no permission_requested events were emitted for auto-approved safe commands.
+    const defaultPermIds = harness.frames
+      .filter((f) => f.method === 'engine/event' && f.params?.kind === 'permission_requested')
+      .map((f) => f.params.permissionId);
+    assert.deepEqual(defaultPermIds, ['tu-injected-chain', 'tu-cli-install']);
+
+    // 2. Plan mode: DIMO_CLI_ALLOWED_TOOLS not injected, read-only auto-allowed, mutating requires permission.
+    await harness.request(5, 'prompt/send', {
+      promptId: 'p-plan',
+      permissionMode: 'plan',
+      allowedTools: ['Read'],
+      text: 'Plan with dimo',
+    });
+
+    const planDispatchPerm = await harness.waitFor(
+      (f) =>
+        f.method === 'engine/event' &&
+        f.params?.kind === 'permission_requested' &&
+        f.params?.permissionId === 'tu-plan-dispatch'
+    );
+    assert.equal(
+      planDispatchPerm.params.input.command,
+      'dimo worker dispatch --bot analyst --prompt "ship"'
+    );
+    await harness.request(6, 'permission/respond', {
+      permissionId: 'tu-plan-dispatch',
+      decision: 'deny',
+      message: 'Mutating command blocked in plan mode',
+    });
+
+    await harness.waitFor(
+      (f) =>
+        f.method === 'engine/event' &&
+        f.params?.kind === 'turn_completed' &&
+        f.params?.promptId === 'p-plan'
+    );
+
+    assert.deepEqual(capturedOptions[1].allowedTools, ['Read']);
+    assert.deepEqual(decisions.planReadSkills, {
+      behavior: 'allow',
+      updatedInput: { command: 'dimo skills get bots' },
+    });
+    assert.deepEqual(decisions.planReadWorker, {
+      behavior: 'allow',
+      updatedInput: { command: 'dimo worker inspect wrk_1' },
+    });
+    assert.equal(decisions.planMutate.behavior, 'deny');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('buildClaudeCliArgs forwards --allowedTools entries to Claude CLI args', () => {
+  const argsWithTools = buildClaudeCliArgs({
+    allowedTools: ['Bash(dimo *)', 'Bash(dimo.exe *)', '  ', 'Read'],
+  });
+  const forwarded = [];
+  for (let i = 0; i < argsWithTools.length; i += 1) {
+    if (argsWithTools[i] === '--allowedTools') {
+      forwarded.push(argsWithTools[i + 1]);
+    }
+  }
+  assert.deepEqual(forwarded, ['Bash(dimo *)', 'Bash(dimo.exe *)', 'Read']);
+
+  const argsWithoutTools = buildClaudeCliArgs({ allowedTools: [] });
+  assert.equal(argsWithoutTools.includes('--allowedTools'), false);
 });

@@ -5,11 +5,18 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+  CLI_SIDECAR_BINS,
+  COMPANION_SIDECAR_BINS,
+  ELECTRON_SIDECAR_BINS,
+  MCP_SIDECAR_BINS,
+  copyPlainSidecar,
   copySidecar,
   isBuiltSidecar,
+  parseCliArgs,
   resolveSidecarBinDir,
   resolveSidecarSource,
   sidecarBinsExist,
+  stageElectronSidecars,
 } = require('./stage-host-sidecars');
 
 test('sidecar binaries are read from the cargo target triple directory', () => {
@@ -49,7 +56,7 @@ test('sidecar layout prefers DIMO_BUILD_TARGET and the active cargo profile', ()
   );
 });
 
-test('sidecar rebuild is skipped only when the Host MCP binary is non-empty', () => {
+test('sidecar rebuild is skipped only when both dimo CLI and Host MCP binaries are non-empty', () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-sidecars-'));
   const env = {
     CARGO_TARGET_DIR: path.join(repo, 'target'),
@@ -77,7 +84,15 @@ test('sidecar rebuild is skipped only when the Host MCP binary is non-empty', ()
   assert.equal(isBuiltSidecar(path.join(binDir, 'dimo-mcp')), false);
 
   fs.writeFileSync(path.join(binDir, 'dimo-mcp'), 'mcp-bin');
+  assert.equal(sidecarBinsExist(probe), false);
+  assert.equal(sidecarBinsExist({ ...probe, bins: MCP_SIDECAR_BINS }), true);
+
+  fs.writeFileSync(path.join(binDir, 'dimo'), '');
+  assert.equal(sidecarBinsExist(probe), false);
+
+  fs.writeFileSync(path.join(binDir, 'dimo'), 'cli-bin');
   assert.equal(sidecarBinsExist(probe), true);
+  assert.equal(sidecarBinsExist({ ...probe, bins: CLI_SIDECAR_BINS }), true);
 });
 
 test('sidecar lookup accepts a native cargo profile binary when the triple dir is empty', () => {
@@ -94,7 +109,9 @@ test('sidecar lookup accepts a native cargo profile binary when the triple dir i
   });
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(nativeBinDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'dimo.exe'), '');
   fs.writeFileSync(path.join(binDir, 'dimo-mcp.exe'), '');
+  fs.writeFileSync(path.join(nativeBinDir, 'dimo.exe'), 'cli-bin');
   fs.writeFileSync(path.join(nativeBinDir, 'dimo-mcp.exe'), 'mcp-bin');
 
   assert.equal(
@@ -105,6 +122,10 @@ test('sidecar lookup accepts a native cargo profile binary when the triple dir i
       platform: 'win32',
     }),
     true
+  );
+  assert.equal(
+    resolveSidecarSource('dimo', binDir, nativeBinDir, 'win32'),
+    path.join(nativeBinDir, 'dimo.exe')
   );
   assert.equal(
     resolveSidecarSource('dimo-mcp', binDir, nativeBinDir, 'win32'),
@@ -140,14 +161,14 @@ test('copySidecar replaces existing staged binary and sweeps retired leftovers',
   assert.equal(fs.existsSync(path.join(outDir, `${baseName}.old-100-1`)), false);
 });
 
-test('stageElectronSidecars stages dimo-server and dimo-mcp into electron/resources/bin', () => {
-  const { stageElectronSidecars } = require('./stage-host-sidecars');
+test('stageElectronSidecars stages dimo-server, dimo, and dimo-mcp into electron/resources/bin', () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-electron-sidecars-'));
   const targetDir = path.join(repo, 'target');
   const triple = 'x86_64-pc-windows-msvc';
   const binDir = path.join(targetDir, triple, 'release');
   fs.mkdirSync(binDir, { recursive: true });
   fs.writeFileSync(path.join(binDir, 'dimo-server.exe'), 'server-bin');
+  fs.writeFileSync(path.join(binDir, 'dimo.exe'), 'cli-bin');
   fs.writeFileSync(path.join(binDir, 'dimo-mcp.exe'), 'mcp-bin');
 
   const staged = stageElectronSidecars({
@@ -162,12 +183,66 @@ test('stageElectronSidecars stages dimo-server and dimo-mcp into electron/resour
   });
 
   const expectedDir = path.join(repo, 'electron', 'resources', 'bin');
+  assert.deepEqual(ELECTRON_SIDECAR_BINS, ['dimo-server', 'dimo', 'dimo-mcp']);
+  assert.deepEqual(CLI_SIDECAR_BINS, ['dimo']);
+  assert.deepEqual(COMPANION_SIDECAR_BINS, ['dimo', 'dimo-mcp']);
   assert.deepEqual(staged, [
     path.join(expectedDir, 'dimo-server.exe'),
+    path.join(expectedDir, 'dimo.exe'),
     path.join(expectedDir, 'dimo-mcp.exe'),
   ]);
   assert.equal(
     fs.readFileSync(path.join(expectedDir, 'dimo-server.exe'), 'utf8'),
     'server-bin'
   );
+  assert.equal(
+    fs.readFileSync(path.join(expectedDir, 'dimo.exe'), 'utf8'),
+    'cli-bin'
+  );
+  assert.equal(
+    fs.readFileSync(path.join(expectedDir, 'dimo-mcp.exe'), 'utf8'),
+    'mcp-bin'
+  );
+});
+
+test('copyPlainSidecar atomically replaces dimo and sweeps retired leftovers', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-cli-atomic-'));
+  const src = path.join(root, 'dimo-src.exe');
+  const outDir = path.join(root, 'out');
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'dimo.exe'), 'cli-v1');
+  fs.writeFileSync(path.join(outDir, 'dimo.exe.old-100-1'), 'retired-old');
+  fs.writeFileSync(path.join(outDir, 'dimo.exe.tmp-100-2'), 'retired-tmp');
+  fs.writeFileSync(src, 'cli-v2-fresh');
+
+  const stagedPath = copyPlainSidecar('dimo', src, outDir, 'win32');
+
+  assert.equal(stagedPath, path.join(outDir, 'dimo.exe'));
+  assert.equal(fs.readFileSync(stagedPath, 'utf8'), 'cli-v2-fresh');
+  assert.equal(fs.existsSync(path.join(outDir, 'dimo.exe.old-100-1')), false);
+  assert.equal(fs.existsSync(path.join(outDir, 'dimo.exe.tmp-100-2')), false);
+});
+
+test('parseCliArgs supports --cli-only, --companions-only, and --mcp-only flags', () => {
+  assert.deepEqual(parseCliArgs(['--cli-only', '--profile', 'debug']), {
+    target: null,
+    profile: 'debug',
+    mcpOnly: false,
+    cliOnly: true,
+    companionsOnly: false,
+  });
+  assert.deepEqual(parseCliArgs(['--companions-only', '--target=x86_64-pc-windows-msvc']), {
+    target: 'x86_64-pc-windows-msvc',
+    profile: null,
+    mcpOnly: false,
+    cliOnly: false,
+    companionsOnly: true,
+  });
+  assert.deepEqual(parseCliArgs(['--mcp-only']), {
+    target: null,
+    profile: null,
+    mcpOnly: true,
+    cliOnly: false,
+    companionsOnly: false,
+  });
 });

@@ -53,6 +53,21 @@ export interface WorkerHandOverResult {
   worktreePath: string | null;
 }
 
+export interface WorkerTransferResult {
+  worker: BotWorkerRunRecord;
+  item: BotItemRecord;
+  fromBotId: string;
+  toBotId: string;
+}
+
+export interface SessionHandToBotResult {
+  worker: BotWorkerRunRecord;
+  item: BotItemRecord;
+  conversationId: string;
+  targetBotId: string;
+  transferredFromBotId: string | null;
+}
+
 export interface AcceptConnectorOfferInput {
   botId: string;
   offerId: string;

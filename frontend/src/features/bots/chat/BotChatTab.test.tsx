@@ -3550,4 +3550,163 @@ describe('BotChatTab', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
+
+  it('aggregates dispatched workers in the composer top dock expanded by default and allows collapsing', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const onOpenWorkerTimeline = vi.fn();
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: vi.fn(async () => []),
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            items={[{ item: ITEM, workers: [WORKER] }]}
+            messages={[
+              {
+                id: 'msg-1',
+                role: 'coordinator',
+                content: '已派发工作者开始处理。',
+              },
+            ]}
+            onOpenWorkerTimeline={onOpenWorkerTimeline}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const dock = screen.getByTestId('bot-workers-composer-dock');
+    const composerStack = screen.getByTestId('session-composer-stack');
+    const messageLog = container.querySelector('.collaboration-thread-log');
+    expect(messageLog).not.toBeNull();
+
+    // Dock lives inside the composer stack above the input, not inside the message scroll log.
+    expect(composerStack).toContainElement(dock);
+    expect(messageLog as HTMLElement).not.toContainElement(dock);
+
+    // Expanded by default, showing the worker row immediately.
+    expect(screen.getByTestId('bot-workers-dock-panel')).toBeInTheDocument();
+    const workerButton = screen.getByRole('button', {
+      name: /rust auth worker/i,
+    });
+    expect(dock).toContainElement(workerButton);
+    fireEvent.click(workerButton);
+    expect(onOpenWorkerTimeline).toHaveBeenCalledWith(
+      'conv-worker-42',
+      'env-remote-mac',
+      'proj-dimo'
+    );
+
+    // Collapse via the collapse button.
+    const toggle = screen.getByTestId('bot-workers-dock-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByTestId('bot-workers-dock-panel')
+    ).not.toBeInTheDocument();
+
+    // Re-expand by clicking the Workers tab pill.
+    fireEvent.click(screen.getByTestId('bot-workers-dock-tab'));
+    expect(screen.getByTestId('bot-workers-dock-panel')).toBeInTheDocument();
+  });
+
+  it('orders active batches first, auto-collapses completed batches when an active batch exists, and toggles each batch independently', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const completedItem: BotItemRecord = {
+      ...ITEM,
+      id: 'item-audit-done',
+      title: 'First-Principles Audit (Read-Only)',
+      status: 'done',
+    };
+    const completedWorker: BotWorkerRunRecord = {
+      ...WORKER,
+      id: 'worker-audit-1',
+      itemId: completedItem.id,
+      roleLabel: 'Storage & SQLite Auditor',
+      status: 'completed',
+    };
+    const activeItem: BotItemRecord = {
+      ...ITEM,
+      id: 'item-upgrade-live',
+      title: '100x Stability Upgrade',
+      status: 'working',
+    };
+    const activeWorker: BotWorkerRunRecord = {
+      ...WORKER,
+      id: 'worker-upgrade-1',
+      itemId: activeItem.id,
+      roleLabel: 'T0.1 SQLite RAII & Bloat Stop',
+      status: 'running',
+    };
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: vi.fn(async () => []),
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            items={[
+              { item: completedItem, workers: [completedWorker] },
+              { item: activeItem, workers: [activeWorker] },
+            ]}
+            messages={[]}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    // Active batch is expanded by default; completed batch is collapsed by default.
+    const activeBatch = screen.getByTestId(
+      'bot-task-plan-card-item-upgrade-live'
+    );
+    const completedBatch = screen.getByTestId(
+      'bot-task-plan-card-item-audit-done'
+    );
+    expect(
+      activeBatch.compareDocumentPosition(completedBatch) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(activeBatch).toHaveAttribute('data-batch-expanded', 'true');
+    expect(completedBatch).toHaveAttribute('data-batch-expanded', 'false');
+    expect(
+      screen.getByTestId('bot-workers-batch-list-item-upgrade-live')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-workers-batch-list-item-audit-done')
+    ).not.toBeInTheDocument();
+
+    // User can expand the completed batch independently.
+    fireEvent.click(
+      screen.getByTestId('bot-workers-batch-toggle-item-audit-done')
+    );
+    expect(
+      screen.getByTestId('bot-workers-batch-list-item-audit-done')
+    ).toBeInTheDocument();
+
+    // User can collapse the active batch independently without collapsing the completed batch.
+    fireEvent.click(
+      screen.getByTestId('bot-workers-batch-toggle-item-upgrade-live')
+    );
+    expect(
+      screen.queryByTestId('bot-workers-batch-list-item-upgrade-live')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-workers-batch-list-item-audit-done')
+    ).toBeInTheDocument();
+  });
 });

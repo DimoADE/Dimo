@@ -146,6 +146,11 @@ pub(crate) async fn dispatch(
     } else {
         args.input
     };
+    let profile_mutation = matches!(operation, "browser_profile" | "profile")
+        && input
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "create" | "set" | "delete"));
     let result = browser_host::dispatch(
         &domains.browser_service,
         BUILTIN_BROWSER_CALLER_ID,
@@ -155,10 +160,12 @@ pub(crate) async fn dispatch(
     .await
     .map_err(map_browser_error)?;
 
-    if matches!(
-        operation,
-        "settings.set" | "policy.setRules" | "profile.create" | "profile.remove" | "grant.set"
-    ) {
+    if profile_mutation
+        || matches!(
+            operation,
+            "settings.set" | "policy.setRules" | "profile.create" | "profile.remove" | "grant.set"
+        )
+    {
         let current = {
             let _guard = settings_write_lock()
                 .lock()
@@ -227,9 +234,15 @@ fn emit_settings_updated(domains: &ServerApplicationDomains, settings: &BrowserS
 fn map_browser_error(error: BrowserHostError) -> ApplicationError {
     let message = format!("{}: {}", error.code(), error.message());
     match error.code() {
+        "browser_url_mismatch" => ApplicationError::conflict(message),
         "browser_invalid" | "browser_bad_address" | "browser_no_such_tab" => {
             ApplicationError::bad_request(message)
         }
+        "browser_grant_required"
+        | "browser_control_required"
+        | "browser_tools_disabled"
+        | "browser_eval_disabled"
+        | "browser_blocked_by_policy" => ApplicationError::forbidden(message),
         "browser_unavailable" | "browser_disabled_by_policy" => {
             ApplicationError::capability_unavailable(message)
         }
@@ -392,5 +405,15 @@ mod tests {
                 .await
                 .expect("tab.list");
         assert_eq!(listed["tabs"], json!([]));
+    }
+
+    #[test]
+    fn browser_url_mismatch_maps_to_conflict_application_error() {
+        let app_err = map_browser_error(BrowserHostError::new(
+            "browser_url_mismatch",
+            "expected https://example.test/ but got https://other.test/",
+        ));
+        assert_eq!(app_err.envelope().code, remote_protocol::ErrorCode::Conflict);
+        assert!(app_err.envelope().message.contains("browser_url_mismatch"));
     }
 }

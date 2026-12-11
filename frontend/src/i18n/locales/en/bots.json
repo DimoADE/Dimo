@@ -292,6 +292,14 @@
       "openWorker": "Inspect worker {{id}}",
       "openTimeline": "Open timeline"
     },
+    "workersDock": {
+      "regionLabel": "Workers status",
+      "tabLabel": "Workers",
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "collapseBatch": "Collapse batch {{title}}",
+      "expandBatch": "Expand batch {{title}}"
+    },
     "forward": {
       "dialogTitle": "Forward to assistant",
       "dialogDescription": "Choose one or more assistants to receive this message.",
@@ -804,6 +812,8 @@
     "openTimeline": "Timeline",
     "handOver": "Hand Over",
     "handingOver": "Handing over…",
+    "transferToBot": "Transfer to Assistant",
+    "transferring": "Transferring…",
     "cancel": "Cancel",
     "cancelling": "Cancelling…",
     "usageLimitedCountdown": "Resumes in {{duration}}",
@@ -831,6 +841,8 @@
       "handOverSuccess": "Handed over to workspace thread.",
       "handOverPromoted": "Promoted to workspace thread ({{id}}).",
       "handOverError": "Failed to hand over worker.",
+      "transferSuccess": "Transferred to {{name}}.",
+      "transferError": "Failed to transfer worker.",
       "cancelled": "Worker cancelled.",
       "cancelError": "Failed to cancel worker.",
       "steerSent": "Steering instruction sent to worker.",
@@ -839,6 +851,22 @@
       "steerFinished": "Worker is finished",
       "steerAria": "Steer worker instruction",
       "actionError": "Worker action failed"
+    },
+    "handoff": {
+      "transferTitle": "Transfer to Assistant",
+      "transferDescription": "Choose another assistant to take over this worker and its project worktree session.",
+      "sessionTitle": "Hand Off to Assistant",
+      "sessionDescription": "Choose an assistant to adopt this workspace session and continue driving it.",
+      "searchPlaceholder": "Search assistants…",
+      "noBots": "No available assistants.",
+      "notePlaceholder": "Add handoff context or next instruction (optional)…",
+      "cancel": "Cancel",
+      "confirmTransfer": "Transfer",
+      "confirmHandOff": "Hand Off",
+      "submitting": "Submitting…",
+      "transferSuccess": "Transferred to {{name}}",
+      "handOffSuccess": "Handed off to {{name}}",
+      "errorFallback": "Operation failed. Please try again."
     },
     "timelineDrawer": {
       "title": "Worker Timeline",

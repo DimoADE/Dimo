@@ -35,6 +35,7 @@ const HOST_BOT_SKILL_FILES: &[(&str, &str)] = &[
 const BUILTIN_WORKFLOW_PULSE_OWNER: &str = "host.workflow-pulse";
 const BUILTIN_WORKFLOW_PULSE_OWNER_FILE: &str = ".dimo-builtin-owner";
 const BUILTIN_WORKFLOW_PULSE_SKILLS: &[(&str, &str)] = &[
+    ("dimo-cli", include_str!("dimo-cli/SKILL.md")),
     (
         "dimo-workflow-creator",
         include_str!("dimo-workflow-creator/SKILL.md"),
@@ -49,6 +50,7 @@ const BUILTIN_WORKFLOW_PULSE_SKILLS: &[(&str, &str)] = &[
     ),
     ("dimo-browser", include_str!("dimo-browser/SKILL.md")),
 ];
+const BOT_HOME_SHARED_BUILTIN_SKILLS: &[&str] = &["dimo-cli", "dimo-browser"];
 
 pub(super) fn merge_hosting_destination(
     destinations: &mut BTreeMap<PathBuf, bool>,
@@ -297,9 +299,10 @@ pub(super) fn sync_host_multi_agent_skill_with_layout(
     Ok(())
 }
 
-/// Projects the host `dimo-bot` Skill and any per-Bot skills under `<bot_home>/skills/`
-/// into `<bot_home>`'s native Agent workspace skill directories (`.agents/skills`,
-/// `.claude/skills`, plus any dot-prefixed workspace skill directory required by `agent_id`).
+/// Projects the host `dimo-bot`, `dimo-cli`, and `dimo-browser` Skills plus any
+/// per-Bot skills under `<bot_home>/skills/` into `<bot_home>`'s native Agent
+/// workspace skill directories (`.agents/skills`, `.claude/skills`, plus any
+/// dot-prefixed workspace skill directory required by `agent_id`).
 ///
 /// Ordinary non-Bot workspaces are never touched; `dimo-bot` stays isolated to Bot Homes.
 pub fn sync_bot_home_skills(bot_home: &Path, agent_id: Option<&str>) -> Result<(), SkillError> {
@@ -307,10 +310,19 @@ pub fn sync_bot_home_skills(bot_home: &Path, agent_id: Option<&str>) -> Result<(
     if !host_skill_dir.join("SKILL.md").is_file() {
         sync_host_multi_agent_skill(true)?;
     }
-    if let Some(skills_parent) = host_skill_dir.parent()
-        && !skills_parent.join("dimo-browser").join("SKILL.md").is_file()
-    {
-        let _ = sync_builtin_workflow_pulse_skills();
+    if let Some(skills_parent) = host_skill_dir.parent() {
+        let needs_builtin_sync = BOT_HOME_SHARED_BUILTIN_SKILLS.iter().any(|skill_id| {
+            let expected = BUILTIN_WORKFLOW_PULSE_SKILLS
+                .iter()
+                .find(|(id, _)| id == skill_id)
+                .map(|(_, content)| *content);
+            let current =
+                std::fs::read_to_string(skills_parent.join(skill_id).join("SKILL.md")).ok();
+            current.as_deref() != expected
+        });
+        if needs_builtin_sync {
+            let _ = sync_builtin_workflow_pulse_skills();
+        }
     }
     sync_bot_home_skills_with_host_dir(bot_home, agent_id, &host_skill_dir)
 }
@@ -332,9 +344,11 @@ pub(super) fn sync_bot_home_skills_with_host_dir(
         );
     }
     if let Some(skills_parent) = host_bot_skill_dir.parent() {
-        let browser_skill_dir = skills_parent.join("dimo-browser");
-        if browser_skill_dir.join("SKILL.md").is_file() {
-            desired.insert("dimo-browser".to_owned(), browser_skill_dir);
+        for skill_id in BOT_HOME_SHARED_BUILTIN_SKILLS {
+            let builtin_skill_dir = skills_parent.join(skill_id);
+            if builtin_skill_dir.join("SKILL.md").is_file() {
+                desired.insert((*skill_id).to_owned(), builtin_skill_dir);
+            }
         }
     }
 
@@ -522,9 +536,16 @@ fn dirs_match_ignoring_marker(src: &Path, dest: &Path) -> bool {
     true
 }
 
-/// Project built-in Workflow & Pulse authoring skills into `~/.dimo/skills` and
-/// every supported Agent CLI global skill directory so DAG/Pulse authoring works
-/// out of the box without enabling any external plugin.
+/// Project all built-in host skills (`dimo-cli`, `dimo-browser`, Workflow &
+/// Pulse authoring skills) into `~/.dimo/skills` and every supported Agent CLI
+/// global skill directory so CLI-first workflows work out of the box without
+/// enabling any external plugin.
+pub fn sync_builtin_host_skills() -> Result<(), SkillError> {
+    sync_builtin_workflow_pulse_skills()
+}
+
+/// Project built-in CLI, Browser, Workflow & Pulse authoring skills into
+/// `~/.dimo/skills` and every supported Agent CLI global skill directory.
 pub fn sync_builtin_workflow_pulse_skills() -> Result<(), SkillError> {
     sync_builtin_workflow_pulse_skills_with_layout(&system_skill_hosting_layout())
 }

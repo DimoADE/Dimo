@@ -91,6 +91,7 @@ function buildStubConfig(): Config {
     message_send_mode: 'queue',
     collaboration_message_send_mode: null,
     mcp_exposure_mode: 'auto',
+    agent_tooling_mode: 'hybrid_cli_first',
     worktree_settings: {
       auto_select_linked_repo_limit: 8,
       allow_primary_checkout_access: false,

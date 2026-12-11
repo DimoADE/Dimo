@@ -16,7 +16,6 @@ import {
   visibleSessionConfigOptions,
 } from '@/components/tasks/follow-up/SessionConfigOptionSelectors';
 import {
-  isDangerousPermissionsMode,
   presentableSessionModes,
   presentedActiveModeId,
 } from '@/components/tasks/follow-up/SessionModeSelector';
@@ -56,11 +55,7 @@ export function resolveEffectiveSessionConfig(
   const modes = sessionControls.modes ?? [];
   const configOptions = sessionControls.config_options ?? [];
   const activeModeId = selectedModeId ?? sessionControls.current_mode ?? null;
-  const presentableModes = presentableSessionModes(
-    modes,
-    isDangerousPermissionsMode(activeModeId),
-    activeModeId
-  );
+  const presentableModes = presentableSessionModes(modes);
   const showModeField = presentableModes.length > 0;
   const effectiveModeId = showModeField
     ? (presentedActiveModeId(modes, activeModeId) ?? selectedModeId)

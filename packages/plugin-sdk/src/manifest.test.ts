@@ -4,13 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLI_COMMAND_FLAG_TYPES,
   CONTRIBUTION_ICONS,
   PERMISSION_CAPABILITIES,
+  RESERVED_OFFICIAL_DOMAINS,
   createEnvSnapshot,
   isPathWithinRoot,
   pluginManifestSchema,
   validateSafeFetchUrl,
   type AppEntrypointManifest,
+  type CliCommandIntegrationManifest,
   type PermissionCapability,
   type DimoPluginManifest,
   type WorkerEntrypointManifest,
@@ -96,6 +99,34 @@ describe('plugin manifest contract', () => {
     ).toEqual({
       enum: expectedCapabilities,
     });
+  });
+
+  it('declares cli.command integration kind, namespace schema, and reserved official domains', () => {
+    const cliIntegration: CliCommandIntegrationManifest = {
+      id: 'demo-cli',
+      kind: 'cli.command',
+      namespace: 'demo',
+      resource: 'contents/cli/demo.json',
+    };
+    expect(cliIntegration.kind).toBe('cli.command');
+    expect(
+      pluginManifestSchema.properties.integrations.items.properties.kind.enum
+    ).toContain('cli.command');
+    expect(
+      pluginManifestSchema.properties.integrations.items.properties.namespace
+    ).toEqual({
+      type: 'string',
+      pattern: '^[a-z][a-z0-9-]{1,31}$',
+    });
+    expect(new Set(RESERVED_OFFICIAL_DOMAINS).size).toBe(
+      RESERVED_OFFICIAL_DOMAINS.length
+    );
+    expect(RESERVED_OFFICIAL_DOMAINS).toEqual(
+      expect.arrayContaining(['status', 'browser', 'plugin', 'x', 'ext', 'help', 'version'])
+    );
+    expect(CLI_COMMAND_FLAG_TYPES).toEqual(
+      expect.arrayContaining(['bool', 'string', 'u64', 'payload'])
+    );
   });
 });
 

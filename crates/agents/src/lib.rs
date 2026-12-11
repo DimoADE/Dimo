@@ -187,7 +187,8 @@ pub use conversation::{
 pub use cursor_auth::cursor_account_token;
 pub use delegation_inject::{
     CompanionCapabilities, CompanionInjection, CompanionInjectionContext, CompanionInjectionList,
-    DelegationInjector, InjectedMcpServer, InjectedRemoteMcpServer, InjectedRemoteMcpTransport,
+    DelegationInjector, InjectedCliEnvironment, InjectedMcpServer, InjectedRemoteMcpServer,
+    InjectedRemoteMcpTransport,
 };
 pub use distribution::current_platform;
 pub use elicitation::{AgentElicitationRequest, AgentElicitationResponse};
@@ -198,8 +199,12 @@ pub use end_turn_usage::{
 };
 pub use engine::{
     CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND, CatalogRefreshPolicy, CrossDirectorySandboxBlocked,
+    DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT, DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_KIND,
+    DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER, DimoCliSandboxTransportBlocked,
     build_native_controls_snapshot, bundled_controls_snapshot, catalog_refresh_policy_for_agent,
     cross_directory_sandbox_blocked_diagnostic, detect_codex_cross_directory_sandbox_blocked,
+    detect_dimo_cli_sandbox_transport_blocked, dimo_cli_sandbox_transport_blocked_diagnostic,
+    is_dimo_cli_sandbox_transport_blocked,
 };
 pub use error::{AgentError, AgentResult};
 pub use events::{
@@ -313,7 +318,9 @@ pub use operations::{InstallOperationError, InstallOrchestrator, OrchestratorAge
 pub use permissions::{
     AgentAutoApproveMode, AgentPermissionOption, AgentPermissionOptionKind, AgentPermissionRequest,
     AgentPermissionResponse, RemotePermissionIntent, decide_auto_permission_response,
-    decide_remote_permission_response,
+    decide_remote_permission_response, default_highest_permission_mode_for_agent,
+    score_highest_permission_mode, select_highest_permission_mode_from_acp,
+    select_highest_permission_mode_from_controls,
 };
 pub use plan_usage::{
     AgentPlanUsage, PlanCredits, PlanProbeContext, PlanUsageResult, PlanUsageUnavailableReason,

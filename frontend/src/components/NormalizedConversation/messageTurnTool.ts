@@ -635,7 +635,8 @@ function toolActionType(
   status: ResolvedToolStatusKind,
   rawInput: string | null,
   structuredResult: ToolResult | null,
-  getFileEdits: () => FileEditPreview[]
+  getFileEdits: () => FileEditPreview[],
+  meta: JsonValue | null = null
 ): ActionType {
   // A bare-string input (not a JSON object) is, for exec-style tools, the
   // command itself — render it as a terminal card instead of a generic one.
@@ -781,24 +782,56 @@ function toolActionType(
     };
   }
 
-  const subagentType = firstString(
-    obj,
-    'subagent_type',
-    'agent_type',
-    'subagentType'
-  );
-  if (
-    subagentType ||
+  const metaRecord = asRecord(meta);
+  const subagentMetaRecord = asRecord(metaRecord.subagent);
+  const claudeMetaRecord = asRecord(metaRecord.claudeCode);
+  const hasSubagentMeta = Object.keys(subagentMetaRecord).length > 0;
+  const subagentType =
+    firstString(
+      obj,
+      'subagent_type',
+      'agent_type',
+      'subagentType',
+      'agentRole',
+      'TypeName'
+    ) ?? firstString(subagentMetaRecord, 'subagentType', 'role');
+  const isSubagentAction =
+    kind === 'subagent' ||
+    hasSubagentMeta ||
+    claudeMetaRecord.subagent === true ||
+    Boolean(subagentType) ||
     name === 'spawnsubagent' ||
     name === 'spawnagent' ||
     name === 'subagentlaunch' ||
+    name === 'invokesubagent' ||
+    name === 'usesubagent' ||
+    name === 'runsubagent' ||
+    name === 'callsubagent' ||
+    name === 'dispatchsubagent' ||
+    name === 'dispatchagent' ||
+    name === 'subagent' ||
     name === 'collabagenttoolcall' ||
-    name === 'collabtoolcall'
-  ) {
+    name === 'collabtoolcall' ||
+    ((name === 'agent' || name === 'task') &&
+      Boolean(
+        firstString(obj, 'description', 'prompt', 'Prompt', 'Role', 'objective')
+      ));
+  if (isSubagentAction) {
     return {
       action: 'task_create',
       description:
-        firstString(obj, 'description', 'title', 'name', 'prompt', 'tool') ??
+        firstString(
+          obj,
+          'description',
+          'Role',
+          'objective',
+          'title',
+          'name',
+          'prompt',
+          'Prompt',
+          'tool'
+        ) ??
+        firstString(subagentMetaRecord, 'description', 'role') ??
         displayToolName(labelName, obj),
       subagent_type: subagentType ?? firstString(obj, 'tool'),
       result: structuredResult,
@@ -1439,7 +1472,8 @@ export function toolBlockToNormalizedEntry(
     statusKind,
     effectiveRawInput,
     toolResult,
-    getFileEdits
+    getFileEdits,
+    effectiveMeta
   );
   const fileEdits = actionType.action === 'file_edit' ? getFileEdits() : [];
 

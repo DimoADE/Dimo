@@ -310,4 +310,37 @@ impl BotWorkerRunDb {
             .await?
             .ok_or_else(|| BotV2DbError::NotFound(format!("bot_worker_run `{id}`")))
     }
+
+    /// Reassigns a Worker run to another Bot and parent Item (`bot_v2.worker_transfer`),
+    /// updating its status and clearing terminal timestamps so the receiving Bot can steer or continue it.
+    pub async fn transfer_to_bot(
+        pool: &SqlitePool,
+        id: &str,
+        target_bot_id: &str,
+        target_item_id: &str,
+        next_status: BotWorkerStatus,
+        progress_phase: Option<&str>,
+    ) -> Result<BotWorkerRunRecord, BotV2DbError> {
+        let now = now_rfc3339();
+        let result = sqlx::query(
+            "UPDATE bot_worker_runs
+             SET bot_id = ?, item_id = ?, status = ?, progress_phase = ?,
+                 handed_over_at = NULL, finished_at = NULL, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(target_bot_id)
+        .bind(target_item_id)
+        .bind(next_status.as_str())
+        .bind(progress_phase)
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(BotV2DbError::NotFound(format!("bot_worker_run `{id}`")));
+        }
+        Self::get_by_id(pool, id)
+            .await?
+            .ok_or_else(|| BotV2DbError::NotFound(format!("bot_worker_run `{id}`")))
+    }
 }

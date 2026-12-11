@@ -1226,14 +1226,35 @@ impl PendingEvent {
     }
 }
 
-pub(super) fn merge_tool_call_patch(
+pub(super) fn merge_json_objects_recursive(
+    target: &mut serde_json::Map<String, serde_json::Value>,
+    incoming: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (key, value) in incoming {
+        match (target.get_mut(key), value) {
+            (
+                Some(serde_json::Value::Object(existing_child)),
+                serde_json::Value::Object(incoming_child),
+            ) => {
+                merge_json_objects_recursive(existing_child, incoming_child);
+            }
+            _ => {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+fn merge_tool_call_patch(
     target: &mut ConversationToolCallPatch,
     incoming: &ConversationToolCallPatch,
 ) {
     if let Some(title) = &incoming.title {
         target.title = Some(title.clone());
     }
-    if let Some(kind) = &incoming.kind {
+    if let Some(kind) = &incoming.kind
+        && !(target.kind.as_deref() == Some("subagent") && kind == "other")
+    {
         target.kind = Some(kind.clone());
     }
     if let Some(status) = &incoming.status {
@@ -1262,7 +1283,17 @@ pub(super) fn merge_tool_call_patch(
         target.locations = Some(locations.clone());
     }
     if let Some(metadata) = &incoming.metadata {
-        target.metadata = Some(metadata.clone());
+        match (&mut target.metadata, metadata) {
+            (
+                Some(serde_json::Value::Object(existing_map)),
+                serde_json::Value::Object(incoming_map),
+            ) => {
+                merge_json_objects_recursive(existing_map, incoming_map);
+            }
+            _ => {
+                target.metadata = Some(metadata.clone());
+            }
+        }
     }
     if !incoming.images.is_empty() {
         target.images = incoming.images.clone();

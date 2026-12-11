@@ -128,6 +128,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     multi_agent_delay_max_hours: 24,
     multi_agent_agent_defaults: {},
     mcp_exposure_mode: 'auto',
+    agent_tooling_mode: 'hybrid_cli_first',
     message_send_mode: 'queue',
     collaboration_message_send_mode: null,
     worktree_settings: {

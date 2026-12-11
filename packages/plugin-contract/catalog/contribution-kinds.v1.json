@@ -138,9 +138,10 @@
     },
     {
       "id": "app.rail.section",
-      "status": "ready",
+      "status": "preview",
       "handler": false,
-      "consumer": "frontend/src/components/layout/panels/WorkspaceTabAddMenu.tsx"
+      "consumer": "frontend/src/components/layout/panels/WorkspaceTabAddMenu.tsx",
+      "notes": "Host consumer exists, but no official plugin ships this kind yet (ADR-0069 principle 3)."
     },
     {
       "id": "provider.remote.provisioner",
@@ -148,6 +149,12 @@
       "handler": true,
       "consumer": "frontend/src/pages/settings/RemoteClientSettings.tsx",
       "notes": "Host consumer exists, but no official plugin ships this kind yet (ADR-0069 principle 3)."
+    },
+    {
+      "id": "cli.command",
+      "status": "ready",
+      "handler": false,
+      "consumer": "crates/plugins/src/cli_extensions.rs"
     }
   ]
 }

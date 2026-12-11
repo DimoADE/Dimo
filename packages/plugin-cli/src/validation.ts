@@ -2,12 +2,18 @@ import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import {
+  CLI_COMMAND_FLAG_TYPES as FLAG_TYPE_NAMES,
   CONTRIBUTION_ICONS as ICON_NAMES,
+  RESERVED_OFFICIAL_DOMAINS as RESERVED_DOMAIN_NAMES,
   validateThemeContributions,
 } from "@dimoai/plugin-sdk";
 import type { DimoPluginManifest } from "@dimoai/plugin-sdk";
 
 const CONTRIBUTION_ICONS = new Set<string>(ICON_NAMES);
+const RESERVED_OFFICIAL_DOMAINS = new Set<string>(RESERVED_DOMAIN_NAMES);
+const CLI_COMMAND_FLAG_TYPES = new Set<string>(FLAG_TYPE_NAMES);
+const CLI_NAMESPACE_RE = /^[a-z][a-z0-9-]{1,31}$/;
+const CLI_IDENTIFIER_RE = /^[a-z][a-z0-9-]{0,63}$/;
 
 export interface Diagnostic {
   code: string;
@@ -75,6 +81,7 @@ const INTEGRATION_KINDS = new Set([
   "app.composer.action",
   "app.rail.section",
   "provider.remote.provisioner",
+  "cli.command",
 ]);
 const CAPABILITIES = new Set(["runtime.execute", "artifact.preview"]);
 
@@ -532,6 +539,13 @@ async function validateIntegrations(
       .filter((item) => item.kind === "artifact.preview")
       .map((item) => String(item.id)),
   );
+  const ownedMcpTools = await collectOwnedMcpTools(root, integrations);
+  const hasWorkerEntrypoint =
+    isObject(manifest.entrypoints) &&
+    isObject(manifest.entrypoints.worker) &&
+    typeof manifest.entrypoints.worker.path === "string" &&
+    manifest.entrypoints.worker.path.trim().length > 0;
+  const seenCliNamespaces = new Set<string>();
   for (const integration of value) {
     if (
       !isObject(integration) ||
@@ -668,6 +682,16 @@ async function validateIntegrations(
     }
     if (integration.kind === "provider.model.catalog") {
       await validateProviderCatalog(root, integration, diagnostics);
+    }
+    if (integration.kind === "cli.command") {
+      await validateCliCommand(
+        root,
+        integration,
+        ownedMcpTools,
+        hasWorkerEntrypoint,
+        seenCliNamespaces,
+        diagnostics,
+      );
     }
     if (integration.kind === "app.surface") {
       const slot = String(integration.slot);
@@ -1353,6 +1377,491 @@ function isPackageRelativeResource(path: string) {
   if (/^[A-Za-z]:/.test(path)) return false;
   const parts = path.replace(/\\/g, "/").split("/");
   return parts.every((part) => part !== "" && part !== "..");
+}
+
+async function collectOwnedMcpTools(
+  root: string,
+  integrations: Record<string, unknown>[],
+): Promise<Set<string>> {
+  const owned = new Set<string>();
+  for (const integration of integrations) {
+    if (
+      integration.kind !== "content.mcp" ||
+      typeof integration.resource !== "string"
+    ) {
+      continue;
+    }
+    const absolute = await safePath(root, integration.resource, true);
+    if (!absolute) continue;
+    try {
+      const resource = JSON.parse(await readFile(absolute, "utf8")) as unknown;
+      if (!isObject(resource) || !Array.isArray(resource.tools)) continue;
+      for (const tool of resource.tools) {
+        const name =
+          typeof tool === "string"
+            ? tool.trim()
+            : isObject(tool) && typeof tool.name === "string"
+              ? tool.name.trim()
+              : "";
+        if (name) owned.add(name);
+      }
+    } catch {
+      // Invalid MCP JSON is reported by the content.mcp check.
+    }
+  }
+  return owned;
+}
+
+async function validateCliCommand(
+  root: string,
+  integration: Record<string, unknown>,
+  ownedMcpTools: Set<string>,
+  hasWorkerEntrypoint: boolean,
+  seenNamespaces: Set<string>,
+  diagnostics: Diagnostic[],
+) {
+  const namespace = integration.namespace;
+  if (typeof namespace !== "string" || namespace.includes("/")) {
+    diagnostics.push(
+      error(
+        "cli_command_namespace_invalid",
+        "cli.command namespace must match ^[a-z][a-z0-9-]{1,31}$ and must not contain '/'",
+      ),
+    );
+  } else if (RESERVED_OFFICIAL_DOMAINS.has(namespace)) {
+    diagnostics.push(
+      error(
+        "cli_command_namespace_reserved",
+        `cli.command namespace "${namespace}" is reserved for official Dimo CLI domains`,
+      ),
+    );
+  } else if (!CLI_NAMESPACE_RE.test(namespace)) {
+    diagnostics.push(
+      error(
+        "cli_command_namespace_invalid",
+        "cli.command namespace must match ^[a-z][a-z0-9-]{1,31}$ and must not contain '/'",
+      ),
+    );
+  } else if (seenNamespaces.has(namespace)) {
+    diagnostics.push(
+      error(
+        "cli_command_namespace_duplicate",
+        `Duplicate cli.command namespace "${namespace}" in the same plugin`,
+      ),
+    );
+  } else {
+    seenNamespaces.add(namespace);
+  }
+
+  const resource = integration.resource;
+  const normalizedResource =
+    typeof resource === "string" ? resource.replace(/\\/g, "/") : "";
+  if (
+    typeof resource !== "string" ||
+    !isPackageRelativeResource(resource) ||
+    !normalizedResource.startsWith("contents/cli/") ||
+    !normalizedResource.endsWith(".json")
+  ) {
+    diagnostics.push(
+      error(
+        "integration_resource_invalid",
+        "cli.command resource must be a package-relative JSON file under contents/cli/*.json",
+      ),
+    );
+    return;
+  }
+  const absolute = await safePath(root, resource, true);
+  if (!absolute) {
+    diagnostics.push(
+      error(
+        "integration_resource_invalid",
+        `cli.command resource "${resource}" does not exist`,
+      ),
+    );
+    return;
+  }
+
+  let file: unknown;
+  try {
+    file = JSON.parse(await readFile(absolute, "utf8")) as unknown;
+  } catch (cause) {
+    diagnostics.push(
+      error("cli_command_resource_invalid", message(cause), absolute),
+    );
+    return;
+  }
+  if (!isObject(file)) {
+    diagnostics.push(
+      error(
+        "cli_command_resource_invalid",
+        "cli.command resource must be a JSON object",
+        absolute,
+      ),
+    );
+    return;
+  }
+  if (file.schemaVersion !== 1) {
+    diagnostics.push(
+      error(
+        "cli_command_resource_invalid",
+        "cli.command schemaVersion must be 1",
+        absolute,
+      ),
+    );
+  }
+  if (file.summary !== undefined && typeof file.summary !== "string") {
+    diagnostics.push(
+      error(
+        "cli_command_resource_invalid",
+        "cli.command summary must be a string when present",
+        absolute,
+      ),
+    );
+  }
+  if (!Array.isArray(file.commands) || file.commands.length === 0) {
+    diagnostics.push(
+      error(
+        "cli_command_resource_invalid",
+        "cli.command resource requires a non-empty commands array",
+        absolute,
+      ),
+    );
+    return;
+  }
+
+  const seenCommands = new Set<string>();
+  file.commands.forEach((command, index) => {
+    const cmdPath = `commands[${index}]`;
+    if (!isObject(command)) {
+      diagnostics.push(
+        error(
+          "cli_command_invalid",
+          `${cmdPath} must be an object`,
+          absolute,
+        ),
+      );
+      return;
+    }
+    const name = command.name;
+    if (typeof name !== "string" || !CLI_IDENTIFIER_RE.test(name)) {
+      diagnostics.push(
+        error(
+          "cli_command_name_invalid",
+          `${cmdPath}.name must match ^[a-z][a-z0-9-]{0,63}$`,
+          absolute,
+        ),
+      );
+    } else if (seenCommands.has(name)) {
+      diagnostics.push(
+        error(
+          "cli_command_duplicate_name",
+          `Duplicate cli.command name "${name}"`,
+          absolute,
+        ),
+      );
+    } else {
+      seenCommands.add(name);
+    }
+
+    if (typeof command.summary !== "string" || !command.summary.trim()) {
+      diagnostics.push(
+        error(
+          "cli_command_invalid",
+          `${cmdPath}.summary must be a non-empty string`,
+          absolute,
+        ),
+      );
+    }
+
+    validateCliCommandBinding(
+      command.binding,
+      cmdPath,
+      ownedMcpTools,
+      hasWorkerEntrypoint,
+      absolute,
+      diagnostics,
+    );
+    validateCliCommandPositionals(command.positionals, cmdPath, absolute, diagnostics);
+    validateCliCommandFlags(command.flags, cmdPath, absolute, diagnostics);
+
+    if (command.examples !== undefined) {
+      if (
+        !Array.isArray(command.examples) ||
+        command.examples.some(
+          (example) => typeof example !== "string" || !example.trim(),
+        )
+      ) {
+        diagnostics.push(
+          error(
+            "cli_command_invalid",
+            `${cmdPath}.examples must be an array of non-empty strings`,
+            absolute,
+          ),
+        );
+      }
+    }
+  });
+}
+
+function validateCliCommandBinding(
+  binding: unknown,
+  cmdPath: string,
+  ownedMcpTools: Set<string>,
+  hasWorkerEntrypoint: boolean,
+  filePath: string,
+  diagnostics: Diagnostic[],
+) {
+  if (!isObject(binding) || typeof binding.type !== "string") {
+    diagnostics.push(
+      error(
+        "cli_command_binding_invalid",
+        `${cmdPath}.binding must be { type: "mcp", tool } or { type: "worker", handler }`,
+        filePath,
+      ),
+    );
+    return;
+  }
+  if (binding.type === "mcp") {
+    if (typeof binding.tool !== "string" || !binding.tool.trim()) {
+      diagnostics.push(
+        error(
+          "cli_command_binding_invalid",
+          `${cmdPath}.binding.tool must be a non-empty string`,
+          filePath,
+        ),
+      );
+      return;
+    }
+    if (!ownedMcpTools.has(binding.tool.trim())) {
+      diagnostics.push(
+        error(
+          "cli_command_binding_unowned",
+          `${cmdPath}.binding.tool "${binding.tool}" is not declared in this plugin's own content.mcp tools`,
+          filePath,
+        ),
+      );
+    }
+    return;
+  }
+  if (binding.type === "worker") {
+    if (typeof binding.handler !== "string" || !binding.handler.trim()) {
+      diagnostics.push(
+        error(
+          "cli_command_binding_invalid",
+          `${cmdPath}.binding.handler must be a non-empty string`,
+          filePath,
+        ),
+      );
+      return;
+    }
+    if (!hasWorkerEntrypoint) {
+      diagnostics.push(
+        error(
+          "cli_command_binding_unowned",
+          `${cmdPath}.binding type "worker" requires entrypoints.worker in this plugin`,
+          filePath,
+        ),
+      );
+    }
+    return;
+  }
+  diagnostics.push(
+    error(
+      "cli_command_binding_invalid",
+      `${cmdPath}.binding.type must be "mcp" or "worker"`,
+      filePath,
+    ),
+  );
+}
+
+function validateCliCommandPositionals(
+  positionals: unknown,
+  cmdPath: string,
+  filePath: string,
+  diagnostics: Diagnostic[],
+) {
+  if (positionals === undefined) return;
+  if (!Array.isArray(positionals)) {
+    diagnostics.push(
+      error(
+        "cli_command_invalid",
+        `${cmdPath}.positionals must be an array`,
+        filePath,
+      ),
+    );
+    return;
+  }
+  const seen = new Set<string>();
+  positionals.forEach((item, index) => {
+    const itemPath = `${cmdPath}.positionals[${index}]`;
+    if (!isObject(item)) {
+      diagnostics.push(
+        error("cli_command_invalid", `${itemPath} must be an object`, filePath),
+      );
+      return;
+    }
+    if (typeof item.name !== "string" || !CLI_IDENTIFIER_RE.test(item.name)) {
+      diagnostics.push(
+        error(
+          "cli_command_invalid",
+          `${itemPath}.name must match ^[a-z][a-z0-9-]{0,63}$`,
+          filePath,
+        ),
+      );
+    } else if (seen.has(item.name)) {
+      diagnostics.push(
+        error(
+          "cli_command_invalid",
+          `Duplicate positional argument "${item.name}" in ${cmdPath}`,
+          filePath,
+        ),
+      );
+    } else {
+      seen.add(item.name);
+    }
+    if (item.required !== undefined && typeof item.required !== "boolean") {
+      diagnostics.push(
+        error(
+          "cli_command_invalid",
+          `${itemPath}.required must be a boolean`,
+          filePath,
+        ),
+      );
+    }
+    if (
+      item.description !== undefined &&
+      typeof item.description !== "string"
+    ) {
+      diagnostics.push(
+        error(
+          "cli_command_invalid",
+          `${itemPath}.description must be a string`,
+          filePath,
+        ),
+      );
+    }
+  });
+}
+
+function validateCliCommandFlags(
+  flags: unknown,
+  cmdPath: string,
+  filePath: string,
+  diagnostics: Diagnostic[],
+) {
+  if (flags === undefined) return;
+  if (!Array.isArray(flags)) {
+    diagnostics.push(
+      error(
+        "cli_command_flag_invalid",
+        `${cmdPath}.flags must be an array`,
+        filePath,
+      ),
+    );
+    return;
+  }
+  const seen = new Set<string>();
+  flags.forEach((flag, index) => {
+    const flagPath = `${cmdPath}.flags[${index}]`;
+    if (!isObject(flag)) {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath} must be an object`,
+          filePath,
+        ),
+      );
+      return;
+    }
+    if (typeof flag.name !== "string" || !CLI_IDENTIFIER_RE.test(flag.name)) {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath}.name must match ^[a-z][a-z0-9-]{0,63}$`,
+          filePath,
+        ),
+      );
+    } else if (seen.has(flag.name)) {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `Duplicate flag "${flag.name}" in ${cmdPath}`,
+          filePath,
+        ),
+      );
+    } else {
+      seen.add(flag.name);
+    }
+    if (
+      typeof flag.type !== "string" ||
+      !CLI_COMMAND_FLAG_TYPES.has(flag.type)
+    ) {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath}.type must be one of ${[...CLI_COMMAND_FLAG_TYPES].join(", ")}`,
+          filePath,
+        ),
+      );
+    }
+    if (flag.required !== undefined && typeof flag.required !== "boolean") {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath}.required must be a boolean`,
+          filePath,
+        ),
+      );
+    }
+    if (flag.repeatable !== undefined && typeof flag.repeatable !== "boolean") {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath}.repeatable must be a boolean`,
+          filePath,
+        ),
+      );
+    }
+    if (
+      flag.description !== undefined &&
+      typeof flag.description !== "string"
+    ) {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath}.description must be a string`,
+          filePath,
+        ),
+      );
+    }
+    if (
+      flag.param !== undefined &&
+      (typeof flag.param !== "string" || !flag.param.trim())
+    ) {
+      diagnostics.push(
+        error(
+          "cli_command_flag_invalid",
+          `${flagPath}.param must be a non-empty string`,
+          filePath,
+        ),
+      );
+    }
+    if (flag.enum !== undefined) {
+      if (
+        !Array.isArray(flag.enum) ||
+        flag.enum.length === 0 ||
+        flag.enum.some((item) => typeof item !== "string" || !item)
+      ) {
+        diagnostics.push(
+          error(
+            "cli_command_flag_invalid",
+            `${flagPath}.enum must be a non-empty array of strings`,
+            filePath,
+          ),
+        );
+      }
+    }
+  });
 }
 
 function validateRemote(

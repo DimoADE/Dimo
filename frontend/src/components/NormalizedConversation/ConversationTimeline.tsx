@@ -61,6 +61,10 @@ import {
 import { isOrphanedQuestionResponseError } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { ChildConversationViewer } from '@/components/NormalizedConversation/conversation/ChildConversationViewer';
 import {
+  collectClaimedDelegationIds,
+  shouldRenderFallbackDelegationSideRow,
+} from '@/components/NormalizedConversation/conversation/hostDelegation';
+import {
   appendChildConversationStack,
   popChildConversationStack,
 } from '@/components/NormalizedConversation/conversation/childConversationStack';
@@ -276,6 +280,14 @@ const AgentTimelineConversation = forwardRef<
     () => collectAskQuestionToolUses(timeline),
     [timeline]
   );
+  const claimedDelegationIds = useMemo(
+    () =>
+      collectClaimedDelegationIds(
+        timeline.map((entry) => entry.turn),
+        delegations
+      ),
+    [delegations, timeline]
+  );
   const timelineItems = useMemo(
     () =>
       conversation.items.filter((item) => {
@@ -288,8 +300,11 @@ const AgentTimelineConversation = forwardRef<
         ) {
           return false;
         }
-        if (kind === 'delegation') {
-          return false;
+        if (item.row.row.kind === 'delegation') {
+          return shouldRenderFallbackDelegationSideRow(
+            item.row.row.delegation,
+            claimedDelegationIds
+          );
         }
         if (kind === 'session_notice') {
           return shouldShowDurableHostNote(item.row, {
@@ -314,6 +329,7 @@ const AgentTimelineConversation = forwardRef<
       }),
     [
       askQuestionUses,
+      claimedDelegationIds,
       conversation.items,
       hidePersonaHostNotes,
       usesComposerStatusDock,

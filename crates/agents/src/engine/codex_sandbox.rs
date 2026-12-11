@@ -18,6 +18,97 @@ use serde_json::{Value, json};
 /// call is blocked by the OS sandbox on a path outside the active workspace roots.
 pub const CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND: &str = "CrossDirectorySandboxBlocked";
 
+/// Deterministic stderr/stdout marker emitted by the `dimo` CLI (exit code 10)
+/// when the OS sandbox blocks both Local IPC (Named Pipe / Unix socket) and
+/// loopback HTTP access to `dimo-server`.
+pub const DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER: &str = "DIMO_SANDBOX_TRANSPORT_BLOCKED";
+
+/// Diagnostic `kind` emitted on `AgentEvent::RawAcpDiagnostic` when a `dimo` CLI
+/// invocation inside a sandboxed shell cannot reach `dimo-server`.
+pub const DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_KIND: &str = "DimoCliSandboxTransportBlocked";
+
+/// Actionable recovery hint surfaced when `DIMO_SANDBOX_TRANSPORT_BLOCKED` is
+/// detected in a failed shell tool result.
+pub const DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT: &str = "The OS sandbox blocked `dimo` CLI from reaching Dimo Host over local IPC and loopback HTTP. Allow local IPC/loopback access in sandbox policy, switch to a less restrictive sandbox mode, or fall back to `agent_tooling_mode = mcp_legacy`.";
+
+/// Structured payload describing a `dimo` CLI call blocked by the OS sandbox
+/// from reaching Dimo Host over Local IPC and loopback HTTP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DimoCliSandboxTransportBlocked {
+    pub marker: String,
+    pub reason: String,
+    pub hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+/// Returns `true` when `text` contains the deterministic
+/// [`DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER`] emitted by `dimo` CLI on sandbox
+/// transport refusal (exit code 10).
+pub fn is_dimo_cli_sandbox_transport_blocked(text: &str) -> bool {
+    text.contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER)
+}
+
+/// Formats a [`DimoCliSandboxTransportBlocked`] finding into the canonical
+/// `AgentEvent::RawAcpDiagnostic` JSON payload.
+pub fn dimo_cli_sandbox_transport_blocked_diagnostic(
+    blocked: &DimoCliSandboxTransportBlocked,
+) -> Value {
+    json!({
+        "kind": DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_KIND,
+        "marker": blocked.marker,
+        "reason": blocked.reason,
+        "hint": blocked.hint,
+        "toolName": blocked.tool_name,
+        "toolCallId": blocked.tool_call_id,
+    })
+}
+
+/// Inspects a failed shell tool result (`commandExecution`, etc.) and returns
+/// [`DimoCliSandboxTransportBlocked`] when stderr/stdout/output contains the
+/// [`DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER`] marker.
+pub fn detect_dimo_cli_sandbox_transport_blocked(
+    tool_name: Option<&str>,
+    tool_call_id: Option<&str>,
+    content: &Value,
+    buffered_output: Option<&str>,
+) -> Option<DimoCliSandboxTransportBlocked> {
+    let mut diagnostic_text = collect_diagnostic_text(content, buffered_output);
+    if !is_dimo_cli_sandbox_transport_blocked(&diagnostic_text)
+        && let Some(stdout) = content.as_object().and_then(|obj| obj.get("stdout"))
+    {
+        let mut stdout_parts = Vec::new();
+        push_value_text(stdout, &mut stdout_parts);
+        if !stdout_parts.is_empty() {
+            if !diagnostic_text.is_empty() {
+                diagnostic_text.push('\n');
+            }
+            diagnostic_text.push_str(&stdout_parts.join("\n"));
+        }
+    }
+    if !is_dimo_cli_sandbox_transport_blocked(&diagnostic_text) {
+        return None;
+    }
+    let reason = diagnostic_text
+        .lines()
+        .map(str::trim)
+        .find(|line| is_dimo_cli_sandbox_transport_blocked(line))
+        .unwrap_or(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER)
+        .chars()
+        .take(240)
+        .collect();
+    Some(DimoCliSandboxTransportBlocked {
+        marker: DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER.to_string(),
+        reason,
+        hint: DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT.to_string(),
+        tool_name: tool_name.map(str::to_string),
+        tool_call_id: tool_call_id.map(str::to_string),
+    })
+}
+
 const HTTP_METHOD_VERBS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "connect", "trace",
 ];
@@ -62,6 +153,9 @@ pub fn detect_codex_cross_directory_sandbox_blocked(
     additional_directories: &[PathBuf],
 ) -> Option<CrossDirectorySandboxBlocked> {
     let diagnostic_text = collect_diagnostic_text(content, buffered_output);
+    if is_dimo_cli_sandbox_transport_blocked(&diagnostic_text) {
+        return None;
+    }
     let reason = extract_sandbox_denial_reason(&diagnostic_text)?;
 
     let allowed_roots: Vec<PathBuf> = std::iter::once(working_dir.to_path_buf())
@@ -989,5 +1083,99 @@ mod tests {
 
         assert_eq!(detected.target_path, "/Users/dev/outside-repo/data.json");
         assert!(detected.reason.contains("EROFS"));
+    }
+
+    #[test]
+    fn detects_dimo_cli_sandbox_transport_blocked_marker_and_formats_diagnostic() {
+        assert!(is_dimo_cli_sandbox_transport_blocked(
+            "error: DIMO_SANDBOX_TRANSPORT_BLOCKED: IPC and loopback blocked"
+        ));
+        assert!(!is_dimo_cli_sandbox_transport_blocked(
+            "generic connection refused error"
+        ));
+
+        let item = json!({
+            "type": "commandExecution",
+            "id": "call-dimo-blocked",
+            "status": "failed",
+            "command": "dimo env capabilities --json",
+            "stderr": "DIMO_SANDBOX_TRANSPORT_BLOCKED: unable to reach /run/user/1000/dimo-host.sock (Operation not permitted) or 127.0.0.1:4123"
+        });
+        let detected = detect_dimo_cli_sandbox_transport_blocked(
+            Some("commandExecution"),
+            Some("call-dimo-blocked"),
+            &item,
+            None,
+        )
+        .expect("should detect dimo CLI sandbox transport refusal");
+
+        assert_eq!(detected.marker, DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER);
+        assert!(detected.reason.contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER));
+        assert!(detected.hint.contains("mcp_legacy"));
+        assert_eq!(detected.tool_name.as_deref(), Some("commandExecution"));
+        assert_eq!(detected.tool_call_id.as_deref(), Some("call-dimo-blocked"));
+
+        let diag = dimo_cli_sandbox_transport_blocked_diagnostic(&detected);
+        assert_eq!(diag["kind"], DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_KIND);
+        assert_eq!(diag["marker"], DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER);
+        assert_eq!(diag["hint"], DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT);
+
+        // Must NOT false-positive as a CrossDirectorySandboxBlocked ("Link directory") prompt.
+        assert!(
+            detect_codex_cross_directory_sandbox_blocked(
+                Some("commandExecution"),
+                Some("call-dimo-blocked"),
+                &item,
+                None,
+                Path::new("/workspace/app"),
+                &[],
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn detects_dimo_cli_sandbox_transport_blocked_from_stdout_json_or_buffer() {
+        let stdout_item = json!({
+            "type": "commandExecution",
+            "status": "failed",
+            "stdout": r#"{"ok":false,"error":{"code":"DIMO_SANDBOX_TRANSPORT_BLOCKED","message":"sandbox denied"}}"#
+        });
+        let detected = detect_dimo_cli_sandbox_transport_blocked(
+            Some("commandExecution"),
+            Some("call-stdout"),
+            &stdout_item,
+            None,
+        )
+        .expect("should detect marker in stdout JSON envelope");
+        assert_eq!(detected.marker, DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER);
+
+        let buffered_item = json!({
+            "type": "commandExecution",
+            "status": "failed"
+        });
+        let from_buf = detect_dimo_cli_sandbox_transport_blocked(
+            Some("commandExecution"),
+            Some("call-buf"),
+            &buffered_item,
+            Some("stderr: DIMO_SANDBOX_TRANSPORT_BLOCKED\nexit code 10"),
+        )
+        .expect("should detect marker in buffered output");
+        assert!(from_buf.reason.contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER));
+
+        let normal_fail = json!({
+            "type": "commandExecution",
+            "status": "failed",
+            "stderr": "cargo test failed with exit status 101"
+        });
+        assert!(
+            detect_dimo_cli_sandbox_transport_blocked(
+                Some("commandExecution"),
+                Some("call-normal"),
+                &normal_fail,
+                None,
+            )
+            .is_none()
+        );
     }
 }

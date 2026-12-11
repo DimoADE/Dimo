@@ -40,7 +40,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 76 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 78 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -64,6 +64,8 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2WorkerSteer
             | DomainCommand::BotV2WorkerCancel
             | DomainCommand::BotV2WorkerHandOver
+            | DomainCommand::BotV2WorkerTransfer
+            | DomainCommand::BotV2SessionHandToBot
             | DomainCommand::BotV2WorkspaceTopology
             | DomainCommand::BotV2MemoryGet
             | DomainCommand::BotV2MemoryTidyRun
@@ -530,6 +532,31 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             bots.relay_tokens
                 .revoke_by_worker_run_id(&input.worker_run_id);
+            to_json(result)
+        }
+        DomainCommand::BotV2WorkerTransfer => {
+            let input: WorkerTransferArgs = parse_args(args)?;
+            let result = bots
+                .transfer_worker_to_bot(
+                    &input.worker_run_id,
+                    &input.target_bot_id,
+                    input.note.as_deref(),
+                )
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2SessionHandToBot => {
+            let input: SessionHandToBotArgs = parse_args(args)?;
+            let result = bots
+                .hand_session_to_bot(
+                    &input.conversation_id,
+                    &input.target_bot_id,
+                    input.title.as_deref(),
+                    input.note.as_deref(),
+                )
+                .await
+                .map_err(map_bot_error)?;
             to_json(result)
         }
         DomainCommand::BotV2WorkspaceTopology => {
@@ -1439,6 +1466,30 @@ struct WorkerCancelArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct WorkerTransferArgs {
+    #[serde(alias = "worker_run_id")]
+    worker_run_id: String,
+    #[serde(alias = "target_bot_id")]
+    target_bot_id: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionHandToBotArgs {
+    #[serde(alias = "conversation_id")]
+    conversation_id: String,
+    #[serde(alias = "target_bot_id")]
+    target_bot_id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MemoryTidyRunArgs {
     #[serde(alias = "bot_id")]
     bot_id: String,
@@ -1692,8 +1743,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            76,
-            "expected all 76 bot_v2.* + group_v2.* DomainCommands"
+            78,
+            "expected all 78 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(
@@ -3126,6 +3177,240 @@ mod tests {
         assert!(saw_g1_changed, "expected group_space_changed for group_1");
         assert!(saw_g2_changed, "expected group_space_changed for group_2");
         assert!(saw_bot_deleted, "expected bot_deleted for bot_a");
+    }
+
+    #[tokio::test]
+    async fn session_hand_to_bot_and_worker_transfer_roundtrip() {
+        use db::models::{
+            project::{CreateProject, Project},
+            session::{CreateSession, Session},
+            task::{CreateTask, Task},
+            workspace::{CreateWorkspace, Workspace},
+        };
+
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        // Create two active bots (Alpha & Beta).
+        let bot_a = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "name": "Alpha",
+                        "slug": "alpha",
+                        "defaultAgentId": "claude_code",
+                        "skipBootstrapGreeting": true
+                    }
+                }),
+            )
+            .await
+            .expect("create bot alpha");
+        let bot_a_id = bot_a.data["id"].as_str().expect("bot a id").to_string();
+
+        let bot_b = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "name": "Beta",
+                        "slug": "beta",
+                        "defaultAgentId": "codex",
+                        "skipBootstrapGreeting": true
+                    }
+                }),
+            )
+            .await
+            .expect("create bot beta");
+        let bot_b_id = bot_b.data["id"].as_str().expect("bot b id").to_string();
+
+        // Seed a regular workspace session (project -> task -> workspace -> session).
+        let project_id = uuid::Uuid::new_v4();
+        Project::create(
+            &harness.bots.pool,
+            &CreateProject {
+                name: "Demo Repo".to_string(),
+                repositories: Vec::new(),
+                parent_project_id: None,
+                root_path: "/tmp/demo-repo".to_string(),
+            },
+            project_id,
+        )
+        .await
+        .expect("create project");
+        let task_id = uuid::Uuid::new_v4();
+        Task::create(
+            &harness.bots.pool,
+            &CreateTask::from_title_description(project_id, "Fix login bug".into(), None),
+            task_id,
+        )
+        .await
+        .expect("create task");
+        let workspace_id = uuid::Uuid::new_v4();
+        Workspace::create(
+            &harness.bots.pool,
+            &CreateWorkspace {
+                branch: "feat/fix-login".to_string(),
+                agent_working_dir: Some("/tmp/demo-worktree".to_string()),
+                use_worktree: true,
+                project_id,
+                container_ref: None,
+                parent_workspace_id: None,
+            },
+            workspace_id,
+            task_id,
+        )
+        .await
+        .expect("create workspace");
+        let conv_id = uuid::Uuid::new_v4();
+        Session::create(
+            &harness.bots.pool,
+            &CreateSession {
+                executor: Some("claude_code".to_string()),
+                agent_id: Some(
+                    agents::AgentId::parse("claude_code").expect("parse agent id"),
+                ),
+                provider_instance_id: None,
+                task_id: Some(task_id),
+                name: Some("Investigate OAuth timeout".to_string()),
+                initial_prompt: Some("Please trace the OAuth callback timeout".to_string()),
+                status: None,
+            },
+            conv_id,
+            workspace_id,
+        )
+        .await
+        .expect("create session");
+
+        // 1. Hand workspace session -> Bot Alpha.
+        let handed = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.session_hand_to_bot",
+                OperationId::new(),
+                json!({
+                    "conversationId": conv_id.to_string(),
+                    "targetBotId": bot_a_id,
+                    "note": "Take over and finish the regression test"
+                }),
+            )
+            .await
+            .expect("session_hand_to_bot");
+        let worker_id = handed.data["worker"]["id"]
+            .as_str()
+            .expect("worker id")
+            .to_string();
+        assert_eq!(handed.data["targetBotId"].as_str(), Some(bot_a_id.as_str()));
+        assert_eq!(
+            handed.data["conversationId"].as_str(),
+            Some(conv_id.to_string().as_str())
+        );
+        assert!(handed.data["transferredFromBotId"].is_null());
+        assert_eq!(
+            handed.data["worker"]["status"].as_str(),
+            Some("waiting_for_input")
+        );
+        assert_eq!(
+            handed.data["worker"]["gitBranch"].as_str(),
+            Some("feat/fix-login")
+        );
+
+        // 2. Handing the same session to Alpha again is rejected as duplicate.
+        let dup_err = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.session_hand_to_bot",
+                OperationId::new(),
+                json!({
+                    "conversationId": conv_id.to_string(),
+                    "targetBotId": bot_a_id
+                }),
+            )
+            .await;
+        assert!(
+            dup_err.is_err(),
+            "duplicate handoff to same bot must fail"
+        );
+
+        // 3. Transfer worker from Bot Alpha -> Bot Beta via `bot_v2.worker_transfer`.
+        let transferred = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.worker_transfer",
+                OperationId::new(),
+                json!({
+                    "workerRunId": worker_id,
+                    "targetBotId": bot_b_id,
+                    "note": "Beta please review and merge"
+                }),
+            )
+            .await
+            .expect("worker_transfer");
+        assert_eq!(
+            transferred.data["fromBotId"].as_str(),
+            Some(bot_a_id.as_str())
+        );
+        assert_eq!(
+            transferred.data["toBotId"].as_str(),
+            Some(bot_b_id.as_str())
+        );
+        assert_eq!(
+            transferred.data["worker"]["botId"].as_str(),
+            Some(bot_b_id.as_str())
+        );
+        assert_eq!(
+            transferred.data["worker"]["status"].as_str(),
+            Some("waiting_for_input")
+        );
+
+        // 4. Same-bot transfer is rejected.
+        let same_bot_err = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.worker_transfer",
+                OperationId::new(),
+                json!({
+                    "workerRunId": worker_id,
+                    "targetBotId": bot_b_id
+                }),
+            )
+            .await;
+        assert!(same_bot_err.is_err(), "transfer to same bot must fail");
+
+        // 5. Re-handing an already-owned workspace session to Bot Alpha via `session_hand_to_bot`
+        // seamlessly transfers it back from Beta to Alpha.
+        let rehanded = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.session_hand_to_bot",
+                OperationId::new(),
+                json!({
+                    "conversationId": conv_id.to_string(),
+                    "targetBotId": bot_a_id,
+                    "note": "Back to Alpha"
+                }),
+            )
+            .await
+            .expect("rehand via session_hand_to_bot");
+        assert_eq!(
+            rehanded.data["transferredFromBotId"].as_str(),
+            Some(bot_b_id.as_str())
+        );
+        assert_eq!(
+            rehanded.data["worker"]["botId"].as_str(),
+            Some(bot_a_id.as_str())
+        );
     }
 }
 

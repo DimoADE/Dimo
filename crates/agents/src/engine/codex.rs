@@ -39,8 +39,8 @@ use crate::{
         EngineStartSpec, EngineSteerReceipt, EngineSteerRequest, NativeEngineDriver,
         NativeEngineKind, PromptMode, TurnEventRouter, TurnRouteFilter,
         codex_protocol::{
-            build_codex_turn_policy, codex_accepts_model_id, codex_capabilities,
-            codex_normalize_mode, nested_or_str, normalize_codex_notification,
+            build_codex_turn_policy, build_codex_turn_policy_with_options, codex_accepts_model_id,
+            codex_capabilities, codex_normalize_mode, nested_or_str, normalize_codex_notification,
             parse_codex_models_response, prepare_codex_launch_env, resolve_codex_auth,
             resolve_codex_default_mode, resolve_codex_default_model, serialize_codex_input_items,
             str_any,
@@ -733,6 +733,7 @@ impl CodexAppServer {
             additional_directories,
             mode,
             false,
+            false,
         )
         .await
     }
@@ -750,15 +751,24 @@ impl CodexAppServer {
         additional_directories: &[PathBuf],
         mode: PromptMode,
         force_workspace_policy: bool,
+        allow_local_network: bool,
     ) -> Result<Value, EngineError> {
         let input = serialize_codex_input_items(blocks, mode);
-        let (approval_policy, mut sandbox_policy) =
-            build_codex_turn_policy(permission_mode, working_dir, additional_directories);
+        let (approval_policy, mut sandbox_policy) = build_codex_turn_policy_with_options(
+            permission_mode,
+            working_dir,
+            additional_directories,
+            allow_local_network,
+        );
         if sandbox_policy.is_none() && force_workspace_policy {
-            sandbox_policy = Some(json!({
+            let mut policy = json!({
                 "type": "workspaceWrite",
                 "writableRoots": [working_dir.to_string_lossy().into_owned()],
-            }));
+            });
+            if allow_local_network {
+                policy["networkAccess"] = json!(true);
+            }
+            sandbox_policy = Some(policy);
         }
         let mut params = json!({
             "threadId": thread_id, "promptId": prompt_id.to_string(), "input": input, "model": model,
@@ -1711,6 +1721,11 @@ impl NativeEngineDriver for CodexNativeDriver {
         }
         let force_workspace_policy =
             effective_dirs.is_empty() && ctx.had_additional_directories.load(Ordering::Relaxed);
+        let allow_local_network = ctx
+            .spec
+            .env
+            .get("DIMO_CLI_BIN")
+            .is_some_and(|v| !v.trim().is_empty());
 
         let (thread_id, session_init_event) = server
             .ensure_thread(
@@ -1749,6 +1764,7 @@ impl NativeEngineDriver for CodexNativeDriver {
                 effective_dirs,
                 request.mode,
                 force_workspace_policy,
+                allow_local_network,
             )
             .await?;
         if let Ok(mut guard) = ctx.active_turn_id.write() {

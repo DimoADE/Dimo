@@ -1,9 +1,15 @@
 #[path = "domains/automation_and_projects.rs"]
 mod automation_and_projects;
+#[path = "domains/connectors_cli.rs"]
+mod connectors_cli;
+#[path = "domains/plugin_cli.rs"]
+mod plugin_cli;
 #[path = "domains/plugins_catalog.rs"]
 mod plugins_catalog;
 #[path = "domains/plugins_marketplace.rs"]
 mod plugins_marketplace;
+#[path = "domains/workbench_cli.rs"]
+mod workbench_cli;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
@@ -484,6 +490,21 @@ impl ServerApplicationDomains {
             DomainCommand::ProviderInstanceTestConnection => {
                 Box::pin(crate::host::provider_instances::test_connection(self, args))
             }
+            DomainCommand::WorkspacePs => Box::pin(self.workspace_ps(args)),
+            DomainCommand::WorktreeCreate => Box::pin(self.worktree_create(args)),
+            DomainCommand::UiOpenFile => Box::pin(self.ui_open_file(args)),
+            DomainCommand::UiOpenDiff => Box::pin(self.ui_open_diff(args)),
+            DomainCommand::UiOpenChangedFiles => Box::pin(self.ui_open_changed_files(args)),
+            DomainCommand::TerminalList => Box::pin(self.terminal_list(args)),
+            DomainCommand::TerminalSend => Box::pin(self.terminal_send(args)),
+            DomainCommand::TerminalWait => Box::pin(self.terminal_wait(args)),
+            DomainCommand::ConnectorList => Box::pin(self.connector_list(principal, args)),
+            DomainCommand::ConnectorCall => Box::pin(self.connector_call(principal, args)),
+            DomainCommand::PluginCliCatalog => Box::pin(self.plugin_cli_catalog()),
+            DomainCommand::PluginCliInvoke => Box::pin(self.plugin_cli_invoke(principal, args)),
+            DomainCommand::PluginCliAliasList => Box::pin(self.plugin_cli_alias_list()),
+            DomainCommand::PluginCliAliasSet => Box::pin(self.plugin_cli_alias_set(args)),
+            DomainCommand::PluginCliAliasClear => Box::pin(self.plugin_cli_alias_clear(args)),
             other if crate::pulse_runtime::is_pulse_domain_command(other) => {
                 Box::pin(self.execute_pulse_command(principal, other, args))
             }

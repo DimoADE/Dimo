@@ -46,7 +46,11 @@ import {
 import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
 import { resolveConversationCollapsePreferences } from '@/lib/conversationCollapsePreferences';
 import type { WorkspaceWithSession } from '@/types/attempt';
-import { agentDisplayLabel } from './DelegationCard';
+import { agentDisplayLabel, DelegationCard } from './DelegationCard';
+import {
+  collectClaimedDelegationIds,
+  shouldRenderFallbackDelegationSideRow,
+} from './hostDelegation';
 import i18n from '@/i18n';
 
 const CONVERSATION_REGION_SELECTOR = '.right-panel-conversation-region';
@@ -155,6 +159,10 @@ export function ChildConversationViewer({
     () => messages.map((row) => row.turn),
     [messages]
   );
+  const claimedDelegationIds = useMemo(
+    () => collectClaimedDelegationIds(turnsForProvider, delegations),
+    [delegations, turnsForProvider]
+  );
 
   const renderRows = useMemo<ChildRenderRow[]>(() => {
     const rows: ChildRenderRow[] = [];
@@ -165,6 +173,15 @@ export function ChildConversationViewer({
           key: entry.item.key,
           item: entry.item,
         });
+        continue;
+      }
+      if (
+        entry.row.row.kind === 'delegation' &&
+        !shouldRenderFallbackDelegationSideRow(
+          entry.row.row.delegation,
+          claimedDelegationIds
+        )
+      ) {
         continue;
       }
       if (
@@ -181,7 +198,16 @@ export function ChildConversationViewer({
       });
     }
     for (const entry of leftoverSideRows) {
-      if (entry.row.kind === 'permission_request') {
+      if (entry.row.kind === 'delegation') {
+        if (
+          shouldRenderFallbackDelegationSideRow(
+            entry.row.delegation,
+            claimedDelegationIds
+          )
+        ) {
+          rows.push({ kind: 'leftover-side', key: entry.row_id, row: entry });
+        }
+      } else if (entry.row.kind === 'permission_request') {
         rows.push({ kind: 'leftover-side', key: entry.row_id, row: entry });
       } else if (entry.row.kind === 'question_request') {
         if (
@@ -196,7 +222,12 @@ export function ChildConversationViewer({
       }
     }
     return rows;
-  }, [leftoverSideRows, matchedAnsweredQuestionIds, stream]);
+  }, [
+    claimedDelegationIds,
+    leftoverSideRows,
+    matchedAnsweredQuestionIds,
+    stream,
+  ]);
 
   const shouldVirtualize = renderRows.length > CHILD_VIRTUALIZE_THRESHOLD;
   const rowVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -294,10 +325,23 @@ export function ChildConversationViewer({
           entry={row.row}
           respondingId={respondingId}
           onRespondQuestion={respondQuestion}
+          onOpenChild={onOpenChild}
+          workspacePath={workspacePath}
         />
       );
     }
     const entry = row.row;
+    if (entry.row.kind === 'delegation') {
+      return (
+        <ChildInlineSideRow
+          entry={entry}
+          respondingId={respondingId}
+          onRespondQuestion={respondQuestion}
+          onOpenChild={onOpenChild}
+          workspacePath={workspacePath}
+        />
+      );
+    }
     if (entry.row.kind === 'permission_request') {
       return (
         <PermissionRequestCard
@@ -441,6 +485,8 @@ function ChildInlineSideRow({
   entry,
   respondingId,
   onRespondQuestion,
+  onOpenChild,
+  workspacePath,
 }: {
   entry: TimelineRow;
   respondingId: string | null;
@@ -448,8 +494,20 @@ function ChildInlineSideRow({
     questionId: string,
     response: AgentElicitationResponse
   ) => void;
+  onOpenChild?: (childConversationId: string) => void;
+  workspacePath?: string | null;
 }) {
   const row = entry.row;
+  if (row.kind === 'delegation') {
+    return (
+      <DelegationCard
+        delegation={row.delegation}
+        onOpenChild={onOpenChild}
+        workspacePath={workspacePath}
+        expansionKey={`child-delegation-side:${row.delegation.delegation_id}`}
+      />
+    );
+  }
   if (row.kind === 'question_request') {
     return (
       <QuestionRequestCard

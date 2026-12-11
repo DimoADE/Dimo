@@ -7,9 +7,10 @@ import {
   useBotItemsQuery,
   useBotTopologyQuery,
   useCancelWorkerMutation,
-  useHandOverWorkerMutation,
   type WorkerHandOverResult,
+  type WorkerTransferResult,
 } from '../api';
+import { BotHandoffDialog } from './BotHandoffDialog';
 import { WorkerInspectorDrawer } from './WorkerInspectorDrawer';
 import { WorkerSessionRow } from './WorkerSessionRow';
 
@@ -36,6 +37,7 @@ export interface BotItemsWorkersTabProps {
     targetEnvironmentId: string | null
   ) => ReactNode;
   onWorkerHandedOver?: (result: WorkerHandOverResult) => void;
+  onWorkerTransferred?: (result: WorkerTransferResult) => void;
 }
 
 interface WorkerSessionEntry {
@@ -50,22 +52,25 @@ export function BotItemsWorkersTab({
   nowMs,
   onOpenConversation,
   renderConversationTimeline,
-  onWorkerHandedOver,
+  onWorkerTransferred,
 }: BotItemsWorkersTabProps) {
   const { t } = useTranslation('bots');
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [transferTarget, setTransferTarget] = useState<WorkerSessionEntry | null>(
+    null
+  );
   const [pendingWorkerId, setPendingWorkerId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedWorkerId(null);
+    setTransferTarget(null);
     setActionError(null);
   }, [botId]);
 
   const itemsQuery = useBotItemsQuery(botId);
   const topologyQuery = useBotTopologyQuery();
   const cancelMutation = useCancelWorkerMutation();
-  const handOverMutation = useHandOverWorkerMutation();
 
   const entries = useMemo(() => {
     const raw = itemsQuery.data ?? [];
@@ -125,23 +130,6 @@ export function BotItemsWorkersTab({
     }
   };
 
-  const handleHandOverWorker = async (worker: BotWorkerRunRecord) => {
-    setActionError(null);
-    setPendingWorkerId(worker.id);
-    try {
-      const result = await handOverMutation.mutateAsync(worker.id);
-      onWorkerHandedOver?.(result);
-    } catch (error) {
-      setActionError(
-        error instanceof Error
-          ? error.message
-          : t('workers.inspector.handOverError')
-      );
-    } finally {
-      setPendingWorkerId(null);
-    }
-  };
-
   return (
     <div
       className="relative flex min-h-full flex-1 flex-col gap-3"
@@ -190,7 +178,7 @@ export function BotItemsWorkersTab({
               onOpen={handleOpenWorker}
               onInspect={handleInspectWorker}
               onCancel={(w) => void handleCancelWorker(w)}
-              onHandOver={(w) => void handleHandOverWorker(w)}
+              onTransfer={() => setTransferTarget({ worker, item })}
             />
           ))}
         </div>
@@ -209,10 +197,42 @@ export function BotItemsWorkersTab({
               )
             }
             renderConversationTimeline={renderConversationTimeline}
-            onHandedOver={onWorkerHandedOver}
+            onTransferred={(result) => {
+              setSelectedWorkerId(null);
+              onWorkerTransferred?.(result);
+            }}
           />
         </div>
       )}
+
+      {transferTarget ? (
+        <BotHandoffDialog
+          open={Boolean(transferTarget)}
+          onOpenChange={(open) => {
+            if (!open) setTransferTarget(null);
+          }}
+          mode="bot-to-bot"
+          title={
+            transferTarget.item.title.trim() ||
+            transferTarget.worker.roleLabel ||
+            t('workers.defaultName', {
+              id: transferTarget.worker.id.slice(0, 8),
+            })
+          }
+          subtitle={
+            transferTarget.worker.gitBranch ??
+            transferTarget.worker.worktreePath
+          }
+          workerRunId={transferTarget.worker.id}
+          excludeBotId={transferTarget.worker.botId}
+          onSuccess={(result) => {
+            setSelectedWorkerId((current) =>
+              current === transferTarget.worker.id ? null : current
+            );
+            onWorkerTransferred?.(result as WorkerTransferResult);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

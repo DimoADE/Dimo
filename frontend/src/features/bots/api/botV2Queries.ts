@@ -385,6 +385,57 @@ export function useHandOverWorkerMutation() {
   });
 }
 
+export function useTransferWorkerMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (p: {
+      workerRunId: string;
+      targetBotId: string;
+      note?: string | null;
+    }) => api.transferWorker(p.workerRunId, p.targetBotId, p.note),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'items', result.fromBotId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'items', result.toBotId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'items'],
+      });
+      patchWorkerInBotCaches(queryClient, result.worker);
+    },
+  });
+}
+
+export function useHandSessionToBotMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (p: {
+      conversationId: string;
+      targetBotId: string;
+      title?: string | null;
+      note?: string | null;
+    }) => api.handSessionToBot(p),
+    onSuccess: (result) => {
+      if (result.transferredFromBotId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['bot_v2', 'items', result.transferredFromBotId],
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'items', result.targetBotId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'items'],
+      });
+      patchWorkerInBotCaches(queryClient, result.worker);
+    },
+  });
+}
+
 export function useAcceptConnectorOfferMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();

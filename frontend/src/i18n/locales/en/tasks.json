@@ -94,6 +94,7 @@
     "forkFailed": "Fork failed: {{error}}",
     "forkSession": "Fork session",
     "forkFromSession": "Fork from this session",
+    "handOffToBot": "Hand off to assistant",
     "sessionFallback": "Session",
     "exportAsMarkdown": "Export as Markdown",
     "exportAsHtml": "Export as HTML"

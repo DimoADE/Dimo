@@ -93,6 +93,11 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
         required_scope: "application.call",
     },
     HostEventChannel {
+        prefix: "workbench-ui-intent",
+        durability: EventDurability::BestEffort,
+        required_scope: "application.call",
+    },
+    HostEventChannel {
         prefix: "conversation-events",
         durability: EventDurability::BestEffort,
         required_scope: "conversation.read",

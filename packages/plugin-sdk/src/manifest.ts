@@ -467,6 +467,115 @@ export interface RemoteProvisionerIntegrationManifest extends IntegrationBase {
   timeoutSeconds?: number;
 }
 
+/**
+ * Built-in Dimo CLI domains and reserved routing prefixes that plugins may
+ * never claim as a `cli.command` short namespace under `dimo x`.
+ * Mirrored in Rust (`crates/plugins/src/cli_extensions.rs`).
+ */
+export const RESERVED_OFFICIAL_DOMAINS = [
+  'status',
+  'open',
+  'serve',
+  'host',
+  'agent',
+  'search',
+  'ask',
+  'agent-context',
+  'skills',
+  'cli',
+  'item',
+  'worker',
+  'bot',
+  'group',
+  'session',
+  'task',
+  'worktree',
+  'file',
+  'terminal',
+  'project',
+  'env',
+  'space',
+  'feedback',
+  'approval',
+  'secret',
+  'browser',
+  'pulse',
+  'workflow',
+  'connector',
+  'google',
+  'slack',
+  'linear',
+  'github',
+  'plugin',
+  'x',
+  'ext',
+  'help',
+  'version',
+] as const;
+
+export type ReservedOfficialDomain = (typeof RESERVED_OFFICIAL_DOMAINS)[number];
+
+export const CLI_COMMAND_FLAG_TYPES = [
+  'bool',
+  'string',
+  'u64',
+  'i64',
+  'number',
+  'payload',
+  'string[]',
+  'json',
+] as const;
+
+export type CliCommandFlagType = (typeof CLI_COMMAND_FLAG_TYPES)[number];
+
+export interface CliCommandFlagSpec {
+  name: string;
+  type: CliCommandFlagType;
+  required?: boolean;
+  repeatable?: boolean;
+  description?: string;
+  enum?: string[];
+  /** Target MCP/Worker parameter key when distinct from the CLI flag name. */
+  param?: string;
+}
+
+export interface CliCommandPositionalSpec {
+  name: string;
+  required?: boolean;
+  description?: string;
+}
+
+export type CliCommandBinding =
+  | { type: 'mcp'; tool: string }
+  | { type: 'worker'; handler: string };
+
+export interface CliCommandSpec {
+  name: string;
+  summary: string;
+  binding: CliCommandBinding;
+  positionals?: CliCommandPositionalSpec[];
+  flags?: CliCommandFlagSpec[];
+  examples?: string[];
+}
+
+export interface CliCommandResourceFile {
+  schemaVersion: 1;
+  summary?: string;
+  commands: CliCommandSpec[];
+}
+
+/**
+ * Declares CLI subcommands exposed strictly under `dimo x <namespace>` and
+ * canonically under `dimo x <publisher>/<plugin-id>` (Option A isolation).
+ */
+export interface CliCommandIntegrationManifest extends IntegrationBase {
+  kind: 'cli.command';
+  /** Short namespace (`^[a-z][a-z0-9-]{1,31}$`), never in `RESERVED_OFFICIAL_DOMAINS`. */
+  namespace: string;
+  /** Package-relative CLI command spec file under `contents/cli/*.json`. */
+  resource: string;
+}
+
 export type IntegrationManifest =
   | SkillIntegrationManifest
   | McpIntegrationManifest
@@ -490,7 +599,8 @@ export type IntegrationManifest =
   | SettingsPageIntegrationManifest
   | ComposerActionIntegrationManifest
   | RemoteProvisionerIntegrationManifest
-  | RailSectionIntegrationManifest;
+  | RailSectionIntegrationManifest
+  | CliCommandIntegrationManifest;
 
 const relativePath = {
   type: 'string',
@@ -673,7 +783,12 @@ export const pluginManifestSchema = {
               'app.composer.action',
               'app.rail.section',
               'provider.remote.provisioner',
+              'cli.command',
             ],
+          },
+          namespace: {
+            type: 'string',
+            pattern: '^[a-z][a-z0-9-]{1,31}$',
           },
           resource: relativePath,
           required: { type: 'boolean' },

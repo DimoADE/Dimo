@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { ConversationDelegationView, MessageTurn } from 'shared/types';
 import type { ToolResultBlock, ToolUseBlock } from '../messageTurnBlocks';
 import {
+  collectClaimedDelegationIds,
   hostDelegationLifecycleStatus,
   hostDelegationToolUseIds,
   matchHostDelegationView,
   mergeHostDelegationView,
   shouldInlineDelegationSideRow,
+  shouldRenderFallbackDelegationSideRow,
 } from './hostDelegation';
 
 function use(
@@ -423,5 +425,50 @@ describe('hostDelegation', () => {
       },
     });
     expect(hostDelegationLifecycleStatus(timedOutRes)).toBe('failed');
+  });
+
+  it('renders fallback delegation side rows only when no inline host-delegation tool claimed them', () => {
+    const claimedEvent: ConversationDelegationView = {
+      delegation_id: 'del-claimed',
+      parent_tool_call_id: 'call-1',
+      child_conversation_id: 'child-1',
+      agent_id: 'codex',
+      task_preview: 'Audit backend',
+      status: 'running',
+      result: null,
+    };
+    const unclaimedEvent: ConversationDelegationView = {
+      delegation_id: 'del-unclaimed',
+      parent_tool_call_id: 'call-unmatched-wrapper',
+      child_conversation_id: 'child-2',
+      agent_id: 'claude_code',
+      task_preview: 'Inspect frontend',
+      status: 'completed',
+      result: { kind: 'ok', text_preview: 'Done', duration_ms: 1200n },
+    };
+    const turns = [
+      {
+        id: 'turn-1',
+        role: 'assistant' as const,
+        timestamp: '2026-12-10T00:00:00Z',
+        blocks: [
+          use(
+            'delegate_task',
+            { agent_id: 'codex', task: 'Audit backend' },
+            'call-1'
+          ),
+        ],
+      },
+    ];
+    const claimedIds = collectClaimedDelegationIds(turns, [
+      claimedEvent,
+      unclaimedEvent,
+    ]);
+    expect(
+      shouldRenderFallbackDelegationSideRow(claimedEvent, claimedIds)
+    ).toBe(false);
+    expect(
+      shouldRenderFallbackDelegationSideRow(unclaimedEvent, claimedIds)
+    ).toBe(true);
   });
 });

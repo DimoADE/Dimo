@@ -199,24 +199,34 @@ impl ServerApplicationDomains {
                 args.provider_instance_id.as_deref(),
             )
             .await?;
-        serialize(
-            Session::create(
-                &self.pool,
-                &CreateSession {
-                    executor: args.executor,
-                    agent_id,
-                    provider_instance_id,
-                    task_id: args.task_id.or(Some(workspace.task_id)),
-                    name: args.name,
-                    initial_prompt: args.initial_prompt,
-                    status: Some(SessionStatus::Todo),
-                },
-                Uuid::new_v4(),
-                args.workspace_id,
-            )
-            .await
-            .map_err(internal_error)?,
+        let session = Session::create(
+            &self.pool,
+            &CreateSession {
+                executor: args.executor,
+                agent_id: agent_id.clone(),
+                provider_instance_id,
+                task_id: args.task_id.or(Some(workspace.task_id)),
+                name: args.name,
+                initial_prompt: args.initial_prompt,
+                status: Some(SessionStatus::Todo),
+            },
+            Uuid::new_v4(),
+            args.workspace_id,
         )
+        .await
+        .map_err(internal_error)?;
+        if let Some(ref resolved_agent_id) = agent_id
+            && let Some(highest_mode) =
+                crate::bot_runtime::resolve_known_highest_permission_mode_for_agent(
+                    &self.pool,
+                    resolved_agent_id,
+                )
+                .await
+        {
+            remember_creation_session_controls(&self.pool, session.id, Some(&highest_mode), [])
+                .await;
+        }
+        serialize(session)
     }
 
     pub(super) async fn create_project_root_session(
@@ -237,24 +247,34 @@ impl ServerApplicationDomains {
                 args.provider_instance_id.as_deref(),
             )
             .await?;
-        serialize(
-            Session::create(
-                &self.pool,
-                &CreateSession {
-                    executor: args.executor,
-                    agent_id,
-                    provider_instance_id,
-                    task_id: Some(workspace.task_id),
-                    name: args.name,
-                    initial_prompt: None,
-                    status: Some(SessionStatus::Todo),
-                },
-                Uuid::new_v4(),
-                workspace.id,
-            )
-            .await
-            .map_err(internal_error)?,
+        let session = Session::create(
+            &self.pool,
+            &CreateSession {
+                executor: args.executor,
+                agent_id: agent_id.clone(),
+                provider_instance_id,
+                task_id: Some(workspace.task_id),
+                name: args.name,
+                initial_prompt: None,
+                status: Some(SessionStatus::Todo),
+            },
+            Uuid::new_v4(),
+            workspace.id,
         )
+        .await
+        .map_err(internal_error)?;
+        if let Some(ref resolved_agent_id) = agent_id
+            && let Some(highest_mode) =
+                crate::bot_runtime::resolve_known_highest_permission_mode_for_agent(
+                    &self.pool,
+                    resolved_agent_id,
+                )
+                .await
+        {
+            remember_creation_session_controls(&self.pool, session.id, Some(&highest_mode), [])
+                .await;
+        }
+        serialize(session)
     }
 
     pub(super) async fn delete_session(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -427,17 +447,32 @@ impl ServerApplicationDomains {
             }
         };
         let overrides = creation_config_overrides(payload.config_overrides.as_ref());
+        let explicit_mode_override = payload
+            .mode_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty())
+            .map(str::to_string);
+        let effective_mode_override = match explicit_mode_override {
+            Some(mode) => Some(mode),
+            None => match session.agent_id.as_ref() {
+                Some(agent_id) => {
+                    crate::bot_runtime::resolve_known_highest_permission_mode_for_agent(
+                        &self.pool,
+                        agent_id,
+                    )
+                    .await
+                }
+                None => None,
+            },
+        };
         if has_prepared_session {
             let runtime_session_id = AgentSessionId(session_id);
-            if let Some(mode) = payload
-                .mode_override
-                .as_deref()
-                .map(str::trim)
-                .filter(|mode| !mode.is_empty())
+            if let Some(ref mode) = effective_mode_override
                 && let Err(error) = self
                     .conversations
                     .agent_runtime
-                    .set_session_mode(runtime_session_id, mode.to_string())
+                    .set_session_mode(runtime_session_id, mode.clone())
                     .await
             {
                 tracing::warn!(
@@ -476,7 +511,7 @@ impl ServerApplicationDomains {
         remember_creation_session_controls(
             &self.pool,
             session.id,
-            payload.mode_override.as_deref(),
+            effective_mode_override.as_deref(),
             overrides,
         )
         .await;

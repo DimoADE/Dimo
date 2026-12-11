@@ -36,7 +36,11 @@ pub use codex::{
 };
 pub use codex_sandbox::{
     CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND, CrossDirectorySandboxBlocked,
+    DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT, DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_KIND,
+    DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER, DimoCliSandboxTransportBlocked,
     cross_directory_sandbox_blocked_diagnostic, detect_codex_cross_directory_sandbox_blocked,
+    detect_dimo_cli_sandbox_transport_blocked, dimo_cli_sandbox_transport_blocked_diagnostic,
+    is_dimo_cli_sandbox_transport_blocked,
 };
 pub use descriptor::{
     CatalogRefreshPolicy, EngineRuntimePreference, NativeEngineDescriptor, NativeEngineKind,
@@ -1035,6 +1039,332 @@ pub struct EngineToolClassification {
     pub meta: Option<Value>,
 }
 
+/// Normalize a tool or action name into a lowercase alphanumeric key matching
+/// the frontend's `canonicalToolName`.
+pub(crate) fn canonical_tool_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+/// Returns `true` when `canonical_action` names a subagent lifecycle wait/close
+/// operation rather than a subagent launch.
+pub(crate) fn is_subagent_lifecycle_action(canonical_action: &str) -> bool {
+    matches!(
+        canonical_action,
+        "wait"
+            | "waitagent"
+            | "close"
+            | "closeagent"
+            | "getdelegationstatus"
+            | "getcommandorsubagentoutput"
+            | "getsubagentoutput"
+            | "canceldelegation"
+    )
+}
+
+fn bare_mcp_tool_name(raw_name: &str) -> &str {
+    if let Some(rest) = raw_name.strip_prefix("mcp__")
+        && let Some((_, tool)) = rest.split_once("__")
+    {
+        return tool;
+    }
+    if let Some((_, tool)) = raw_name.rsplit_once(" / ") {
+        return tool;
+    }
+    raw_name
+}
+
+/// Returns `true` when `raw_name` is a Host-mediated delegation or delegation
+/// lifecycle tool (which renders via `DelegationCard`, not `SubagentCard`).
+pub(crate) fn is_host_delegation_tool_name(raw_name: &str) -> bool {
+    let bare = canonical_tool_key(bare_mcp_tool_name(raw_name));
+    matches!(
+        bare.as_str(),
+        "delegatetask"
+            | "delegatetoagent"
+            | "workerdispatch"
+            | "workerbatchdispatch"
+            | "threadlaunch"
+            | "createthreads"
+            | "taskstatus"
+            | "taskcancel"
+            | "getdelegationstatus"
+            | "canceldelegation"
+    )
+}
+
+fn non_empty_str<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| obj.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn clamp_subagent_title(text: &str) -> String {
+    text.trim().chars().take(80).collect()
+}
+
+fn meta_has_parent_tool_use_id(meta: Option<&Map<String, Value>>) -> bool {
+    let Some(meta) = meta else {
+        return false;
+    };
+    if non_empty_str(
+        meta,
+        &[
+            "parentToolUseId",
+            "parentToolCallId",
+            "codebuddy.ai/parentToolCallId",
+        ],
+    )
+    .is_some()
+    {
+        return true;
+    }
+    meta.get("claudeCode")
+        .and_then(Value::as_object)
+        .and_then(|cc| non_empty_str(cc, &["parentToolUseId"]))
+        .is_some()
+}
+
+fn read_subagent_type_from_input(input_obj: &Map<String, Value>) -> Option<String> {
+    if let Some(direct) = non_empty_str(
+        input_obj,
+        &["subagent_type", "agent_type", "subagentType", "agentRole"],
+    ) {
+        return Some(direct.to_string());
+    }
+    if let Some(cursor_case) = input_obj
+        .get("subagentType")
+        .and_then(Value::as_object)
+        .and_then(|obj| non_empty_str(obj, &["case"]))
+    {
+        return Some(cursor_case.to_string());
+    }
+    if let Some(antigravity_type) = non_empty_str(input_obj, &["TypeName"])
+        && non_empty_str(input_obj, &["Role", "Prompt", "prompt", "description"]).is_some()
+    {
+        return Some(antigravity_type.to_string());
+    }
+    None
+}
+
+/// Classify a native or ACP tool call as a vendor subagent launch when its tool
+/// name, structured input schema, or vendor `_meta` identifies a subagent.
+///
+/// Returns `None` for Host delegation tools, subagent wait/close lifecycle
+/// calls, Codex non-started activity heartbeats, nested child tool calls, and
+/// ordinary non-subagent tools.
+pub(crate) fn classify_subagent_tool_call(
+    raw_name: &str,
+    input: &Value,
+    existing_meta: Option<&Map<String, Value>>,
+) -> Option<EngineToolClassification> {
+    if is_host_delegation_tool_name(raw_name) {
+        return None;
+    }
+
+    let input_obj = input.as_object();
+    if let Some(obj) = input_obj
+        && let Some(wrapped) = non_empty_str(obj, &["tool_name", "toolName", "name"])
+        && is_host_delegation_tool_name(wrapped)
+    {
+        return None;
+    }
+
+    let canonical = canonical_tool_key(raw_name);
+    if is_subagent_lifecycle_action(&canonical) {
+        return None;
+    }
+
+    if let Some(codex_sub) = existing_meta
+        .and_then(|m| m.get("codex"))
+        .and_then(Value::as_object)
+        .and_then(|c| c.get("subagent"))
+        .and_then(Value::as_object)
+    {
+        let act = non_empty_str(codex_sub, &["activity", "activityKind"])
+            .map(str::to_ascii_lowercase);
+        let is_started = matches!(act.as_deref(), Some("started"))
+            || (act.is_none()
+                && non_empty_str(codex_sub, &["threadId", "agentThreadId", "path", "agentPath"])
+                    .is_some());
+        if !is_started {
+            return None;
+        }
+    }
+
+    if canonical == "collabagenttoolcall"
+        || canonical == "collabtoolcall"
+        || input_obj
+            .and_then(|obj| non_empty_str(obj, &["type"]))
+            .is_some_and(|t| {
+                let ct = canonical_tool_key(t);
+                ct == "collabagenttoolcall" || ct == "collabtoolcall"
+            })
+    {
+        let action = input_obj
+            .and_then(|obj| non_empty_str(obj, &["tool", "action"]))
+            .map(canonical_tool_key)
+            .unwrap_or_default();
+        if is_subagent_lifecycle_action(&action) {
+            return None;
+        }
+    }
+
+    if meta_has_parent_tool_use_id(existing_meta) {
+        return None;
+    }
+
+    let vendor_grok_spawn = existing_meta
+        .and_then(|m| m.get("x.ai/tool"))
+        .and_then(Value::as_object)
+        .and_then(|t| non_empty_str(t, &["name"]))
+        == Some("spawn_subagent");
+    let vendor_codex_started = existing_meta
+        .and_then(|m| m.get("codex"))
+        .and_then(Value::as_object)
+        .and_then(|c| c.get("subagent"))
+        .and_then(Value::as_object)
+        .is_some();
+    let vendor_claude_flag = existing_meta
+        .and_then(|m| m.get("claudeCode"))
+        .and_then(Value::as_object)
+        .is_some_and(|cc| {
+            cc.get("subagent").and_then(Value::as_bool) == Some(true)
+                || non_empty_str(cc, &["toolName"])
+                    .is_some_and(|n| matches!(canonical_tool_key(n).as_str(), "agent" | "task"))
+        });
+    let vendor_air_flag = existing_meta
+        .and_then(|m| m.get("jetbrains"))
+        .and_then(Value::as_object)
+        .and_then(|jb| jb.get("air"))
+        .and_then(Value::as_object)
+        .and_then(|air| air.get("subagent"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let vendor_codebuddy_flag = existing_meta.is_some_and(|m| {
+        non_empty_str(m, &["codebuddy.ai/toolName"]) == Some("Agent")
+            || non_empty_str(m, &["codebuddy.ai/subagentType"]).is_some()
+            || m.get("codebuddy.ai/isSubagent").and_then(Value::as_bool) == Some(true)
+    });
+    let already_has_subagent_meta = existing_meta
+        .and_then(|m| m.get("subagent"))
+        .is_some_and(Value::is_object);
+
+    let subagent_type_from_input = input_obj.and_then(read_subagent_type_from_input);
+    let has_prompt_or_desc = input_obj.is_some_and(|obj| {
+        non_empty_str(
+            obj,
+            &["description", "prompt", "Prompt", "Role", "objective"],
+        )
+        .is_some()
+    });
+    let has_explicit_task_tool_name = input_obj
+        .and_then(|obj| non_empty_str(obj, &["_toolName"]))
+        .is_some_and(|n| n.eq_ignore_ascii_case("task"))
+        && has_prompt_or_desc;
+
+    let name_is_explicit_subagent = matches!(
+        canonical.as_str(),
+        "spawnsubagent"
+            | "spawnagent"
+            | "subagentlaunch"
+            | "invokesubagent"
+            | "usesubagent"
+            | "runsubagent"
+            | "callsubagent"
+            | "dispatchsubagent"
+            | "dispatchagent"
+            | "subagent"
+            | "collabagenttoolcall"
+            | "collabtoolcall"
+    );
+    let name_is_agent_or_task =
+        matches!(canonical.as_str(), "agent" | "task") && (subagent_type_from_input.is_some() || has_prompt_or_desc);
+    let input_is_collab = input_obj
+        .and_then(|obj| non_empty_str(obj, &["type"]))
+        .is_some_and(|t| {
+            let ct = canonical_tool_key(t);
+            ct == "collabagenttoolcall" || ct == "collabtoolcall"
+        });
+
+    let matched = name_is_explicit_subagent
+        || name_is_agent_or_task
+        || input_is_collab
+        || subagent_type_from_input.is_some()
+        || has_explicit_task_tool_name
+        || vendor_grok_spawn
+        || vendor_codex_started
+        || vendor_claude_flag
+        || vendor_air_flag
+        || vendor_codebuddy_flag
+        || already_has_subagent_meta;
+
+    if !matched {
+        return None;
+    }
+
+    let role = input_obj
+        .and_then(|obj| non_empty_str(obj, &["Role", "role", "agentRole"]))
+        .map(str::to_string);
+    let description = input_obj
+        .and_then(|obj| {
+            non_empty_str(
+                obj,
+                &["description", "Role", "objective", "title", "prompt", "Prompt"],
+            )
+        })
+        .map(clamp_subagent_title)
+        .filter(|s| !s.is_empty());
+
+    let title = description
+        .clone()
+        .or_else(|| role.as_deref().map(clamp_subagent_title))
+        .or_else(|| subagent_type_from_input.as_deref().map(clamp_subagent_title))
+        .or_else(|| {
+            let trimmed = raw_name.trim();
+            (!trimmed.is_empty()).then(|| clamp_subagent_title(trimmed))
+        })
+        .unwrap_or_else(|| "Subagent".to_string());
+
+    let mut subagent_obj = existing_meta
+        .and_then(|m| m.get("subagent"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if !raw_name.trim().is_empty() {
+        subagent_obj
+            .entry("rawToolName".to_string())
+            .or_insert_with(|| Value::String(raw_name.trim().to_string()));
+    }
+    if let Some(ref st) = subagent_type_from_input {
+        subagent_obj
+            .entry("subagentType".to_string())
+            .or_insert_with(|| Value::String(st.clone()));
+    }
+    if let Some(ref r) = role {
+        subagent_obj
+            .entry("role".to_string())
+            .or_insert_with(|| Value::String(r.clone()));
+    }
+    if let Some(ref desc) = description {
+        subagent_obj
+            .entry("description".to_string())
+            .or_insert_with(|| Value::String(desc.clone()));
+    }
+
+    let mut meta = Map::new();
+    meta.insert("subagent".to_string(), Value::Object(subagent_obj));
+
+    Some(EngineToolClassification {
+        semantic_kind: "subagent".to_string(),
+        title,
+        meta: Some(Value::Object(meta)),
+    })
+}
+
 /// Shared baseline tool classification for native engines (`mcp__<server>__<tool>`,
 /// shell, edit, read, search, fetch, plan, subagent).
 pub fn classify_standard_tool_call(raw_name: &str, input: &Value) -> EngineToolClassification {
@@ -1142,17 +1472,12 @@ pub fn classify_standard_tool_call(raw_name: &str, input: &Value) -> EngineToolC
             ("fetch".to_string(), title)
         }
         "TodoWrite" => ("think".to_string(), "Update Plan".to_string()),
-        "Task" | "Agent" | "collabAgentToolCall" => {
-            let desc = input
-                .get("description")
-                .or_else(|| input.get("prompt"))
-                .and_then(Value::as_str)
-                .map(|s| s.chars().take(80).collect::<String>())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "Subagent".to_string());
-            ("other".to_string(), desc)
+        _ => {
+            if let Some(subagent) = classify_subagent_tool_call(raw_name, input, None) {
+                return subagent;
+            }
+            ("other".to_string(), raw_name.to_string())
         }
-        _ => ("other".to_string(), raw_name.to_string()),
     };
 
     EngineToolClassification {
@@ -1388,4 +1713,119 @@ pub trait NativeEngineDriver: Send + Sync + 'static {
 
     /// Gracefully shuts down `handle` and releases associated resources.
     async fn shutdown(&self, handle: EngineHandle) -> Result<(), EngineError>;
+}
+
+#[cfg(test)]
+mod subagent_classification_tests {
+    use super::{classify_standard_tool_call, classify_subagent_tool_call};
+    use serde_json::json;
+
+    #[test]
+    fn classifies_claude_agent_codex_collab_antigravity_and_kiro_as_subagent() {
+        let claude = classify_standard_tool_call(
+            "Agent",
+            &json!({
+                "description": "Inspect auth flow",
+                "prompt": "Read auth.rs and summarize"
+            }),
+        );
+        assert_eq!(claude.semantic_kind, "subagent");
+        assert_eq!(claude.title, "Inspect auth flow");
+        assert_eq!(
+            claude.meta.as_ref().and_then(|m| m["subagent"]["rawToolName"].as_str()),
+            Some("Agent")
+        );
+
+        let codex_spawn = classify_standard_tool_call(
+            "spawnAgent",
+            &json!({
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "agentRole": "reviewer",
+                "prompt": "Audit SQLite lock ordering"
+            }),
+        );
+        assert_eq!(codex_spawn.semantic_kind, "subagent");
+        assert_eq!(
+            codex_spawn.meta.as_ref().and_then(|m| m["subagent"]["subagentType"].as_str()),
+            Some("reviewer")
+        );
+
+        let antigravity = classify_standard_tool_call(
+            "invoke_subagent",
+            &json!({
+                "TypeName": "research",
+                "Role": "Codebase Researcher",
+                "Prompt": "Find all subagent renderers"
+            }),
+        );
+        assert_eq!(antigravity.semantic_kind, "subagent");
+        assert_eq!(antigravity.title, "Codebase Researcher");
+        assert_eq!(
+            antigravity.meta.as_ref().and_then(|m| m["subagent"]["subagentType"].as_str()),
+            Some("research")
+        );
+        assert_eq!(
+            antigravity.meta.as_ref().and_then(|m| m["subagent"]["role"].as_str()),
+            Some("Codebase Researcher")
+        );
+
+        let antigravity_rewritten_title = classify_subagent_tool_call(
+            "Explore repository",
+            &json!({
+                "TypeName": "research",
+                "Role": "Codebase Researcher",
+                "Prompt": "Find all subagent renderers"
+            }),
+            None,
+        )
+        .expect("Antigravity payload should still classify when ACP rewrites title");
+        assert_eq!(antigravity_rewritten_title.semantic_kind, "subagent");
+
+        let kiro = classify_standard_tool_call(
+            "use_subagent",
+            &json!({ "description": "Inspect build config" }),
+        );
+        assert_eq!(kiro.semantic_kind, "subagent");
+    }
+
+    #[test]
+    fn excludes_lifecycle_host_delegation_plain_task_and_nested_child_tools() {
+        let codex_wait = classify_standard_tool_call(
+            "collabAgentToolCall",
+            &json!({
+                "type": "collabAgentToolCall",
+                "tool": "wait",
+                "receiverThreadIds": ["t1"]
+            }),
+        );
+        assert_eq!(codex_wait.semantic_kind, "other");
+
+        let plain_task = classify_standard_tool_call(
+            "Task",
+            &json!({ "title": "Write the weekly report" }),
+        );
+        assert_eq!(plain_task.semantic_kind, "other");
+
+        let host_delegation = classify_standard_tool_call(
+            "delegate_to_agent",
+            &json!({ "agent_type": "codex", "task": "Run tests" }),
+        );
+        assert_eq!(host_delegation.semantic_kind, "other");
+
+        let nested_meta = json!({
+            "claudeCode": { "parentToolUseId": "parent-call-1" }
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        assert!(
+            classify_subagent_tool_call(
+                "Agent",
+                &json!({ "description": "Nested", "prompt": "hi" }),
+                Some(&nested_meta)
+            )
+            .is_none()
+        );
+    }
 }

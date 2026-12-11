@@ -591,6 +591,30 @@ pub struct DispatchWorkerRequest {
     pub connector_grants: Vec<String>,
 }
 
+/// Receipt returned when transferring a Bot Worker from one Bot to another (`bot_v2.worker_transfer`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct WorkerTransferResult {
+    pub worker: BotWorkerRunRecord,
+    pub item: BotItemRecord,
+    pub from_bot_id: String,
+    pub to_bot_id: String,
+}
+
+/// Receipt returned when handing an existing workspace session over to a Bot (`bot_v2.session_hand_to_bot`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct SessionHandToBotResult {
+    pub worker: BotWorkerRunRecord,
+    pub item: BotItemRecord,
+    pub conversation_id: String,
+    pub target_bot_id: String,
+    #[serde(default)]
+    pub transferred_from_bot_id: Option<String>,
+}
+
 /// Authentication kind stored in Host Vault for a `ConnectorAccount`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

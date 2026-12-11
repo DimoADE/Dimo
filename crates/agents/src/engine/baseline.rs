@@ -25,9 +25,6 @@ pub fn build_native_controls_snapshot(
     yolo: bool,
 ) -> AgentSessionControlsSnapshot {
     let engine_caps = driver.capabilities();
-    let configured_mode = driver
-        .resolve_default_mode(env)
-        .and_then(|mode| driver.normalize_mode(&mode));
 
     let modes: Vec<AgentSessionMode> = engine_caps
         .modes
@@ -45,15 +42,11 @@ pub fn build_native_controls_snapshot(
         })
         .collect();
 
-    let current_mode = configured_mode
-        .filter(|id| engine_caps.modes.modes.iter().any(|c| c.id == *id))
-        .unwrap_or_else(|| {
-            if yolo {
-                engine_caps.modes.yolo_mode_id.clone()
-            } else {
-                engine_caps.modes.default_mode_id.clone()
-            }
-        });
+    let current_mode = if yolo {
+        engine_caps.modes.yolo_mode_id.clone()
+    } else {
+        engine_caps.modes.default_mode_id.clone()
+    };
 
     let mut effective_models = models.to_vec();
     driver.apply_env_to_models(&mut effective_models, env);
@@ -254,7 +247,16 @@ mod tests {
             let snapshot = bundled_controls_snapshot(agent_id, &env, false)
                 .unwrap_or_else(|| panic!("expected bundled baseline for {agent_id}"));
             assert!(!snapshot.modes.is_empty(), "expected modes for {agent_id}");
-            assert!(snapshot.current_mode.is_some());
+            let expected_highest = if agent_id == "claude_code" {
+                "bypassPermissions"
+            } else {
+                "full-access"
+            };
+            assert_eq!(
+                snapshot.current_mode.as_deref(),
+                Some(expected_highest),
+                "bundled baseline should default to highest permission mode for {agent_id}"
+            );
             assert!(
                 snapshot
                     .config_options

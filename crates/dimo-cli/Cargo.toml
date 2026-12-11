@@ -1,0 +1,23 @@
+[package]
+name = "dimo-cli"
+version = "0.5.5"
+edition = "2024"
+
+[[bin]]
+name = "dimo"
+path = "src/main.rs"
+
+[dependencies]
+delegation-proto = { path = "../delegation-proto" }
+utils = { path = "../utils" }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+uuid = { workspace = true }
+dirs = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

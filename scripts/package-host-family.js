@@ -4,9 +4,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const REQUIRED_ARGS = ["server", "mcp", "web", "plugins", "output"];
+
 function parseArgs(argv) {
   const options = {
     server: null,
+    cli: null,
     mcp: null,
     web: null,
     plugins: null,
@@ -21,15 +24,28 @@ function parseArgs(argv) {
     if (!(name in options)) {
       throw new Error(`unknown option: ${key}`);
     }
-    options[name] = argv[index + 1];
+    const value = argv[index + 1];
+    if (!value || value.startsWith("--")) {
+      throw new Error(`missing --${name}`);
+    }
+    options[name] = value;
     index += 1;
   }
-  for (const [name, value] of Object.entries(options)) {
-    if (!value) {
+  for (const name of REQUIRED_ARGS) {
+    if (!options[name]) {
       throw new Error(`missing --${name}`);
     }
   }
   return options;
+}
+
+function resolveCliBinary(options) {
+  if (options.cli) {
+    return options.cli;
+  }
+  const ext = path.extname(options.server);
+  const sibling = path.join(path.dirname(options.server), `dimo${ext}`);
+  return fs.existsSync(sibling) ? sibling : null;
 }
 
 function copyFile(source, destination) {
@@ -65,8 +81,13 @@ function packageHostFamily(options) {
   fs.mkdirSync(output, { recursive: true });
 
   const serverName = path.basename(options.server);
+  const cliPath = resolveCliBinary(options);
+  const cliName = cliPath ? path.basename(cliPath) : null;
   const mcpName = path.basename(options.mcp);
   copyFile(options.server, path.join(output, serverName));
+  if (cliPath && cliName) {
+    copyFile(cliPath, path.join(output, cliName));
+  }
   copyFile(options.mcp, path.join(output, mcpName));
   copyDirectory(options.web, path.join(output, "web"));
   const repoRoot = path.resolve(path.dirname(options.plugins), "..");
@@ -113,6 +134,7 @@ function packageHostFamily(options) {
 
   const checksums = [
     serverName,
+    ...(cliName ? [cliName] : []),
     mcpName,
     ...walkFiles(output)
       .map((filePath) => path.relative(output, filePath))

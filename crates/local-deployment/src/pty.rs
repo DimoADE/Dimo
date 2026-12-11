@@ -658,6 +658,43 @@ impl PtyService {
             .map(|s| s.get(session_id).is_some_and(|session| !session.closed))
             .unwrap_or(false)
     }
+
+    /// Return all non-closed PTY sessions with their working directory and live status.
+    pub fn list_sessions(&self) -> Vec<PtySessionSummary> {
+        let entries: Vec<(Uuid, PathBuf, SharedPtyChild)> = {
+            let Ok(sessions) = self.sessions.lock() else {
+                return Vec::new();
+            };
+            sessions
+                .iter()
+                .filter(|(_, session)| !session.closed)
+                .map(|(id, session)| (*id, session.working_dir.clone(), Arc::clone(&session.child)))
+                .collect()
+        };
+        entries
+            .into_iter()
+            .map(|(session_id, working_dir, child)| {
+                let running = child
+                    .lock()
+                    .ok()
+                    .and_then(|mut c| c.try_wait().ok())
+                    .is_some_and(|status| status.is_none());
+                PtySessionSummary {
+                    session_id,
+                    working_dir,
+                    running,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Snapshot metadata for an active interactive PTY session.
+#[derive(Debug, Clone)]
+pub struct PtySessionSummary {
+    pub session_id: Uuid,
+    pub working_dir: PathBuf,
+    pub running: bool,
 }
 
 impl Default for PtyService {

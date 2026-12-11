@@ -241,6 +241,18 @@ export const INTERACTIVE_ANCESTOR_SELECTOR = [
   '[data-testid="canvas-creation-panel"]',
 ].join(', ');
 
+const CANVAS_NODE_SURFACE_SELECTOR = [
+  '.canvas-session-card .session-hub-card',
+  '.canvas-session-group .canvas-card-drag-handle > button',
+].join(', ');
+
+export function isCanvasShortcutBlockedByTarget(target: HTMLElement): boolean {
+  if (target.isContentEditable) return true;
+  const interactive = target.closest(INTERACTIVE_ANCESTOR_SELECTOR);
+  if (!interactive) return false;
+  return !interactive.matches(CANVAS_NODE_SURFACE_SELECTOR);
+}
+
 export function isCanvasSurfaceVisible(surface: HTMLElement): boolean {
   if (!surface.isConnected) return false;
   if (

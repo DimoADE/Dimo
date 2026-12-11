@@ -13,6 +13,7 @@ mod artifact_http;
 mod artifact_preview;
 mod blob_store;
 mod catalog;
+mod cli_extensions;
 mod collaboration_host;
 mod contribution;
 mod control_plane;
@@ -60,6 +61,15 @@ pub use catalog::{
     marketplace_plugin_ids, marketplace_plugin_slug, official_github_archive_urls,
     official_github_repository_url, origin_kind, package_matches_marketplace,
     prepare_marketplace_page, source_allows_remote_update, successor_plugin_id,
+};
+pub use cli_extensions::{
+    CLI_ALIASES_FILENAME, CLI_EXTENSION_RESOURCE_SCHEMA_VERSION, CliAliasStore,
+    CliCommandContribution, CliExtensionBinding, CliExtensionCommandSpec, CliExtensionEntry,
+    CliExtensionFlagSpec, CliExtensionFlagType, CliExtensionPositionalSpec, CliExtensionRegistry,
+    CliExtensionResolveError, CliExtensionTarget, NamespaceResolution, RESERVED_OFFICIAL_DOMAINS,
+    ResolvedCliInvocation, canonical_plugin_key, is_reserved_official_domain,
+    is_valid_cli_identifier, is_valid_cli_namespace_syntax, validate_canonical_plugin_key,
+    validate_cli_namespace,
 };
 pub use collaboration_host::{
     CollaborationHost, CollaborationHostError, UnavailableCollaborationHost,
@@ -123,18 +133,19 @@ pub use official_catalog::{
     official_plugin_category, official_plugin_record,
 };
 pub use official_mcp::{
-    DELEGATION_MCP_FEATURES, DELEGATION_MCP_NAME, DELEGATION_MCP_SPACE_FEATURES,
-    HOST_FAMILY_MCP_STARTUP_TIMEOUT_SEC, HOST_MULTI_AGENT_ID, HostDelegationLimits,
-    OfficialMcpBinding, OfficialMcpRuntime, OfficialProductMcpState, PluginMcpHeadline,
-    PluginMcpPluginStatus, PluginMcpServerStatus, PluginMcpStatusReport, PluginMcpToolStatus,
-    RETIRED_PRODUCT_MCP_NAMES, SESSION_FEAT_ALL, SESSION_FEAT_ASK, SESSION_FEAT_FEEDBACK,
-    SESSION_FEAT_SESSION_CONTROL, SESSION_FEAT_SESSIONS, SESSION_MCP_NAME, SUPERAGENT_MCP_NAME,
-    WORKFLOW_MCP_NAME, advertised_mcp_tools, binding_has_delegation_mcp,
-    host_collaboration_mcp_row, host_family_product, host_family_stdio_spec,
-    host_family_stdio_spec_with_exposure, is_product_mcp_name, legacy_projected_mcp_server_id,
-    official_product_mcp_name, plugin_mcp_status_report, projected_mcp_server_id,
-    resolve_mcp_exposure_mode, session_feature_arg, session_features_from_config,
-    superagent_mcp_features, with_host_collaboration_mcp,
+    AGENT_TOOLING_MODE_ENV, DELEGATION_MCP_FEATURES, DELEGATION_MCP_NAME,
+    DELEGATION_MCP_SPACE_FEATURES, HOST_FAMILY_MCP_STARTUP_TIMEOUT_SEC, HOST_MULTI_AGENT_ID,
+    HostDelegationLimits, OfficialMcpBinding, OfficialMcpRuntime, OfficialProductMcpState,
+    PluginMcpHeadline, PluginMcpPluginStatus, PluginMcpServerStatus, PluginMcpStatusReport,
+    PluginMcpToolStatus, RETIRED_PRODUCT_MCP_NAMES, SESSION_FEAT_ALL, SESSION_FEAT_ASK,
+    SESSION_FEAT_FEEDBACK, SESSION_FEAT_SESSION_CONTROL, SESSION_FEAT_SESSIONS, SESSION_MCP_NAME,
+    SUPERAGENT_MCP_NAME, WORKFLOW_MCP_NAME, advertised_mcp_tools, agent_supports_cli_first,
+    binding_has_delegation_mcp, host_collaboration_mcp_row, host_family_product,
+    host_family_stdio_spec, host_family_stdio_spec_with_exposure, is_product_mcp_name,
+    legacy_projected_mcp_server_id, official_product_mcp_name, plugin_mcp_status_report,
+    projected_mcp_server_id, resolve_agent_tooling_mode, resolve_mcp_exposure_mode,
+    session_feature_arg, session_features_from_config, superagent_mcp_features,
+    with_host_collaboration_mcp,
 };
 pub use package::{
     APP_PANEL_SLOT, APP_TAB_SLOT, AppCommandContribution, AppComposerActionContribution,

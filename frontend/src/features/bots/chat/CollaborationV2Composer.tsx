@@ -89,6 +89,8 @@ export interface CollaborationV2ComposerProps {
   onDismissReply?: () => void;
   /** Optional overlay stack (e.g. PermissionRequestStack / AgentQuestionCard) anchored above the composer. */
   overlay?: ReactNode;
+  /** Optional upward-extending cockpit dock (e.g. BotWorkersComposerDock) tucked behind the composer's top edge. */
+  tabs?: ReactNode;
   /** Optional extra controls rendered right after the `@` button on the left side. */
   leadingExtra?: ReactNode;
   /** Optional session configuration summary rendered right-aligned before the send button. */
@@ -129,6 +131,7 @@ export function CollaborationV2Composer({
   replyingTo = null,
   onDismissReply,
   overlay,
+  tabs,
   leadingExtra,
   sessionSettingsSlot,
   footer,
@@ -466,6 +469,7 @@ export function CollaborationV2Composer({
 
       <SessionComposerFrame
         overlay={overlay}
+        tabs={tabs}
         status={
           replyingTo && onDismissReply ? (
             <CollaborationReplyCapsule

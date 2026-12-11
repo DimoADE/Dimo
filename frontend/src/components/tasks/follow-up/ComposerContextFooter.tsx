@@ -32,10 +32,7 @@ import {
   resolvedConfigOptionChoices,
   visibleSessionConfigOptions,
 } from './SessionConfigOptionSelectors';
-import {
-  isDangerousPermissionsMode,
-  presentableSessionModes,
-} from './SessionModeSelector';
+import { presentableSessionModes } from './SessionModeSelector';
 import { ComposerContextUsageRing } from './ComposerContextUsageRing';
 import type { ComposerContextUsageSummary } from './composerContextUsage';
 import { compactSessionControlLabel } from './sessionControlLabels';
@@ -121,7 +118,6 @@ export function resolveComposerPermissionControl({
   selectedMode = null,
   sessionConfigOptions = [],
   selectedConfigValues = {},
-  dangerousOperationsAllowed = false,
   defaultTitle,
 }: {
   sessionModes?: { current: string | null; modes: AgentSessionMode[] };
@@ -135,14 +131,7 @@ export function resolveComposerPermissionControl({
   const activeModeId = selectedMode ?? sessionModes?.current ?? null;
 
   if (modes.length > 0) {
-    const hasDangerousMode = modes.some((mode) =>
-      isDangerousPermissionsMode(mode.id)
-    );
-    const presentable = presentableSessionModes(
-      modes,
-      dangerousOperationsAllowed,
-      activeModeId
-    );
+    const presentable = presentableSessionModes(modes);
     const activeMode =
       presentable.find((mode) => mode.id === activeModeId) ??
       modes.find((mode) => mode.id === activeModeId) ??
@@ -160,7 +149,7 @@ export function resolveComposerPermissionControl({
         activeValue: activeModeId,
         activeLabel,
         unrestricted: isUnrestrictedPermissionMode(activeModeId, activeLabel),
-        hasDangerousMode,
+        hasDangerousMode: false,
         choices: presentable.map((mode) => ({
           value: mode.id,
           label: mode.label,
@@ -261,22 +250,12 @@ export function ComposerContextFooter({
   disabled = false,
 }: ComposerContextFooterProps) {
   const { t } = useTranslation(['conversation', 'tasks', 'panels']);
-  const activeModeId = selectedMode ?? sessionModes?.current ?? null;
-  const [dangerousOperationsAllowed, setDangerousOperationsAllowed] = useState(
-    () => isDangerousPermissionsMode(activeModeId)
-  );
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [copiedWorkspaceId, setCopiedWorkspaceId] = useState<string | null>(
     null
   );
   const copiedResetTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (isDangerousPermissionsMode(activeModeId)) {
-      setDangerousOperationsAllowed(true);
-    }
-  }, [activeModeId]);
 
   useEffect(() => {
     return () => {
@@ -293,17 +272,9 @@ export function ComposerContextFooter({
         selectedMode,
         sessionConfigOptions,
         selectedConfigValues,
-        dangerousOperationsAllowed,
         defaultTitle: t('tasks:sessionModeSelector.title'),
       }),
-    [
-      dangerousOperationsAllowed,
-      selectedConfigValues,
-      selectedMode,
-      sessionConfigOptions,
-      sessionModes,
-      t,
-    ]
+    [selectedConfigValues, selectedMode, sessionConfigOptions, sessionModes, t]
   );
 
   const directoryLabel =
@@ -757,34 +728,6 @@ export function ComposerContextFooter({
                       </DropdownMenuItem>
                     );
                   })}
-                  {permissionControl.source === 'mode' &&
-                  permissionControl.hasDangerousMode ? (
-                    <DropdownMenuItem
-                      onSelect={(event) => {
-                        event.preventDefault();
-                        setDangerousOperationsAllowed((prev) => !prev);
-                      }}
-                      className="mt-1 border-t border-border/60"
-                    >
-                      <span className="min-w-0 flex-1 text-muted-foreground">
-                        {t(
-                          'tasks:sessionModeSelector.allowDangerousOperations'
-                        )}
-                      </span>
-                      <span
-                        className={cn(
-                          'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                          dangerousOperationsAllowed
-                            ? 'bg-primary/12 text-primary'
-                            : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        {dangerousOperationsAllowed
-                          ? t('tasks:sessionSettings.on')
-                          : t('tasks:sessionSettings.off')}
-                      </span>
-                    </DropdownMenuItem>
-                  ) : null}
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : (

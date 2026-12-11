@@ -24,6 +24,38 @@ export function shouldInlineDelegationSideRow(
   return false;
 }
 
+/**
+ * Collect the set of `delegation_id`s already claimed by an inline host
+ * delegation `ToolUseBlock` in `turns`. Any persisted SQLite delegation side
+ * row whose ID is NOT in this set renders as a fallback `DelegationCard` so
+ * Host-authoritative delegations never disappear when a wrapper/dialect skips
+ * tool-call parsing.
+ */
+export function collectClaimedDelegationIds(
+  turns: readonly MessageTurn[],
+  views: ConversationDelegationView[]
+): Set<string> {
+  const claimed = new Set<string>();
+  if (views.length === 0) return claimed;
+  for (const turn of turns) {
+    for (const block of turn.blocks) {
+      if (block.type !== 'tool_use' || !isHostDelegationTool(block)) continue;
+      const matched = matchHostDelegationView(block, views);
+      if (matched) {
+        claimed.add(matched.delegation_id);
+      }
+    }
+  }
+  return claimed;
+}
+
+export function shouldRenderFallbackDelegationSideRow(
+  delegation: ConversationDelegationView,
+  claimedDelegationIds: ReadonlySet<string>
+): boolean {
+  return !claimedDelegationIds.has(delegation.delegation_id);
+}
+
 export function hostDelegationToolUseIds(turns: MessageTurn[]): Set<string> {
   const ids = new Set<string>();
   for (const turn of turns) {

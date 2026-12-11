@@ -122,6 +122,24 @@
       "compact": "精简",
       "full": "完整"
     },
+    "toolingMode": {
+      "label": "Agent 工具模式",
+      "cliFirst": "CLI 优先",
+      "mcpLegacy": "传统 MCP"
+    },
+    "hostCli": {
+      "label": "Host CLI (dimo)",
+      "ready": "CLI 就绪",
+      "cliOnly": "仅内部 CLI",
+      "mcpFallback": "传统 MCP"
+    },
+    "pluginCli": {
+      "title": "插件 CLI 扩展 (dimo x)",
+      "commandCount": "{{count}} 个命令",
+      "conflict": "命名冲突",
+      "pinned": "已固定",
+      "useCanonical": "请用 dimo x {{canonicalKey}}"
+    },
     "tools": {
       "orchestrator_capabilities": "查询可用 Agent 与模型能力",
       "delegate_task": "委派给其他 Agent",

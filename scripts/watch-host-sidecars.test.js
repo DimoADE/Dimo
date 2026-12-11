@@ -14,12 +14,16 @@ const {
 
 const exe = process.platform === 'win32' ? '.exe' : '';
 
-test('desktop dev points official MCP sidecar at the debug cargo output', () => {
+test('desktop dev points official CLI and MCP sidecars at the debug cargo output', () => {
   const env = applySidecarDevEnv(
     { CARGO_TARGET_DIR: '/custom-target' },
     { repo: '/repo', platform: 'win32' }
   );
 
+  assert.equal(
+    env.DIMO_CLI_BIN,
+    path.join('/custom-target', 'debug', 'dimo.exe')
+  );
   assert.equal(
     env.DIMO_MCP_BIN,
     path.join('/custom-target', 'debug', 'dimo-mcp.exe')
@@ -28,6 +32,14 @@ test('desktop dev points official MCP sidecar at the debug cargo output', () => 
 });
 
 test('sidecar debug binaries fall back to the workspace target directory', () => {
+  assert.equal(
+    sidecarDebugBinary('dimo', {
+      repo: '/repo',
+      env: {},
+      platform: 'linux',
+    }),
+    path.join('/repo', 'target', 'debug', 'dimo')
+  );
   assert.equal(
     sidecarDebugBinary('dimo-mcp', {
       repo: '/repo',
@@ -38,18 +50,34 @@ test('sidecar debug binaries fall back to the workspace target directory', () =>
   );
 });
 
-test('an explicit DIMO_MCP_BIN override is preserved', () => {
+test('explicit DIMO_CLI_BIN and DIMO_MCP_BIN overrides are preserved', () => {
   const env = applySidecarDevEnv(
-    { DIMO_MCP_BIN: '/opt/custom-mcp' },
+    { DIMO_CLI_BIN: '/opt/custom-dimo', DIMO_MCP_BIN: '/opt/custom-mcp' },
     { repo: '/repo', platform: 'linux' }
   );
 
+  assert.equal(env.DIMO_CLI_BIN, '/opt/custom-dimo');
   assert.equal(env.DIMO_MCP_BIN, '/opt/custom-mcp');
   assert.equal(env.DIMO_WORKFLOW_MCP_BIN, undefined);
 });
 
-test('only official product MCP crates trigger a sidecar rebuild', () => {
+test('only official host sidecar crates trigger a sidecar rebuild', () => {
   const repo = '/repo';
+  assert.equal(
+    isHostSidecarSourcePath(path.join(repo, 'crates/dimo-cli/src/main.rs'), repo),
+    true
+  );
+  assert.equal(
+    isHostSidecarSourcePath(path.join(repo, 'crates/dimo-cli/skills/bots.md'), repo),
+    true
+  );
+  assert.equal(
+    isHostSidecarSourcePath(
+      path.join(repo, 'crates/dimo-host-client/src/lib.rs'),
+      repo
+    ),
+    true
+  );
   assert.equal(
     isHostSidecarSourcePath(path.join(repo, 'crates/dimo-mcp/src/main.rs'), repo),
     true
@@ -85,7 +113,7 @@ test('only official product MCP crates trigger a sidecar rebuild', () => {
   );
 });
 
-test('rebuildHostSidecars frees locked debug and deps binaries then cargo-builds dimo-mcp', () => {
+test('rebuildHostSidecars frees locked debug and deps binaries then cargo-builds dimo-mcp and dimo', () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-sidecar-rebuild-'));
   const debugDir = path.join(repo, 'target', 'debug');
   const depsDir = path.join(debugDir, 'deps');
@@ -93,11 +121,17 @@ test('rebuildHostSidecars frees locked debug and deps binaries then cargo-builds
   const lockedOuter = path.join(debugDir, `dimo-mcp${exe}`);
   const lockedDeps = path.join(depsDir, `dimo_mcp${exe}`);
   const lockedHashed = path.join(depsDir, `dimo_mcp-a1b2c3d4e5f6${exe}`);
+  const lockedCliOuter = path.join(debugDir, `dimo${exe}`);
+  const lockedCliDeps = path.join(depsDir, `dimo${exe}`);
+  const lockedCliHashed = path.join(depsDir, `dimo-a1b2c3d4e5f6${exe}`);
   const staleRunning = path.join(debugDir, `dimo-mcp.running${exe}`);
   const staleOld = path.join(depsDir, `dimo_mcp${exe}.old-99-1`);
   fs.writeFileSync(lockedOuter, 'old');
   fs.writeFileSync(lockedDeps, 'old-deps');
   fs.writeFileSync(lockedHashed, 'old-hashed');
+  fs.writeFileSync(lockedCliOuter, 'old-cli');
+  fs.writeFileSync(lockedCliDeps, 'old-cli-deps');
+  fs.writeFileSync(lockedCliHashed, 'old-cli-hashed');
   fs.writeFileSync(staleRunning, 'stale-running');
   fs.writeFileSync(staleOld, 'stale-old');
 
@@ -118,6 +152,9 @@ test('rebuildHostSidecars frees locked debug and deps binaries then cargo-builds
   assert.equal(fs.existsSync(lockedOuter), false);
   assert.equal(fs.existsSync(lockedDeps), false);
   assert.equal(fs.existsSync(lockedHashed), false);
+  assert.equal(fs.existsSync(lockedCliOuter), false);
+  assert.equal(fs.existsSync(lockedCliDeps), false);
+  assert.equal(fs.existsSync(lockedCliHashed), false);
   assert.equal(fs.existsSync(staleRunning), false);
   assert.equal(fs.existsSync(staleOld), false);
   assert.equal(cargoCalls.length, 1);
@@ -126,6 +163,12 @@ test('rebuildHostSidecars frees locked debug and deps binaries then cargo-builds
     'build',
     '-p',
     'dimo-mcp',
+    '--bin',
+    'dimo-mcp',
+    '-p',
+    'dimo-cli',
+    '--bin',
+    'dimo',
   ]);
   assert.equal(cargoCalls[0].cwd, repo);
   assert.deepEqual(staged, [path.join(repo, 'target')]);

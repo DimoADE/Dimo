@@ -94,6 +94,7 @@
     "forkFailed": "分叉失败：{{error}}",
     "forkSession": "分叉会话",
     "forkFromSession": "从本会话Fork",
+    "handOffToBot": "移交给助手",
     "sessionFallback": "会话",
     "exportAsMarkdown": "导出为Markdown",
     "exportAsHtml": "导出为HTML"

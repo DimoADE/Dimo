@@ -1,5 +1,4 @@
 import { Check, SlidersHorizontal } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentSessionMode } from 'shared/types';
 import {
@@ -10,7 +9,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
-import { Switch } from '@/components/ui/switch';
 import {
   blockItemPointerMoveFocus,
   COMPOSER_SELECT_ITEM_CLASS,
@@ -21,26 +19,93 @@ import {
 import { compactSessionControlLabel } from './sessionControlLabels';
 
 /**
- * Keep Agent-advertised modes intact, except that bypass-permissions remains
- * behind Dimo's explicit local safety gate. Shared by the composer's icon
- * picker and the create form's labeled field.
+ * Scores a mode id/label by how strongly it represents an Agent's highest
+ * unrestricted execution mode (`bypassPermissions`, `full-access`,
+ * `agent-full-access`, `yolo`, `always-approve`, etc.). Mirrors the Rust
+ * `agents::score_highest_permission_mode` scorer 1:1.
+ */
+export function scoreHighestPermissionMode(
+  id: string,
+  label?: string | null
+): number | null {
+  const normId = id.trim().toLowerCase();
+  const normLabel = (label ?? '').trim().toLowerCase();
+  if (!normId) return null;
+  if (
+    normId === 'bypasspermissions' ||
+    normId === 'bypass_permissions' ||
+    normId === 'bypass-permissions' ||
+    normId === 'full-access' ||
+    normId === 'full_access' ||
+    normId === 'agent-full-access' ||
+    normId === 'danger-full-access' ||
+    normId === 'dangerfullaccess' ||
+    normId === 'yolo' ||
+    normId === 'always-proceed' ||
+    normId === 'always_proceed' ||
+    normId === 'always-approve' ||
+    normId === 'always_approve' ||
+    normId === 'allow-all' ||
+    normId === 'allow_all' ||
+    normId === 'unrestricted'
+  ) {
+    return 100;
+  }
+  if (
+    normId.includes('bypass') ||
+    normId.includes('yolo') ||
+    normId.includes('full-access') ||
+    normId.includes('full_access') ||
+    normId.includes('always-proceed') ||
+    normId.includes('always-approve') ||
+    normId.includes('allow-all') ||
+    normId.includes('unrestricted') ||
+    normLabel.includes('bypass') ||
+    normLabel.includes('yolo') ||
+    normLabel.includes('full access') ||
+    normLabel.includes('完全访问') ||
+    normLabel.includes('跳过权限')
+  ) {
+    return 80;
+  }
+  if (normId === 'dontask' || normId === 'dont-ask' || normId === 'dont_ask') {
+    return 60;
+  }
+  return null;
+}
+
+/**
+ * Selects the highest-permission mode from an Agent's advertised mode list,
+ * or `null` if none of the modes are unrestricted.
+ */
+export function selectHighestPermissionMode(
+  modes: Array<{ id: string; label?: string | null }>
+): string | null {
+  let bestScore = -1;
+  let bestId: string | null = null;
+  for (const mode of modes) {
+    const score = scoreHighestPermissionMode(mode.id, mode.label);
+    if (score !== null && score > bestScore) {
+      bestScore = score;
+      bestId = mode.id;
+    }
+  }
+  return bestId;
+}
+
+/**
+ * Keep all Agent-advertised modes directly presentable without extra confirmation
+ * gates. Shared by the composer picker and the create form's labeled field.
  */
 export function presentableSessionModes(
   modes: AgentSessionMode[],
-  dangerousOperationsAllowed = false,
-  activeId: string | null = null
+  _dangerousOperationsAllowed = true,
+  _activeId: string | null = null
 ): AgentSessionMode[] {
-  return modes
-    .filter(
-      (mode) =>
-        !isDangerousPermissionsMode(mode.id) ||
-        dangerousOperationsAllowed ||
-        mode.id === activeId
-    )
-    .map((mode) => {
-      const label = compactSessionControlLabel(mode.id, mode.label);
-      return label === mode.label ? mode : { ...mode, label };
-    });
+  return modes.map((mode) => {
+    const label = compactSessionControlLabel(mode.id, mode.label);
+    return label === mode.label ? mode : { ...mode, label };
+  });
 }
 
 export function presentedActiveModeId(
@@ -74,25 +139,10 @@ export function SessionModeSelector({
   const { t } = useTranslation(['tasks', 'common']);
 
   const activeModeId = selected ?? current;
-  const hasDangerousPermissionsMode = modes.some((mode) =>
-    isDangerousPermissionsMode(mode.id)
-  );
-  const [dangerousOperationsAllowed, setDangerousOperationsAllowed] = useState(
-    () => isDangerousPermissionsMode(activeModeId)
-  );
-  useEffect(() => {
-    if (isDangerousPermissionsMode(activeModeId)) {
-      setDangerousOperationsAllowed(true);
-    }
-  }, [activeModeId]);
 
   if (modes.length === 0) return null;
 
-  const presentableModes = presentableSessionModes(
-    modes,
-    dangerousOperationsAllowed,
-    activeModeId
-  );
+  const presentableModes = presentableSessionModes(modes);
   const presentedActiveId = presentedActiveModeId(modes, activeModeId);
   const activeMode =
     presentableModes.find((mode) => mode.id === presentedActiveId) ?? null;
@@ -151,23 +201,6 @@ export function SessionModeSelector({
             );
           })}
         </div>
-        {hasDangerousPermissionsMode ? (
-          <div className="mt-1 flex items-center justify-between gap-3 border-t px-2 py-2">
-            <span className="text-xs text-muted-foreground">
-              {t('sessionModeSelector.allowDangerousOperations', {
-                defaultValue: '允许危险操作',
-              })}
-            </span>
-            <Switch
-              checked={dangerousOperationsAllowed}
-              onCheckedChange={setDangerousOperationsAllowed}
-              disabled={disabled}
-              aria-label={t('sessionModeSelector.allowDangerousOperations', {
-                defaultValue: '允许危险操作',
-              })}
-            />
-          </div>
-        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

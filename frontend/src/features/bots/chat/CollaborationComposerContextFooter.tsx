@@ -7,7 +7,6 @@ import {
 } from '@/components/tasks/follow-up/ComposerContextFooter';
 import { ComposerContextUsageRing } from '@/components/tasks/follow-up/ComposerContextUsageRing';
 import type { ComposerContextUsageSummary } from '@/components/tasks/follow-up/composerContextUsage';
-import { isDangerousPermissionsMode } from '@/components/tasks/follow-up/SessionModeSelector';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +24,6 @@ import {
 } from '@/lib/connectivity';
 import { isTauriClient } from '@/lib/desktopShell';
 import { getBackendTransport, WebTransport } from '@/lib/transport';
-import { cn } from '@/lib/utils';
 import { savedHostAddress } from '@/pages/settings/savedHostAddress';
 import type { BotV2SessionControlsState } from './BotV2SessionSettings';
 
@@ -210,21 +208,6 @@ export function CollaborationComposerContextFooter({
     });
   }, [trimmedHomePath]);
 
-  const activeModeId =
-    sessionControls?.selectedMode ??
-    sessionControls?.displaySessionModes.current ??
-    null;
-
-  const [dangerousOperationsAllowed, setDangerousOperationsAllowed] = useState(
-    () => isDangerousPermissionsMode(activeModeId)
-  );
-
-  useEffect(() => {
-    if (isDangerousPermissionsMode(activeModeId)) {
-      setDangerousOperationsAllowed(true);
-    }
-  }, [activeModeId]);
-
   const permissionControl =
     useMemo<ResolvedComposerPermissionControl | null>(() => {
       if (!showPermission || !sessionControls) return null;
@@ -233,12 +216,11 @@ export function CollaborationComposerContextFooter({
         selectedMode: sessionControls.selectedMode,
         sessionConfigOptions: sessionControls.displaySessionConfigOptions,
         selectedConfigValues: sessionControls.effectiveConfigOverrides,
-        dangerousOperationsAllowed,
         defaultTitle: t('tasks:sessionModeSelector.label', {
           defaultValue: 'Mode',
         }),
       });
-    }, [dangerousOperationsAllowed, sessionControls, showPermission, t]);
+    }, [sessionControls, showPermission, t]);
 
   const canSelectPermission = Boolean(
     permissionControl &&
@@ -406,39 +388,6 @@ export function CollaborationComposerContextFooter({
                       </DropdownMenuItem>
                     );
                   })}
-                  {permissionControl.source === 'mode' &&
-                  permissionControl.hasDangerousMode ? (
-                    <DropdownMenuItem
-                      onSelect={(event) => {
-                        event.preventDefault();
-                        setDangerousOperationsAllowed((prev) => !prev);
-                      }}
-                      className="mt-1 border-t border-border/60"
-                    >
-                      <span className="min-w-0 flex-1 text-muted-foreground">
-                        {t(
-                          'tasks:sessionModeSelector.allowDangerousOperations',
-                          { defaultValue: 'Allow dangerous operations' }
-                        )}
-                      </span>
-                      <span
-                        className={cn(
-                          'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                          dangerousOperationsAllowed
-                            ? 'bg-primary/12 text-primary'
-                            : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        {dangerousOperationsAllowed
-                          ? t('tasks:sessionSettings.on', {
-                              defaultValue: 'On',
-                            })
-                          : t('tasks:sessionSettings.off', {
-                              defaultValue: 'Off',
-                            })}
-                      </span>
-                    </DropdownMenuItem>
-                  ) : null}
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : (
