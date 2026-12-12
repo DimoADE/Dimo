@@ -87,7 +87,7 @@ dimo-plugin init <dir> --publisher <publisher> --template <template>
 
 把用户说明写进 README 正文：运行要求、离线与网络、排障、第三方许可、卸载后配置去留。持久设置只写 `config.json`，并在 `config.schema` 描述。
 
-官方包可对照：`dimo.office`、`dimo.workflow-creator`、`dimo.session-enhance`、`dimo.browser`、`dimo.computer-use`。对照其公开清单与贡献点，复制内部实现以外的契约形状。
+官方包可对照：`dimo.office`、`dimo.workflow-creator`、`dimo.session-enhance`、`dimo-plugin-computer-use`。对照其公开清单与贡献点，复制内部实现以外的契约形状。
 
 ## 4. 实现可执行入口
 

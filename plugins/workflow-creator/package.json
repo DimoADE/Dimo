@@ -8,5 +8,8 @@
     "test": "node ../../packages/plugin-cli/dist/cli.js test",
     "build": "node ../../packages/plugin-cli/dist/cli.js build",
     "pack": "node ../../packages/plugin-cli/dist/cli.js pack"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
   }
 }

@@ -13,10 +13,10 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 
 ## Summary
 
-- host-api ops: **157**
+- host-api ops: **121**
 - host.call capabilities: **32** (22 registered in host-api.v1.json, 10 absent)
-- binding entries: 189 (157 op, 32 capability)
-- host-api ops with `reaches_core=true`: **19 / 157**
+- binding entries: 153 (121 op, 32 capability)
+- host-api ops with `reaches_core=true`: **19 / 121**
 - implementation files containing `sqlx::`: **1** (`crates/plugins/src/control_plane.rs` 3)
 - contribution kinds: 24 catalogued, 14 used by official plugins
 - official plugins scanned: 13
@@ -45,7 +45,7 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 Capabilities declared but never called by an official plugin (informational, not a
 failure by itself — some are host-side only):
 
-`runtime.execute`, `runtime.lock`, `exec`, `artifact`, `storage`, `storage.kv`, `secrets`, `secret`, `secret.keep`, `files`, `fs`, `fs.read`, `fs.write`, `net`, `net.fetch`, `net.websocket`, `env`, `env.read`, `log`, `events`, `agent`, `conversation`, `collaboration`, `workspace`, `browser`, `blob`, `app`, `plugin.self`, `provider.presets`, `remote`
+`runtime.execute`, `runtime.lock`, `exec`, `artifact`, `storage`, `storage.kv`, `secrets`, `secret`, `secret.keep`, `files`, `fs`, `fs.read`, `fs.write`, `net`, `net.fetch`, `net.websocket`, `env`, `env.read`, `log`, `events`, `agent`, `conversation`, `collaboration`, `workspace`, `blob`, `app`, `plugin.self`, `provider.presets`, `remote`
 
 ## 3. Bound to implementations that do not reach the Application Core
 
@@ -79,8 +79,8 @@ failure by itself — some are host-side only):
 | `env.read` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 1 |
 | `collaboration` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 58 |
 | `workspace` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 2 |
-| `browser` | `crates/browser-host/src/service.rs` | `crates/browser-host` | 38 |
 | `blob` | `crates/plugins/src/blob_store.rs` | `—` | 7 |
+| `ui` | `crates/server/src/host/plugin_confirm.rs` | `crates/plugins/src/user_confirm.rs:PluginConfirmHost` | 2 |
 
 ## Unresolved
 
@@ -206,43 +206,6 @@ failure by itself — some are host-side only):
 | `collaboration.space.readCollectionItem` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.space.listConversations` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `workspace.focusConversation` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
-| `browser.capabilities` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.settings.get` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.settings.set` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.policy.setRules` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.profile.list` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.profile.create` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.profile.clear` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.profile.remove` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.create` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.close` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.list` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.navigate` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.back` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.forward` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.reload` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.stop` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.find` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.zoom` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.surface.freeze` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.devtools` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.chrome` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.title` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.tab.device` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.surface.set` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.grant.set` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.snapshot` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.act` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.console.read` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.console.push` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.eval.request` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.eval.run` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.eval.decide` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.pick.start` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.pick.element` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.pick.take` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.pick.cancel` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
-| `browser.pick.cloak` | `crates/browser-host` | `dispatch` | `crates/browser-host/src/service.rs:dispatch` | false | ready |
 | `blob.create` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
 | `blob.append` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
 | `blob.finish` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
@@ -251,3 +214,4 @@ failure by itself — some are host-side only):
 | `blob.delete` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
 | `runtime.lock.get` | `—` | `get` | `crates/plugins/src/host_capability_broker/runtime.rs:get_runtime_lock` | false | ready |
 | `exec.run` | `—` | `run` | `crates/plugins/src/host_capability_broker/exec.rs:call_exec` | false | preview |
+| `ui.confirm` | `crates/plugins/src/user_confirm.rs:PluginConfirmHost` | `confirm` | `crates/server/src/host/plugin_confirm.rs:confirm` | false | ready |

@@ -42,22 +42,9 @@
       "handler": "surface.createSession"
     },
     {
-      "id": "computer-use-status",
-      "kind": "app.status",
-      "slot": "status.after-mcp",
-      "text": "电脑控制",
-      "icon": "monitor",
-      "handler": "surface.createSession"
-    },
-    {
       "id": "computer-use-skill",
       "kind": "content.skill",
       "resource": "contents/skills/computer-use"
-    },
-    {
-      "id": "computer-use",
-      "kind": "content.mcp",
-      "resource": "contents/mcps/computer-use.json"
     },
     {
       "id": "computer-cli",

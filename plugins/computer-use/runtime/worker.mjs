@@ -142,8 +142,9 @@ function unwrapDaemonToolResult(result) {
 export default definePluginWorker((plugin) => {
   for (const [handlerId, toolName] of Object.entries(COMPUTER_CLI_HANDLERS)) {
     plugin.handle(handlerId, async (input, env) => {
-      const args =
+      const rawArgs =
         input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+      const { _dimoConversationId: _ignored, ...args } = rawArgs;
       const raw = await callDaemon(env, 'mcp.callTool', {
         name: toolName,
         arguments: args,

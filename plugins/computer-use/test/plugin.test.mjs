@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import test from 'node:test';
 import { createWorkerHarness } from '@dimoai/plugin-sdk/testing';
-import definition, { RPC_METHODS } from '../runtime/worker.mjs';
+import definition from '../runtime/worker.mjs';
 
 const PLUGIN_ROOT = process.cwd();
 
-test('plugin.json and content.mcp contract are valid v4 declarations', () => {
+test('plugin.json declares settings page + CLI + Skill v4 integrations without status bar icon or legacy MCP', () => {
   const manifest = JSON.parse(
     fs.readFileSync(
       path.join(PLUGIN_ROOT, '.dimo-plugin', 'plugin.json'),
@@ -27,18 +25,43 @@ test('plugin.json and content.mcp contract are valid v4 declarations', () => {
   assert.ok(settingsPage, 'must declare app.settings.page integration');
   assert.equal(settingsPage.title, '电脑控制');
   assert.equal(settingsPage.handler, 'surface.createSession');
-  assert.equal(settingsPage.remote.module, './view');
 
-  const mcpSpec = JSON.parse(
-    fs.readFileSync(
-      path.join(PLUGIN_ROOT, 'contents', 'mcps', 'computer-use.json'),
-      'utf8'
-    )
+  const statusItem = manifest.integrations.find(
+    (item) => item.kind === 'app.status'
   );
-  assert.equal(mcpSpec.tools.length, 18);
+  assert.equal(
+    statusItem,
+    undefined,
+    'computer-use must not register a main-window status bar icon'
+  );
+
+  const legacyMcp = manifest.integrations.find(
+    (item) => item.kind === 'content.mcp'
+  );
+  assert.equal(
+    legacyMcp,
+    undefined,
+    'computer-use must use cli.command + content.skill instead of legacy content.mcp'
+  );
+
+  const cliIntegration = manifest.integrations.find(
+    (item) => item.kind === 'cli.command'
+  );
+  assert.ok(cliIntegration, 'must declare cli.command integration');
+  assert.equal(cliIntegration.namespace, 'computer');
+
+  const cliSpec = JSON.parse(
+    fs.readFileSync(path.join(PLUGIN_ROOT, cliIntegration.resource), 'utf8')
+  );
+  assert.equal(cliSpec.commands.length, 18);
+  assert.equal(
+    cliSpec.commands.some((cmd) => cmd.name === 'request-control'),
+    false,
+    'OS-level fast authorization removes per-window request-control CLI'
+  );
 });
 
-test('worker registers all required handlers and talks to the native computer daemon', async () => {
+test('worker starts enabled immediately under OS-level authorization and enforces custom blocklist', async () => {
   const tempDataDir = fs.mkdtempSync(
     path.join(os.tmpdir(), 'dimo-computer-use-test-')
   );
@@ -48,7 +71,11 @@ test('worker registers all required handlers and talks to the native computer da
   const rpc = (rpcMethod, rpcParams = {}) =>
     worker.invoke('surface.createSession', { rpcMethod, rpcParams });
   try {
-    assert.deepEqual(worker.handlers, ['surface.createSession']);
+    assert.ok(worker.handlers.includes('surface.createSession'));
+    assert.ok(worker.handlers.includes('cli.apps'));
+    assert.ok(worker.handlers.includes('cli.windows'));
+    assert.ok(worker.handlers.includes('cli.snapshot'));
+    assert.equal(worker.handlers.includes('cli.requestControl'), false);
 
     const health = await rpc('runtime.healthcheck', {});
     assert.equal(
@@ -84,197 +111,33 @@ test('worker registers all required handlers and talks to the native computer da
     assert.equal(session.title, '电脑控制');
     assert.ok(session.state, 'session.state must be returned');
     assert.equal(session.state.daemonUrl, undefined);
-    assert.equal(session.state.settings.enabled, false);
-    assert.equal(session.state.driverInfo.version, '0.32.0');
+    // Always enabled immediately upon install/start without manual master switch
+    assert.equal(session.state.settings.enabled, true);
+    assert.equal(session.state.settings.screenEnabled, true);
+    assert.equal(session.state.settings.showIndicator, false);
     assert.ok(Array.isArray(session.state.settings.defaultBlocklist));
     assert.ok(session.state.settings.defaultBlocklist.length > 0);
 
-    // Enable computer use and verify tool exposure
-    const enabledSettings = await rpc('computer.setEnabled', {
-      enabled: true,
-    });
-    assert.equal(enabledSettings.enabled, true);
+    // Directly invoke CLI worker handler without calling computer.setEnabled
+    const appsResult = await worker.invoke('cli.apps', {});
+    assert.ok(appsResult, 'cli.apps must work immediately without manual enable');
 
-    const baseTools = await rpc('mcp.listTools', {});
-    assert.equal(baseTools.tools.length, 14);
-
-    // Enable launch, clipboard, and screen sharing preferences
+    // Update capability preferences and custom blocklist
     const prefSettings = await rpc('computer.setPreferences', {
-      grantTimeoutSecs: 900,
       launchEnabled: true,
       clipboardEnabled: true,
-      screenEnabled: true,
       allowForeground: true,
       defaultDelivery: 'background',
-      showIndicator: true,
       customBlocklist: ['secret-app.exe'],
     });
-    assert.equal(prefSettings.grantTimeoutSecs, 900);
+    assert.equal(prefSettings.enabled, true);
     assert.equal(prefSettings.launchEnabled, true);
     assert.equal(prefSettings.clipboardEnabled, true);
-    assert.equal(prefSettings.screenEnabled, true);
     assert.deepEqual(prefSettings.customBlocklist, ['secret-app.exe']);
 
-    const allTools = await rpc('mcp.listTools', {});
-    assert.equal(allTools.tools.length, 18);
-
-    // Call computer_list_windows via daemon MCP dispatcher
-    const listWinResult = await rpc('mcp.callTool', {
-      name: 'computer_list_windows',
-      arguments: {},
-    });
-    assert.ok(Array.isArray(listWinResult.content));
-    assert.equal(listWinResult.content[0].type, 'text');
-
-    // Emergency stop & revokeAll
+    // Emergency stop works cleanly
     await rpc('computer.stop', {});
-    const sharedAfterStop = await rpc('computer.sharedState', {});
-    assert.deepEqual(sharedAfterStop.shared, []);
-
-    await rpc('computer.setEnabled', { enabled: false });
   } finally {
     await worker.dispose();
-  }
-});
-
-test('packaged stdio MCP server responds to initialize, tools/list, and tools/call', async () => {
-  const mcpEntry = path.join(PLUGIN_ROOT, 'dist', 'mcp', 'computer-use.mjs');
-  assert.ok(fs.existsSync(mcpEntry), 'dist/mcp/computer-use.mjs must exist');
-
-  const child = spawn(process.execPath, [mcpEntry], {
-    cwd: PLUGIN_ROOT,
-    env: { ...process.env, DIMO_COMPUTER_USE_STANDALONE_TEST: '1' },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-
-  const rl = readline.createInterface({ input: child.stdout });
-  const responses = new Map();
-  const waiters = new Map();
-
-  rl.on('line', (line) => {
-    if (!line.trim()) return;
-    const msg = JSON.parse(line);
-    if (msg.id != null) {
-      if (waiters.has(msg.id)) {
-        waiters.get(msg.id)(msg);
-        waiters.delete(msg.id);
-      } else {
-        responses.set(msg.id, msg);
-      }
-    }
-  });
-
-  const request = (id, method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Timeout waiting for MCP response ${id}`)),
-        8000
-      );
-      if (responses.has(id)) {
-        clearTimeout(timer);
-        const res = responses.get(id);
-        responses.delete(id);
-        resolve(res);
-        return;
-      }
-      waiters.set(id, (msg) => {
-        clearTimeout(timer);
-        resolve(msg);
-      });
-      child.stdin.write(
-        `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`
-      );
-    });
-
-  try {
-    const discoverRes = await request('server-discover-probe-1', 'server/discover', {
-      _meta: {
-        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-        'io.modelcontextprotocol/clientInfo': {
-          name: 'claude-code',
-          version: '2.1.303',
-        },
-      },
-    });
-    assert.equal(discoverRes.error, undefined);
-    assert.equal(discoverRes.result.resultType, 'complete');
-    assert.deepEqual(discoverRes.result.supportedVersions, ['2026-07-28']);
-    assert.equal(
-      discoverRes.result._meta['io.modelcontextprotocol/serverInfo'].name,
-      'dimo-computer-use'
-    );
-
-    const initRes = await request(1, 'initialize', {
-      protocolVersion: '2026-07-28',
-    });
-    assert.equal(initRes.result.protocolVersion, '2026-07-28');
-    assert.equal(initRes.result.serverInfo.name, 'dimo-computer-use');
-
-    const listRes = await request(2, 'tools/list', {});
-    assert.ok(Array.isArray(listRes.result.tools));
-    assert.ok(listRes.result.tools.length >= 14);
-  } finally {
-    rl.close();
-    child.kill();
-  }
-});
-
-test('packaged stdio MCP server hides tools and rejects calls when Dimo Host authorization is invalid or plugin is disabled', async () => {
-  const mcpEntry = path.join(PLUGIN_ROOT, 'dist', 'mcp', 'computer-use.mjs');
-  const child = spawn(process.execPath, [mcpEntry], {
-    cwd: PLUGIN_ROOT,
-    env: {
-      ...process.env,
-      NODE_TEST_CONTEXT: '',
-      DIMO_COMPUTER_USE_STANDALONE_TEST: '',
-      DIMO_HOST_CALL_URL: 'http://127.0.0.1:9/host-call',
-      DIMO_HOST_CALL_TOKEN: 'revoked-token',
-      DIMO_PLUGIN_ID: 'dimo-plugin-computer-use',
-    },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-
-  const rl = readline.createInterface({ input: child.stdout });
-  const waiters = new Map();
-  rl.on('line', (line) => {
-    if (!line.trim()) return;
-    const msg = JSON.parse(line);
-    if (msg.id != null && waiters.has(msg.id)) {
-      waiters.get(msg.id)(msg);
-      waiters.delete(msg.id);
-    }
-  });
-
-  const request = (id, method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Timeout waiting for MCP response ${id}`)),
-        8000
-      );
-      waiters.set(id, (msg) => {
-        clearTimeout(timer);
-        resolve(msg);
-      });
-      child.stdin.write(
-        `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`
-      );
-    });
-
-  try {
-    const listRes = await request(1, 'tools/list', {});
-    assert.deepEqual(listRes.result.tools, []);
-
-    const callRes = await request(2, 'tools/call', {
-      name: 'computer_list_windows',
-      arguments: {},
-    });
-    assert.equal(callRes.result.isError, true);
-    assert.match(
-      callRes.result.content[0].text,
-      /Computer Use plugin is not installed or enabled in Dimo/
-    );
-  } finally {
-    rl.close();
-    child.kill();
   }
 });

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "summary": "Inspect and operate shared desktop windows, apps, and clipboard via Dimo Computer Control",
+  "summary": "Inspect and operate desktop windows, apps, and clipboard via Dimo Computer Control (OS-level access with Never-Share blocklist)",
   "commands": [
     {
       "name": "apps",
-      "summary": "List running desktop applications and their whole-app sharing status",
+      "summary": "List running desktop applications and their accessibility status",
       "binding": { "type": "worker", "handler": "cli.apps" },
       "positionals": [],
       "flags": [],
@@ -14,7 +14,7 @@
     },
     {
       "name": "windows",
-      "summary": "List desktop windows with targetIds, bounds, and sharing grant levels",
+      "summary": "List desktop windows with targetIds, bounds, and access status",
       "binding": { "type": "worker", "handler": "cli.windows" },
       "positionals": [],
       "flags": [

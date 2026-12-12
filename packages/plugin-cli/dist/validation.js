@@ -1021,6 +1021,14 @@ async function validateCliCommand(root, integration, ownedMcpTools, hasWorkerEnt
         validateCliCommandBinding(command.binding, cmdPath, ownedMcpTools, hasWorkerEntrypoint, absolute, diagnostics);
         validateCliCommandPositionals(command.positionals, cmdPath, absolute, diagnostics);
         validateCliCommandFlags(command.flags, cmdPath, absolute, diagnostics);
+        if (command.timeoutSeconds !== undefined) {
+            if (typeof command.timeoutSeconds !== "number" ||
+                !Number.isInteger(command.timeoutSeconds) ||
+                command.timeoutSeconds < 5 ||
+                command.timeoutSeconds > 300) {
+                diagnostics.push(error("cli_command_invalid", `${cmdPath}.timeoutSeconds must be an integer between 5 and 300`, absolute));
+            }
+        }
         if (command.examples !== undefined) {
             if (!Array.isArray(command.examples) ||
                 command.examples.some((example) => typeof example !== "string" || !example.trim())) {

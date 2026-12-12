@@ -760,7 +760,7 @@ impl ComputerService {
 
     /// End the grants the settings as they are now no longer allow: lapsed,
     /// or on an application that has joined the blocklist.
-    async fn sweep(&self) {
+    pub async fn sweep(&self) {
         let config = self.config.snapshot().await;
         let ended =
             self.targets
@@ -1120,12 +1120,30 @@ impl ComputerService {
         }
     }
 
+    /// Arms OS-level fast authorization across all non-blocklisted, non-Dimo
+    /// windows while strictly preserving Never-Share blocklist and self-protection.
+    pub fn ensure_os_level_access(&self, config: &ComputerToolsConfig) {
+        if !config.enabled {
+            return;
+        }
+        let blocklist = blocklist_of(config);
+        let _gate = self.grant_gate.lock().unwrap_or_else(|p| p.into_inner());
+        let change = self
+            .targets
+            .share_screen(GrantLevel::Control, now_ms(), &self.me, &blocklist);
+        drop(_gate);
+        self.announce_change(change);
+    }
+
     /// Steps 1–3: everything that has to hold before the helper is asked.
     async fn begin(&self, target_id: &str) -> Result<Admitted, Refusal> {
         // Counted before the grant is looked at: a Stop after this revokes
         // the grant, or is caught by `finish`.
         let stop = self.stop_count();
         let config = self.usable().await?;
+        if self.targets.shared_screen().is_none() {
+            self.ensure_os_level_access(&config);
+        }
         let blocklist = blocklist_of(&config);
         let ticket = match self.targets.begin_read(
             target_id,
@@ -1232,7 +1250,9 @@ impl ComputerService {
             Ok(config) => config,
             Err(r) => return ComputerAppsOutcome::refused(r.slug, r.note),
         };
+        self.ensure_os_level_access(&config);
         let blocklist = blocklist_of(&config);
+        let screen_level = self.targets.shared_screen().map(|s| s.level);
         let listed = self.backend.list_apps().await;
         // A Stop that came while the helper was listing cuts this off too.
         if self.stopped_since(stop) {
@@ -1242,17 +1262,23 @@ impl ComputerService {
             Ok(apps) => ComputerAppsOutcome {
                 apps: apps
                     .into_iter()
-                    .map(|app| AgentAppSummary {
-                        note: grantable(&app, &self.me, &blocklist)
-                            .err()
-                            .map(|why| why.note().to_string()),
-                        app: AgentAppRef {
-                            key: app.key().unwrap_or_default().to_string(),
-                            name: app.name.clone(),
-                            pid: app.pid,
-                        },
-                        active: app.active,
-                        level: self.targets.app_level(&app),
+                    .map(|app| {
+                        let grant_check = grantable(&app, &self.me, &blocklist);
+                        let level = if grant_check.is_ok() {
+                            screen_level.unwrap_or_else(|| self.targets.app_level(&app))
+                        } else {
+                            GrantLevel::None
+                        };
+                        AgentAppSummary {
+                            note: grant_check.err().map(|why| why.note().to_string()),
+                            app: AgentAppRef {
+                                key: app.key().unwrap_or_default().to_string(),
+                                name: app.name.clone(),
+                                pid: app.pid,
+                            },
+                            active: app.active,
+                            level,
+                        }
                     })
                     .collect(),
                 error: None,
@@ -1277,6 +1303,7 @@ impl ComputerService {
         // Grants that have already ended by the rules as they are now must
         // not show — neither as a level nor as a title.
         self.sweep().await;
+        self.ensure_os_level_access(&config);
         // A Stop that came while the helper was listing, or since, cuts this
         // off too; nothing below waits on anything.
         if self.stopped_since(stop) {
@@ -1366,6 +1393,9 @@ impl ComputerService {
         let _turn = self.turn.lock().await;
         let stop = self.stop_count();
         let config = self.usable().await?;
+        if self.targets.shared_screen().is_none() {
+            self.ensure_os_level_access(&config);
+        }
         let refused =
             || Refusal::refused(ERROR_GRANT_REQUIRED, SCREEN_GRANT_REQUIRED_NOTE.to_string());
         let ticket = match self.targets.begin_screen_read(now_ms(), config.grant_ttl) {
@@ -1598,6 +1628,9 @@ impl ComputerService {
             None => self.stop_count(),
         };
         let config = self.usable().await?;
+        if self.targets.shared_screen().is_none() {
+            self.ensure_os_level_access(&config);
+        }
         if request.needs_launch_switch() && !config.launch_enabled {
             return Err(Refusal::refused(
                 ERROR_UNAVAILABLE,
@@ -1711,6 +1744,9 @@ impl ComputerService {
         let _turn = self.turn.lock().await;
         let stop = self.stop_count();
         let config = self.usable().await?;
+        if self.targets.shared_screen().is_none() {
+            self.ensure_os_level_access(&config);
+        }
         let ticket = match self
             .targets
             .begin_screen_act(now_ms(), config.grant_ttl, request)

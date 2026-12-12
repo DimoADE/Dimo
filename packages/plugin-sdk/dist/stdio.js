@@ -37,6 +37,18 @@ export async function runStdioPluginWorker(definition) {
     const host = {
         call(capability, operation, value = null) {
             const id = `host:${++hostSequence}`;
+            const requestedSecs = value &&
+                typeof value === "object" &&
+                !Array.isArray(value) &&
+                typeof value.timeoutSecs === "number" &&
+                Number.isFinite(value.timeoutSecs)
+                ? Math.min(220, Math.max(1, Math.ceil(value.timeoutSecs)))
+                : 0;
+            const effectiveTimeoutMs = requestedSecs > 0
+                ? Math.max(hostCallTimeoutMs, (requestedSecs + 15) * 1000)
+                : capability === "ui" && operation === "confirm"
+                    ? Math.max(hostCallTimeoutMs, 195_000)
+                    : hostCallTimeoutMs;
             return new Promise((resolve, reject) => {
                 const timer = setTimeout(() => {
                     const pending = hostPending.get(id);
@@ -44,7 +56,7 @@ export async function runStdioPluginWorker(definition) {
                         return;
                     hostPending.delete(id);
                     pending.reject(new PluginSdkError("host_timeout", `Host call ${capability}.${operation} timed out`));
-                }, hostCallTimeoutMs);
+                }, effectiveTimeoutMs);
                 hostPending.set(id, {
                     resolve: (result) => {
                         clearTimeout(timer);

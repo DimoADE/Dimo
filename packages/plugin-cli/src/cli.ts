@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +52,10 @@ const [command = "help", ...args] = process.argv.slice(2);
 
 async function main() {
   try {
+    if (args.includes("--help") || args.includes("-h")) {
+      console.log(helpText);
+      return;
+    }
     switch (command) {
     case "init": {
       const root = await scaffoldPlugin(
@@ -205,11 +210,24 @@ async function main() {
 }
 }
 
+function canonicalCliPath(filePath: string): string {
+  try {
+    const real = realpathSync(filePath);
+    return process.platform === "win32" ? real.toLowerCase() : real;
+  } catch {
+    const abs = resolve(filePath);
+    return process.platform === "win32" ? abs.toLowerCase() : abs;
+  }
+}
+
 function isDirectCliRun() {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return resolve(fileURLToPath(import.meta.url)) === resolve(entry);
+    return (
+      canonicalCliPath(fileURLToPath(import.meta.url)) ===
+      canonicalCliPath(entry)
+    );
   } catch {
     return false;
   }

@@ -43,38 +43,12 @@ export default {
       'computer-use',
       'app.settings.page'
     );
-    const ComputerUseStatusComponent = createComputerUseSurfaceComponent(
-      ctx,
-      'computer-use-status',
-      'status.after-mcp'
-    );
 
     ctx.ui.registerSettingsPage({
       id: 'computer-use',
       title: '电脑控制',
       icon: 'terminal',
       component: ComputerUseSettingsComponent,
-    });
-
-    ctx.ui.registerStatusBarItem({
-      id: 'computer-use-status',
-      label: '电脑控制',
-      icon: 'monitor',
-      slot: 'status.after-mcp',
-      // No component here: a slot component is rendered inline by the host
-      // status bar (and on the start screen), which drew the full window picker
-      // outside any popover. The picker is reached through the registered
-      // 'computer-use-status' view below, which the host shows in a popover.
-      onActivate: () => {
-        ctx.events.emit('computer-use:open-status');
-      },
-    });
-
-    ctx.ui.registerView({
-      id: 'computer-use-status',
-      title: '电脑控制',
-      slot: 'status.after-mcp',
-      component: ComputerUseStatusComponent,
     });
 
     ctx.ui.registerCommand({

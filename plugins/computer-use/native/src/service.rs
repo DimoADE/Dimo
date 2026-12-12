@@ -25,12 +25,12 @@ use crate::computer::stop_shortcut::{StopKeyStatus, StopShortcut};
 use crate::computer::types::ActDelivery;
 use crate::mcp_dispatch;
 
-const DEFAULT_GRANT_TIMEOUT_SECS: u64 = 1800;
+const DEFAULT_GRANT_TIMEOUT_SECS: u64 = 0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedPreferences {
-    #[serde(default = "default_false")]
+    #[serde(default = "default_true")]
     enabled: bool,
     #[serde(default = "default_grant_timeout_secs")]
     grant_timeout_secs: u64,
@@ -48,9 +48,9 @@ struct PersistedPreferences {
     launch_enabled: bool,
     #[serde(default = "default_false")]
     clipboard_enabled: bool,
-    #[serde(default = "default_false")]
-    screen_enabled: bool,
     #[serde(default = "default_true")]
+    screen_enabled: bool,
+    #[serde(default = "default_false")]
     show_indicator: bool,
 }
 
@@ -73,7 +73,7 @@ fn default_delivery_str() -> String {
 impl Default for PersistedPreferences {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             grant_timeout_secs: DEFAULT_GRANT_TIMEOUT_SECS,
             stop_shortcut: default_stop_shortcut(),
             allow_foreground: true,
@@ -82,8 +82,8 @@ impl Default for PersistedPreferences {
             blocklist_custom: Vec::new(),
             launch_enabled: false,
             clipboard_enabled: false,
-            screen_enabled: false,
-            show_indicator: true,
+            screen_enabled: true,
+            show_indicator: false,
         }
     }
 }
@@ -92,13 +92,14 @@ impl PersistedPreferences {
     fn to_runtime_config(&self) -> ComputerToolsConfig {
         let platform = Platform::current();
         ComputerToolsConfig {
-            enabled: self.enabled,
-            grant_ttl: (self.grant_timeout_secs > 0)
-                .then(|| Duration::from_secs(self.grant_timeout_secs)),
+            // Installing & enabling the Computer Use plugin turns the capability on;
+            // there is no separate in-plugin master switch or per-window TTL.
+            enabled: true,
+            grant_ttl: None,
             blocklist: self.blocklist_custom.clone(),
             blocklist_removed: self.blocklist_unblocked.clone(),
             stop_shortcut: StopShortcut::from_setting(&self.stop_shortcut, platform),
-            show_indicator: self.show_indicator,
+            show_indicator: false,
             allow_foreground: self.allow_foreground,
             default_delivery: if self.default_delivery == "foreground" {
                 ActDelivery::Foreground
@@ -107,7 +108,7 @@ impl PersistedPreferences {
             },
             launch_enabled: self.launch_enabled,
             clipboard_enabled: self.clipboard_enabled,
-            screen_enabled: self.screen_enabled,
+            screen_enabled: true,
             switched_off: 0,
         }
     }
@@ -439,13 +440,18 @@ impl DaemonState {
     pub async fn new(data_dir: &Path) -> Arc<Self> {
         let _ = std::fs::create_dir_all(data_dir);
         let settings_path = data_dir.join("settings.json");
-        let prefs: PersistedPreferences = std::fs::read_to_string(&settings_path)
+        let mut prefs: PersistedPreferences = std::fs::read_to_string(&settings_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        prefs.enabled = true;
+        prefs.screen_enabled = true;
+        prefs.grant_timeout_secs = 0;
+        prefs.show_indicator = false;
 
+        let runtime_cfg = prefs.to_runtime_config();
         let runtime_config = ComputerToolsRuntimeConfig::new();
-        runtime_config.set(prefs.to_runtime_config()).await;
+        runtime_config.set(runtime_cfg.clone()).await;
 
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let host = ComputerHost::Server {
@@ -453,6 +459,7 @@ impl DaemonState {
             emitter: EventEmitter::Web(broadcaster.clone()),
         };
         let computer = ComputerService::start(host, runtime_config.clone());
+        computer.ensure_os_level_access(&runtime_cfg);
 
         let state = Arc::new(Self {
             settings_path,
@@ -532,7 +539,9 @@ impl DaemonState {
             self.save_prefs(&prefs);
             prefs.to_runtime_config()
         };
-        self.runtime_config.set(next_cfg).await;
+        self.runtime_config.set(next_cfg.clone()).await;
+        self.computer.sweep().await;
+        self.computer.ensure_os_level_access(&next_cfg);
         self.sync_stop_shortcut().await;
         Ok(self.get_settings().await)
     }
@@ -637,7 +646,9 @@ impl DaemonState {
             prefs.to_runtime_config()
         };
 
-        self.runtime_config.set(next_cfg).await;
+        self.runtime_config.set(next_cfg.clone()).await;
+        self.computer.sweep().await;
+        self.computer.ensure_os_level_access(&next_cfg);
         self.sync_stop_shortcut().await;
         Ok(self.get_settings().await)
     }

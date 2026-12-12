@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,35 +51,64 @@ export function resolveDataDir(envOrCtx) {
   return defaultUserDataDir();
 }
 
+function ancestorDirs(startDir, maxDepth = 8) {
+  const dirs = [];
+  let cur = path.resolve(startDir);
+  for (let i = 0; i < maxDepth; i += 1) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    dirs.push(parent);
+    cur = parent;
+  }
+  return dirs;
+}
+
 export function resolveHelperBinary(pluginRoot = resolvePluginRoot()) {
   const exeName =
     process.platform === 'win32'
       ? 'dimo-computer-helper.exe'
       : 'dimo-computer-helper';
-  const repoRootFromSnapshot = path.resolve(pluginRoot, '..', '..', '..', '..', '..');
   const candidates = [
     path.join(pluginRoot, 'bin', exeName),
     path.join(pluginRoot, 'native', 'target', 'release', exeName),
     path.join(pluginRoot, 'native', 'target', 'debug', exeName),
     path.join(pluginRoot, '.git', 'cargo-target', 'release', exeName),
     path.join(pluginRoot, '.git', 'cargo-target', 'debug', exeName),
-    path.join(repoRootFromSnapshot, 'plugins', 'computer-use', 'bin', exeName),
-    path.join(repoRootFromSnapshot, 'plugins', 'computer-use', 'native', 'target', 'release', exeName),
-    path.join(repoRootFromSnapshot, 'plugins', 'computer-use', 'native', 'target', 'debug', exeName),
-    path.join(
-      pluginRoot,
-      '..',
-      '..',
-      'dev_assets',
-      'plugins',
-      'runtimes',
-      'plugins',
-      'snapshots',
-      'dimo-plugin-computer-use',
-      'bin',
-      exeName
-    ),
   ];
+  for (const ancestor of ancestorDirs(pluginRoot, 8)) {
+    candidates.push(
+      path.join(ancestor, 'plugins', 'computer-use', 'bin', exeName),
+      path.join(
+        ancestor,
+        'plugins',
+        'computer-use',
+        'native',
+        'target',
+        'release',
+        exeName
+      ),
+      path.join(
+        ancestor,
+        'plugins',
+        'computer-use',
+        'native',
+        'target',
+        'debug',
+        exeName
+      ),
+      path.join(
+        ancestor,
+        'dev_assets',
+        'plugins',
+        'runtimes',
+        'plugins',
+        'snapshots',
+        'dimo-plugin-computer-use',
+        'bin',
+        exeName
+      )
+    );
+  }
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -165,33 +194,25 @@ export async function ensureDaemonAuth(envOrCtx) {
     try {
       let bin = resolveHelperBinary(pluginRoot);
       if (!fs.existsSync(bin)) {
-        const repoRootFromSnapshot = path.resolve(
-          pluginRoot,
-          '..',
-          '..',
-          '..',
-          '..',
-          '..'
-        );
         const manifestCandidates = [
-          path.join(pluginRoot, 'native', 'Cargo.toml'),
-          path.join(
-            repoRootFromSnapshot,
-            'plugins',
-            'computer-use',
-            'native',
-            'Cargo.toml'
+          ...ancestorDirs(pluginRoot, 8).map((ancestor) =>
+            path.join(ancestor, 'plugins', 'computer-use', 'native', 'Cargo.toml')
           ),
+          path.join(pluginRoot, 'native', 'Cargo.toml'),
         ];
         const manifestPath = manifestCandidates.find((candidate) =>
           fs.existsSync(candidate)
         );
         if (manifestPath) {
-          spawnSync(
-            'cargo',
-            ['build', '--release', '--manifest-path', manifestPath],
-            { stdio: 'ignore' }
-          );
+          await new Promise((resolve) => {
+            const build = spawn(
+              'cargo',
+              ['build', '--release', '--manifest-path', manifestPath],
+              { stdio: 'ignore', windowsHide: true }
+            );
+            build.once('error', () => resolve());
+            build.once('exit', () => resolve());
+          });
           bin = resolveHelperBinary(pluginRoot);
         }
       }
@@ -264,6 +285,48 @@ export async function ensureDaemonAuth(envOrCtx) {
 export async function ensureDaemon(envOrCtx) {
   const info = await ensureDaemonAuth(envOrCtx);
   return info.url;
+}
+
+export async function callDaemonIfHealthy(envOrCtx, method, params = {}) {
+  let info = null;
+  if (cachedDaemon && Date.now() - lastHealthyAt < HEALTH_TTL_MS) {
+    info = cachedDaemon;
+  } else if (
+    cachedDaemon &&
+    (await isDaemonHealthy(cachedDaemon.url, cachedDaemon.token))
+  ) {
+    markHealthy(cachedDaemon);
+    info = cachedDaemon;
+  } else {
+    const existing = readDaemonInfo(resolveDataDir(envOrCtx));
+    if (existing && (await isDaemonHealthy(existing.url, existing.token))) {
+      markHealthy(existing);
+      info = existing;
+    }
+  }
+  if (!info) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch(`${info.url}/rpc`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${info.token}`,
+      },
+      body: JSON.stringify({ method, params: params ?? {} }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!body || !body.ok) return null;
+    markHealthy(info);
+    return body.result;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function callDaemon(envOrCtx, method, params = {}) {

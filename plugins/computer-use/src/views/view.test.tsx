@@ -8,8 +8,6 @@ import ComputerUseSettingsView, {
   resolveBrokerSurface,
   type ComputerStatus,
   type ComputerToolsSettings,
-  type DriverInfo,
-  type SharedState,
   type StopKeyStatus,
 } from './view';
 
@@ -46,12 +44,12 @@ beforeAll(() => {
   }
 });
 
-describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads', () => {
-  it('renders enabled state with PermissionReport object, DriverInfo installed array, and activity items without throwing', async () => {
+describe('ComputerUseSettingsView (OS-level fast authorization)', () => {
+  it('renders simplified settings with capability controls, blocklist, and activity log — without master switch, driver/permissions section, or window picker', async () => {
     const liveSettings: ComputerToolsSettings = {
       enabled: true,
       envOverride: null,
-      grantTimeoutSecs: 1800,
+      grantTimeoutSecs: 0,
       stopShortcut: 'Ctrl+Alt+Shift+Period',
       defaultStopShortcut: 'Ctrl+Alt+Shift+Period',
       allowForeground: true,
@@ -64,7 +62,7 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
       launchEnabled: true,
       clipboardEnabled: true,
       screenEnabled: true,
-      showIndicator: true,
+      showIndicator: false,
     };
 
     const liveStatus: ComputerStatus = {
@@ -76,7 +74,6 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
         peer: 'notApplicable',
         state: 'ready',
       },
-      // Exact object shape returned by dimo-computer-helper on Windows
       permissions: {
         required: false,
         accessibility: true,
@@ -86,31 +83,10 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
       screenOffered: true,
     };
 
-    const liveSharedState: SharedState = {
-      shared: [
-        {
-          targetId: 'w5',
-          pid: 4200,
-          appName: 'Notepad',
-          title: 'notes.txt - Notepad',
-          level: 'control',
-        },
-      ],
-      apps: [],
-      screen: null,
-    };
-
     const liveStopKey: StopKeyStatus = {
       active: 'Ctrl+Alt+Shift+Period',
       failed: null,
       detail: null,
-    };
-
-    const liveDriverInfo: DriverInfo = {
-      version: '0.32.0',
-      supported: true,
-      installed: ['0.32.0'],
-      path: 'C:\\Users\\test\\AppData\\Local\\dimo\\acp-binaries\\@cua-driver\\0.32.0\\cua-driver.exe',
     };
 
     const invokeMock = vi.fn(
@@ -121,9 +97,7 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
             return {
               settings: liveSettings,
               status: liveStatus,
-              sharedState: liveSharedState,
               stopKeyStatus: liveStopKey,
-              driverInfo: liveDriverInfo,
               activity: [
                 {
                   targetId: 'w5',
@@ -138,12 +112,8 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
             return liveSettings;
           case 'computer.status':
             return liveStatus;
-          case 'computer.sharedState':
-            return liveSharedState;
           case 'computer.stopKeyStatus':
             return liveStopKey;
-          case 'computer.driverInfo':
-            return liveDriverInfo;
           case 'computer.activity':
             return [
               {
@@ -154,35 +124,6 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
                 at: Date.now() - 12_000,
               },
             ];
-          case 'computer.listWindows':
-            return [
-              {
-                targetId: 'w5',
-                windowId: 1001,
-                pid: 4200,
-                appName: 'Notepad',
-                appId: 'notepad.exe',
-                title: 'notes.txt - Notepad',
-                bounds: { x: 100, y: 100, width: 800, height: 600 },
-                minimized: false,
-                hidden: false,
-                notGrantable: null,
-                level: 'control',
-              },
-              {
-                targetId: 'w9',
-                windowId: 1002,
-                pid: 13080,
-                appName: 'dimo',
-                appId: 'dimo.exe',
-                title: '设置',
-                bounds: { x: 548, y: 424, width: 1929, height: 1404 },
-                minimized: false,
-                hidden: false,
-                notGrantable: 'dimo',
-                level: 'none',
-              },
-            ];
           case 'computer.listLocalApps':
             return [
               {
@@ -191,13 +132,6 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
                 exeName: 'Weixin.exe',
                 path: 'C:\\Program Files\\Tencent\\Weixin\\Weixin.exe',
                 running: true,
-              },
-              {
-                name: 'Telegram Desktop',
-                identifier: 'Telegram.exe',
-                exeName: 'Telegram.exe',
-                path: 'C:\\Users\\test\\AppData\\Roaming\\Telegram Desktop\\Telegram.exe',
-                running: false,
               },
             ];
           default:
@@ -223,79 +157,65 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
       );
     });
 
-    expect(container.textContent).toContain('电脑控制');
-    expect(container.textContent).toContain('已就绪 · 1 项共享');
-    expect(container.textContent).toContain('已安装');
-    expect(container.textContent).toContain('能力设置');
-    expect(container.textContent).not.toContain('授权时效与紧急停止快捷键');
-    expect(container.textContent).not.toContain('输入投递方式与扩展能力');
-    expect(container.textContent).toContain('拒绝共享应用名单');
-    expect(container.textContent).toContain('1Password');
-    expect(container.textContent).toContain('Bitwarden');
-    expect(container.textContent).toContain('keepass.exe');
-    expect(container.textContent).toContain('notes.txt - Notepad');
-    expect(container.textContent).toContain('无障碍快照');
+    const text = container.textContent ?? '';
+    expect(container.querySelector('.settings-page-header')).toBeNull();
+    expect(text).not.toContain('已启用');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (btn) => btn.textContent?.trim() === '紧急停止'
+      )
+    ).toBe(false);
+    expect(text).not.toContain('插件启用后自动开放系统级桌面控制');
+    expect(text).toContain('能力设置');
+    expect(text).toContain('全局紧急停止快捷键');
+    expect(text).toContain('允许前台输入投递');
+    expect(text).toContain('禁止访问的应用名单');
+    expect(text).toContain('1Password');
+    expect(text).toContain('Bitwarden');
+    expect(text).toContain('keepass.exe');
+    expect(text).toContain('最近控制记录');
+    expect(text).toContain('无障碍快照');
 
-    // Verify "显示桌面共享状态指示条" appears AFTER "全局紧急停止快捷键"
-    const fullText = container.textContent ?? '';
-    const stopShortcutIdx = fullText.indexOf('全局紧急停止快捷键');
-    const showIndicatorIdx = fullText.indexOf('显示桌面共享状态指示条');
-    expect(stopShortcutIdx).toBeGreaterThan(-1);
-    expect(showIndicatorIdx).toBeGreaterThan(stopShortcutIdx);
+    // Removed sections & controls must not appear
+    expect(text).not.toContain('服务开关与实时共享');
+    expect(text).not.toContain('启用电脑控制 (Computer Use)');
+    expect(text).not.toContain('驱动与系统权限');
+    expect(text).not.toContain('cua-driver 桌面驱动');
+    expect(text).not.toContain('选择共享窗口');
+    expect(text).not.toContain('共享闲置自动过期时间');
+    expect(text).not.toContain('显示桌面共享状态指示条');
+    expect(text).not.toContain('允许在窗口选择器中共享整个屏幕');
 
-    // Verify SettingsSelect combobox opens .astryx-select-menu.tahoe-popover and selects an option
-    const ttlCombobox = container.querySelector(
-      '[role="combobox"][aria-label="共享闲置自动过期时间"]'
-    ) as HTMLElement | null;
-    expect(ttlCombobox).not.toBeNull();
-    expect(ttlCombobox?.className).toContain('astryx-selector');
-    expect(ttlCombobox?.className).not.toContain('xcr08ib');
-    expect(ttlCombobox?.className).not.toContain('xdk3u5w');
-    expect(ttlCombobox?.style.fontSize).toBe('12px');
-    expect(ttlCombobox?.textContent).toContain('30 分钟（默认）');
-
+    // Delivery selector works cleanly
     const deliveryCombobox = container.querySelector(
       '[role="combobox"][aria-label="默认输入投递模式"]'
     ) as HTMLElement | null;
     expect(deliveryCombobox).not.toBeNull();
-    expect(deliveryCombobox?.className).not.toContain('xcr08ib');
-    expect(deliveryCombobox?.style.fontSize).toBe('12px');
-
-    const rowLabels = Array.from(
-      container.querySelectorAll('.settings-row label:not(.astryx-field-label)')
-    ) as HTMLElement[];
-    expect(rowLabels.length).toBeGreaterThanOrEqual(3);
-    for (const lbl of rowLabels) {
-      expect(lbl.className).toContain('text-sm');
-      expect(lbl.style.fontSize).toBe('');
-    }
+    expect(deliveryCombobox?.className).toContain('astryx-selector');
 
     await act(async () => {
-      ttlCombobox?.click();
+      deliveryCombobox?.click();
     });
 
     const listbox = container.querySelector(
-      '[role="listbox"][aria-label="共享闲置自动过期时间"]'
+      '[role="listbox"][aria-label="默认输入投递模式"]'
     ) as HTMLElement | null;
     expect(listbox).not.toBeNull();
-    expect(listbox?.className).toContain('astryx-select-menu');
-    expect(listbox?.className).toContain('tahoe-popover');
-    expect(listbox?.style.fontSize).toBe('12px');
-
-    const oneHourOption = Array.from(
+    const fgOption = Array.from(
       listbox?.querySelectorAll('[role="option"]') ?? []
-    ).find((el) => el.textContent?.includes('1 小时')) as HTMLElement | undefined;
-    expect(oneHourOption).toBeDefined();
-    expect(oneHourOption?.className).not.toContain('xcr08ib');
-    expect(oneHourOption?.style.fontSize).toBe('12px');
-
+    ).find((el) => el.textContent?.includes('前台投递')) as
+      | HTMLElement
+      | undefined;
+    expect(fgOption).toBeDefined();
     await act(async () => {
-      oneHourOption?.click();
+      fgOption?.click();
     });
+    expect(deliveryCombobox?.textContent).toContain('前台投递');
+    expect(
+      container.querySelector('[data-testid="settings-action-bar"]')
+    ).not.toBeNull();
 
-    expect(ttlCombobox?.textContent).toContain('1 小时');
-
-    // Verify LocalAppPickerModal opens when clicking "选择应用..."
+    // LocalAppPickerModal opens for blocklist selection
     const pickAppBtn = Array.from(container.querySelectorAll('button')).find(
       (btn) => btn.textContent?.includes('选择应用...')
     );
@@ -311,40 +231,13 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
     expect(appPickerDialog).not.toBeNull();
     expect(appPickerDialog?.textContent).toContain('微信');
     expect(appPickerDialog?.textContent).toContain('Weixin.exe');
-    expect(
-      appPickerDialog?.querySelector('.astryx-text-input')
-    ).not.toBeNull();
 
     const closeAppPickerBtn = Array.from(
       appPickerDialog?.querySelectorAll('button') ?? []
     ).find((btn) => btn.textContent?.trim() === '取消');
-    expect(closeAppPickerBtn?.className).toContain('astryx-button');
     await act(async () => {
       closeAppPickerBtn?.click();
     });
-
-    // Verify WindowPickerModal opens with .dialog-surface and bounded maxHeight
-    const openPickerBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent?.includes('选择共享窗口')
-    );
-    expect(openPickerBtn).toBeDefined();
-
-    await act(async () => {
-      openPickerBtn?.click();
-    });
-
-    const dialogSurface = container.querySelector(
-      '[role="dialog"].dialog-surface'
-    ) as HTMLElement | null;
-    expect(dialogSurface).not.toBeNull();
-    expect(dialogSurface?.style.maxHeight).toBe('min(78vh, 620px)');
-    expect(dialogSurface?.style.overflow).toBe('hidden');
-    expect(dialogSurface?.querySelector('.astryx-text-input')).not.toBeNull();
-    const doneBtn = Array.from(
-      dialogSurface?.querySelectorAll('button') ?? []
-    ).find((btn) => btn.textContent?.trim() === '完成');
-    expect(doneBtn?.className).toContain('astryx-button');
-    expect(doneBtn?.className).toContain('primary');
 
     await act(async () => {
       root.unmount();
@@ -353,17 +246,11 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
   });
 
   it('formats plain-object host invoke errors instead of rendering [object Object]', async () => {
-    const invokeMock = vi.fn(
-      async (handler: string, input?: Record<string, unknown> | null) => {
-        const method = (input?.rpcMethod as string) ?? handler;
-        if (method === 'computer.setEnabled') {
-          return Promise.reject({
-            code: 'conflict',
-            message: 'App surface session is missing or expired',
-          });
-        }
-        return {};
-      }
+    const invokeMock = vi.fn(async () =>
+      Promise.reject({
+        code: 'conflict',
+        message: 'App surface session is missing or expired',
+      })
     );
 
     const container = document.createElement('div');
@@ -381,15 +268,6 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
           },
         })
       );
-    });
-
-    const enableSwitch = container.querySelector(
-      'button[role="switch"][aria-label="启用电脑控制"]'
-    ) as HTMLButtonElement | null;
-    expect(enableSwitch).not.toBeNull();
-
-    await act(async () => {
-      enableSwitch?.click();
     });
 
     expect(container.textContent).not.toContain('[object Object]');
@@ -420,11 +298,6 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
     const root = createRoot(container);
 
     try {
-      await worker.invoke('surface.createSession', {
-        rpcMethod: 'computer.setEnabled',
-        rpcParams: { enabled: true },
-      });
-
       await act(async () => {
         root.render(
           React.createElement(ComputerUseSettingsView, {
@@ -441,17 +314,18 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
 
       // Wait for async refreshLiveState to settle
       for (let i = 0; i < 10; i += 1) {
-        if (container.textContent?.includes('服务开关与实时共享')) break;
+        if (container.textContent?.includes('能力设置')) break;
         await act(async () => {
           await new Promise((r) => setTimeout(r, 100));
         });
       }
 
-      expect(container.textContent).toContain('电脑控制');
-      expect(container.textContent).toContain('服务开关与实时共享');
-      expect(container.textContent).toContain('驱动与系统权限');
+      expect(container.querySelector('.settings-page-header')).toBeNull();
       expect(container.textContent).toContain('能力设置');
-      expect(container.textContent).toContain('拒绝共享应用名单');
+      expect(container.textContent).toContain('禁止访问的应用名单');
+      expect(container.textContent).not.toContain('服务开关与实时共享');
+      expect(container.textContent).not.toContain('驱动与系统权限');
+      expect(container.textContent).not.toContain('选择共享窗口');
     } finally {
       await act(async () => {
         root.unmount();
@@ -462,7 +336,7 @@ describe('ComputerUseSettingsView with live dimo-computer-helper daemon payloads
   });
 });
 
-describe('status popover Worker broker', () => {
+describe('broker surface resolver helpers', () => {
   const pluginId = 'dimo-plugin-computer-use';
 
   it('reads catalog items from the host object or a bare array', () => {
@@ -481,20 +355,6 @@ describe('status popover Worker broker', () => {
     expect(catalogItems({ items: 'nope' })).toEqual([]);
   });
 
-  it('binds a status id to the sibling settings page and its generation', () => {
-    const broker = resolveBrokerSurface(
-      [
-        { pluginId, id: 'computer-use-status', kind: 'status', generation: 1 },
-        { pluginId: 'other', id: 'computer-use', kind: 'settings_page', generation: 9 },
-        { pluginId, id: 'console', kind: 'app_tab', generation: 3 },
-        { pluginId, id: 'computer-use', kind: 'settings_page', generation: 6 },
-      ],
-      pluginId,
-      'computer-use-status'
-    );
-    expect(broker).toEqual({ id: 'computer-use', generation: 6 });
-  });
-
   it('keeps an id that is already an openable surface', () => {
     expect(
       resolveBrokerSurface(
@@ -507,195 +367,4 @@ describe('status popover Worker broker', () => {
       )
     ).toEqual({ id: 'computer-use', generation: 8 });
   });
-
-  it('falls back to the requested id when the plugin has no openable surface', () => {
-    expect(
-      resolveBrokerSurface(
-        [{ pluginId, id: 'computer-use-status', kind: 'status', generation: 5 }],
-        pluginId,
-        'computer-use-status'
-      )
-    ).toEqual({ id: 'computer-use-status', generation: 5 });
-    expect(resolveBrokerSurface([], pluginId, 'computer-use-status')).toEqual({
-      id: 'computer-use-status',
-      generation: 1,
-    });
-  });
-
-  it('positions Entire Screen SettingsSelect menu relative to transformed Radix popover and updates screen grant level', async () => {
-    let currentScreenLevel: 'none' | 'read' | 'control' = 'none';
-    const invokeMock = vi.fn(
-      async (handler: string, input?: Record<string, unknown> | null) => {
-        const method = (input?.rpcMethod as string) ?? handler;
-        const params = (input?.rpcParams as Record<string, unknown>) ?? input ?? {};
-        switch (method) {
-          case 'computer.snapshotState':
-            return {
-              settings: {
-                enabled: true,
-                envOverride: null,
-                grantTimeoutSecs: 1800,
-                stopShortcut: 'Control+Alt+Escape',
-                defaultStopShortcut: 'Control+Alt+Escape',
-                allowForeground: true,
-                defaultDelivery: 'background',
-                defaultBlocklist: [],
-                customBlocklist: [],
-                launchEnabled: true,
-                clipboardEnabled: true,
-                screenEnabled: true,
-                showIndicator: true,
-              },
-              status: {
-                enabled: true,
-                platform: 'windows',
-                screenOffered: true,
-              },
-              sharedState: {
-                shared: [],
-                apps: [],
-                screen:
-                  currentScreenLevel === 'none'
-                    ? null
-                    : {
-                        level: currentScreenLevel,
-                        windows: 2,
-                      },
-              },
-            };
-          case 'computer.listShareableWindows':
-            return [
-              {
-                targetId: 'w1',
-                windowId: 101,
-                pid: 1234,
-                appName: 'Tabbit Browser',
-                title: 'Fine-grained Personal Access Tokens',
-                bounds: { x: 0, y: 0, width: 800, height: 600 },
-                minimized: false,
-                hidden: false,
-                wholeScreen: currentScreenLevel !== 'none',
-                level: currentScreenLevel,
-              },
-            ];
-          case 'computer.shareScreen': {
-            const nextLevel = (params.level as 'none' | 'read' | 'control') ?? 'none';
-            currentScreenLevel = nextLevel;
-            return {
-              shared: [],
-              apps: [],
-              screen:
-                nextLevel === 'none'
-                  ? null
-                  : {
-                      level: nextLevel,
-                      windows: 2,
-                    },
-            };
-          }
-          default:
-            return {};
-        }
-      }
-    );
-
-    const radixWrapper = document.createElement('div');
-    radixWrapper.setAttribute('data-radix-popper-content-wrapper', '');
-    radixWrapper.style.position = 'fixed';
-    radixWrapper.style.transform = 'translate3d(260px, 120px, 0px)';
-    radixWrapper.getBoundingClientRect = () =>
-      ({
-        x: 260,
-        y: 120,
-        left: 260,
-        top: 120,
-        right: 980,
-        bottom: 740,
-        width: 720,
-        height: 620,
-        toJSON: () => ({}),
-      }) as DOMRect;
-
-    const popoverContent = document.createElement('div');
-    popoverContent.className = 'tahoe-popover';
-    popoverContent.style.overflow = 'hidden';
-    popoverContent.getBoundingClientRect = radixWrapper.getBoundingClientRect;
-    radixWrapper.appendChild(popoverContent);
-    document.body.appendChild(radixWrapper);
-
-    const root = createRoot(popoverContent);
-
-    try {
-      await act(async () => {
-        root.render(
-          React.createElement(ComputerUseSettingsView, {
-            environment: {
-              pluginId: 'dimo-plugin-computer-use',
-              surfaceId: 'computer-use-status',
-              slot: 'status.after-mcp',
-              invoke: invokeMock,
-            },
-          })
-        );
-      });
-
-      const screenCombobox = popoverContent.querySelector(
-        '[role="combobox"][aria-label="共享整个屏幕权限级别"]'
-      ) as HTMLElement | null;
-      expect(screenCombobox).not.toBeNull();
-      expect(screenCombobox?.textContent).toContain('关闭');
-
-      screenCombobox!.getBoundingClientRect = () =>
-        ({
-          x: 830,
-          y: 270,
-          left: 830,
-          top: 270,
-          right: 942,
-          bottom: 298,
-          width: 112,
-          height: 28,
-          toJSON: () => ({}),
-        }) as DOMRect;
-
-      await act(async () => {
-        screenCombobox?.click();
-      });
-
-      const listbox = popoverContent.querySelector(
-        '[role="listbox"][aria-label="共享整个屏幕权限级别"]'
-      ) as HTMLElement | null;
-      expect(listbox).not.toBeNull();
-      // Should be offset-corrected relative to radixWrapper (830 - 260 = 570, 298 + 4 - 120 = 182)
-      expect(listbox?.style.left).toBe('570px');
-      expect(listbox?.style.top).toBe('182px');
-
-      const readOption = Array.from(
-        listbox?.querySelectorAll('[role="option"]') ?? []
-      ).find((el) => el.textContent?.includes('仅查看')) as
-        | HTMLElement
-        | undefined;
-      expect(readOption).toBeDefined();
-
-      await act(async () => {
-        readOption?.click();
-      });
-
-      expect(screenCombobox?.textContent).toContain('仅查看');
-      expect(invokeMock).toHaveBeenCalledWith(
-        'surface.createSession',
-        expect.objectContaining({
-          rpcMethod: 'computer.shareScreen',
-          rpcParams: { level: 'read' },
-        })
-      );
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      radixWrapper.remove();
-    }
-  });
 });
-
-

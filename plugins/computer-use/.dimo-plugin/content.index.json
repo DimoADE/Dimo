@@ -7,11 +7,6 @@
       "title": "Computer Use"
     },
     {
-      "path": "contents/mcps/computer-use.json",
-      "kind": "mcp",
-      "title": "Computer Use MCP"
-    },
-    {
       "path": "contents/cli/computer.json",
       "kind": "cli",
       "title": "Computer Use CLI"

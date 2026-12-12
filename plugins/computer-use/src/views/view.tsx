@@ -306,14 +306,6 @@ const PRETTY_KEY_NAMES: Record<string, string> = {
   Backquote: '`',
 };
 
-const GRANT_TTL_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: 300, label: '5 分钟（闲置自动撤销）' },
-  { value: 900, label: '15 分钟' },
-  { value: 1800, label: '30 分钟（默认）' },
-  { value: 3600, label: '1 小时' },
-  { value: 0, label: '从不自动过期（仅手动停止）' },
-];
-
 const ACTION_LABELS: Record<string, string> = {
   screenshot: '截图',
   snapshot: '无障碍快照',
@@ -443,13 +435,10 @@ function settingsEqual(
 ): boolean {
   if (!a || !b) return false;
   if (
-    a.grantTimeoutSecs !== b.grantTimeoutSecs ||
     a.allowForeground !== b.allowForeground ||
     a.defaultDelivery !== b.defaultDelivery ||
     a.launchEnabled !== b.launchEnabled ||
     a.clipboardEnabled !== b.clipboardEnabled ||
-    a.screenEnabled !== b.screenEnabled ||
-    a.showIndicator !== b.showIndicator ||
     a.stopShortcut !== b.stopShortcut
   ) {
     return false;
@@ -501,11 +490,6 @@ function formatShortcutParts(
     });
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 MB';
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function formatRelativeTime(timestampMs: number): string {
   if (!Number.isFinite(timestampMs)) return '刚刚';
   const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
@@ -516,98 +500,6 @@ function formatRelativeTime(timestampMs: number): string {
   const diffHour = Math.floor(diffMin / 60);
   return `${diffHour} 小时前`;
 }
-
-function normalizePermissions(
-  permissions: ComputerStatus['permissions']
-): PermissionGrant[] {
-  if (!permissions) return [];
-  if (Array.isArray(permissions)) return permissions;
-  if (typeof permissions === 'object' && 'required' in permissions) {
-    if (!permissions.required) return [];
-    return [
-      {
-        kind: 'accessibility',
-        granted: Boolean(permissions.accessibility),
-        canPrompt: true,
-      },
-      {
-        kind: 'screen_recording',
-        granted: Boolean(permissions.screenRecording),
-        canPrompt: true,
-      },
-    ];
-  }
-  return [];
-}
-
-function resolveDriverView(
-  driverInfo: DriverInfo | null,
-  status: ComputerStatus | null
-) {
-  const taskKind = driverInfo?.task?.kind;
-  const installedList = Array.isArray(driverInfo?.installed)
-    ? driverInfo.installed
-    : [];
-  const binaryPath =
-    driverInfo?.binaryPath ?? driverInfo?.path ?? status?.driverPath ?? null;
-  const version =
-    driverInfo?.version ?? status?.backend?.driverVersion ?? '0.32.0';
-  const installedVersion =
-    driverInfo?.installedVersion ??
-    installedList[0] ??
-    (binaryPath ? version : null);
-
-  let state: DriverState = 'not_installed';
-  if (driverInfo?.state) {
-    state = driverInfo.state;
-  } else if (taskKind === 'installing') {
-    state = 'installing';
-  } else if (taskKind === 'uninstalling') {
-    state = 'uninstalling';
-  } else if (driverInfo && driverInfo.supported === false) {
-    state = 'unsupported';
-  } else if (
-    binaryPath ||
-    installedList.length > 0 ||
-    status?.driverAvailable ||
-    status?.backend?.state === 'ready'
-  ) {
-    state = 'ready';
-  }
-
-  const downloadedBytes =
-    driverInfo?.downloadedBytes ??
-    (driverInfo?.task?.downloadedMb != null
-      ? Math.round(driverInfo.task.downloadedMb * 1024 * 1024)
-      : 0);
-  const totalBytes =
-    driverInfo?.totalBytes ??
-    (driverInfo?.task?.totalMb != null
-      ? Math.round(driverInfo.task.totalMb * 1024 * 1024)
-      : null);
-
-  const isAvailable =
-    state === 'ready' ||
-    Boolean(status?.driverAvailable) ||
-    status?.backend?.state === 'ready';
-
-  const error =
-    driverInfo?.error ??
-    (status?.backend?.state === 'failed' ? status?.backend?.detail : null) ??
-    null;
-
-  return {
-    version,
-    state,
-    binaryPath,
-    installedVersion,
-    downloadedBytes,
-    totalBytes,
-    isAvailable,
-    error,
-  };
-}
-
 
 // ============================================================================
 // Tahoe Settings Primitive Components
@@ -1552,581 +1444,6 @@ const Icons = {
 };
 
 // ============================================================================
-// Window & Application Picker Modal
-// ============================================================================
-
-function isWindowGrantable(win: ShareableWindow): boolean {
-  if (typeof win.grantable === 'boolean') return win.grantable;
-  return !win.notGrantable;
-}
-
-function getUnshareableReason(win: ShareableWindow): string | null {
-  if (win.unshareableReason) return win.unshareableReason;
-  if (win.notGrantable === 'dimo') return '宿主自身窗口受保护';
-  if (win.notGrantable === 'blocklist') return '位于永不共享名单中';
-  if (win.notGrantable) return String(win.notGrantable);
-  return null;
-}
-
-const THUMB_TTL_MS = 8_000;
-const THUMB_MAX_INFLIGHT = 3;
-const thumbCache = new Map<string, { url: string; key: string; at: number }>();
-let thumbInflight = 0;
-const thumbWaiters: Array<() => void> = [];
-
-function thumbCacheKey(win: ShareableWindow): string {
-  return `${win.targetId}:${Math.round(win.bounds.width)}x${Math.round(win.bounds.height)}:${win.minimized ? 1 : 0}:${win.hidden ? 1 : 0}`;
-}
-
-async function withThumbSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (thumbInflight >= THUMB_MAX_INFLIGHT) {
-    await new Promise<void>((resolve) => {
-      thumbWaiters.push(resolve);
-    });
-  }
-  thumbInflight += 1;
-  try {
-    return await fn();
-  } finally {
-    thumbInflight -= 1;
-    thumbWaiters.shift()?.();
-  }
-}
-
-function WindowPreview({
-  win,
-  invoke,
-}: {
-  win: ShareableWindow;
-  invoke: (
-    method: string,
-    params?: Record<string, unknown>
-  ) => Promise<unknown>;
-}) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const requestKey = thumbCacheKey(win);
-  const grantable = isWindowGrantable(win);
-  const [src, setSrc] = useState<string | null>(() => {
-    const hit = thumbCache.get(win.targetId);
-    if (hit && hit.key === requestKey && Date.now() - hit.at < THUMB_TTL_MS) {
-      return hit.url;
-    }
-    return null;
-  });
-
-  useEffect(() => {
-    const hit = thumbCache.get(win.targetId);
-    if (hit && hit.key === requestKey && Date.now() - hit.at < THUMB_TTL_MS) {
-      setSrc(hit.url);
-      return;
-    }
-    setSrc(null);
-    if (!grantable || win.minimized || win.hidden) return;
-
-    let cancelled = false;
-    const load = () => {
-      const cached = thumbCache.get(win.targetId);
-      if (
-        cached &&
-        cached.key === requestKey &&
-        Date.now() - cached.at < THUMB_TTL_MS
-      ) {
-        if (!cancelled) setSrc(cached.url);
-        return;
-      }
-      void withThumbSlot(async () => {
-        if (cancelled) return;
-        try {
-          const dataUrl = await invoke('computer.windowThumbnail', {
-            targetId: win.targetId,
-          });
-          if (cancelled) return;
-          if (typeof dataUrl === 'string' && dataUrl) {
-            thumbCache.set(win.targetId, {
-              url: dataUrl,
-              key: requestKey,
-              at: Date.now(),
-            });
-            setSrc(dataUrl);
-          }
-        } catch {
-          // placeholder stays
-        }
-      });
-    };
-
-    const node = hostRef.current;
-    if (typeof IntersectionObserver === 'undefined' || !node) {
-      load();
-      return () => {
-        cancelled = true;
-      };
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          load();
-          io.disconnect();
-        }
-      },
-      { rootMargin: '120px' }
-    );
-    io.observe(node);
-    return () => {
-      cancelled = true;
-      io.disconnect();
-    };
-  }, [
-    grantable,
-    invoke,
-    requestKey,
-    win.hidden,
-    win.minimized,
-    win.targetId,
-  ]);
-
-  return (
-    <div
-      ref={hostRef}
-      className="relative mb-2.5 flex h-28 w-full items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle,hsl(var(--border)))] bg-black/20"
-    >
-      {src ? (
-        <img
-          src={src}
-          alt={win.title || win.appName}
-          className="h-full w-full object-contain"
-        />
-      ) : (
-        <span className="text-xs text-muted-foreground">
-          {win.appName} ({win.bounds.width}×{win.bounds.height})
-        </span>
-      )}
-      {win.level !== 'none' ? (
-        <span
-          className={`absolute top-1.5 right-1.5 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
-            win.level === 'control'
-              ? 'bg-primary text-primary-foreground'
-              : 'settings-status-pill-success'
-          }`}
-        >
-          {win.level === 'control' ? '允许控制' : '仅查看'}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
-function WindowPickerModal({
-  open,
-  onClose,
-  screenEnabled,
-  sharedState,
-  invoke,
-  onSharedChanged,
-  embedded = false,
-}: {
-  open: boolean;
-  onClose: () => void;
-  screenEnabled: boolean;
-  embedded?: boolean;
-  sharedState: SharedState | null;
-  invoke: (
-    method: string,
-    params?: Record<string, unknown>
-  ) => Promise<unknown>;
-  onSharedChanged: (nextState: SharedState) => void;
-}) {
-  const [windows, setWindows] = useState<ShareableWindow[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [showBlocked, setShowBlocked] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [optimisticScreenLevel, setOptimisticScreenLevel] =
-    useState<GrantLevel | null>(null);
-
-  useEffect(() => {
-    setOptimisticScreenLevel(null);
-  }, [sharedState?.screen?.level]);
-
-  const loadWindows = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = (await invoke('computer.listShareableWindows', {})) as
-        | ShareableWindow[]
-        | null;
-      const items = Array.isArray(list) ? list : [];
-      setWindows(items);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [invoke]);
-
-  useEffect(() => {
-    if (open) {
-      void loadWindows();
-    }
-  }, [open, loadWindows]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
-  if (!open) return null;
-
-  const filteredWindows = windows.filter((win) => {
-    if (!showBlocked && !isWindowGrantable(win)) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      win.appName.toLowerCase().includes(q) ||
-      win.title.toLowerCase().includes(q) ||
-      String(win.pid).includes(q)
-    );
-  });
-
-  const handleShareWindow = async (targetId: string, level: GrantLevel) => {
-    setBusyId(targetId);
-    setError(null);
-    try {
-      await invoke('computer.shareWindow', { targetId, level });
-      const nextState = (await invoke(
-        'computer.sharedState',
-        {}
-      )) as SharedState;
-      onSharedChanged(nextState);
-      setWindows((prev) =>
-        prev.map((w) => (w.targetId === targetId ? { ...w, level } : w))
-      );
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleShareApp = async (targetId: string, level: GrantLevel) => {
-    setBusyId(`app:${targetId}`);
-    setError(null);
-    try {
-      const nextState = (await invoke('computer.shareApp', {
-        targetId,
-        level,
-      })) as SharedState;
-      onSharedChanged(nextState);
-      await loadWindows();
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleShareScreen = async (level: GrantLevel) => {
-    setBusyId('screen');
-    setError(null);
-    setOptimisticScreenLevel(level);
-    try {
-      const nextState = (await invoke('computer.shareScreen', {
-        level,
-      })) as SharedState;
-      onSharedChanged(nextState);
-      setOptimisticScreenLevel(nextState?.screen?.level ?? 'none');
-      await loadWindows();
-    } catch (err) {
-      setOptimisticScreenLevel(null);
-      setError(formatErrorMessage(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const currentScreenLevel: GrantLevel =
-    optimisticScreenLevel ??
-    sharedState?.screen?.level ??
-    windows.find((w) => w.wholeScreen && w.level !== 'none')?.level ??
-    'none';
-
-  return (
-    <div
-      data-floating-layer={embedded ? undefined : 'modal'}
-      className={
-        embedded
-          ? 'flex h-full min-h-0 w-full flex-col'
-          : 'fixed inset-0 z-[9999] flex items-center justify-center p-4'
-      }
-      style={
-        embedded
-          ? { display: 'flex', height: '100%', minHeight: 0, width: '100%' }
-          : {
-              position: 'fixed',
-              inset: 0,
-              zIndex: 9999,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '20px',
-            }
-      }
-    >
-      {embedded ? null : (
-        <div
-          className="dialog-backdrop fixed inset-0"
-          aria-hidden="true"
-          style={{ position: 'fixed', inset: 0 }}
-          onClick={onClose}
-        />
-      )}
-      <div
-        role="dialog"
-        aria-modal={embedded ? undefined : true}
-        aria-label={embedded ? '电脑控制' : '选择要共享给 Agent 的桌面窗口'}
-        className="dialog-surface relative z-[9999] flex w-full max-w-3xl flex-col overflow-hidden rounded-xl border"
-        style={{
-          position: 'relative',
-          zIndex: embedded ? 1 : 9999,
-          display: 'flex',
-          flexDirection: 'column',
-          width: embedded ? '100%' : 'min(100%, 720px)',
-          height: embedded ? '100%' : undefined,
-          maxHeight: embedded ? '100%' : 'min(78vh, 620px)',
-          overflow: 'hidden',
-          borderRadius: embedded ? 0 : 'var(--radius-container, 12px)',
-          border: embedded
-            ? 'none'
-            : '1px solid var(--border-glass, hsl(var(--border)))',
-          background: 'var(--surface-dialog, hsl(var(--popover)))',
-          boxShadow: embedded
-            ? 'none'
-            : 'var(--shadow-popover, 0 24px 64px rgba(0, 0, 0, 0.28))',
-        }}
-      >
-        <div
-          className="flex items-start justify-between gap-4"
-          style={{ flexShrink: 0, padding: '22px 24px 14px' }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <h3
-              className="text-sm font-semibold"
-              style={{
-                margin: 0,
-                fontSize: '15px',
-                fontWeight: 600,
-                lineHeight: 1.4,
-                color: 'var(--color-text-primary, var(--text-strong))',
-              }}
-            >
-              选择共享窗口或应用
-            </h3>
-            <p
-              className="text-xs text-muted-foreground"
-              style={{
-                margin: '4px 0 0',
-                fontSize: '12px',
-                lineHeight: 1.5,
-                color: 'var(--color-text-secondary, var(--text-muted))',
-              }}
-            >
-              仅被明确授权的窗口可被 Agent 查看或操作；未授权窗口将保持隔离。
-            </p>
-          </div>
-          {embedded ? null : (
-            <AstryxButton variant="primary" size="md" onClick={onClose}>
-              完成
-            </AstryxButton>
-          )}
-        </div>
-
-        <div
-          className="flex flex-wrap items-center gap-2.5"
-          style={{ flexShrink: 0, padding: '0 24px 14px' }}
-        >
-          <AstryxSearchInput
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder="搜索窗口标题、应用名称或 PID..."
-            ariaLabel="搜索窗口标题、应用名称或 PID"
-            className="min-w-0 flex-1"
-            style={{ flex: '1 1 200px', minWidth: '180px' }}
-          />
-          <div className="flex shrink-0 items-center gap-2">
-            <SwitchControl
-              checked={showBlocked}
-              onChange={setShowBlocked}
-              ariaLabel="显示受保护/不可共享窗口"
-            />
-            <span
-              onClick={() => setShowBlocked(!showBlocked)}
-              className="cursor-pointer text-xs text-muted-foreground select-none"
-            >
-              显示受保护/不可共享窗口
-            </span>
-          </div>
-          <AstryxButton
-            variant="secondary"
-            size="md"
-            disabled={loading}
-            onClick={() => void loadWindows()}
-            icon={<Icons.Refresh spinning={loading} />}
-          >
-            刷新列表
-          </AstryxButton>
-        </div>
-
-        {error ? (
-          <div
-            className="settings-message settings-message-error px-3 py-2 text-xs"
-            role="alert"
-            style={{ flexShrink: 0, margin: '0 24px 12px' }}
-          >
-            {error}
-          </div>
-        ) : null}
-
-        {screenEnabled ? (
-          <div
-            className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-content,hsl(var(--border)))] bg-[var(--surface-control,hsl(var(--muted)/0.3))] px-3.5 py-2.5"
-            style={{ flexShrink: 0, margin: '0 24px 12px' }}
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <Icons.Monitor />
-                <span>共享整个屏幕 (Entire Screen)</span>
-              </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                允许 Agent 查看或操作屏幕上除拒绝共享应用名单外的所有窗口。
-              </p>
-            </div>
-            <div className="shrink-0">
-              <SettingsSelect<GrantLevel>
-                ariaLabel="共享整个屏幕权限级别"
-                size="compact"
-                width={112}
-                disabled={busyId === 'screen'}
-                value={currentScreenLevel}
-                options={[
-                  { value: 'none', label: '关闭' },
-                  { value: 'read', label: '仅查看' },
-                  { value: 'control', label: '控制' },
-                ]}
-                onChange={(lvl) => void handleShareScreen(lvl)}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        <div
-          className="flex-1 overflow-y-auto"
-          style={{
-            flex: '1 1 auto',
-            minHeight: 0,
-            overflowY: 'auto',
-            padding: '4px 24px 24px',
-          }}
-        >
-          {loading && windows.length === 0 ? (
-            <div className="flex items-center justify-center py-12 text-xs text-muted-foreground">
-              正在枚举桌面窗口与无障碍句柄...
-            </div>
-          ) : filteredWindows.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-muted-foreground">
-              <p>未找到匹配的桌面窗口。</p>
-              <p className="mt-1">
-                请确认目标窗口未最小化或被归入“拒绝共享应用名单”。
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {filteredWindows.map((win) => {
-                const grantable = isWindowGrantable(win);
-                const unshareableReason = getUnshareableReason(win);
-                const isBusy =
-                  busyId === win.targetId || busyId === `app:${win.targetId}`;
-                return (
-                  <div
-                    key={win.targetId}
-                    className={`flex flex-col justify-between rounded-lg border p-3 transition-colors ${
-                      win.level !== 'none'
-                        ? 'border-primary/50 bg-primary/5'
-                        : 'border-[var(--border-content,hsl(var(--border)))] bg-[var(--surface-control,transparent)]'
-                    } ${!grantable ? 'opacity-60' : ''}`}
-                  >
-                    <div>
-                      <WindowPreview win={win} invoke={invoke} />
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="truncate text-xs font-semibold">
-                          {win.title || win.appName}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                          PID {win.pid}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {win.appName}
-                        {win.minimized ? ' · 已最小化' : ''}
-                        {win.hidden ? ' · 已隐藏' : ''}
-                      </p>
-                      {!grantable && unshareableReason ? (
-                        <p className="mt-1 text-[11px] text-amber-500">
-                          不可共享：{unshareableReason}
-                        </p>
-                      ) : null}
-                    </div>
-
-                    {grantable ? (
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
-                        <SettingsSelect<GrantLevel>
-                          ariaLabel={`${win.title || win.appName} 共享权限级别`}
-                          size="compact"
-                          width={112}
-                          disabled={isBusy}
-                          value={win.level}
-                          options={[
-                            { value: 'none', label: '关闭' },
-                            { value: 'read', label: '仅查看' },
-                            { value: 'control', label: '控制' },
-                          ]}
-                          onChange={(lvl) =>
-                            void handleShareWindow(win.targetId, lvl)
-                          }
-                        />
-                        <AstryxButton
-                          variant="secondary"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleShareApp(win.targetId, 'control')
-                          }
-                          title="共享该应用的全部窗口"
-                        >
-                          共享整个应用
-                        </AstryxButton>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
 // Local Application Scanner & Picker Modal (for "拒绝共享应用名单")
 // ============================================================================
 
@@ -2307,7 +1624,7 @@ function LocalAppPickerModal({
               color: 'var(--color-text-secondary, var(--text-muted))',
             }}
           >
-            扫描本机运行中及已安装的应用，勾选需要加入拒绝共享名单的应用。
+            扫描本机运行中及已安装的应用，勾选需要加入禁止访问名单的应用。
           </p>
         </div>
 
@@ -2473,35 +1790,25 @@ export default function ComputerUseSettingsView({
     useState<ComputerToolsSettings | null>(null);
   const [draft, setDraft] = useState<ComputerToolsSettings | null>(null);
   const [status, setStatus] = useState<ComputerStatus | null>(null);
-  const [sharedState, setSharedState] = useState<SharedState | null>(null);
   const [stopKeyStatus, setStopKeyStatus] = useState<StopKeyStatus | null>(
     null
   );
-  const [driverInfo, setDriverInfo] = useState<DriverInfo | null>(null);
   const [activity, setActivity] = useState<ComputerActivityPayload[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [togglingEnabled, setTogglingEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [appPickerOpen, setAppPickerOpen] = useState(false);
   const [pickingExe, setPickingExe] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [customBlockInput, setCustomBlockInput] = useState('');
 
-  const selectTtlId = useId();
   const selectDeliveryId = useId();
   const customBlockInputId = useId();
 
   useEffect(() => retainStyle('dimo-plugin-computer-use', appCss), [appCss]);
 
   const invokeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-  const sharedStateEpochRef = useRef(0);
-  const applySharedState = useCallback((nextState: SharedState) => {
-    sharedStateEpochRef.current += 1;
-    setSharedState(nextState);
-  }, []);
   const renewedSessionRef = useRef<{
     token: string;
     surfaceId: string;
@@ -2659,18 +1966,15 @@ export default function ComputerUseSettingsView({
 
   const refreshLiveState = useCallback(
     async (updateSettings = false) => {
-      const epochAtStart = sharedStateEpochRef.current;
       try {
         const snapshot = (await invoke('computer.snapshotState', {})) as {
           settings?: ComputerToolsSettings;
           status?: ComputerStatus;
-          sharedState?: SharedState;
           stopKeyStatus?: StopKeyStatus;
-          driverInfo?: DriverInfo;
           activity?: ComputerActivityPayload[];
         } | null;
 
-        if (snapshot && snapshot.status && snapshot.sharedState) {
+        if (snapshot && snapshot.status) {
           if (updateSettings && snapshot.settings) {
             setSavedSettings((prev) =>
               sameJson(prev, snapshot.settings) ? prev : snapshot.settings!
@@ -2680,21 +1984,11 @@ export default function ComputerUseSettingsView({
           setStatus((prev) =>
             sameJson(prev, snapshot.status) ? prev : snapshot.status!
           );
-          if (sharedStateEpochRef.current === epochAtStart) {
-            setSharedState((prev) =>
-              sameJson(prev, snapshot.sharedState) ? prev : snapshot.sharedState!
-            );
-          }
           if (snapshot.stopKeyStatus) {
             setStopKeyStatus((prev) =>
               sameJson(prev, snapshot.stopKeyStatus)
                 ? prev
                 : snapshot.stopKeyStatus!
-            );
-          }
-          if (snapshot.driverInfo) {
-            setDriverInfo((prev) =>
-              sameJson(prev, snapshot.driverInfo) ? prev : snapshot.driverInfo!
             );
           }
           if (Array.isArray(snapshot.activity)) {
@@ -2706,30 +2000,20 @@ export default function ComputerUseSettingsView({
           return;
         }
 
-        const [
-          nextSettings,
-          nextStatus,
-          nextShared,
-          nextStopKey,
-          nextDriver,
-          nextActivity,
-        ] = (await Promise.all([
-          updateSettings
-            ? invoke('computer.getSettings')
-            : Promise.resolve(null),
-          invoke('computer.status'),
-          invoke('computer.sharedState'),
-          invoke('computer.stopKeyStatus'),
-          invoke('computer.driverInfo'),
-          invoke('computer.activity'),
-        ])) as [
-          ComputerToolsSettings | null,
-          ComputerStatus,
-          SharedState,
-          StopKeyStatus,
-          DriverInfo,
-          ComputerActivityPayload[],
-        ];
+        const [nextSettings, nextStatus, nextStopKey, nextActivity] =
+          (await Promise.all([
+            updateSettings
+              ? invoke('computer.getSettings')
+              : Promise.resolve(null),
+            invoke('computer.status'),
+            invoke('computer.stopKeyStatus'),
+            invoke('computer.activity'),
+          ])) as [
+            ComputerToolsSettings | null,
+            ComputerStatus,
+            StopKeyStatus,
+            ComputerActivityPayload[],
+          ];
 
         if (nextSettings) {
           setSavedSettings((prev) =>
@@ -2740,19 +2024,9 @@ export default function ComputerUseSettingsView({
         if (nextStatus) {
           setStatus((prev) => (sameJson(prev, nextStatus) ? prev : nextStatus));
         }
-        if (nextShared && sharedStateEpochRef.current === epochAtStart) {
-          setSharedState((prev) =>
-            sameJson(prev, nextShared) ? prev : nextShared
-          );
-        }
         if (nextStopKey) {
           setStopKeyStatus((prev) =>
             sameJson(prev, nextStopKey) ? prev : nextStopKey
-          );
-        }
-        if (nextDriver) {
-          setDriverInfo((prev) =>
-            sameJson(prev, nextDriver) ? prev : nextDriver
           );
         }
         if (Array.isArray(nextActivity)) {
@@ -2776,25 +2050,12 @@ export default function ComputerUseSettingsView({
     void refreshLiveState(true);
   }, [refreshLiveState]);
 
-  const driverView = useMemo(
-    () => resolveDriverView(driverInfo, status),
-    [driverInfo, status]
-  );
-  const normalizedPermissions = useMemo(
-    () => normalizePermissions(status?.permissions),
-    [status?.permissions]
-  );
-
-  const isDriverBusy =
-    driverView.state === 'installing' || driverView.state === 'uninstalling';
-
   useEffect(() => {
-    const intervalMs = isDriverBusy ? 600 : 4000;
     const tick = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void refreshLiveState(false);
     };
-    const timer = setInterval(tick, intervalMs);
+    const timer = setInterval(tick, 4000);
     const onVisibility = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         void refreshLiveState(false);
@@ -2805,7 +2066,7 @@ export default function ComputerUseSettingsView({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [isDriverBusy, refreshLiveState]);
+  }, [refreshLiveState]);
 
   const dirty = useMemo(
     () => !settingsEqual(savedSettings, draft),
@@ -2882,25 +2143,6 @@ export default function ComputerUseSettingsView({
       window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [recordingShortcut, platform]);
 
-  const handleToggleEnabled = async (nextEnabled: boolean) => {
-    setTogglingEnabled(true);
-    setError(null);
-    try {
-      const nextSettings = (await invoke('computer.setEnabled', {
-        enabled: nextEnabled,
-      })) as ComputerToolsSettings;
-      setSavedSettings(nextSettings);
-      setDraft((prev) =>
-        prev ? { ...prev, enabled: nextSettings.enabled } : nextSettings
-      );
-      await refreshLiveState(false);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setTogglingEnabled(false);
-    }
-  };
-
   const handleSavePreferences = async () => {
     if (!draft) return;
     setSaving(true);
@@ -2910,7 +2152,6 @@ export default function ComputerUseSettingsView({
         .filter((d) => !d.blocked)
         .map((d) => d.key);
       const nextSettings = (await invoke('computer.setPreferences', {
-        grantTimeoutSecs: draft.grantTimeoutSecs,
         stopShortcut: draft.stopShortcut,
         allowForeground: draft.allowForeground,
         defaultDelivery: draft.defaultDelivery,
@@ -2918,8 +2159,6 @@ export default function ComputerUseSettingsView({
         customBlocklist: draft.customBlocklist,
         launchEnabled: draft.launchEnabled,
         clipboardEnabled: draft.clipboardEnabled,
-        screenEnabled: draft.screenEnabled,
-        showIndicator: draft.showIndicator,
       })) as ComputerToolsSettings;
       setSavedSettings(nextSettings);
       setDraft(structuredClone(nextSettings));
@@ -2935,46 +2174,6 @@ export default function ComputerUseSettingsView({
     if (!savedSettings) return;
     setDraft(structuredClone(savedSettings));
     setSaveError(null);
-  };
-
-  const handleEmergencyStop = async () => {
-    try {
-      await invoke('computer.stop', {});
-      await refreshLiveState(false);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    }
-  };
-
-  const handleRevokeAll = async () => {
-    try {
-      await invoke('computer.revokeAll', {});
-      await refreshLiveState(false);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    }
-  };
-
-  const handleInstallDriver = async () => {
-    setError(null);
-    try {
-      const info = (await invoke('computer.driverInstall', {})) as DriverInfo;
-      setDriverInfo(info);
-      await refreshLiveState(false);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    }
-  };
-
-  const handleUninstallDriver = async () => {
-    setError(null);
-    try {
-      const info = (await invoke('computer.driverUninstall', {})) as DriverInfo;
-      setDriverInfo(info);
-      await refreshLiveState(true);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    }
   };
 
   const addBlocklistEntries = useCallback((rawList: string[]) => {
@@ -3174,22 +2373,6 @@ export default function ComputerUseSettingsView({
     [draft?.defaultBlocklist]
   );
 
-  if (environment?.slot === 'status.after-mcp') {
-    return (
-      <div className="settings-page" style={{ width: '100%', height: '100%', minHeight: 0 }}>
-        <WindowPickerModal
-          open
-          embedded
-          onClose={() => undefined}
-          screenEnabled={draft?.screenEnabled ?? savedSettings?.screenEnabled ?? false}
-          sharedState={sharedState}
-          invoke={invoke}
-          onSharedChanged={applySharedState}
-        />
-      </div>
-    );
-  }
-
   if (loading && !draft) {
     return (
       <div className="settings-page">
@@ -3200,98 +2383,14 @@ export default function ComputerUseSettingsView({
     );
   }
 
-  const isEnabled = savedSettings?.enabled ?? false;
-  const sharedWindows = (sharedState?.shared ?? []).filter(
-    (w) => !w.wholeScreen && !w.wholeApp
-  );
-  const sharedApps = sharedState?.apps ?? [];
-  const sharedScreen = sharedState?.screen ?? null;
-  const totalSharedCount =
-    sharedWindows.length + sharedApps.length + (sharedScreen ? 1 : 0);
-
   const shortcutParts = formatShortcutParts(
     draft?.stopShortcut ?? '',
     platform
   );
 
-  const statusPill = (() => {
-    if (!isEnabled) {
-      return { label: '已关闭', className: 'settings-status-pill-neutral' };
-    }
-    if (driverView.state === 'installing') {
-      return {
-        label: '正在安装驱动',
-        className: 'settings-status-pill-warning',
-      };
-    }
-    if (!driverView.isAvailable) {
-      return { label: '需安装驱动', className: 'settings-status-pill-warning' };
-    }
-    const missingPerm = normalizedPermissions.some((p) => !p.granted);
-    if (missingPerm) {
-      return {
-        label: '需授予系统权限',
-        className: 'settings-status-pill-warning',
-      };
-    }
-    return {
-      label:
-        totalSharedCount > 0 ? `已就绪 · ${totalSharedCount} 项共享` : '已就绪',
-      className: 'settings-status-pill-success',
-    };
-  })();
-
   return (
     <div className="settings-page">
-            <div className="settings-content">
-        <header className="settings-page-header flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h2>电脑控制</h2>
-              <span
-                className={`agent-registry-status ${statusPill.className}`}
-              >
-                {statusPill.label}
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {isEnabled ? (
-              <button
-                type="button"
-                onClick={() => setPickerOpen(true)}
-                className="inline-flex items-center gap-1.5 bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                style={{
-                  height: '32px',
-                  minHeight: '32px',
-                  borderRadius: 'var(--radius)',
-                }}
-              >
-                <Icons.AppWindow />
-                选择共享窗口...
-              </button>
-            ) : null}
-            {totalSharedCount > 0 ? (
-              <button
-                type="button"
-                onClick={() => void handleEmergencyStop()}
-                className="inline-flex items-center gap-1.5 px-3 text-xs font-medium transition-colors hover:opacity-90"
-                style={{
-                  height: '32px',
-                  minHeight: '32px',
-                  borderRadius: 'var(--radius)',
-                  border: '1px solid hsl(var(--destructive) / 0.28)',
-                  background: 'hsl(var(--destructive) / 0.08)',
-                  color: 'hsl(var(--destructive))',
-                }}
-              >
-                <Icons.OctagonStop />
-                紧急停止
-              </button>
-            ) : null}
-          </div>
-        </header>
-
+      <div className="settings-content">
         {error ? (
           <div
             className="settings-message settings-message-error mb-4 px-3.5 py-2.5 text-xs"
@@ -3301,443 +2400,14 @@ export default function ComputerUseSettingsView({
           </div>
         ) : null}
 
-        {status && status.shipping === false ? (
-          <div className="settings-message settings-message-warning mb-4 px-3.5 py-2.5 text-xs">
-            当前平台 ({status.platform}) 的电脑控制驱动处于实验性支持阶段。
-          </div>
-        ) : null}
-
         <div className="settings-sections">
-          {/* 1. Master Switch & Active Shared Windows */}
-          <SectionGroup icon={<Icons.Monitor />} title="服务开关与实时共享">
-            <div className="settings-row">
-              <div>
-                <div className="text-sm font-medium">
-                  启用电脑控制 (Computer Use)
-                </div>
-                <p className="settings-row__description">
-                  关闭开关会立即终止辅助进程并撤销所有正在共享的窗口授权。
-                </p>
-              </div>
-              <SwitchControl
-                checked={isEnabled}
-                disabled={togglingEnabled}
-                onChange={(next) => void handleToggleEnabled(next)}
-                ariaLabel="启用电脑控制"
-              />
-            </div>
-
-            {isEnabled ? (
-              <div className="border-t border-[var(--border-subtle,hsl(var(--border)))]">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-                  <div>
-                    <div className="text-sm font-medium">
-                      当前已授权的共享目标 ({totalSharedCount})
-                    </div>
-                    <p className="settings-row__description">
-                      可随时切换单个目标的“仅查看 / 允许控制”级别或立即停止共享。
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <AstryxButton
-                      variant="secondary"
-                      size="compact"
-                      onClick={() => setPickerOpen(true)}
-                    >
-                      + 添加共享窗口
-                    </AstryxButton>
-                    {totalSharedCount > 0 ? (
-                      <AstryxButton
-                        variant="secondary"
-                        size="compact"
-                        onClick={() => void handleRevokeAll()}
-                      >
-                        撤销全部
-                      </AstryxButton>
-                    ) : null}
-                  </div>
-                </div>
-
-                {totalSharedCount === 0 ? (
-                  <div className="rounded-md border border-dashed border-[var(--border-subtle,hsl(var(--border)))] py-6 text-center text-xs text-muted-foreground">
-                    当前没有共享任何窗口。点击上方「选择共享窗口...」为 Agent 授权可访问的窗口或应用。
-                  </div>
-                ) : (
-                  <div className="mt-2 space-y-2">
-                    {sharedScreen ? (
-                      <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle,hsl(var(--border)))] bg-[var(--surface-control,transparent)] px-3 py-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-xs font-semibold">
-                            <span>整个屏幕 (Entire Screen)</span>
-                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                              {sharedScreen.windows != null
-                                ? `${sharedScreen.windows} 个窗口`
-                                : sharedScreen.targetId || '全屏'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            排除永不共享名单与 Dimo 自身窗口后的全部桌面区域
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <SettingsSelect<GrantLevel>
-                            ariaLabel="全屏共享权限级别"
-                            size="compact"
-                            width={148}
-                            value={sharedScreen.level}
-                            options={[
-                              { value: 'read', label: '仅查看 (Read)' },
-                              { value: 'control', label: '允许控制 (Control)' },
-                            ]}
-                            onChange={(nextLevel) =>
-                              void invoke('computer.shareScreen', {
-                                level: nextLevel,
-                              }).then((next) =>
-                                setSharedState(next as SharedState)
-                              )
-                            }
-                          />
-                          <AstryxButton
-                            variant="secondary"
-                            size="mini"
-                            onClick={() =>
-                              void invoke('computer.shareScreen', {
-                                level: 'none',
-                              }).then((next) =>
-                                setSharedState(next as SharedState)
-                              )
-                            }
-                          >
-                            移除
-                          </AstryxButton>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {sharedApps.map((app) => (
-                      <div
-                        key={app.appId}
-                        className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle,hsl(var(--border)))] bg-[var(--surface-control,transparent)] px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-xs font-semibold">
-                            <span className="truncate">{app.appName}</span>
-                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                              整个应用 ({app.windows ?? app.windowCount ?? 0} 个窗口)
-                            </span>
-                          </div>
-                          <p className="font-mono text-[11px] text-muted-foreground">
-                            {app.pid ? `PID ${app.pid}` : app.appKey || app.appId}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <SettingsSelect<GrantLevel>
-                            ariaLabel={`${app.appName} 应用共享权限级别`}
-                            size="compact"
-                            width={148}
-                            value={app.level}
-                            options={[
-                              { value: 'read', label: '仅查看 (Read)' },
-                              { value: 'control', label: '允许控制 (Control)' },
-                            ]}
-                            onChange={(nextLevel) =>
-                              void invoke('computer.shareApp', {
-                                appId: app.appId,
-                                level: nextLevel,
-                              }).then((next) =>
-                                setSharedState(next as SharedState)
-                              )
-                            }
-                          />
-                          <AstryxButton
-                            variant="secondary"
-                            size="mini"
-                            onClick={() =>
-                              void invoke('computer.shareApp', {
-                                appId: app.appId,
-                                level: 'none',
-                              }).then((next) =>
-                                setSharedState(next as SharedState)
-                              )
-                            }
-                          >
-                            移除
-                          </AstryxButton>
-                        </div>
-                      </div>
-                    ))}
-
-                    {sharedWindows.map((win) => (
-                      <div
-                        key={win.targetId}
-                        className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle,hsl(var(--border)))] bg-[var(--surface-control,transparent)] px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-xs font-semibold">
-                            <span className="truncate">
-                              {win.title || win.appName}
-                            </span>
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {win.targetId}
-                            </span>
-                          </div>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {win.appName}
-                            {win.pid ? ` · PID ${win.pid}` : win.appKey ? ` · ${win.appKey}` : ''}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <SettingsSelect<GrantLevel>
-                            ariaLabel={`${win.title || win.appName} 窗口共享权限级别`}
-                            size="compact"
-                            width={148}
-                            value={win.level}
-                            options={[
-                              { value: 'read', label: '仅查看 (Read)' },
-                              { value: 'control', label: '允许控制 (Control)' },
-                            ]}
-                            onChange={(nextLevel) =>
-                              void invoke('computer.shareWindow', {
-                                targetId: win.targetId,
-                                level: nextLevel,
-                              }).then(() => refreshLiveState(false))
-                            }
-                          />
-                          <AstryxButton
-                            variant="secondary"
-                            size="mini"
-                            onClick={() =>
-                              void invoke('computer.shareWindow', {
-                                targetId: win.targetId,
-                                level: 'none',
-                              }).then(() => refreshLiveState(false))
-                            }
-                          >
-                            移除
-                          </AstryxButton>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : null}
-          </SectionGroup>
-
-          {/* 2. cua-driver Card & OS Permissions */}
-          <SectionGroup icon={<Icons.Cpu />} title="驱动与系统权限">
-            <div className="settings-row">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium">cua-driver 桌面驱动</span>
-                  <span className="settings-meta-chip px-1.5 py-0.5 font-mono text-[11px]">
-                    v{driverView.version}
-                  </span>
-                  {driverView.state === 'ready' ? (
-                    <span className="agent-registry-status settings-status-pill-success">
-                      已安装
-                    </span>
-                  ) : driverView.state === 'installing' ? (
-                    <span className="agent-registry-status settings-status-pill-warning">
-                      下载安装中...
-                    </span>
-                  ) : (
-                    <span className="agent-registry-status settings-status-pill-neutral">
-                      未安装
-                    </span>
-                  )}
-                </div>
-                <p className="settings-row__description">
-                  {driverView.binaryPath
-                    ? `安装路径：${driverView.binaryPath}`
-                    : '提供跨平台无障碍树读取、截图缩放与后台事件合成能力。'}
-                </p>
-                {driverView.state === 'installing' ? (
-                  <div className="mt-2 max-w-md">
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full bg-primary transition-all"
-                        style={{
-                          width: driverView.totalBytes
-                            ? `${Math.min(
-                                100,
-                                Math.round(
-                                  (driverView.downloadedBytes /
-                                    driverView.totalBytes) *
-                                    100
-                                )
-                              )}%`
-                            : '45%',
-                        }}
-                      />
-                    </div>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      已下载 {formatBytes(driverView.downloadedBytes)}
-                      {driverView.totalBytes
-                        ? ` / ${formatBytes(driverView.totalBytes)}`
-                        : ''}
-                    </p>
-                  </div>
-                ) : null}
-                {driverView.error ? (
-                  <p className="mt-1 text-xs text-destructive">
-                    {driverView.error}
-                  </p>
-                ) : null}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-2">
-                {driverView.state === 'ready' ? (
-                  <>
-                    {driverView.installedVersion &&
-                    driverView.installedVersion !== driverView.version ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleInstallDriver()}
-                        className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground"
-                      >
-                        升级至 v{driverView.version}
-                      </button>
-                    ) : null}
-                    <AstryxButton
-                      variant="secondary"
-                      size="compact"
-                      onClick={() => void handleUninstallDriver()}
-                    >
-                      移除驱动
-                    </AstryxButton>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={
-                      isDriverBusy || driverView.state === 'unsupported'
-                    }
-                    onClick={() => void handleInstallDriver()}
-                    className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50"
-                  >
-                    {driverView.state === 'installing'
-                      ? '正在安装...'
-                      : '安装驱动'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {normalizedPermissions.length > 0 ? (
-              normalizedPermissions.map((perm) => {
-                const label =
-                  perm.kind === 'accessibility'
-                    ? '辅助功能权限 (Accessibility)'
-                    : perm.kind === 'screen_recording'
-                      ? '屏幕录制权限 (Screen Recording)'
-                      : '输入监听权限 (Input Monitoring)';
-                return (
-                  <div
-                    key={perm.kind}
-                    className="settings-row border-t border-[var(--border-subtle,hsl(var(--border)))]"
-                  >
-                    <div>
-                      <div className="text-sm font-medium">{label}</div>
-                      <p className="settings-row__description">
-                        {perm.granted
-                          ? '已向 dimo-computer-helper 授予权限'
-                          : '需要向辅助进程授予此系统权限以正常工作'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {perm.granted ? (
-                        <span className="agent-registry-status settings-status-pill-success">
-                          已授权
-                        </span>
-                      ) : (
-                        <>
-                          {perm.canPrompt ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void invoke('computer.requestPermission', {
-                                  kind: perm.kind,
-                                }).then(() => refreshLiveState(false))
-                              }
-                              className="inline-flex h-8 items-center rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground"
-                            >
-                              请求权限
-                            </button>
-                          ) : null}
-                          <AstryxButton
-                            variant="secondary"
-                            size="compact"
-                            onClick={() =>
-                              void invoke('computer.openPermissionSettings', {
-                                kind: perm.kind,
-                              })
-                            }
-                          >
-                            打开系统设置
-                          </AstryxButton>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="settings-row border-t border-[var(--border-subtle,hsl(var(--border)))]">
-                <div>
-                  <div className="text-sm font-medium">
-                    系统桌面接口 (
-                    {platform === 'windows'
-                      ? 'Windows UI Automation & Win32'
-                      : platform}
-                    )
-                  </div>
-                  <p className="settings-row__description">
-                    当前操作系统无需额外 TCC 弹窗授权，将自动遵循窗口级共享边界与 UIPI 完整性级别。
-                  </p>
-                </div>
-                <span className="agent-registry-status settings-status-pill-success">
-                  已就绪
-                </span>
-              </div>
-            )}
-          </SectionGroup>
-
-          {/* 3. Unified Capability Settings (Grant Timeout, Stop Key, Delivery, Extended Tools & Blocklist) */}
+          {/* 1. Unified Capability Settings (Stop Key, Delivery, Extended Tools & Blocklist) */}
           <SectionGroup
             icon={<Icons.Shield />}
             title="能力设置"
-            description="配置授权有效时长、全局紧急停止热键、前后台输入投递方式、扩展工具开关及拒绝共享应用名单。"
+            description="配置全局紧急停止热键、前后台输入投递方式、扩展工具开关及禁止访问应用名单。"
           >
             <div className="settings-row">
-              <div>
-                <label
-                  htmlFor={selectTtlId}
-                  className="text-sm font-medium"
-                >
-                  共享闲置自动过期时间
-                </label>
-                <p className="settings-row__description">
-                  当某个已共享窗口在此时间内未被 Agent 读取或操作时，自动撤销其共享授权。
-                </p>
-              </div>
-              <SettingsSelect<number>
-                id={selectTtlId}
-                ariaLabel="共享闲置自动过期时间"
-                width={220}
-                value={draft?.grantTimeoutSecs ?? 1800}
-                options={GRANT_TTL_OPTIONS}
-                onChange={(nextVal) =>
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, grantTimeoutSecs: Number(nextVal) }
-                      : prev
-                  )
-                }
-              />
-            </div>
-
-            <div className="settings-row border-t border-[var(--border-subtle,hsl(var(--border)))]">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium">全局紧急停止快捷键</span>
@@ -3759,7 +2429,7 @@ export default function ComputerUseSettingsView({
                   )}
                 </div>
                 <p className="settings-row__description">
-                  按下快捷键立即撤销所有窗口授权并中断正在执行的驱动动作（需至少包含两个修饰键且含 Ctrl 或 Cmd）。
+                  按下快捷键立即中断正在执行的电脑控制动作（需至少包含两个修饰键且含 Ctrl 或 Cmd）。
                 </p>
               </div>
 
@@ -3820,24 +2490,6 @@ export default function ComputerUseSettingsView({
                   </AstryxButton>
                 ) : null}
               </div>
-            </div>
-
-            <div className="settings-row border-t border-[var(--border-subtle,hsl(var(--border)))]">
-              <div>
-                <div className="text-sm font-medium">显示桌面共享状态指示条</div>
-                <p className="settings-row__description">
-                  当存在共享窗口或全屏共享时，在每个共享窗口边缘显示呼吸光带。
-                </p>
-              </div>
-              <SwitchControl
-                checked={draft?.showIndicator ?? true}
-                onChange={(next) =>
-                  setDraft((prev) =>
-                    prev ? { ...prev, showIndicator: next } : prev
-                  )
-                }
-                ariaLabel="显示桌面共享状态指示条"
-              />
             </div>
 
             <div
@@ -3927,7 +2579,7 @@ export default function ComputerUseSettingsView({
                   允许启动应用与调整窗口位置
                 </div>
                 <p className="settings-row__description">
-                  向 Agent 开放 computer_launch_app 与 computer_set_window_frame 工具（受拒绝共享应用名单约束）。
+                  向 Agent 开放应用启动与窗口调整能力（受禁止访问应用名单约束）。
                 </p>
               </div>
               <SwitchControl
@@ -3945,7 +2597,7 @@ export default function ComputerUseSettingsView({
               <div>
                 <div className="text-sm font-medium">允许读写系统剪贴板</div>
                 <p className="settings-row__description">
-                  向 Agent 开放 computer_clipboard_read 与 computer_clipboard_write 工具。
+                  向 Agent 开放系统剪贴板读取与写入能力。
                 </p>
               </div>
               <SwitchControl
@@ -3959,26 +2611,6 @@ export default function ComputerUseSettingsView({
               />
             </div>
 
-            <div className="settings-row border-t border-[var(--border-subtle,hsl(var(--border)))]">
-              <div>
-                <div className="text-sm font-medium">
-                  允许在窗口选择器中共享整个屏幕
-                </div>
-                <p className="settings-row__description">
-                  开启后可在「选择共享窗口」弹窗中启用整个屏幕级别的共享授权。
-                </p>
-              </div>
-              <SwitchControl
-                checked={draft?.screenEnabled ?? false}
-                onChange={(next) =>
-                  setDraft((prev) =>
-                    prev ? { ...prev, screenEnabled: next } : prev
-                  )
-                }
-                ariaLabel="允许在窗口选择器中共享整个屏幕"
-              />
-            </div>
-
             <div className="settings-row settings-row--stacked border-t border-[var(--border-subtle,hsl(var(--border)))]">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="settings-row__stack">
@@ -3986,10 +2618,10 @@ export default function ComputerUseSettingsView({
                     htmlFor={customBlockInputId}
                     className="text-sm font-medium"
                   >
-                    拒绝共享应用名单 ({unifiedBlocklist.length})
+                    禁止访问的应用名单 ({unifiedBlocklist.length})
                   </label>
                   <p className="settings-row__description">
-                    名单中的应用无论在单窗口、整应用还是全屏模式下均不会被 Agent 读取、截图或控制。
+                    名单中的应用不会被 Agent 读取、截图或控制。
                   </p>
                 </div>
                 {hasRemovedDefaultBlock ? (
@@ -4005,7 +2637,7 @@ export default function ComputerUseSettingsView({
 
               {unifiedBlocklist.length === 0 ? (
                 <div className="mt-2.5 rounded-md border border-dashed border-[var(--border-subtle,hsl(var(--border)))] py-5 text-center text-xs text-muted-foreground">
-                  当前拒绝共享应用名单为空。可在下方选择本机应用、选择执行文件或输入应用名称添加。
+                  当前禁止访问名单为空。可在下方选择本机应用、选择执行文件或输入应用名称添加。
                 </div>
               ) : (
                 <div
@@ -4092,7 +2724,7 @@ export default function ComputerUseSettingsView({
             </div>
           </SectionGroup>
 
-          {/* 6. Recent Agent Activity Log */}
+          {/* 2. Recent Agent Activity Log */}
           <SectionGroup
             icon={<Icons.Activity />}
             title="最近控制记录"
@@ -4206,15 +2838,6 @@ export default function ComputerUseSettingsView({
           </div>
         ) : null}
       </div>
-
-      <WindowPickerModal
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        screenEnabled={draft?.screenEnabled ?? savedSettings?.screenEnabled ?? false}
-        sharedState={sharedState}
-        invoke={invoke}
-        onSharedChanged={applySharedState}
-      />
 
       <LocalAppPickerModal
         open={appPickerOpen}

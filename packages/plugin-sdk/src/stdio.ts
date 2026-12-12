@@ -75,6 +75,23 @@ export async function runStdioPluginWorker(
       value: JsonValue = null,
     ): Promise<T> {
       const id = `host:${++hostSequence}`;
+      const requestedSecs =
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        typeof (value as Record<string, unknown>).timeoutSecs === "number" &&
+        Number.isFinite((value as Record<string, unknown>).timeoutSecs)
+          ? Math.min(
+              220,
+              Math.max(1, Math.ceil((value as Record<string, unknown>).timeoutSecs as number)),
+            )
+          : 0;
+      const effectiveTimeoutMs =
+        requestedSecs > 0
+          ? Math.max(hostCallTimeoutMs, (requestedSecs + 15) * 1000)
+          : capability === "ui" && operation === "confirm"
+            ? Math.max(hostCallTimeoutMs, 195_000)
+            : hostCallTimeoutMs;
       return new Promise<JsonValue>((resolve, reject) => {
         const timer = setTimeout(() => {
           const pending = hostPending.get(id);
@@ -86,7 +103,7 @@ export async function runStdioPluginWorker(
               `Host call ${capability}.${operation} timed out`,
             ),
           );
-        }, hostCallTimeoutMs);
+        }, effectiveTimeoutMs);
         hostPending.set(id, {
           resolve: (result) => {
             clearTimeout(timer);
