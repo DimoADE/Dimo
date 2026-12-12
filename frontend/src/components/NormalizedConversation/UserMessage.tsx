@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat';
-import { Check, ChevronDown, Clipboard, Pencil, Undo2 } from 'lucide-react';
+import { Check, Clipboard, Pencil, Undo2 } from 'lucide-react';
+import { CollapsibleMessageBubbleContent } from './CollapsibleMessageBubble';
 import { UserMessageMarkdown } from './UserMessageMarkdown';
 import { UserMessageAttachments } from './UserMessageImageAttachment';
 import { splitDisplayContentImages } from './userMessageImages';
@@ -24,8 +25,6 @@ import { stripTagReferenceAppendix } from '@/lib/tagReferenceMarkers';
 
 const SESSION_INPUT_TEXT_CLASS_NAME =
   'break-words overflow-wrap-anywhere leading-5 tracking-[0.005em]';
-const COLLAPSED_MAX_HEIGHT = 120;
-const EXPANDED_BOTTOM_SAFE_SPACE = 28;
 
 const UserMessage = ({
   content,
@@ -39,10 +38,6 @@ const UserMessage = ({
   const { t } = useTranslation(['conversation', 'common']);
   const [isEditing, setIsEditing] = useState(false);
   const [isRollingBack, setIsRollingBack] = useState(false);
-  const [isCollapsed, setIsCollapsed] = useState(true);
-  const [needsCollapse, setNeedsCollapse] = useState(false);
-  const [isCollapseMeasured, setIsCollapseMeasured] = useState(false);
-  const contentRef = useRef<HTMLDivElement>(null);
   const [copied, triggerCopied] = useTemporaryFlag(400);
 
   const { capabilities } = useUserSystem();
@@ -68,45 +63,6 @@ const UserMessage = ({
     () => splitDisplayContentImages(displayContent),
     [displayContent]
   );
-  const measureCollapse = useCallback(() => {
-    const el = contentRef.current;
-    if (!el) return;
-    const naturalHeight = el.scrollHeight;
-    const needs = naturalHeight > COLLAPSED_MAX_HEIGHT;
-    setNeedsCollapse(needs);
-    setIsCollapseMeasured(true);
-  }, []);
-
-  useLayoutEffect(() => {
-    const element = contentRef.current;
-    if (!element) return;
-
-    // Defer the first measurement by one frame so nested content (markdown
-    // blocks, images) has finished its own layout before we read heights.
-    let rafId: number | null = requestAnimationFrame(() => {
-      rafId = null;
-      measureCollapse();
-    });
-
-    const scheduleMeasure = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        measureCollapse();
-      });
-    };
-
-    const resizeObserver = new ResizeObserver(scheduleMeasure);
-
-    resizeObserver.observe(element);
-
-    return () => {
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-      }
-      resizeObserver.disconnect();
-    };
-  }, [displayText, measureCollapse]);
 
   const canResetToHere = !!(
     taskAttempt?.session?.executor &&
@@ -267,50 +223,20 @@ const UserMessage = ({
                   className="conv-user-bubble relative"
                   data-testid="user-message-bubble"
                 >
-                  <div
-                    ref={contentRef}
-                    className="conv-user-collapsible"
-                    style={{
-                      maxHeight:
-                        isCollapsed && needsCollapse
-                          ? `${COLLAPSED_MAX_HEIGHT}px`
-                          : undefined,
-                      paddingBottom:
-                        !isCollapsed && needsCollapse
-                          ? `${EXPANDED_BOTTOM_SAFE_SPACE}px`
-                          : undefined,
-                    }}
+                  <CollapsibleMessageBubbleContent
+                    measureText={displayText}
+                    expansionKey={
+                      executionProcessId
+                        ? `user-message:${executionProcessId}`
+                        : undefined
+                    }
                   >
                     <UserMessageMarkdown
                       value={displayText}
                       className={SESSION_INPUT_TEXT_CLASS_NAME}
                       workspacePath={taskAttempt?.container_ref}
                     />
-                    {isCollapseMeasured && needsCollapse && isCollapsed && (
-                      <div className="conv-user-collapsible-overlay" />
-                    )}
-                  </div>
-
-                  {isCollapseMeasured && needsCollapse && (
-                    <button
-                      className="conv-user-toggle"
-                      title={
-                        isCollapsed
-                          ? t('userMessage.viewFullMessage')
-                          : t('userMessage.collapseMessage')
-                      }
-                      aria-label={
-                        isCollapsed
-                          ? t('userMessage.viewFullMessage')
-                          : t('userMessage.collapseMessage')
-                      }
-                      onClick={() => setIsCollapsed((value) => !value)}
-                    >
-                      <ChevronDown
-                        className={`h-3 w-3 conv-user-toggle-icon ${!isCollapsed ? 'is-expanded' : ''}`}
-                      />
-                    </button>
-                  )}
+                  </CollapsibleMessageBubbleContent>
                 </ChatMessageBubble>
               </ChatMessage>
             </div>

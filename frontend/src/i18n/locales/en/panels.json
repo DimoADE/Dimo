@@ -1298,6 +1298,14 @@
       "chooseAgent": "Choose Agent",
       "save": "Save",
       "customRoles": "Custom roles",
+      "assistantTemplates": "Assistant templates",
+      "templatesCount": "{{count}} templates",
+      "newTemplate": "New template",
+      "editTemplate": "Edit template",
+      "editTemplateName": "Edit template {{name}}",
+      "deleteTemplateName": "Delete template {{name}}",
+      "templateName": "Template name",
+      "chooseTemplateAgent": "Choose template Agent",
       "sessionSettings": "Session settings",
       "chooseAnAgentFirst": "Choose an Agent first",
       "defaultSessionSettings": "Default session settings",
@@ -1368,7 +1376,8 @@
       "handoffAsk": "Continue: {{ask}}",
       "handoffAskLabel": "Continue",
       "expandAll": "Expand all",
-      "collapseAll": "Collapse all"
+      "collapseAll": "Collapse all",
+      "lineCount": "{{count}} lines"
     },
     "globalSearch": {
       "searchSpacesOrBots": "Search spaces or Bots",

@@ -1298,6 +1298,14 @@
       "chooseAgent": "选择 Agent",
       "save": "保存",
       "customRoles": "自定义角色",
+      "assistantTemplates": "助手模板",
+      "templatesCount": "共 {{count}} 个模板",
+      "newTemplate": "新建模板",
+      "editTemplate": "编辑模板",
+      "editTemplateName": "编辑模板 {{name}}",
+      "deleteTemplateName": "删除模板 {{name}}",
+      "templateName": "模板名称",
+      "chooseTemplateAgent": "选择模板 Agent",
       "sessionSettings": "会话配置",
       "chooseAnAgentFirst": "请先选择 Agent",
       "defaultSessionSettings": "默认会话配置",
@@ -1368,7 +1376,8 @@
       "handoffAsk": "请继续：{{ask}}",
       "handoffAskLabel": "请继续",
       "expandAll": "展开全部",
-      "collapseAll": "收起全部"
+      "collapseAll": "收起全部",
+      "lineCount": "{{count}} 行"
     },
     "globalSearch": {
       "searchSpacesOrBots": "搜索协作空间或助手",

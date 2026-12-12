@@ -36,6 +36,7 @@ import {
   resolveHideModelThinking,
 } from '@/lib/conversationCollapsePreferences';
 import { AstryxMarkdown } from './AstryxMarkdown';
+import { CollapsibleMessageBubbleContent } from './CollapsibleMessageBubble';
 import { InlineVisualBlock } from './visuals/InlineVisualBlock';
 import { UserMessageAttachments } from './UserMessageImageAttachment';
 import { UserMessageMarkdown } from './UserMessageMarkdown';
@@ -773,10 +774,15 @@ export const MessageTurnView = memo(function MessageTurnView({
                     className="conv-user-bubble"
                     data-testid="user-message-bubble"
                   >
-                    <UserMessageMarkdown
-                      value={text}
-                      workspacePath={resolvedWorkspacePath}
-                    />
+                    <CollapsibleMessageBubbleContent
+                      measureText={text}
+                      expansionKey={`user-message:${turn.id}`}
+                    >
+                      <UserMessageMarkdown
+                        value={text}
+                        workspacePath={resolvedWorkspacePath}
+                      />
+                    </CollapsibleMessageBubbleContent>
                   </ChatMessageBubble>
                 </ChatMessage>
               ) : null}

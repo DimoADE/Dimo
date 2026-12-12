@@ -421,55 +421,101 @@
   padding: 10px 12px;
 }
 
-/* Collapsible user message */
-.conv-user-collapsible {
+/* Collapsible user message bubble (aligned with Bot space message capsule) */
+.conv-bubble-collapsible {
   position: relative;
+  width: 100%;
+}
+
+.conv-bubble-collapsible[data-collapsed='true'] {
+  min-width: min(100%, 9rem);
+}
+
+.conv-bubble-collapsible[data-collapsed='true'] .conv-bubble-collapsible-body {
+  max-height: var(--conv-user-bubble-max-height, 15rem);
   overflow: hidden;
-  transition: opacity 160ms ease;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 45%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
 }
 
-.conv-user-collapsible-overlay {
+.conv-bubble-collapsible-fade {
   position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 48px;
-  background: linear-gradient(to bottom, transparent, var(--conv-user-bg));
+  inset: auto 0 0 0;
+  height: 50%;
+  min-height: 2.75rem;
+  padding-bottom: 0.25rem;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
   pointer-events: none;
+  z-index: 2;
 }
 
-.conv-user-toggle {
+.conv-bubble-collapsible-footer {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  position: absolute;
-  left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%);
-  padding: 2px 8px;
-  font-size: 11px;
-  color: hsl(var(--primary-foreground) / 0.72);
-  cursor: pointer;
-  background: hsl(var(--primary) / 0.24);
-  border: none;
+  padding-top: 0.5rem;
+  padding-bottom: 0.125rem;
+}
+
+.conv-bubble-expand-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 1.75rem;
+  padding: 0 0.75rem;
   border-radius: 999px;
-  transition:
-    color 0.15s,
-    background-color 0.15s;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text-strong);
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px hsl(var(--shadow-ink) / 0.18);
+  cursor: pointer;
+  transition: transform 150ms ease-out;
 }
 
-.conv-user-toggle:hover {
-  color: var(--conv-user-text);
-  background: hsl(var(--primary) / 0.32);
+.conv-user-bubble .conv-bubble-expand-pill,
+.conv-user-bubble .conv-bubble-expand-pill span,
+.conv-user-bubble .conv-bubble-expand-pill svg {
+  color: var(--text-strong);
 }
 
-.conv-user-toggle-icon {
-  transition: transform 0.2s;
+.conv-bubble-expand-pill:hover {
+  transform: translateY(-1px);
 }
 
-.conv-user-toggle-icon.is-expanded {
-  transform: rotate(180deg);
+.conv-bubble-expand-pill:active {
+  transform: translateY(0);
+}
+
+.conv-bubble-expand-pill:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+.conv-bubble-expand-pill-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-bubble-expand-pill {
+    transition: none;
+  }
 }
 
 /* Quote source anchor jump highlight pulse */

@@ -480,4 +480,210 @@ describe('AgentQuestionCard', () => {
     });
     expect(screen.queryByTestId('agent-question-card')).toBeNull();
   });
+
+  it('frames the custom option cleanly without border-radius caret clipping and keeps readonly custom answers transparent over the green pill', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const legacyCss = readFileSync(
+      resolve(process.cwd(), 'src/styles/legacy/index.css'),
+      'utf8'
+    );
+
+    const { unmount } = render(
+      <AgentQuestionCard request={delegatedQuestion()} onRespond={vi.fn()} />
+    );
+
+    const [customInput] = screen.getAllByLabelText('输入回答');
+    expect(customInput.closest('[data-control-frame="true"]')).toHaveClass(
+      'agent-question-custom-row'
+    );
+    expect(customInput).toHaveClass(
+      'agent-question-custom-field',
+      'bg-transparent',
+      'px-[1px]',
+      'leading-[1.45]'
+    );
+
+    const customFieldRule =
+      legacyCss.match(
+        /\.agent-question-custom-field,\s*\.agent-question-custom-field:focus,\s*\.agent-question-custom-field:focus-visible\s*\{[^}]+\}/u
+      )?.[0] ?? '';
+    expect(customFieldRule).toContain('border-radius: 0;');
+    expect(customFieldRule).toContain('line-height: 1.45;');
+    unmount();
+
+    render(
+      <AgentQuestionCard
+        request={delegatedQuestion()}
+        mode="readonly"
+        answers={{
+          approach: {
+            selected: [],
+            customActive: true,
+            customText: '不用了，我只是测试下',
+          },
+        }}
+      />
+    );
+
+    const readonlyInput = screen.getByDisplayValue('不用了，我只是测试下');
+    expect(readonlyInput).toHaveClass(
+      'agent-question-custom-input--readonly',
+      'bg-transparent'
+    );
+    expect(readonlyInput.closest('[data-control-frame="true"]')).toHaveClass(
+      'agent-question-custom-readonly',
+      'is-answered'
+    );
+
+    const readonlyRule =
+      legacyCss.match(
+        /\.agent-question-custom-input--readonly\s*\{[^}]+\}/u
+      )?.[0] ?? '';
+    expect(readonlyRule).toContain('background: transparent;');
+    expect(readonlyRule).toContain('background-color: transparent;');
+    expect(readonlyRule).toContain('border-radius: 0;');
+  });
+
+  it('hides custom input when allowCustom is false with preset options while keeping option submit and skip working', () => {
+    const onRespond = vi.fn();
+    const request: ConversationQuestionRequest = {
+      question_id: 'interaction-no-custom',
+      prompt: '您倾向于哪种 HTML 课件视觉风格？',
+      options: [],
+      schema: {
+        type: 'object',
+        'x-dimo-questions': [
+          {
+            id: 'interaction_b8486ad3',
+            header: '视觉风格',
+            question: '您倾向于哪种 HTML 课件视觉风格？',
+            multiSelect: false,
+            allowCustom: false,
+            options: [
+              {
+                id: '1',
+                label: '(Recommended) 方案 A：极夜极客风',
+                description: '',
+              },
+              {
+                id: '2',
+                label: '方案 B：现代学术白',
+                description: '',
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const { unmount } = render(
+      <AgentQuestionCard request={request} onRespond={onRespond} />
+    );
+
+    expect(screen.queryByRole('textbox', { name: '输入回答' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: /方案 B：现代学术白/ }));
+    fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
+
+    expect(onRespond).toHaveBeenCalledWith('interaction-no-custom', {
+      action: 'accept',
+      content: {
+        answers: [
+          {
+            questionId: 'interaction_b8486ad3',
+            labels: ['方案 B：现代学术白'],
+          },
+        ],
+      },
+    });
+    unmount();
+
+    const onDecline = vi.fn();
+    render(<AgentQuestionCard request={request} onRespond={onDecline} />);
+    expect(screen.queryByRole('textbox', { name: '输入回答' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '跳过' }));
+    expect(onDecline).toHaveBeenCalledWith('interaction-no-custom', {
+      action: 'decline',
+    });
+  });
+
+  it('keeps custom input as a fallback when allowCustom is false but choices are empty', () => {
+    const onRespond = vi.fn();
+    const request: ConversationQuestionRequest = {
+      question_id: 'interaction-empty-choices',
+      prompt: '请补充说明',
+      options: [],
+      schema: {
+        type: 'object',
+        'x-dimo-questions': [
+          {
+            id: 'q-empty',
+            header: '补充说明',
+            question: '请补充说明',
+            multiSelect: false,
+            allowCustom: false,
+            options: [],
+          },
+        ],
+      },
+    };
+
+    render(<AgentQuestionCard request={request} onRespond={onRespond} />);
+
+    const input = screen.getByRole('textbox', { name: '输入回答' });
+    fireEvent.change(input, { target: { value: '兜底输入' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
+
+    expect(onRespond).toHaveBeenCalledWith('interaction-empty-choices', {
+      action: 'accept',
+      content: {
+        answers: [
+          {
+            questionId: 'q-empty',
+            labels: ['兜底输入'],
+          },
+        ],
+      },
+    });
+  });
+
+  it('preserves historical custom answers in readonly mode even when allowCustom is false', () => {
+    const request: ConversationQuestionRequest = {
+      question_id: 'interaction-readonly-legacy',
+      prompt: '选择风格',
+      options: [],
+      schema: {
+        type: 'object',
+        'x-dimo-questions': [
+          {
+            id: 'interaction_legacy',
+            header: '选择风格',
+            question: '选择风格',
+            multiSelect: false,
+            allowCustom: false,
+            options: [
+              { id: '1', label: '方案 A', description: '' },
+              { id: '2', label: '方案 B', description: '' },
+            ],
+          },
+        ],
+      },
+    };
+
+    render(
+      <AgentQuestionCard
+        request={request}
+        mode="readonly"
+        answers={{
+          interaction_legacy: {
+            selected: [],
+            customActive: true,
+            customText: '历史自定义回答',
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByDisplayValue('历史自定义回答')).toBeInTheDocument();
+  });
 });

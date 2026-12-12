@@ -427,6 +427,7 @@ export function AgentQuestionCard({
     customText: string
   ) => {
     if (responding) return;
+    if (!question.allowCustom && question.choices.length > 0) return;
     if (!question.multiSelect) {
       clearAdvanceTimer();
     }
@@ -686,54 +687,57 @@ export function AgentQuestionCard({
                         );
                       })}
 
-                      <label
-                        data-menu-row
-                        className={cn(
-                          'agent-question-custom-row relative z-10 flex cursor-text items-center rounded-[var(--radius)] px-2.5 py-2 transition-colors duration-100',
-                          question.choices.length === 0 &&
-                            'agent-question-custom-row--solo'
-                        )}
-                      >
-                        <input
-                          type={
-                            question.valueType === 'number' ||
-                            question.valueType === 'integer'
-                              ? 'number'
-                              : 'text'
-                          }
-                          tabIndex={active ? 0 : -1}
-                          disabled={responding || !active}
-                          value={qAnswer.customText}
-                          onChange={(event) => {
-                            if (active) {
-                              handleCustomTextChange(
-                                question,
-                                event.target.value
-                              );
-                            }
-                          }}
-                          onKeyDown={(event) => {
-                            if (
-                              event.key === 'Enter' &&
-                              !event.nativeEvent.isComposing &&
-                              active &&
-                              currentHasAnswer
-                            ) {
-                              event.preventDefault();
-                              if (isLast) {
-                                if (canSubmit) void submit();
-                              } else {
-                                goTo(activeIndex + 1);
-                              }
-                            }
-                          }}
-                          placeholder={t(
-                            'questionRequestCard.customPlaceholder'
+                      {question.allowCustom || question.choices.length === 0 ? (
+                        <label
+                          data-menu-row
+                          data-control-frame="true"
+                          className={cn(
+                            'agent-question-custom-row relative z-10 flex cursor-text items-center rounded-[var(--radius)] px-2.5 py-2 transition-colors duration-100',
+                            question.choices.length === 0 &&
+                              'agent-question-custom-row--solo'
                           )}
-                          aria-label={t('questionRequestCard.customAnswer')}
-                          className="agent-question-custom-field min-w-0 flex-1 border-0 bg-transparent p-0 text-[13px] text-[var(--text-primary)] shadow-none outline-none focus:outline-none focus-visible:outline-none placeholder:text-[var(--text-muted)]"
-                        />
-                      </label>
+                        >
+                          <input
+                            type={
+                              question.valueType === 'number' ||
+                              question.valueType === 'integer'
+                                ? 'number'
+                                : 'text'
+                            }
+                            tabIndex={active ? 0 : -1}
+                            disabled={responding || !active}
+                            value={qAnswer.customText}
+                            onChange={(event) => {
+                              if (active) {
+                                handleCustomTextChange(
+                                  question,
+                                  event.target.value
+                                );
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (
+                                event.key === 'Enter' &&
+                                !event.nativeEvent.isComposing &&
+                                active &&
+                                currentHasAnswer
+                              ) {
+                                event.preventDefault();
+                                if (isLast) {
+                                  if (canSubmit) void submit();
+                                } else {
+                                  goTo(activeIndex + 1);
+                                }
+                              }
+                            }}
+                            placeholder={t(
+                              'questionRequestCard.customPlaceholder'
+                            )}
+                            aria-label={t('questionRequestCard.customAnswer')}
+                            className="agent-question-custom-field min-w-0 flex-1 border-0 bg-transparent px-[1px] py-0 text-[13px] leading-[1.45] text-[var(--text-primary)] shadow-none outline-none focus:outline-none focus-visible:outline-none placeholder:text-[var(--text-muted)]"
+                          />
+                        </label>
+                      ) : null}
                     </GlideMenu>
                   </div>
                 );
@@ -918,7 +922,10 @@ function ReadonlyQuestionFields({
         })}
 
         {answer.customActive ? (
-          <div className="agent-question-custom-readonly is-answered">
+          <div
+            className="agent-question-custom-readonly is-answered"
+            data-control-frame="true"
+          >
             <PenLine
               className="h-3.5 w-3.5 shrink-0 text-[var(--status-success-text)]"
               aria-hidden="true"
@@ -930,7 +937,7 @@ function ReadonlyQuestionFields({
                   ? 'number'
                   : 'text'
               }
-              className="agent-question-custom-input agent-question-custom-input--readonly"
+              className="agent-question-custom-input agent-question-custom-input--readonly bg-transparent"
               aria-label={t('questionRequestCard.customAnswer')}
               placeholder={t('questionRequestCard.customPlaceholder')}
               disabled

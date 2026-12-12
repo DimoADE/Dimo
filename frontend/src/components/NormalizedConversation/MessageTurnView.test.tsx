@@ -832,6 +832,86 @@ describe('MessageTurnView', () => {
     );
   });
 
+  it('collapses long user turns with an expand capsule matching Bot space bubbles and toggles back to collapsed', () => {
+    const longText = Array.from(
+      { length: 14 },
+      (_, idx) =>
+        `第 ${idx + 1} 行：这是一段用于验证会话用户消息折叠高度与展开胶囊的长文本内容。`
+    ).join('\n');
+
+    render(
+      <MessageTurnView
+        turn={
+          {
+            id: 'turn-long:user',
+            role: 'user',
+            blocks: [{ type: 'text', text: longText }],
+            timestamp: '2026-06-14T00:00:00.000Z',
+          } as never
+        }
+        attempt={{ id: 'attempt-1', container_ref: null } as never}
+        task={null}
+      />
+    );
+
+    const collapsible = screen.getByTestId('conv-bubble-collapsible');
+    expect(collapsible).toHaveAttribute('data-collapsed', 'true');
+    expect(
+      screen.getByTestId('conv-bubble-collapsible-fade')
+    ).toBeInTheDocument();
+
+    const expandPill = screen.getByTestId('conv-bubble-expand-pill');
+    expect(expandPill).toHaveAttribute('aria-expanded', 'false');
+    expect(expandPill).toHaveTextContent('展开全部');
+    expect(expandPill).toHaveTextContent('14 行');
+
+    fireEvent.click(expandPill);
+    expect(collapsible).toHaveAttribute('data-collapsed', 'false');
+    expect(screen.queryByTestId('conv-bubble-expand-pill')).toBeNull();
+
+    const collapsePill = screen.getByTestId('conv-bubble-collapse-pill');
+    expect(collapsePill).toHaveAttribute('aria-expanded', 'true');
+    expect(collapsePill).toHaveTextContent('收起全部');
+
+    fireEvent.click(collapsePill);
+    expect(collapsible).toHaveAttribute('data-collapsed', 'true');
+    expect(screen.getByTestId('conv-bubble-expand-pill')).toHaveTextContent(
+      '展开全部'
+    );
+
+    expect(conversationMessageStyles).toContain(
+      ".conv-bubble-collapsible[data-collapsed='true'] .conv-bubble-collapsible-body"
+    );
+    expect(conversationMessageStyles).toContain(
+      'max-height: var(--conv-user-bubble-max-height, 15rem);'
+    );
+    expect(conversationMessageStyles).toContain('.conv-bubble-expand-pill {');
+  });
+
+  it('keeps short user turns expanded without showing an expand capsule', () => {
+    render(
+      <MessageTurnView
+        turn={
+          {
+            id: 'turn-short:user',
+            role: 'user',
+            blocks: [{ type: 'text', text: '短消息无需折叠' }],
+            timestamp: '2026-06-14T00:00:00.000Z',
+          } as never
+        }
+        attempt={{ id: 'attempt-1', container_ref: null } as never}
+        task={null}
+      />
+    );
+
+    expect(screen.getByTestId('conv-bubble-collapsible')).toHaveAttribute(
+      'data-collapsed',
+      'false'
+    );
+    expect(screen.queryByTestId('conv-bubble-expand-pill')).toBeNull();
+    expect(screen.queryByTestId('conv-bubble-collapse-pill')).toBeNull();
+  });
+
   it('shows the sender avatar and name above group space-origin user bubbles', () => {
     render(
       <MessageTurnView

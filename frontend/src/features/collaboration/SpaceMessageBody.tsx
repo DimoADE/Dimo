@@ -1,13 +1,5 @@
-import {
-  memo,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
-import { Check, ChevronDown, ChevronUp, Forward } from 'lucide-react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
+import { Check, Forward } from 'lucide-react';
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat';
 import { parseForwardedMessagePayload } from '@/features/bots/chat/forwardedMessage';
 
@@ -16,6 +8,14 @@ import { Input } from '@/components/ui/input';
 
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { AstryxMarkdown } from '@/components/NormalizedConversation/AstryxMarkdown';
+import {
+  COLLAPSIBLE_MESSAGE_MAX_HEIGHT_PX,
+  COLLAPSIBLE_MESSAGE_OVERFLOW_CHAR_THRESHOLD,
+  COLLAPSIBLE_MESSAGE_OVERFLOW_LINE_THRESHOLD,
+  CollapsibleMessageBubbleContent,
+  countCollapsibleMessageLines,
+  estimateCollapsibleMessageOverflows,
+} from '@/components/NormalizedConversation/CollapsibleMessageBubble';
 import { InlineVisualBlock } from '@/components/NormalizedConversation/visuals/InlineVisualBlock';
 import { PermissionRequestCard } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { AskQuestionToolCard } from '@/components/NormalizedConversation/tools/AskQuestionToolCard';
@@ -730,52 +730,14 @@ function SpaceHandoffCard({
   );
 }
 
-export const SPACE_MESSAGE_MAX_HEIGHT_PX = 240;
-export const SPACE_MESSAGE_OVERFLOW_LINE_THRESHOLD = 10;
-export const SPACE_MESSAGE_OVERFLOW_CHAR_THRESHOLD = 420;
-
-const sharedBubbleResizeCallbacks = new WeakMap<Element, () => void>();
-let sharedBubbleResizeObserver: ResizeObserver | null = null;
-let sharedBubbleResizeObserverCtor: typeof ResizeObserver | undefined;
-
-function observeBubbleResize(
-  element: Element,
-  onResize: () => void
-): (() => void) | undefined {
-  if (typeof ResizeObserver === 'undefined') return undefined;
-  if (
-    !sharedBubbleResizeObserver ||
-    sharedBubbleResizeObserverCtor !== ResizeObserver
-  ) {
-    sharedBubbleResizeObserverCtor = ResizeObserver;
-    sharedBubbleResizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        sharedBubbleResizeCallbacks.get(entry.target)?.();
-      }
-    });
-  }
-  sharedBubbleResizeCallbacks.set(element, onResize);
-  sharedBubbleResizeObserver.observe(element);
-  return () => {
-    sharedBubbleResizeCallbacks.delete(element);
-    sharedBubbleResizeObserver?.unobserve(element);
-  };
-}
-
-export function countSpaceMessageLines(text: string): number {
-  const normalized = text.replace(/\r\n/g, '\n').trim();
-  if (!normalized) return 0;
-  return normalized.split('\n').length;
-}
-
-export function estimateSpaceMessageOverflows(text: string): boolean {
-  const normalized = text.replace(/\r\n/g, '\n').trim();
-  if (!normalized) return false;
-  if (normalized.length > SPACE_MESSAGE_OVERFLOW_CHAR_THRESHOLD) {
-    return true;
-  }
-  return normalized.split('\n').length > SPACE_MESSAGE_OVERFLOW_LINE_THRESHOLD;
-}
+export const SPACE_MESSAGE_MAX_HEIGHT_PX = COLLAPSIBLE_MESSAGE_MAX_HEIGHT_PX;
+export const SPACE_MESSAGE_OVERFLOW_LINE_THRESHOLD =
+  COLLAPSIBLE_MESSAGE_OVERFLOW_LINE_THRESHOLD;
+export const SPACE_MESSAGE_OVERFLOW_CHAR_THRESHOLD =
+  COLLAPSIBLE_MESSAGE_OVERFLOW_CHAR_THRESHOLD;
+export const countSpaceMessageLines = countCollapsibleMessageLines;
+export const estimateSpaceMessageOverflows =
+  estimateCollapsibleMessageOverflows;
 
 function CollapsibleSpaceBubbleContent({
   measureText,
@@ -786,191 +748,15 @@ function CollapsibleSpaceBubbleContent({
   streaming?: boolean;
   children: ReactNode;
 }) {
-  const wrapperRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const wasStreamingRef = useRef(Boolean(streaming));
-  const [needsCollapse, setNeedsCollapse] = useState(() =>
-    estimateSpaceMessageOverflows(measureText)
-  );
-  const lineCount = useMemo(
-    () => countSpaceMessageLines(measureText),
-    [measureText]
-  );
-
-  const measureTextRef = useRef(measureText);
-  measureTextRef.current = measureText;
-  const measureRafRef = useRef<number | null>(null);
-
-  const streamingRef = useRef(Boolean(streaming));
-  streamingRef.current = Boolean(streaming);
-
-  const measureOverflow = useCallback(() => {
-    if (streamingRef.current) return;
-    if (
-      typeof document !== 'undefined' &&
-      document.visibilityState === 'hidden'
-    ) {
-      return;
-    }
-    const element = contentRef.current;
-    if (!element) return;
-    if (element.scrollHeight > 0 || element.clientHeight > 0) {
-      const scrollHeight = element.scrollHeight;
-      setNeedsCollapse((prev) =>
-        prev
-          ? scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX - 4
-          : scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX + 4
-      );
-    } else {
-      setNeedsCollapse(estimateSpaceMessageOverflows(measureTextRef.current));
-    }
-  }, []);
-
-  const scheduleMeasureOverflow = useCallback(() => {
-    if (streamingRef.current) return;
-    if (
-      typeof window === 'undefined' ||
-      typeof window.requestAnimationFrame !== 'function'
-    ) {
-      measureOverflow();
-      return;
-    }
-    if (measureRafRef.current !== null) return;
-    measureRafRef.current = window.requestAnimationFrame(() => {
-      measureRafRef.current = null;
-      measureOverflow();
-    });
-  }, [measureOverflow]);
-
-  useLayoutEffect(() => {
-    if (wasStreamingRef.current && !streaming) {
-      setIsExpanded(false);
-      measureOverflow();
-    }
-    wasStreamingRef.current = Boolean(streaming);
-  }, [measureOverflow, streaming]);
-
-  useLayoutEffect(() => {
-    if (streaming) return;
-    const element = contentRef.current;
-    if (!element) return;
-
-    measureOverflow();
-    const stopObserving = observeBubbleResize(element, scheduleMeasureOverflow);
-
-    return () => {
-      stopObserving?.();
-      if (measureRafRef.current !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(measureRafRef.current);
-        measureRafRef.current = null;
-      }
-    };
-  }, [measureOverflow, scheduleMeasureOverflow, streaming]);
-
-  useLayoutEffect(() => {
-    if (streaming) return;
-    scheduleMeasureOverflow();
-  }, [measureText, scheduleMeasureOverflow, streaming]);
-
-  const isCollapsed = !streaming && needsCollapse && !isExpanded;
-  const expandLabel = i18n.t('panels:ui.spaceMessage.expandAll', '展开全部');
-  const expandLineHint =
-    lineCount > SPACE_MESSAGE_OVERFLOW_LINE_THRESHOLD
-      ? ` · ${i18n.t('panels:ui.spaceMessage.lineCount', {
-          count: lineCount,
-          defaultValue: `${lineCount} 行`,
-        })}`
-      : '';
-  const collapseLabel = i18n.t(
-    'panels:ui.spaceMessage.collapseAll',
-    '收起全部'
-  );
-
   return (
-    <div
-      ref={wrapperRef}
-      className="collaboration-bubble-collapsible"
-      data-collapsed={isCollapsed ? 'true' : 'false'}
-      data-testid="collaboration-bubble-collapsible"
+    <CollapsibleMessageBubbleContent
+      measureText={measureText}
+      streaming={streaming}
+      classPrefix="collaboration-bubble"
+      scrollContainerSelector=".collaboration-thread-log"
     >
-      <div
-        ref={contentRef}
-        className="collaboration-bubble-collapsible-body"
-        data-testid="collaboration-bubble-collapsible-body"
-      >
-        {children}
-      </div>
-      {isCollapsed ? (
-        <div
-          className="collaboration-bubble-collapsible-fade"
-          data-testid="collaboration-bubble-collapsible-fade"
-        >
-          <button
-            type="button"
-            className="collaboration-bubble-expand-pill"
-            data-testid="collaboration-bubble-expand-pill"
-            aria-label={expandLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              setIsExpanded(true);
-            }}
-          >
-            <span>
-              {expandLabel}
-              {expandLineHint}
-            </span>
-            <ChevronDown
-              className="collaboration-bubble-expand-pill-icon"
-              aria-hidden="true"
-            />
-          </button>
-        </div>
-      ) : !streaming && needsCollapse && isExpanded ? (
-        <div
-          className="collaboration-bubble-collapsible-footer"
-          data-testid="collaboration-bubble-collapsible-footer"
-        >
-          <button
-            type="button"
-            className="collaboration-bubble-expand-pill collaboration-bubble-collapse-pill"
-            data-testid="collaboration-bubble-collapse-pill"
-            aria-label={collapseLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              const wrapperEl = wrapperRef.current;
-              const logEl = wrapperEl?.closest(
-                '.collaboration-thread-log'
-              ) as HTMLElement | null;
-              const topDeltaBeforeCollapse =
-                wrapperEl && logEl
-                  ? wrapperEl.getBoundingClientRect().top -
-                    logEl.getBoundingClientRect().top
-                  : 0;
-              setIsExpanded(false);
-              if (logEl && topDeltaBeforeCollapse < 0) {
-                requestAnimationFrame(() => {
-                  const nextWrapper = wrapperRef.current;
-                  if (!nextWrapper) return;
-                  const delta =
-                    nextWrapper.getBoundingClientRect().top -
-                    logEl.getBoundingClientRect().top;
-                  if (delta < 12) {
-                    logEl.scrollTop = Math.max(0, logEl.scrollTop + delta - 16);
-                  }
-                });
-              }
-            }}
-          >
-            <span>{collapseLabel}</span>
-            <ChevronUp
-              className="collaboration-bubble-expand-pill-icon"
-              aria-hidden="true"
-            />
-          </button>
-        </div>
-      ) : null}
-    </div>
+      {children}
+    </CollapsibleMessageBubbleContent>
   );
 }
 
