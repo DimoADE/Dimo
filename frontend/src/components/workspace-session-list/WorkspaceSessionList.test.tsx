@@ -168,6 +168,7 @@ describe('WorkspaceSessionList', () => {
       '.workspace-session-card-workspace'
     )!;
     expect(workspaceLine).toHaveTextContent('Dimo');
+    expect(workspaceLine).toHaveTextContent('待办');
     expect(
       within(card as HTMLElement).getByRole('img', { name: '待办' })
     ).toBeInTheDocument();

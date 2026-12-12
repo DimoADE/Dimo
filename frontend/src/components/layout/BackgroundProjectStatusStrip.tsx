@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -54,8 +54,7 @@ function mapRecentConversationToSnapshot(
     sessionId: entry.id,
     workspaceId: entry.workspace_id,
     taskId: entry.task_id ?? null,
-    title:
-      entry.title?.trim() || t('panels:windowManager.sessionFallbackName'),
+    title: entry.title?.trim() || t('panels:windowManager.sessionFallbackName'),
     subtitle: entry.model?.trim() || entry.agent_id || '',
     statusLabel,
     visualState,
@@ -180,14 +179,16 @@ export function selectBackgroundActiveProjects(
   return ranked.map((entry) => entry.item);
 }
 
-function resolvePillStyles(visualState: BackgroundProjectVisualState): string {
+function resolveSegmentStyles(
+  visualState: BackgroundProjectVisualState
+): string {
   switch (visualState) {
     case 'error-unread':
-      return 'border-destructive/40 bg-destructive/10 text-foreground hover:border-destructive/60 hover:bg-destructive/15';
+      return 'background-project-seg--error';
     case 'loading':
-      return 'border-primary/35 bg-primary/10 text-foreground hover:border-primary/55 hover:bg-primary/15';
+      return '';
     case 'success-unread':
-      return 'border-[hsl(var(--success)/0.4)] bg-[hsl(var(--success)/0.1)] text-foreground hover:border-[hsl(var(--success)/0.6)] hover:bg-[hsl(var(--success)/0.15)]';
+      return 'background-project-seg--done';
   }
 }
 
@@ -348,6 +349,11 @@ export function BackgroundProjectStatusStrip() {
     switchProject(item.id);
   };
 
+  const handleDismissProject = (projectId: string) => {
+    setHoveredProjectId((prev) => (prev === projectId ? null : prev));
+    markProjectAlertRead(projectId);
+  };
+
   return (
     <div
       role="region"
@@ -357,249 +363,337 @@ export function BackgroundProjectStatusStrip() {
     >
       <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border/70" />
 
-      {visibleItems.map((item) => {
-        const statusLabel = resolveStatusLabel(item);
-        const showPreview = hoveredProjectId === item.id && !overflowOpen;
-        const previewSessions = item.recentSessions.slice(
-          0,
-          MAX_PREVIEW_SESSIONS
-        );
+      <div
+        data-testid="background-project-dock"
+        className="background-project-dock min-w-0"
+      >
+        {visibleItems.map((item, index) => {
+          const statusLabel = resolveStatusLabel(item);
+          const showPreview = hoveredProjectId === item.id && !overflowOpen;
+          const previewSessions = item.recentSessions.slice(
+            0,
+            MAX_PREVIEW_SESSIONS
+          );
+          const canDismiss = item.visualState !== 'loading';
 
-        return (
-          <div
-            key={item.id}
-            className="relative flex min-w-0 items-center"
-            onMouseEnter={() => setHoveredProjectId(item.id)}
-            onMouseLeave={() =>
-              setHoveredProjectId((prev) => (prev === item.id ? null : prev))
-            }
-          >
-            <button
-              type="button"
-              data-testid={`background-project-pill-${item.id}`}
-              aria-label={`${t('statusbar:openProject', { name: item.displayName })} · ${statusLabel}`}
-              onFocus={() => setHoveredProjectId(item.id)}
-              onBlur={() =>
-                setHoveredProjectId((prev) => (prev === item.id ? null : prev))
-              }
-              onClick={() => handleSelectProject(item)}
-              className={cn(
-                'inline-flex h-6 max-w-40 items-center gap-1.5 rounded-full border px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                resolvePillStyles(item.visualState)
-              )}
-            >
-              {item.visualState === 'loading' ? (
-                <Loader2
-                  data-testid={`background-project-spinner-${item.id}`}
-                  className="h-3 w-3 shrink-0 animate-spin text-primary"
-                  aria-hidden="true"
-                />
-              ) : (
+          return (
+            <Fragment key={item.id}>
+              {index > 0 ? (
                 <span
-                  data-testid={`background-project-dot-${item.id}`}
-                  className={cn(
-                    'h-2 w-2 shrink-0 animate-pulse rounded-full',
-                    item.visualState === 'error-unread'
-                      ? 'bg-destructive'
-                      : 'bg-[hsl(var(--success))]'
-                  )}
                   aria-hidden="true"
+                  className="h-2.5 w-px shrink-0 bg-border/80"
                 />
-              )}
-
-              <span className="min-w-0 truncate">{item.displayName}</span>
-
-              {item.isRunning && item.runningCount > 1 ? (
-                <span
-                  data-testid={`background-project-running-count-${item.id}`}
-                  className="shrink-0 text-[10px] font-semibold text-muted-foreground tabular-nums"
-                >
-                  {item.runningCount}
-                </span>
               ) : null}
-            </button>
-
-            {showPreview ? (
               <div
-                data-testid={`background-project-preview-${item.id}`}
-                className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-xl"
+                className="relative flex h-full min-w-0 items-center"
+                onMouseEnter={() => setHoveredProjectId(item.id)}
+                onMouseLeave={() =>
+                  setHoveredProjectId((prev) =>
+                    prev === item.id ? null : prev
+                  )
+                }
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate text-xs font-semibold text-foreground">
-                    {item.displayName}
-                  </span>
-                  <span
-                    className={cn(
-                      'shrink-0 text-[10px] font-medium tabular-nums',
-                      item.visualState === 'error-unread'
-                        ? 'text-destructive'
-                        : item.visualState === 'loading'
-                          ? 'text-primary'
-                          : 'text-[hsl(var(--success))]'
-                    )}
-                  >
-                    {statusLabel}
-                  </span>
-                </div>
-
-                {item.compactPath ? (
-                  <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                    {item.compactPath}
-                  </div>
-                ) : null}
-
-                {item.alert?.unread ? (
-                  <div
-                    className={cn(
-                      'mt-2 rounded-md border px-2 py-1.5 text-[11px]',
-                      item.alert.kind === 'error'
-                        ? 'border-destructive/30 bg-destructive/10 text-foreground'
-                        : 'border-[hsl(var(--success)/0.35)] bg-[hsl(var(--success)/0.1)] text-foreground'
-                    )}
-                  >
-                    <div className="truncate font-medium">
-                      {item.alert.description || item.alert.title}
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="mt-2">
-                  <div className="mb-1.5 truncate text-[11px] font-medium text-muted-foreground">
-                    {t('panels:projectActivity.recentSessions')}
-                  </div>
-                  {previewSessions.length === 0 ? (
-                    loadingPreviewProjectId === item.id ? (
-                      <div className="flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1.5 text-xs text-muted-foreground">
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                        <span>{t('panels:projectActivity.recentSessions')}</span>
-                      </div>
-                    ) : (
-                      <div className="rounded-md border border-border/60 bg-background/60 px-2 py-1.5 text-xs text-muted-foreground">
-                        {t('panels:projectActivity.noRecentSessions')}
-                      </div>
-                    )
-                  ) : (
-                    <div className="space-y-1.5">
-                      {previewSessions.map((session) => (
-                        <div
-                          key={session.sessionId}
-                          className="rounded-md border border-border/60 bg-background/60 px-2 py-1.5"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            {session.visualState === 'loading' ? (
-                              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
-                            ) : (
-                              <span
-                                className={cn(
-                                  'h-2 w-2 shrink-0 rounded-full',
-                                  session.visualState === 'error'
-                                    ? 'bg-destructive'
-                                    : session.visualState === 'success'
-                                      ? 'bg-[hsl(var(--success))]'
-                                      : 'bg-muted-foreground/60'
-                                )}
-                              />
-                            )}
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                              {formatRecentSessionTitle(session.title)}
-                            </span>
-                            <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
-                              {session.statusLabel}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
-                            {session.subtitle}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                <div
+                  className={cn(
+                    'background-project-seg',
+                    resolveSegmentStyles(item.visualState)
                   )}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
-
-      {overflowItems.length > 0 ? (
-        <Popover
-          open={overflowOpen}
-          onOpenChange={(nextOpen) => {
-            setOverflowOpen(nextOpen);
-            if (nextOpen) {
-              setHoveredProjectId(null);
-            }
-          }}
-        >
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid="background-project-overflow-trigger"
-              aria-label={t('statusbar:backgroundProjects.moreProjectsAria', {
-                count: overflowItems.length,
-              })}
-              className="inline-flex h-6 shrink-0 items-center justify-center rounded-full border border-border/80 bg-muted/70 px-2 text-[11px] font-semibold text-foreground tabular-nums transition-colors hover:border-foreground/30 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              +{overflowItems.length}
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            side="top"
-            align="start"
-            sideOffset={8}
-            data-testid="background-project-overflow-popover"
-            className="w-72 rounded-xl border border-border bg-popover p-2 text-xs text-popover-foreground shadow-lg"
-          >
-            <div className="mb-1.5 px-1.5 text-[11px] font-medium text-muted-foreground">
-              {t('statusbar:backgroundProjects.moreProjectsTitle')}
-            </div>
-            <div className="space-y-1">
-              {overflowItems.map((item) => {
-                const statusLabel = resolveStatusLabel(item);
-                const subtitle =
-                  item.alert?.description || item.compactPath || statusLabel;
-                return (
+                >
                   <button
-                    key={item.id}
                     type="button"
-                    data-testid={`background-project-overflow-item-${item.id}`}
+                    data-testid={`background-project-pill-${item.id}`}
+                    aria-label={`${t('statusbar:openProject', { name: item.displayName })} · ${statusLabel}`}
+                    onFocus={() => setHoveredProjectId(item.id)}
+                    onBlur={() =>
+                      setHoveredProjectId((prev) =>
+                        prev === item.id ? null : prev
+                      )
+                    }
                     onClick={() => handleSelectProject(item)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={cn(
+                      'inline-flex h-full min-w-0 items-center gap-1.5 rounded-full text-[11.5px] font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                      canDismiss ? 'pl-2 pr-0.5' : 'px-2'
+                    )}
                   >
                     {item.visualState === 'loading' ? (
                       <Loader2
-                        className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+                        data-testid={`background-project-spinner-${item.id}`}
+                        className="h-3 w-3 shrink-0 animate-spin text-[var(--session-status-inprogress)]"
+                        aria-hidden="true"
+                      />
+                    ) : item.visualState === 'error-unread' ? (
+                      <AlertCircle
+                        data-testid={`background-project-dot-${item.id}`}
+                        className="h-3 w-3 shrink-0 text-destructive"
                         aria-hidden="true"
                       />
                     ) : (
-                      <span
-                        className={cn(
-                          'h-2 w-2 shrink-0 animate-pulse rounded-full',
-                          item.visualState === 'error-unread'
-                            ? 'bg-destructive'
-                            : 'bg-[hsl(var(--success))]'
-                        )}
+                      <CheckCircle2
+                        data-testid={`background-project-dot-${item.id}`}
+                        className="h-3 w-3 shrink-0 text-[var(--status-success-text)]"
                         aria-hidden="true"
                       />
                     )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium text-foreground">
-                        {item.displayName}
+
+                    <span className="min-w-0 truncate">{item.displayName}</span>
+
+                    {item.isRunning && item.runningCount > 1 ? (
+                      <span
+                        data-testid={`background-project-running-count-${item.id}`}
+                        className="shrink-0 text-[10.5px] font-medium text-muted-foreground tabular-nums"
+                      >
+                        {item.runningCount}
                       </span>
-                      <span className="block truncate text-[11px] text-muted-foreground">
-                        {subtitle}
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-[10px] font-medium text-muted-foreground tabular-nums">
-                      {statusLabel}
-                    </span>
+                    ) : null}
                   </button>
-                );
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
-      ) : null}
+
+                  {canDismiss ? (
+                    <button
+                      type="button"
+                      data-testid={`background-project-dismiss-${item.id}`}
+                      aria-label={t(
+                        'statusbar:backgroundProjects.dismissAria',
+                        { name: item.displayName }
+                      )}
+                      title={t('statusbar:backgroundProjects.dismissAria', {
+                        name: item.displayName,
+                      })}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleDismissProject(item.id);
+                      }}
+                      className="mr-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-current/70 outline-none transition-colors hover:bg-foreground/10 hover:text-current focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <X className="h-2.5 w-2.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {showPreview ? (
+                  <div
+                    data-testid={`background-project-preview-${item.id}`}
+                    className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-[calc(100vw-1rem)] overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[var(--shadow-popover)]"
+                  >
+                    <div className="border-b border-border/80 px-2.5 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="min-w-0 truncate text-xs font-semibold text-foreground">
+                          {item.displayName}
+                        </span>
+                        <span
+                          className={cn(
+                            'shrink-0 text-[10.5px] font-semibold tabular-nums',
+                            item.visualState === 'error-unread'
+                              ? 'text-destructive'
+                              : item.visualState === 'loading'
+                                ? 'text-[var(--session-status-inprogress)]'
+                                : 'text-[var(--status-success-text)]'
+                          )}
+                        >
+                          {statusLabel}
+                        </span>
+                      </div>
+
+                      {item.compactPath ? (
+                        <div className="mt-0.5 truncate font-mono text-[10.5px] text-muted-foreground">
+                          {item.compactPath}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {item.alert?.unread &&
+                    (item.alert.description || item.alert.title) &&
+                    item.alert.description !== statusLabel ? (
+                      <div
+                        className={cn(
+                          'mx-2 mt-2 rounded-md border px-2 py-1.5 text-[11px]',
+                          item.alert.kind === 'error'
+                            ? 'border-destructive/30 bg-destructive/10 text-foreground'
+                            : 'border-[hsl(var(--success)/0.35)] bg-[hsl(var(--success)/0.1)] text-foreground'
+                        )}
+                      >
+                        <div className="truncate font-medium">
+                          {item.alert.description || item.alert.title}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="p-1.5">
+                      <div className="mb-1 px-1.5 text-[10.5px] font-medium text-muted-foreground">
+                        {t('panels:projectActivity.recentSessions')}
+                      </div>
+                      {previewSessions.length === 0 ? (
+                        loadingPreviewProjectId === item.id ? (
+                          <div className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground">
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                            <span>
+                              {t('panels:projectActivity.recentSessions')}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="rounded-md px-2 py-1.5 text-xs text-muted-foreground">
+                            {t('panels:projectActivity.noRecentSessions')}
+                          </div>
+                        )
+                      ) : (
+                        <div className="space-y-0.5">
+                          {previewSessions.map((session) => (
+                            <div
+                              key={session.sessionId}
+                              className="rounded-md px-2 py-1.5"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                {session.visualState === 'loading' ? (
+                                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--session-status-inprogress)]" />
+                                ) : session.visualState === 'error' ? (
+                                  <AlertCircle className="h-3 w-3 shrink-0 text-destructive" />
+                                ) : session.visualState === 'success' ? (
+                                  <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-success-text)]" />
+                                ) : (
+                                  <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/60" />
+                                )}
+                                <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                                  {formatRecentSessionTitle(session.title)}
+                                </span>
+                                <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                                  {session.statusLabel}
+                                </span>
+                              </div>
+                              {session.subtitle ? (
+                                <div className="mt-0.5 truncate pl-5 text-[10px] text-muted-foreground">
+                                  {session.subtitle}
+                                </div>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between border-t border-border/80 bg-muted/40 px-2.5 py-1.5 text-[10.5px] text-muted-foreground">
+                      <span>
+                        {t('statusbar:backgroundProjects.clickToSwitch')}
+                      </span>
+                      {canDismiss ? (
+                        <span>
+                          {t('statusbar:backgroundProjects.clickToDismiss')}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </Fragment>
+          );
+        })}
+
+        {overflowItems.length > 0 ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="h-2.5 w-px shrink-0 bg-border/80"
+            />
+            <Popover
+              open={overflowOpen}
+              onOpenChange={(nextOpen) => {
+                setOverflowOpen(nextOpen);
+                if (nextOpen) {
+                  setHoveredProjectId(null);
+                }
+              }}
+            >
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="background-project-overflow-trigger"
+                  aria-label={t(
+                    'statusbar:backgroundProjects.moreProjectsAria',
+                    {
+                      count: overflowItems.length,
+                    }
+                  )}
+                  className="inline-flex h-full shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold text-muted-foreground tabular-nums outline-none transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  +{overflowItems.length}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                data-testid="background-project-overflow-popover"
+                className="w-72 rounded-lg border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-[var(--shadow-popover)]"
+              >
+                <div className="mb-1 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  {t('statusbar:backgroundProjects.moreProjectsTitle')}
+                </div>
+                <div className="space-y-0.5">
+                  {overflowItems.map((item) => {
+                    const statusLabel = resolveStatusLabel(item);
+                    const subtitle =
+                      item.alert?.description ||
+                      item.compactPath ||
+                      statusLabel;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-1 rounded-md transition-colors hover:bg-accent/60"
+                      >
+                        <button
+                          type="button"
+                          data-testid={`background-project-overflow-item-${item.id}`}
+                          onClick={() => handleSelectProject(item)}
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        >
+                          {item.visualState === 'loading' ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--session-status-inprogress)]"
+                              aria-hidden="true"
+                            />
+                          ) : item.visualState === 'error-unread' ? (
+                            <AlertCircle
+                              className="h-3.5 w-3.5 shrink-0 text-destructive"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <CheckCircle2
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--status-success-text)]"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium text-foreground">
+                              {item.displayName}
+                            </span>
+                            <span className="block truncate text-[11px] text-muted-foreground">
+                              {subtitle}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[10px] font-medium text-muted-foreground tabular-nums">
+                            {statusLabel}
+                          </span>
+                        </button>
+                        {item.visualState !== 'loading' ? (
+                          <button
+                            type="button"
+                            aria-label={t(
+                              'statusbar:backgroundProjects.dismissAria',
+                              { name: item.displayName }
+                            )}
+                            onClick={() => handleDismissProject(item.id)}
+                            className="mr-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                          >
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

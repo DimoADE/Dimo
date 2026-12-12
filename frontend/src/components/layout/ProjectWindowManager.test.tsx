@@ -88,7 +88,10 @@ vi.mock('@/lib/desktopShell', () => ({
 import { ProjectWindowManager } from './ProjectWindowManager';
 
 describe('ProjectWindowManager aggregated project_summary_stream', () => {
-  const listenersByChannel = new Map<string, Array<(payload: unknown) => void>>();
+  const listenersByChannel = new Map<
+    string,
+    Array<(payload: unknown) => void>
+  >();
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -228,7 +231,8 @@ describe('ProjectWindowManager aggregated project_summary_stream', () => {
     });
 
     await waitFor(() => {
-      const proj3 = useWindowProjectsStore.getState().projectSnapshots['proj-3'];
+      const proj3 =
+        useWindowProjectsStore.getState().projectSnapshots['proj-3'];
       expect(proj3?.hasRunning).toBe(true);
       expect(proj3?.runningCount).toBe(3);
       expect(proj3?.hasSessions).toBe(true);
@@ -361,5 +365,69 @@ describe('ProjectWindowManager aggregated project_summary_stream', () => {
       ).toBe(4);
     });
     expect(callCount).toBe(2);
+  });
+
+  it('creates an unread completion alert when a background project finishes all running sessions so it stays visible in the status dock', async () => {
+    backendCallMock.mockImplementation(async (command: string) => {
+      if (command === SUBSCRIBE_PROJECT_SUMMARIES_COMMAND) {
+        return {
+          summaries: [
+            {
+              projectId: 'proj-2',
+              runningCount: 2,
+              inReviewCount: 0,
+              unreadCount: 0,
+              errorCount: 0,
+              activeWorkspaceCount: 1,
+              hasSessions: true,
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/projects/proj-1']}>
+        <ProjectWindowManager />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(
+        useWindowProjectsStore.getState().projectSnapshots['proj-2']?.hasRunning
+      ).toBe(true);
+    });
+
+    const deltaEvent: ProjectSummariesEvent = {
+      kind: 'delta',
+      updated: [
+        {
+          projectId: 'proj-2',
+          runningCount: 0,
+          inReviewCount: 0,
+          unreadCount: 1,
+          errorCount: 0,
+          activeWorkspaceCount: 1,
+          hasSessions: true,
+        },
+      ],
+      removedProjectIds: [],
+    };
+
+    await act(async () => {
+      for (const handler of listenersByChannel.get(
+        PROJECT_SUMMARIES_EVENT_CHANNEL
+      ) ?? []) {
+        handler(deltaEvent);
+      }
+    });
+
+    await waitFor(() => {
+      const alert = useWindowProjectsStore.getState().projectAlerts['proj-2'];
+      expect(alert).toBeDefined();
+      expect(alert?.kind).toBe('success');
+      expect(alert?.unread).toBe(true);
+    });
   });
 });

@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentManagementView } from 'shared/types';
+import { HOST_BROWSER_MAX_Z_INDEX } from '@/features/host-browser/electronBrowserViewportLayout';
 
 import { AgentStatusMenu } from './AgentStatusMenu';
 
@@ -224,7 +227,9 @@ describe('AgentStatusMenu', () => {
     expect(onOpenAgentSettings).toHaveBeenCalledWith('grok');
   });
 
-  it('places default beside Agent name, update chip before status badge, and aligns columns', () => {
+  it('places default beside Agent name, update chip before status dot, and renders footer actions', () => {
+    const onOpenAgentSettings = vi.fn();
+    const onRefreshPlanUsage = vi.fn();
     render(
       <AgentStatusMenu
         agents={[
@@ -241,7 +246,8 @@ describe('AgentStatusMenu', () => {
         ]}
         defaultAgentId="claude_code"
         updatableAgentIds={new Set(['claude_code', 'codex'])}
-        onOpenAgentSettings={vi.fn()}
+        onOpenAgentSettings={onOpenAgentSettings}
+        onRefreshPlanUsage={onRefreshPlanUsage}
       />
     );
 
@@ -249,34 +255,34 @@ describe('AgentStatusMenu', () => {
       screen.getByRole('button', { name: /默认 Agent：Claude Code/ })
     );
 
-    const list = screen.getByRole('list');
-    expect(list.className).toMatch(/grid/);
     const claude = screen.getByRole('listitem', { name: /Claude Code/ });
     const codex = screen.getByRole('listitem', { name: /Codex/ });
-    expect(claude.className).toMatch(/subgrid/);
-    expect(codex.className).toMatch(/subgrid/);
-    expect(claude.children).toHaveLength(4);
-    expect(codex.children).toHaveLength(4);
 
-    // Column 2: Agent name + "默认" badge right next to it
-    expect(claude.children[1]).toHaveTextContent('Claude Code');
+    expect(within(claude).getByText('默认')).toBeInTheDocument();
+    expect(within(codex).queryByText('默认')).toBeNull();
     expect(
-      within(claude.children[1] as HTMLElement).getByText('默认')
-    ).toBeInTheDocument();
-    expect(codex.children[1]).toHaveTextContent('Codex');
-    expect(
-      within(codex.children[1] as HTMLElement).queryByText('默认')
-    ).toBeNull();
+      within(claude).getByRole('button', { name: '可更新' })
+    ).toBeVisible();
+    expect(within(codex).getByRole('button', { name: '可更新' })).toBeVisible();
+    expect(within(claude).getByRole('status')).toHaveAttribute(
+      'data-status',
+      'ready'
+    );
+    expect(within(codex).getByRole('status')).toHaveAttribute(
+      'data-status',
+      'ready'
+    );
 
-    // Column 3: Preflight-style "可更新" component to the left of the status badge
-    expect(claude.children[2]).toHaveTextContent('可更新');
-    expect(claude.children[2].querySelector('svg')).not.toBeNull();
-    expect(codex.children[2]).toHaveTextContent('可更新');
-    expect(codex.children[2].querySelector('svg')).not.toBeNull();
+    const manageBtn = screen.getByTestId('agent-status-manage-btn');
+    expect(manageBtn).toHaveTextContent('2 个可更新 · 管理 Agent');
+    fireEvent.click(manageBtn);
+    expect(onOpenAgentSettings).toHaveBeenCalledWith('claude_code');
 
-    // Column 4: Merged status badge on the far right
-    expect(claude.children[3]).toHaveTextContent('已就绪');
-    expect(codex.children[3]).toHaveTextContent('已就绪');
+    fireEvent.mouseEnter(
+      screen.getByRole('button', { name: /默认 Agent：Claude Code/ })
+    );
+    fireEvent.click(screen.getByTestId('agent-status-footer-refresh-btn'));
+    expect(onRefreshPlanUsage).toHaveBeenCalledTimes(1);
   });
 
   it('shows the ACP stepper while an install is running', () => {
@@ -340,8 +346,9 @@ describe('AgentStatusMenu', () => {
     expect(screen.getByText('检查')).toBeInTheDocument();
   });
 
-  it('renders subscription quota on separate rows (max 2 items per row) and omits empty rows for unsubscribed Agents', () => {
+  it('shows inline peak quota percentages and refresh control in the minimized capsule, and inline quota rows in the popover', () => {
     const onMenuOpen = vi.fn();
+    const onRefreshPlanUsage = vi.fn();
     render(
       <AgentStatusMenu
         agents={[
@@ -366,6 +373,7 @@ describe('AgentStatusMenu', () => {
         ]}
         defaultAgentId="claude_code"
         onMenuOpen={onMenuOpen}
+        onRefreshPlanUsage={onRefreshPlanUsage}
         planUsages={{
           claude_code: {
             planType: 'max',
@@ -419,21 +427,28 @@ describe('AgentStatusMenu', () => {
       />
     );
 
+    // Minimized capsule pill shows peak percentages per subscribed agent + direct refresh button
+    expect(
+      screen.getByTestId('agent-status-pill-item-claude_code')
+    ).toHaveTextContent('72%');
+    expect(
+      screen.getByTestId('agent-status-pill-item-antigravity')
+    ).toHaveTextContent('92%');
+    expect(screen.queryByTestId('agent-status-pill-item-codex')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-status-refresh-btn'));
+    expect(onRefreshPlanUsage).toHaveBeenCalledTimes(1);
+
     fireEvent.mouseEnter(
       screen.getByRole('button', { name: /默认 Agent：Claude Code/ })
     );
     expect(onMenuOpen).toHaveBeenCalledTimes(1);
 
-    const list = screen.getByRole('list');
-    expect(list.className).toMatch(/gap-y-2/);
-
-    // Claude Code: 2 quota items -> 1 bordered quota box below status row
+    // Claude Code: 2 quota items -> 1 inline quota row below status line
     const claudeItem = screen.getByRole('listitem', { name: 'Claude Code' });
-    expect(claudeItem.children).toHaveLength(5);
     const claudeBox = within(claudeItem).getByTestId(
       'agent-status-quota-box-claude_code'
     );
-    expect(claudeBox.className).toMatch(/\bborder\b/);
     const claudeRow0 = within(claudeBox).getByTestId(
       'agent-status-quota-row-claude_code-0'
     );
@@ -448,15 +463,13 @@ describe('AgentStatusMenu', () => {
       within(claudeBox).queryByTestId('agent-status-quota-row-claude_code-1')
     ).toBeNull();
 
-    // Antigravity: 4 quota items -> 2 quota rows inside 1 bordered quota box
+    // Antigravity: 4 quota items -> 2 inline quota rows
     const antigravityItem = screen.getByRole('listitem', {
       name: 'Antigravity',
     });
-    expect(antigravityItem.children).toHaveLength(5);
     const antigravityBox = within(antigravityItem).getByTestId(
       'agent-status-quota-box-antigravity'
     );
-    expect(antigravityBox.className).toMatch(/\bborder\b/);
     const antigravityRow0 = within(antigravityBox).getByTestId(
       'agent-status-quota-row-antigravity-0'
     );
@@ -479,14 +492,29 @@ describe('AgentStatusMenu', () => {
     ).toBeInTheDocument();
     expect(within(antigravityRow1).getByText('92%')).toBeInTheDocument();
 
-    // Codex (no subscription): strictly status row only, no extra/empty rows
+    // Codex (no subscription): strictly status line only, no extra/empty rows
     const codexItem = screen.getByRole('listitem', { name: 'Codex' });
-    expect(codexItem.children).toHaveLength(4);
     expect(
       within(codexItem).queryByTestId('agent-status-quota-box-codex')
     ).toBeNull();
     expect(
       within(codexItem).queryByTestId(/agent-status-quota-row-codex/)
     ).toBeNull();
+  });
+
+  it('stacks StatusBar above hosted Electron browser webviews so inline status popups are never covered', () => {
+    const statusBarSource = readFileSync(
+      resolve(__dirname, './StatusBar.tsx'),
+      'utf8'
+    );
+    const match = statusBarSource.match(
+      /workspace-chrome[^"]*?\bz-(?:\[(\d+)\]|(\d+))\b/
+    );
+    expect(match).not.toBeNull();
+    const statusBarZIndex = Number.parseInt(
+      match?.[1] ?? match?.[2] ?? '0',
+      10
+    );
+    expect(statusBarZIndex).toBeGreaterThan(HOST_BROWSER_MAX_Z_INDEX);
   });
 });

@@ -24,12 +24,11 @@ export function StatusBar() {
   const { config } = useUserSystem();
   const { state: agentManagementState } = useAgentManagement();
   const updatableAgentIds = useAgentAcpUpdates(agentManagementState.agents);
-  const { planUsagesByAgentId, refreshStale } = useActiveSubscriptionPlans(
-    agentManagementState.agents
-  );
+  const { planUsagesByAgentId, refreshStale, refreshAll, isRefreshing } =
+    useActiveSubscriptionPlans(agentManagementState.agents);
 
   return (
-    <div className="workspace-chrome relative z-20 flex h-9 shrink-0 select-none items-center justify-between gap-2 overflow-visible px-2 text-xs text-secondary-foreground">
+    <div className="workspace-chrome relative z-50 flex h-9 shrink-0 select-none items-center justify-between gap-2 overflow-visible px-2 text-xs text-secondary-foreground">
       <div className="flex min-w-0 items-center gap-2 overflow-visible">
         <AccountStatusMenu />
         <BasicGuideExitButton />
@@ -54,6 +53,8 @@ export function StatusBar() {
           operations={agentManagementState.operations}
           planUsages={planUsagesByAgentId}
           onMenuOpen={refreshStale}
+          onRefreshPlanUsage={refreshAll}
+          isRefreshingPlanUsage={isRefreshing}
           onOpenAgentSettings={openAgentSettings}
         />
       </div>

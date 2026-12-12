@@ -12,7 +12,10 @@
     "acpStepsAria": "ACP 安装进度",
     "goToStep": "转到第 {{stepNumber}} 步：{{label}}",
     "goToStepWithStatus": "转到第 {{stepNumber}} 步：{{label}}，{{status}}",
-    "stepCompleted": "已完成"
+    "stepCompleted": "已完成",
+    "refreshUsage": "刷新配额",
+    "manageAgents": "管理 Agent",
+    "updatesAndManage": "{{count}} 个可更新 · 管理 Agent"
   },
   "historyImport": {
     "title": "历史导入",
@@ -31,7 +34,10 @@
     "ariaLabel": "后台活跃项目",
     "runningStatus": "{{count}} 个会话运行中",
     "moreProjectsAria": "另外 {{count}} 个后台活跃项目",
-    "moreProjectsTitle": "更多后台活跃项目"
+    "moreProjectsTitle": "更多后台活跃项目",
+    "dismissAria": "忽略 {{name}} 的完成提醒",
+    "clickToSwitch": "点击切回该项目",
+    "clickToDismiss": "点 × 标记已读"
   },
   "backgroundTasksTitle": "{{count}} 个后台任务运行中",
   "updateAvailableTitle": "有新版本可更新",

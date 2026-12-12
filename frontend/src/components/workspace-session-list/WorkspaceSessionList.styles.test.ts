@@ -44,6 +44,26 @@ describe('workspace session group layout', () => {
     ).toBe('1rem');
   });
 
+  it('uses neutral group counts, semantic top-level status pills, and a vertical tree guide rail for mixed subgroups', () => {
+    const count = declarationsFor('.workspace-session-group-count');
+    const subgroups = declarationsFor('.workspace-session-subgroups');
+    const nestedHeader = declarationsFor(
+      '.workspace-session-group--nested > .workspace-session-group-header'
+    );
+    const inProgressCount = declarationsFor(
+      ".workspace-session-group:not(\n      .workspace-session-group--nested\n    )[data-status='inprogress']\n    > .workspace-session-group-header\n    .workspace-session-group-count"
+    );
+
+    expect(count.get('background')).toBe('transparent');
+    expect(count.get('color')).toBe('var(--text-muted)');
+    expect(subgroups.get('border-left')).toBe('1px solid var(--border-subtle)');
+    expect(nestedHeader.get('color')).toBe('var(--text-muted)');
+    expect(nestedHeader.get('font-weight')).toBe('500');
+    expect(inProgressCount.get('color')).toBe(
+      'var(--session-status-inprogress)'
+    );
+  });
+
   it('eases the search field width without an ambiguous Tailwind class', () => {
     const shell = declarationsFor('.workspace-session-search-shell');
     expect(shell.get('transition')).toBe(
@@ -130,5 +150,26 @@ describe('workspace session row surface', () => {
     expect(scroller.get('scrollbar-width')).toBe('none');
     expect(scrollbar.get('display')).toBe('none');
     expect(scrollbar.get('width')).toBe('0');
+  });
+
+  it('uses quiet borderless inset styling for detailed session rows with vertical marker and zero-reflow hover', () => {
+    const fullRow = declarationsFor('.workspace-session-row--full');
+    const fullSelected = declarationsFor(
+      '.workspace-session-row.workspace-session-row--full.is-selected'
+    );
+    const fullMarker = declarationsFor(
+      '.workspace-session-row--full .workspace-session-row-marker'
+    );
+    const fullActions = declarationsFor(
+      '.workspace-session-row--full .workspace-session-row-actions'
+    );
+
+    expect(fullRow.get('background')).toBe('transparent');
+    expect(fullRow.get('border')).toBe('1px solid transparent');
+    expect(fullSelected.get('border-color')).toBe('var(--border-subtle)');
+    expect(fullMarker.get('width')).toBe('3px');
+    expect(fullMarker.get('height')).toBe('0.75rem');
+    expect(fullActions.get('top')).toBe('0.4375rem');
+    expect(fullActions.get('bottom')).toBeUndefined();
   });
 });

@@ -642,7 +642,14 @@ function WorkspaceSessionSection({
             <WorkspaceSessionStatusLabel tone={groupStatusTone} />
           </span>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-left" title={label}>
+          <span
+            className={cn(
+              'workspace-session-group-label min-w-0 flex-1 truncate text-left',
+              icon === 'folder' &&
+                'workspace-session-group-label--workspace font-mono'
+            )}
+            title={label}
+          >
             {label}
           </span>
         )}

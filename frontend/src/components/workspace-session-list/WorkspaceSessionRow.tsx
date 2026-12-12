@@ -403,38 +403,70 @@ export function WorkspaceSessionRow({
                         sessionTitleIsCjk(title) && 'is-cjk'
                       )}
                     >
-                      {session.collaboration ? (
-                        <CollaborationSessionTitle
-                          conversationId={session.id}
-                          collaboration={session.collaboration}
-                          className="inline-flex max-w-full align-middle"
-                        />
-                      ) : (
-                        title
-                      )}
+                      <span className="min-w-0 truncate">
+                        {session.collaboration ? (
+                          <CollaborationSessionTitle
+                            conversationId={session.id}
+                            collaboration={session.collaboration}
+                            className="inline-flex max-w-full align-middle"
+                          />
+                        ) : (
+                          title
+                        )}
+                      </span>
                       {isPinned ? (
                         <Pin
-                          className="ml-1 inline h-3 w-3 text-primary"
+                          data-testid="workspace-session-pinned-indicator"
+                          className="h-3 w-3 shrink-0 text-primary"
                           aria-hidden="true"
                         />
                       ) : null}
                     </span>
-                    {showStatusLight ? (
-                      <span
-                        role="img"
-                        aria-label={statusLabel}
-                        title={statusLabel}
-                        className={`workspace-session-card-status workspace-session-status workspace-session-status--${tone}`}
-                      />
-                    ) : null}
+                    <span className="workspace-session-card-meta-idle">
+                      {showStatusLight ? (
+                        <span
+                          role="img"
+                          aria-label={statusLabel}
+                          title={statusLabel}
+                          className="workspace-session-card-status workspace-session-status-slot"
+                        >
+                          <WorkspaceSessionStatusIndicator
+                            tone={tone}
+                            className="workspace-session-row-status"
+                          />
+                        </span>
+                      ) : null}
+                      {compactAge ? (
+                        <span
+                          className="workspace-session-card-age"
+                          title={formatRelativeTime(session.updatedAt)}
+                        >
+                          {compactAge}
+                        </span>
+                      ) : null}
+                    </span>
                     <span className="workspace-session-card-workspace">
                       {markerElement}
-                      <span
-                        className="min-w-0 flex-1 truncate"
-                        title={hoverDetails.path || hoverDetails.workspaceLabel}
-                      >
-                        {hoverDetails.workspaceLabel}
-                      </span>
+                      {hoverDetails.workspaceLabel ? (
+                        <span
+                          className="workspace-session-card-branch min-w-0 flex-1 truncate font-mono"
+                          title={
+                            hoverDetails.path || hoverDetails.workspaceLabel
+                          }
+                        >
+                          {hoverDetails.workspaceLabel}
+                        </span>
+                      ) : null}
+                      {showStatusLight ? (
+                        <span
+                          className={cn(
+                            'workspace-session-card-status-text',
+                            `session-status-${tone}-text`
+                          )}
+                        >
+                          {statusLabel}
+                        </span>
+                      ) : null}
                     </span>
                   </span>
                 ) : (

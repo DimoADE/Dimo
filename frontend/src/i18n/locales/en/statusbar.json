@@ -12,7 +12,10 @@
     "acpStepsAria": "ACP install progress",
     "goToStep": "Go to step {{stepNumber}}: {{label}}",
     "goToStepWithStatus": "Go to step {{stepNumber}}: {{label}}, {{status}}",
-    "stepCompleted": "completed"
+    "stepCompleted": "completed",
+    "refreshUsage": "Refresh usage",
+    "manageAgents": "Manage Agents",
+    "updatesAndManage": "{{count}} updatable · Manage Agents"
   },
   "historyImport": {
     "title": "History import",
@@ -31,7 +34,10 @@
     "ariaLabel": "Active background projects",
     "runningStatus": "{{count}} session(s) running",
     "moreProjectsAria": "{{count}} more active background project(s)",
-    "moreProjectsTitle": "More active projects"
+    "moreProjectsTitle": "More active projects",
+    "dismissAria": "Dismiss {{name}} alert",
+    "clickToSwitch": "Click to switch project",
+    "clickToDismiss": "× to dismiss"
   },
   "backgroundTasksTitle": "{{count}} background task(s) running",
   "updateAvailableTitle": "An update is available",

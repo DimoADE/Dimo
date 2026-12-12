@@ -89,9 +89,28 @@ export function useActiveSubscriptionPlans(agents: AgentManagementView[]) {
     }
   }, [authQueries, planQueries]);
 
+  const refreshAll = useCallback(() => {
+    for (const query of authQueries) {
+      if (!query.isFetching) {
+        void query.refetch();
+      }
+    }
+    for (const query of planQueries) {
+      if (!query.isFetching) {
+        void query.refetch();
+      }
+    }
+  }, [authQueries, planQueries]);
+
+  const isRefreshing =
+    authQueries.some((query) => query.isFetching) ||
+    planQueries.some((query) => query.isFetching);
+
   return {
     activeSubscriptionPlans,
     planUsagesByAgentId,
     refreshStale,
+    refreshAll,
+    isRefreshing,
   };
 }

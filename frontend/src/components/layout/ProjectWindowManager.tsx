@@ -459,6 +459,9 @@ function ProjectActivityTracker({
   const setProjectSnapshot = useWindowProjectsStore(
     (state) => state.setProjectSnapshot
   );
+  const setProjectAlert = useWindowProjectsStore(
+    (state) => state.setProjectAlert
+  );
   const markProjectAlertRead = useWindowProjectsStore(
     (state) => state.markProjectAlertRead
   );
@@ -506,22 +509,59 @@ function ProjectActivityTracker({
     }
 
     previousSnapshotSignatureRef.current = nextSignature;
+    const storeState = useWindowProjectsStore.getState();
+    const previous = storeState.projectSnapshots[projectId];
     if (!sessionsResolved && snapshot.recentSessions.length === 0) {
-      const previous =
-        useWindowProjectsStore.getState().projectSnapshots[projectId];
       if (previous?.recentSessions.length) {
         return;
       }
     }
     setProjectSnapshot(projectId, snapshot);
-  }, [projectId, sessionsResolved, setProjectSnapshot, snapshot]);
+
+    if (
+      !isActive &&
+      previous?.hasRunning &&
+      !snapshot.hasRunning &&
+      !storeState.projectAlerts[projectId]?.unread
+    ) {
+      const nextKind =
+        snapshot.hasError && !previous.hasError ? 'error' : 'success';
+      const latestSession =
+        snapshot.recentSessions[0] ?? previous.recentSessions[0];
+      const label =
+        nextKind === 'error'
+          ? t('projectActivity.statusErrorUnread')
+          : t('projectActivity.statusSuccessUnread');
+      setProjectAlert({
+        projectId,
+        workspaceId: latestSession?.workspaceId ?? '',
+        sessionId: latestSession?.sessionId ?? '',
+        taskId: latestSession?.taskId ?? null,
+        kind: nextKind,
+        unread: true,
+        createdAt: latestSession?.updatedAt || new Date().toISOString(),
+        title: label,
+        description: latestSession?.title || label,
+      });
+    }
+  }, [
+    isActive,
+    projectId,
+    sessionsResolved,
+    setProjectAlert,
+    setProjectSnapshot,
+    snapshot,
+    t,
+  ]);
 
   useEffect(() => {
     if (isActive && projectAlert?.unread) {
       markProjectAlertRead(projectId);
-      void attemptsApi.markSeen(projectAlert.workspaceId).catch(() => {
-        // Ignore passive sync failures.
-      });
+      if (projectAlert.workspaceId) {
+        void attemptsApi.markSeen(projectAlert.workspaceId).catch(() => {
+          // Ignore passive sync failures.
+        });
+      }
     }
   }, [isActive, markProjectAlertRead, projectAlert, projectId]);
 
@@ -629,8 +669,12 @@ export function ProjectWindowManager() {
     trackedProjectIds,
   ]);
 
+  const { t } = useTranslation(['panels']);
   const setProjectSnapshot = useWindowProjectsStore(
     (state) => state.setProjectSnapshot
+  );
+  const setProjectAlert = useWindowProjectsStore(
+    (state) => state.setProjectAlert
   );
   const markProjectAlertRead = useWindowProjectsStore(
     (state) => state.markProjectAlertRead
@@ -656,26 +700,60 @@ export function ProjectWindowManager() {
       return;
     }
 
-    const currentSnapshots = useWindowProjectsStore.getState().projectSnapshots;
+    const storeState = useWindowProjectsStore.getState();
+    const currentSnapshots = storeState.projectSnapshots;
+    const currentAlerts = storeState.projectAlerts;
     for (const trackedProjectId of effectiveTrackedProjectIds) {
       const summary = summariesByProjectId[trackedProjectId];
       const previous = currentSnapshots[trackedProjectId];
+      const nextHasRunning = (summary?.runningCount ?? 0) > 0;
+      const nextHasError = (summary?.errorCount ?? 0) > 0;
+
       setProjectSnapshot(trackedProjectId, {
         isLoading: false,
-        hasRunning: (summary?.runningCount ?? 0) > 0,
+        hasRunning: nextHasRunning,
         runningCount: summary?.runningCount ?? 0,
-        hasError: (summary?.errorCount ?? 0) > 0,
+        hasError: nextHasError,
         hasSessions: summary?.hasSessions ?? false,
         recentSessions: previous?.recentSessions ?? [],
       });
+
+      if (
+        trackedProjectId !== projectId &&
+        previous?.hasRunning &&
+        !nextHasRunning &&
+        !currentAlerts[trackedProjectId]?.unread
+      ) {
+        const nextKind =
+          nextHasError && !previous.hasError ? 'error' : 'success';
+        const latestSession = previous.recentSessions[0];
+        const label =
+          nextKind === 'error'
+            ? t('projectActivity.statusErrorUnread')
+            : t('projectActivity.statusSuccessUnread');
+        setProjectAlert({
+          projectId: trackedProjectId,
+          workspaceId: latestSession?.workspaceId ?? '',
+          sessionId: latestSession?.sessionId ?? '',
+          taskId: latestSession?.taskId ?? null,
+          kind: nextKind,
+          unread: true,
+          createdAt: latestSession?.updatedAt || new Date().toISOString(),
+          title: label,
+          description: latestSession?.title || label,
+        });
+      }
     }
   }, [
     effectiveTrackedProjectIds,
     isAggregatedSummariesSupported,
     isSummariesLoading,
+    projectId,
+    setProjectAlert,
     setProjectSnapshot,
     shouldSubscribeAggregated,
     summariesByProjectId,
+    t,
   ]);
 
   useEffect(() => {
@@ -685,9 +763,11 @@ export function ProjectWindowManager() {
       activeProjectAlert?.unread
     ) {
       markProjectAlertRead(projectId);
-      void attemptsApi.markSeen(activeProjectAlert.workspaceId).catch(() => {
-        // Ignore passive sync failures.
-      });
+      if (activeProjectAlert.workspaceId) {
+        void attemptsApi.markSeen(activeProjectAlert.workspaceId).catch(() => {
+          // Ignore passive sync failures.
+        });
+      }
     }
   }, [
     activeProjectAlert,

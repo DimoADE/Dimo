@@ -213,6 +213,7 @@ describe('BackgroundProjectStatusStrip', () => {
       'background-project-pill-proj-done',
     ]);
 
+    expect(screen.getByTestId('background-project-dock')).toBeInTheDocument();
     expect(
       screen.getByTestId('background-project-spinner-proj-running')
     ).toBeInTheDocument();
@@ -221,10 +222,47 @@ describe('BackgroundProjectStatusStrip', () => {
     ).toHaveTextContent('3');
     expect(
       screen.getByTestId('background-project-dot-proj-blocked')
-    ).toHaveClass('bg-destructive');
+    ).toHaveClass('text-destructive');
     expect(screen.getByTestId('background-project-dot-proj-done')).toHaveClass(
-      'bg-[hsl(var(--success))]'
+      'text-[var(--status-success-text)]'
     );
+    expect(
+      screen
+        .getByTestId('background-project-pill-proj-done')
+        .closest('.background-project-seg')
+    ).toHaveClass('background-project-seg--done');
+  });
+
+  it('dismisses an unread completed project without switching when clicking its dismiss button', async () => {
+    const user = userEvent.setup();
+    const store = useWindowProjectsStore.getState();
+
+    store.setProjectAlert({
+      projectId: 'proj-done',
+      workspaceId: 'ws-done',
+      sessionId: 'sess-done',
+      taskId: null,
+      kind: 'success',
+      unread: true,
+      createdAt: '2026-04-18T10:00:00Z',
+      title: '已完成',
+      description: 'Finished all sessions',
+    });
+
+    renderStrip();
+
+    const dismissBtn = screen.getByTestId(
+      'background-project-dismiss-proj-done'
+    );
+    await user.click(dismissBtn);
+
+    expect(switchProject).not.toHaveBeenCalled();
+    expect(
+      useWindowProjectsStore.getState().projectAlerts['proj-done']?.unread
+    ).toBe(false);
+    expect(
+      screen.queryByTestId('background-project-pill-proj-done')
+    ).toBeNull();
   });
 
   it('previews recent sessions and alert details on hover, and switches + clears unread state on click', async () => {
