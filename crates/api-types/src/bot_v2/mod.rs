@@ -1,0 +1,1041 @@
+//! Shared Dimo Bot v2 DTOs and Host Event payloads (ADR-0093..ADR-0096).
+
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use ts_rs::TS;
+
+/// Serde helper for patch structs distinguishing omitted fields (`None`),
+/// explicit JSON `null` (`Some(None)`), and explicit values (`Some(Some(v))`).
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// Lifecycle status shared by global Bots and GroupSpaces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotStatus {
+    #[default]
+    Active,
+    Paused,
+    Archived,
+}
+
+impl BotStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+impl FromStr for BotStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "active" => Ok(Self::Active),
+            "paused" => Ok(Self::Paused),
+            "archived" => Ok(Self::Archived),
+            other => Err(format!("invalid bot status: {other}")),
+        }
+    }
+}
+
+/// Global Bot registry entry (SQLite `bots` + `<data_dir>/bots/<bot_id>/bot.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotRecord {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub home_path: String,
+    #[serde(default)]
+    pub default_agent_id: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub avatar_json: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub is_supervisor: Option<bool>,
+    pub status: BotStatus,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub last_message_preview: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub last_message_at: Option<String>,
+}
+
+/// Request to create a new global Bot and scaffold its `Bot Home`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct CreateBotRequest {
+    pub name: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub default_agent_id: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub avatar_json: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub is_supervisor: Option<bool>,
+    #[serde(default)]
+    pub soul_markdown: Option<String>,
+    #[serde(default)]
+    pub memory_markdown: Option<String>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub skip_bootstrap_greeting: bool,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub initial_session_mode: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub initial_session_config: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub preferred_language: Option<String>,
+}
+
+/// Request to update mutable Bot metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct UpdateBotRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[ts(optional = nullable)]
+    pub default_agent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[ts(optional = nullable)]
+    pub default_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[ts(optional = nullable)]
+    pub avatar_json: Option<Option<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub is_supervisor: Option<bool>,
+    #[serde(default)]
+    pub status: Option<BotStatus>,
+}
+
+/// File entry inside a Bot Home or Group Home directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotHomeFileEntry {
+    pub relative_path: String,
+    pub is_dir: bool,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub modified_at: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// UTF-8 file payload read from or written to Bot Home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotHomeFileContent {
+    pub relative_path: String,
+    pub content: String,
+    pub sha256: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
+/// Lifecycle state of a persistent `BotItem` (ADR-0094).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotItemStatus {
+    #[default]
+    Open,
+    Working,
+    NeedsYou,
+    Waiting,
+    Done,
+    Dismissed,
+}
+
+impl BotItemStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Working => "working",
+            Self::NeedsYou => "needs_you",
+            Self::Waiting => "waiting",
+            Self::Done => "done",
+            Self::Dismissed => "dismissed",
+        }
+    }
+}
+
+impl FromStr for BotItemStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "open" => Ok(Self::Open),
+            "working" => Ok(Self::Working),
+            "needs_you" => Ok(Self::NeedsYou),
+            "waiting" => Ok(Self::Waiting),
+            "done" => Ok(Self::Done),
+            "dismissed" => Ok(Self::Dismissed),
+            other => Err(format!("invalid bot item status: {other}")),
+        }
+    }
+}
+
+/// Priority level of a `BotItem`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotItemPriority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Urgent,
+}
+
+impl BotItemPriority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+            Self::Urgent => "urgent",
+        }
+    }
+}
+
+impl FromStr for BotItemPriority {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "low" => Ok(Self::Low),
+            "normal" => Ok(Self::Normal),
+            "high" => Ok(Self::High),
+            "urgent" => Ok(Self::Urgent),
+            other => Err(format!("invalid bot item priority: {other}")),
+        }
+    }
+}
+
+/// Origin of a `BotItem`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotItemSourceKind {
+    #[default]
+    User,
+    Im,
+    Pulse,
+    LookAround,
+    Group,
+    System,
+}
+
+impl BotItemSourceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Im => "im",
+            Self::Pulse => "pulse",
+            Self::LookAround => "look_around",
+            Self::Group => "group",
+            Self::System => "system",
+        }
+    }
+}
+
+impl FromStr for BotItemSourceKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "user" => Ok(Self::User),
+            "im" => Ok(Self::Im),
+            "pulse" => Ok(Self::Pulse),
+            "look_around" => Ok(Self::LookAround),
+            "group" => Ok(Self::Group),
+            "system" => Ok(Self::System),
+            other => Err(format!("invalid bot item source_kind: {other}")),
+        }
+    }
+}
+
+/// Persistent work item owned by a Bot (optionally projected into a `GroupSpace`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotItemRecord {
+    pub id: String,
+    pub bot_id: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub parent_item_id: Option<String>,
+    pub title: String,
+    pub summary: String,
+    pub status: BotItemStatus,
+    pub priority: BotItemPriority,
+    pub source_kind: BotItemSourceKind,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub needs_you_reason: Option<String>,
+    #[serde(default)]
+    pub needs_you_payload: Option<serde_json::Value>,
+    #[serde(default)]
+    pub waiting_until: Option<String>,
+    #[serde(default)]
+    pub waiting_event_topic: Option<String>,
+    #[ts(type = "number")]
+    pub version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Request to create a new `BotItem`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct CreateBotItemRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub parent_item_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub status: BotItemStatus,
+    #[serde(default)]
+    pub priority: BotItemPriority,
+    #[serde(default)]
+    pub source_kind: BotItemSourceKind,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub needs_you_reason: Option<String>,
+    #[serde(default)]
+    pub needs_you_payload: Option<serde_json::Value>,
+    #[serde(default)]
+    pub waiting_until: Option<String>,
+    #[serde(default)]
+    pub waiting_event_topic: Option<String>,
+}
+
+/// Optimistically-locked patch request for a `BotItem`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct UpdateBotItemRequest {
+    pub item_id: String,
+    #[ts(type = "number")]
+    pub expected_version: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub status: Option<BotItemStatus>,
+    #[serde(default)]
+    pub priority: Option<BotItemPriority>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub needs_you_reason: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub needs_you_payload: Option<Option<serde_json::Value>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub waiting_until: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub waiting_event_topic: Option<Option<String>>,
+}
+
+/// User resolution payload for a `BotItem` in `needs_you` state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ResolveNeedsYouRequest {
+    pub item_id: String,
+    #[ts(type = "number")]
+    pub expected_version: i64,
+    pub decision: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub response_payload: Option<serde_json::Value>,
+}
+
+/// Observable execution status of a `BotWorkerRun` (ADR-0094).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotWorkerStatus {
+    #[default]
+    Preparing,
+    Running,
+    WaitingForInput,
+    UsageLimitPaused,
+    Completed,
+    Failed,
+    Cancelled,
+    HandedOver,
+}
+
+impl BotWorkerStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Preparing => "preparing",
+            Self::Running => "running",
+            Self::WaitingForInput => "waiting_for_input",
+            Self::UsageLimitPaused => "usage_limit_paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::HandedOver => "handed_over",
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::HandedOver
+        )
+    }
+}
+
+impl FromStr for BotWorkerStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "preparing" => Ok(Self::Preparing),
+            "running" => Ok(Self::Running),
+            "waiting_for_input" => Ok(Self::WaitingForInput),
+            "usage_limit_paused" => Ok(Self::UsageLimitPaused),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "cancelled" => Ok(Self::Cancelled),
+            "handed_over" => Ok(Self::HandedOver),
+            other => Err(format!("invalid bot worker status: {other}")),
+        }
+    }
+}
+
+/// Git worktree / working directory strategy for a Bot Worker.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotWorktreeStrategy {
+    #[default]
+    NewWorktree,
+    ExistingWorktree,
+    Root,
+    Scratch,
+}
+
+impl BotWorktreeStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NewWorktree => "new_worktree",
+            Self::ExistingWorktree => "existing_worktree",
+            Self::Root => "root",
+            Self::Scratch => "scratch",
+        }
+    }
+}
+
+impl FromStr for BotWorktreeStrategy {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "new_worktree" => Ok(Self::NewWorktree),
+            "existing_worktree" => Ok(Self::ExistingWorktree),
+            "root" => Ok(Self::Root),
+            "scratch" => Ok(Self::Scratch),
+            other => Err(format!("invalid bot worktree strategy: {other}")),
+        }
+    }
+}
+
+/// Wakeup policy when a Worker finishes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotWorkerCompletionWake {
+    #[default]
+    Always,
+    #[serde(alias = "batch_only")]
+    SettledOnly,
+    Silent,
+}
+
+impl BotWorkerCompletionWake {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::SettledOnly => "settled_only",
+            Self::Silent => "silent",
+        }
+    }
+}
+
+impl FromStr for BotWorkerCompletionWake {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "always" => Ok(Self::Always),
+            "settled_only" | "batch_only" => Ok(Self::SettledOnly),
+            "silent" => Ok(Self::Silent),
+            other => Err(format!("invalid bot worker completion_wake: {other}")),
+        }
+    }
+}
+
+/// Observable 1:N worker execution record for a `BotItem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotWorkerRunRecord {
+    pub id: String,
+    pub item_id: String,
+    pub bot_id: String,
+    #[serde(default)]
+    pub delegation_run_id: Option<String>,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub role_label: Option<String>,
+    #[serde(default)]
+    pub target_environment_id: Option<String>,
+    #[serde(default)]
+    pub target_project_id: Option<String>,
+    pub worktree_strategy: BotWorktreeStrategy,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub git_branch: Option<String>,
+    pub agent_id: String,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    pub status: BotWorkerStatus,
+    #[serde(default)]
+    pub progress_phase: Option<String>,
+    #[serde(default)]
+    pub result_summary: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub handed_over_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+}
+
+/// Request to dispatch an observable Bot Worker for a `BotItem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct DispatchWorkerRequest {
+    pub bot_id: String,
+    pub item_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub role_label: Option<String>,
+    #[serde(default)]
+    pub target_environment_id: Option<String>,
+    #[serde(default)]
+    pub target_project_id: Option<String>,
+    #[serde(default)]
+    pub worktree_strategy: BotWorktreeStrategy,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub git_branch: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub completion_wake: BotWorkerCompletionWake,
+    #[serde(default)]
+    pub connector_grants: Vec<String>,
+}
+
+/// Receipt returned when transferring a Bot Worker from one Bot to another (`bot_v2.worker_transfer`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct WorkerTransferResult {
+    pub worker: BotWorkerRunRecord,
+    pub item: BotItemRecord,
+    pub from_bot_id: String,
+    pub to_bot_id: String,
+}
+
+/// Receipt returned when handing an existing workspace session over to a Bot (`bot_v2.session_hand_to_bot`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct SessionHandToBotResult {
+    pub worker: BotWorkerRunRecord,
+    pub item: BotItemRecord,
+    pub conversation_id: String,
+    pub target_bot_id: String,
+    #[serde(default)]
+    pub transferred_from_bot_id: Option<String>,
+}
+
+/// Authentication kind stored in Host Vault for a `ConnectorAccount`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum ConnectorAuthKind {
+    Oauth,
+    #[default]
+    ApiKey,
+    BotToken,
+    AppSecret,
+    None,
+}
+
+impl ConnectorAuthKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Oauth => "oauth",
+            Self::ApiKey => "api_key",
+            Self::BotToken => "bot_token",
+            Self::AppSecret => "app_secret",
+            Self::None => "none",
+        }
+    }
+}
+
+impl FromStr for ConnectorAuthKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "oauth" => Ok(Self::Oauth),
+            "api_key" => Ok(Self::ApiKey),
+            "bot_token" => Ok(Self::BotToken),
+            "app_secret" => Ok(Self::AppSecret),
+            "none" => Ok(Self::None),
+            other => Err(format!("invalid connector auth_kind: {other}")),
+        }
+    }
+}
+
+/// Health status of a Vault-backed `ConnectorAccount`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum ConnectorAccountStatus {
+    #[default]
+    Active,
+    Expired,
+    Revoked,
+    Error,
+}
+
+impl ConnectorAccountStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::Revoked => "revoked",
+            Self::Error => "error",
+        }
+    }
+}
+
+impl FromStr for ConnectorAccountStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "active" => Ok(Self::Active),
+            "expired" => Ok(Self::Expired),
+            "revoked" => Ok(Self::Revoked),
+            "error" => Ok(Self::Error),
+            other => Err(format!("invalid connector account status: {other}")),
+        }
+    }
+}
+
+/// Secret-free metadata for a Host Vault credential entry (ADR-0095).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorAccountRecord {
+    pub id: String,
+    pub provider: String,
+    pub label: String,
+    pub vault_key: String,
+    pub auth_kind: ConnectorAuthKind,
+    pub status: ConnectorAccountStatus,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Owner scope of a connector binding (`bot` or `group`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum ConnectorOwnerKind {
+    Bot,
+    Group,
+}
+
+impl ConnectorOwnerKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bot => "bot",
+            Self::Group => "group",
+        }
+    }
+}
+
+impl FromStr for ConnectorOwnerKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "bot" => Ok(Self::Bot),
+            "group" => Ok(Self::Group),
+            other => Err(format!("invalid connector owner_kind: {other}")),
+        }
+    }
+}
+
+/// Connector binding category (`mcp_server`, `im_channel`, `pulse_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum ConnectorBindingKind {
+    McpServer,
+    ImChannel,
+    PulseSource,
+}
+
+impl ConnectorBindingKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::McpServer => "mcp_server",
+            Self::ImChannel => "im_channel",
+            Self::PulseSource => "pulse_source",
+        }
+    }
+}
+
+impl FromStr for ConnectorBindingKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "mcp_server" => Ok(Self::McpServer),
+            "im_channel" => Ok(Self::ImChannel),
+            "pulse_source" => Ok(Self::PulseSource),
+            other => Err(format!("invalid connector_kind: {other}")),
+        }
+    }
+}
+
+/// Inbound IM access control policy (ADR-0095).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum WhoCanAskPolicy {
+    #[default]
+    OwnerOnly,
+    Allowlist,
+    AllowlistWithApproval,
+    Open,
+}
+
+/// Declarative `who_can_ask` policy attached to an IM connector binding.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct WhoCanAskConfig {
+    pub policy: WhoCanAskPolicy,
+    #[serde(default)]
+    pub allowlist: Vec<String>,
+}
+
+/// Declarative per-Bot or per-Group connector binding (secret-free).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotConnectorBindingRecord {
+    pub id: String,
+    pub owner_kind: ConnectorOwnerKind,
+    pub owner_id: String,
+    pub binding_id: String,
+    pub connector_kind: ConnectorBindingKind,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub config_json: serde_json::Value,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub inheritable_by_workers: bool,
+    #[serde(default)]
+    pub who_can_ask: Option<WhoCanAskConfig>,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Room/surface origin where a Bot interaction (card, setup wizard, NeedsYou gate, or wake) began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotInteractionOriginKind {
+    BotDm,
+    GroupChat,
+}
+
+/// Explicit origin context binding a Bot tool action, inline card, or wake back to the
+/// exact 1v1 DM or GroupSpace room where it originated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotInteractionOrigin {
+    pub kind: BotInteractionOriginKind,
+    pub bot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub group_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub conversation_id: Option<String>,
+}
+
+impl BotInteractionOrigin {
+    pub fn bot_dm(bot_id: impl Into<String>, conversation_id: Option<String>) -> Self {
+        Self {
+            kind: BotInteractionOriginKind::BotDm,
+            bot_id: bot_id.into(),
+            group_id: None,
+            group_session_id: None,
+            conversation_id,
+        }
+    }
+
+    pub fn group_chat(
+        bot_id: impl Into<String>,
+        group_id: impl Into<String>,
+        group_session_id: Option<String>,
+        conversation_id: Option<String>,
+    ) -> Self {
+        Self {
+            kind: BotInteractionOriginKind::GroupChat,
+            bot_id: bot_id.into(),
+            group_id: Some(group_id.into()),
+            group_session_id,
+            conversation_id,
+        }
+    }
+
+    pub fn effective_group_id(&self) -> Option<&str> {
+        if self.kind != BotInteractionOriginKind::GroupChat {
+            return None;
+        }
+        self.group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+}
+
+/// Inline UI offer emitted by `connector_offer` proposing to bind a connector to a Bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotConnectorOffer {
+    pub offer_id: String,
+    pub bot_id: String,
+    pub provider: String,
+    pub connector_kind: ConnectorBindingKind,
+    pub suggested_binding_id: String,
+    pub reason: String,
+    #[serde(default)]
+    pub suggested_account_id: Option<String>,
+    #[serde(default)]
+    pub suggested_allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub inheritable_by_workers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<BotInteractionOrigin>,
+}
+
+/// Outcome status of a `builtin:memory-tidy-up` run (ADR-0096).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum MemoryTidyRunStatus {
+    #[default]
+    Running,
+    Committed,
+    Rejected,
+    Undone,
+    Failed,
+}
+
+impl MemoryTidyRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Committed => "committed",
+            Self::Rejected => "rejected",
+            Self::Undone => "undone",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl FromStr for MemoryTidyRunStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "running" => Ok(Self::Running),
+            "committed" => Ok(Self::Committed),
+            "rejected" => Ok(Self::Rejected),
+            "undone" => Ok(Self::Undone),
+            "failed" => Ok(Self::Failed),
+            other => Err(format!("invalid memory_tidy_run status: {other}")),
+        }
+    }
+}
+
+/// Structured diff summary produced by `builtin:memory-tidy-up`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct MemoryTidyDiffSummary {
+    pub added_count: u32,
+    pub updated_count: u32,
+    pub archived_count: u32,
+    pub blocked_by_readd_guard_count: u32,
+    pub salvaged_decisions_count: u32,
+    pub line_count_before: u32,
+    pub line_count_after: u32,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// Persistent audit and undo record for `builtin:memory-tidy-up`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct MemoryTidyRunRecord {
+    pub id: String,
+    pub bot_id: String,
+    pub status: MemoryTidyRunStatus,
+    pub pre_hash: String,
+    #[serde(default)]
+    pub post_hash: Option<String>,
+    #[serde(default)]
+    pub loss_ratio: Option<f64>,
+    #[serde(default)]
+    pub diff_summary: Option<MemoryTidyDiffSummary>,
+    #[serde(default)]
+    pub undo_snapshot_path: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+}
+
+/// 14-day fingerprint entry stored in `memory/readd-guard.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct MemoryReaddGuardEntry {
+    pub fingerprint: String,
+    pub excerpt: String,
+    pub reason: String,
+    pub archived_at: String,
+    pub expires_at: String,
+}
+
+/// Bot memory overview returned by `bot_v2.memory_get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotMemorySnapshot {
+    pub bot_id: String,
+    pub soul_markdown: String,
+    pub memory_markdown: String,
+    pub memory_sha256: String,
+    pub memory_line_count: u32,
+    #[serde(default)]
+    pub topic_files: Vec<BotHomeFileEntry>,
+    #[serde(default)]
+    pub journal_files: Vec<BotHomeFileEntry>,
+}
+
+/// Declarative automation entry stored in `<data_dir>/bots/<bot_id>/automations/*.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotAutomationRecord {
+    pub id: String,
+    pub bot_id: String,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    pub config_json: serde_json::Value,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub next_run_at: Option<String>,
+}
+
+mod groups_and_setup;
+pub use groups_and_setup::*;
+
+#[cfg(test)]
+mod tests;

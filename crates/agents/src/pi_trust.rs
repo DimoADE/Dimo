@@ -10,11 +10,11 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
     time::Duration,
 };
 
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 pub const PI_COMMAND_ENV: &str = "PI_ACP_PI_COMMAND";
 pub const PI_CONFIG_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
@@ -34,7 +34,7 @@ const PI_TRUST_REQUIRING_CONFIG_RESOURCES: [&str; 7] = [
     "APPEND_SYSTEM.md",
 ];
 const PI_TRUST_LOCK_STALE: Duration = Duration::from_secs(10);
-static PI_TRUST_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static PI_TRUST_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiProjectResource {
@@ -217,16 +217,14 @@ pub fn list_entries(trust_file: &Path) -> Result<Vec<PiTrustEntry>, String> {
     Ok(entries)
 }
 
-pub fn write_trust_decision(
+pub async fn write_trust_decision(
     trust_file: &Path,
     cwd: &Path,
     trusted: Option<bool>,
 ) -> Result<(), String> {
     let key = canonical_path(cwd).to_string_lossy().into_owned();
-    let _guard = PI_TRUST_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _file_lock = acquire_pi_trust_lock(trust_file)?;
+    let _guard = PI_TRUST_WRITE_LOCK.lock().await;
+    let _file_lock = acquire_pi_trust_lock(trust_file).await?;
     let mut map = match read_json_object(trust_file) {
         Some(map) => map,
         None if trust_file.exists() => {
@@ -443,7 +441,7 @@ impl Drop for PiTrustLock {
     }
 }
 
-fn acquire_pi_trust_lock(trust_file: &Path) -> Result<PiTrustLock, String> {
+async fn acquire_pi_trust_lock(trust_file: &Path) -> Result<PiTrustLock, String> {
     let mut name = trust_file.as_os_str().to_os_string();
     name.push(".lock");
     let path = PathBuf::from(name);
@@ -460,7 +458,7 @@ fn acquire_pi_trust_lock(trust_file: &Path) -> Result<PiTrustLock, String> {
                     continue;
                 }
                 if attempt < 10 {
-                    std::thread::sleep(Duration::from_millis(20));
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }
             Err(error) => {
@@ -669,40 +667,42 @@ mod tests {
         assert!(launch_block(&ws, &env_for(&agent_dir), tmp.path(), &ack).is_none());
     }
 
-    #[test]
-    fn write_records_either_verdict_and_revoke_is_scoped() {
+    #[tokio::test]
+    async fn write_records_either_verdict_and_revoke_is_scoped() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         fs::create_dir_all(&ws).unwrap();
         let trust = tmp.path().join("trust.json");
         let other = tmp.path().join("other");
         fs::create_dir_all(&other).unwrap();
-        write_trust_decision(&trust, &ws, Some(true)).unwrap();
-        write_trust_decision(&trust, &other, Some(false)).unwrap();
-        write_trust_decision(&trust, &ws, None).unwrap();
+        write_trust_decision(&trust, &ws, Some(true)).await.unwrap();
+        write_trust_decision(&trust, &other, Some(false))
+            .await
+            .unwrap();
+        write_trust_decision(&trust, &ws, None).await.unwrap();
         let entries = list_entries(&trust).unwrap();
         assert!(entries.iter().all(|entry| entry.path != canonical_key(&ws)));
         assert!(entries.iter().any(|entry| !entry.trusted));
     }
 
-    #[test]
-    fn revoke_is_a_noop_when_nothing_is_ours() {
+    #[tokio::test]
+    async fn revoke_is_a_noop_when_nothing_is_ours() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         fs::create_dir_all(&ws).unwrap();
         let trust = tmp.path().join("agent").join("trust.json");
-        write_trust_decision(&trust, &ws, None).unwrap();
+        write_trust_decision(&trust, &ws, None).await.unwrap();
         assert!(!trust.exists());
     }
 
-    #[test]
-    fn write_never_clobbers_an_unparseable_file() {
+    #[tokio::test]
+    async fn write_never_clobbers_an_unparseable_file() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         fs::create_dir_all(&ws).unwrap();
         let trust = tmp.path().join("trust.json");
         fs::write(&trust, b"not-json").unwrap();
-        assert!(write_trust_decision(&trust, &ws, Some(true)).is_err());
+        assert!(write_trust_decision(&trust, &ws, Some(true)).await.is_err());
         assert_eq!(fs::read(&trust).unwrap(), b"not-json");
     }
 

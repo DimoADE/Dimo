@@ -14,8 +14,8 @@ use std::{
 };
 
 use agents::{
-    AgentEvent, AgentId, AgentRuntime, AgentSessionConfigOverride, AgentSessionId,
-    events::DelegationResultSummary, ids::AgentConnectionId,
+    AgentEvent, AgentId, AgentRuntime, AgentSessionConfigOverride, AgentSessionControlsSnapshot,
+    AgentSessionId, events::DelegationResultSummary, ids::AgentConnectionId,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use conversations::{
@@ -34,7 +34,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{OrchestrationError, conversation_link};
-use crate::mode_limit::OrchestrationModeLimit;
+use crate::mode_limit::{
+    InteractionModeRank, OrchestrationModeLimit, RuntimeModeRank, extract_live_mode_from_controls,
+    lookup_mode_label, select_non_highest_permission_mode_from_controls,
+};
 
 #[derive(Debug, Clone)]
 pub struct LaunchTargetSpec {
@@ -46,6 +49,7 @@ pub struct LaunchTargetSpec {
     pub scratch: bool,
     pub workspace_strategy: WorkspaceLaunchStrategy,
     pub effective_mode_limit: OrchestrationModeLimit,
+    pub requested_runtime_mode: Option<RuntimeModeRank>,
 }
 
 #[derive(Debug, Clone)]
@@ -390,6 +394,7 @@ impl ConversationLaunchService {
         let agent_id_bg = spec.target.agent_id.clone();
         let strategy_bg = spec.target.workspace_strategy.clone();
         let mode_limit_bg = spec.target.effective_mode_limit;
+        let requested_runtime_bg = spec.target.requested_runtime_mode;
         let model_bg = spec.target.model.clone();
         let options_bg = spec.target.options.clone();
         let task_bg = spec.task.clone();
@@ -408,6 +413,7 @@ impl ConversationLaunchService {
                     role_bg,
                     agent_id_bg.clone(),
                     mode_limit_bg,
+                    requested_runtime_bg,
                     model_bg,
                     options_bg,
                     task_bg,
@@ -633,6 +639,7 @@ impl ConversationLaunchService {
             let message_bg = effective_message;
             let strategy_bg = spec.target.workspace_strategy.clone();
             let mode_limit_bg = spec.target.effective_mode_limit;
+            let requested_runtime_bg = spec.target.requested_runtime_mode;
             let model_bg = spec.target.model.clone();
             let options_bg = spec.target.options.clone();
             let agent_id_bg = spec.target.agent_id.clone();
@@ -648,6 +655,7 @@ impl ConversationLaunchService {
                         title_bg,
                         agent_id_bg,
                         mode_limit_bg,
+                        requested_runtime_bg,
                         model_bg,
                         options_bg,
                         message_bg,
@@ -699,6 +707,7 @@ impl ConversationLaunchService {
         role: Option<String>,
         agent_id: AgentId,
         mode_limit: OrchestrationModeLimit,
+        requested_runtime_mode: Option<RuntimeModeRank>,
         model: Option<String>,
         options: BTreeMap<String, String>,
         task: String,
@@ -823,13 +832,19 @@ impl ConversationLaunchService {
             }
             res = service.ensure_session_controls_with_working_dir(child_conversation_id, working_dir) => res,
         };
-        if let Err(err) = bind_result {
-            let message = err.to_string();
-            let code = classify_session_bind_error(&message);
-            self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id)
+        let controls = match bind_result {
+            Ok(controls) => controls,
+            Err(err) => {
+                let message = err.to_string();
+                let code = classify_session_bind_error(&message);
+                self.cleanup_aborted_child_launch(
+                    child_conversation_id,
+                    created_worktree_workspace_id,
+                )
                 .await;
-            return Err(("failed", code, message));
-        }
+                return Err(("failed", code, message));
+            }
+        };
 
         if cancel_token.is_cancelled() {
             self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id)
@@ -852,8 +867,13 @@ impl ConversationLaunchService {
         )
         .await;
 
-        let overrides = build_config_overrides(model, options);
-        let mode_override = mode_limit.preferred_mode_id();
+        let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+            mode_limit,
+            requested_runtime_mode,
+            &controls,
+            model,
+            options,
+        );
 
         let turn_result = tokio::select! {
             _ = cancel_token.cancelled() => {
@@ -893,6 +913,7 @@ impl ConversationLaunchService {
         title: Option<String>,
         agent_id: AgentId,
         mode_limit: OrchestrationModeLimit,
+        requested_runtime_mode: Option<RuntimeModeRank>,
         model: Option<String>,
         options: BTreeMap<String, String>,
         message: Option<String>,
@@ -951,13 +972,24 @@ impl ConversationLaunchService {
                 }
                 res = service.ensure_session_controls_with_working_dir(conversation_id, working_dir) => res,
             };
-            if let Err(err) = bind_result {
-                self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id)
+            let controls = match bind_result {
+                Ok(controls) => controls,
+                Err(err) => {
+                    self.cleanup_aborted_child_launch(
+                        conversation_id,
+                        created_worktree_workspace_id,
+                    )
                     .await;
-                return Err(err.to_string());
-            }
-            let overrides = build_config_overrides(model, options);
-            let mode_override = mode_limit.preferred_mode_id();
+                    return Err(err.to_string());
+                }
+            };
+            let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+                mode_limit,
+                requested_runtime_mode,
+                &controls,
+                model,
+                options,
+            );
             let turn_result = tokio::select! {
                 _ = cancel_token.cancelled() => {
                     self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id).await;
@@ -1086,6 +1118,60 @@ pub(crate) fn compose_message_with_attachments(
             Some(out)
         }
     }
+}
+
+pub(crate) fn resolve_launch_mode_and_overrides(
+    mode_limit: OrchestrationModeLimit,
+    requested_runtime_mode: Option<RuntimeModeRank>,
+    controls: &AgentSessionControlsSnapshot,
+    model: Option<String>,
+    mut options: BTreeMap<String, String>,
+) -> (Option<String>, Vec<AgentSessionConfigOverride>) {
+    let explicit_mode_key = options
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("mode"))
+        .cloned();
+    let explicit_mode = explicit_mode_key
+        .as_deref()
+        .and_then(|k| options.get(k))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
+    let mode_override = if mode_limit.max_interaction_mode == InteractionModeRank::Plan {
+        if let Some(ref key) = explicit_mode_key {
+            options.remove(key);
+        }
+        mode_limit.preferred_mode_id()
+    } else if mode_limit.max_runtime_mode == RuntimeModeRank::ApprovalRequired {
+        let explicit_is_highest = explicit_mode.as_deref().is_some_and(|mode_id| {
+            let label = lookup_mode_label(controls, mode_id);
+            agents::score_highest_permission_mode(mode_id, &label).is_some()
+        });
+        if explicit_is_highest
+            && let Some(ref key) = explicit_mode_key
+        {
+            options.remove(key);
+        }
+        let has_safe_explicit_mode = explicit_mode.is_some() && !explicit_is_highest;
+        let live_default_is_highest = extract_live_mode_from_controls(controls).is_some_and(
+            |(id, label)| agents::score_highest_permission_mode(&id, &label).is_some(),
+        );
+        if !has_safe_explicit_mode && (live_default_is_highest || explicit_is_highest) {
+            Some(select_non_highest_permission_mode_from_controls(controls))
+        } else {
+            None
+        }
+    } else if mode_limit.max_runtime_mode == RuntimeModeRank::FullAccess
+        && requested_runtime_mode == Some(RuntimeModeRank::FullAccess)
+        && explicit_mode.is_none()
+    {
+        agents::select_highest_permission_mode_from_controls(controls)
+    } else {
+        None
+    };
+
+    let overrides = build_config_overrides(model, options);
+    (mode_override, overrides)
 }
 
 fn build_config_overrides(

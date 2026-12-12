@@ -824,4 +824,128 @@ mod integration_tests {
         db.close_reader().await;
         db.write_pool().close().await;
     }
+
+    #[tokio::test]
+    async fn project_scope_searches_all_workspaces_in_project_and_excludes_other_projects() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let db = DBService::new_at(temp.path())
+            .await
+            .expect("open db");
+
+        let project_a = Uuid::new_v4();
+        let project_b = Uuid::new_v4();
+        for (pid, name) in [(project_a, "alpha"), (project_b, "beta")] {
+            sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?1, ?2, ?3, 0)")
+                .bind(pid)
+                .bind(name)
+                .bind(temp.path().join(name).to_string_lossy().to_string())
+                .execute(db.write_pool())
+                .await
+                .expect("insert project");
+        }
+
+        let ws_a1 = Uuid::new_v4();
+        let ws_a2 = Uuid::new_v4();
+        let ws_b1 = Uuid::new_v4();
+        for (ws_id, pid, branch) in [
+            (ws_a1, project_a, "main"),
+            (ws_a2, project_a, "feat/cli"),
+            (ws_b1, project_b, "main"),
+        ] {
+            let task_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO tasks (id, project_id, title, status) VALUES (?1, ?2, 'Task', 'todo')",
+            )
+            .bind(task_id)
+            .bind(pid)
+            .execute(db.write_pool())
+            .await
+            .expect("insert task");
+            sqlx::query(
+                "INSERT INTO workspaces (id, project_id, task_id, branch, use_worktree)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+            )
+            .bind(ws_id)
+            .bind(pid)
+            .bind(task_id)
+            .bind(branch)
+            .execute(db.write_pool())
+            .await
+            .expect("insert workspace");
+        }
+
+        let conv_a1 = add_session_in_workspace(&db, ws_a1, "host_bin title match").await;
+        let conv_a2 = add_session_in_workspace(&db, ws_a2, "Other title").await;
+        let conv_b1 = add_session_in_workspace(&db, ws_b1, "host_bin in beta").await;
+
+        let row_a2 = make_timeline_row("r1", "Investigating host_bin resolution in second worktree");
+        let row_b1 = make_timeline_row("r2", "host_bin mention in project beta");
+        let mut wconn = db.write_pool().acquire().await.expect("write conn");
+        ConversationTimelineRowRecord::upsert_row_on_conn(
+            &mut wconn,
+            conv_a2,
+            Some(1),
+            &row_a2.row_id,
+            1,
+            &serde_json::to_string(&row_a2).unwrap(),
+        )
+        .await
+        .expect("insert timeline row_a2");
+        ConversationTimelineRowRecord::upsert_row_on_conn(
+            &mut wconn,
+            conv_b1,
+            Some(1),
+            &row_b1.row_id,
+            1,
+            &serde_json::to_string(&row_b1).unwrap(),
+        )
+        .await
+        .expect("insert timeline row_b1");
+        upsert_fts_from_timeline_row_on_conn(&mut wconn, conv_a2, &row_a2)
+            .await
+            .expect("index conv_a2");
+        upsert_fts_from_timeline_row_on_conn(&mut wconn, conv_b1, &row_b1)
+            .await
+            .expect("index conv_b1");
+        drop(wconn);
+
+        let sidecar = sidecar_for_main_db(&temp.path().join("db.sqlite"))
+            .await
+            .expect("sidecar");
+        sidecar.flush().await;
+        sidecar.mark_ready().await;
+
+        let mut rconn = db.reader().acquire().await.expect("reader conn");
+        let project_a_hits = search_conversations_scoped_with_offset(
+            &mut rconn,
+            "host_bin",
+            SearchScope::Project(project_a),
+            20,
+            0,
+        )
+        .await
+        .expect("search project_a");
+        let ids: HashSet<Uuid> = project_a_hits.iter().map(|h| h.conversation_id).collect();
+        assert!(ids.contains(&conv_a1), "expected title hit in ws_a1");
+        assert!(ids.contains(&conv_a2), "expected body hit in ws_a2");
+        assert!(!ids.contains(&conv_b1), "must exclude project_b hits");
+        assert_eq!(ids.len(), 2);
+
+        let ws_a2_hits = search_conversations_scoped_with_offset(
+            &mut rconn,
+            "host_bin",
+            SearchScope::Workspace(ws_a2),
+            20,
+            0,
+        )
+        .await
+        .expect("search ws_a2");
+        assert_eq!(ws_a2_hits.len(), 1);
+        assert_eq!(ws_a2_hits[0].conversation_id, conv_a2);
+        drop(rconn);
+
+        close_sidecar_for_dir(temp.path()).await;
+        db.close_reader().await;
+        db.write_pool().close().await;
+    }
 }

@@ -180,37 +180,56 @@ impl MessageSendMode {
 }
 
 fn default_auto_select_linked_repo_limit() -> Option<u32> {
-    Some(8)
+    Some(16)
+}
+
+fn default_auto_cleanup_inactive_days() -> u32 {
+    3
 }
 
 fn default_true() -> bool {
     true
 }
 
-/// Global settings controlling multi-project worktree isolation and cleanup.
+/// Global settings controlling multi-project worktree isolation, auto-cleanup, and protection.
 #[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[ts(export)]
 pub struct MultiRepoWorktreeSettings {
     /// Max number of linked git projects to auto-select when creating a new worktree session.
-    /// `None` means never auto-select (manual selection only). Default: `Some(8)`.
+    /// `None` means never auto-select (manual selection only). Default: `Some(16)`.
     #[serde(default = "default_auto_select_linked_repo_limit")]
     pub auto_select_linked_repo_limit: Option<u32>,
-    /// When false (default), worktree sessions do NOT implicitly grant access to member repos'
-    /// original primary checkouts.
-    #[serde(default)]
+    /// When true (default), worktree sessions may access member repos' original primary checkouts.
+    #[serde(default = "default_true")]
     pub allow_primary_checkout_access: bool,
     /// When true (default), deleting a worktree bundle preserves local branches that still have
     /// unmerged commits relative to their base branch.
     #[serde(default = "default_true")]
     pub keep_unmerged_branches_on_cleanup: bool,
+    /// When true (default), completed or archived workspaces are automatically cleaned after 1 hour.
+    #[serde(default = "default_true")]
+    pub auto_cleanup_completed_enabled: bool,
+    /// When true (default), inactive workspaces are automatically cleaned after `auto_cleanup_inactive_days`.
+    #[serde(default = "default_true")]
+    pub auto_cleanup_inactive_enabled: bool,
+    /// Inactivity window in days before an active workspace becomes eligible for auto-cleanup. Default: `3`.
+    #[serde(default = "default_auto_cleanup_inactive_days")]
+    pub auto_cleanup_inactive_days: u32,
+    /// When true (default), automatic cleanup skips workspaces that still have uncommitted changes.
+    #[serde(default = "default_true")]
+    pub protect_uncommitted_changes: bool,
 }
 
 impl Default for MultiRepoWorktreeSettings {
     fn default() -> Self {
         Self {
             auto_select_linked_repo_limit: default_auto_select_linked_repo_limit(),
-            allow_primary_checkout_access: false,
+            allow_primary_checkout_access: true,
             keep_unmerged_branches_on_cleanup: true,
+            auto_cleanup_completed_enabled: true,
+            auto_cleanup_inactive_enabled: true,
+            auto_cleanup_inactive_days: default_auto_cleanup_inactive_days(),
+            protect_uncommitted_changes: true,
         }
     }
 }
@@ -768,9 +787,13 @@ mod tests {
         assert_eq!(
             defaults.worktree_settings,
             super::MultiRepoWorktreeSettings {
-                auto_select_linked_repo_limit: Some(8),
-                allow_primary_checkout_access: false,
+                auto_select_linked_repo_limit: Some(16),
+                allow_primary_checkout_access: true,
                 keep_unmerged_branches_on_cleanup: true,
+                auto_cleanup_completed_enabled: true,
+                auto_cleanup_inactive_enabled: true,
+                auto_cleanup_inactive_days: 3,
+                protect_uncommitted_changes: true,
             }
         );
 
@@ -790,16 +813,20 @@ mod tests {
         // Empty `worktree_settings` object applies each field's default.
         let from_empty_obj: super::MultiRepoWorktreeSettings =
             serde_json::from_str("{}").expect("deserialize empty object");
-        assert_eq!(from_empty_obj.auto_select_linked_repo_limit, Some(8));
-        assert!(!from_empty_obj.allow_primary_checkout_access);
+        assert_eq!(from_empty_obj.auto_select_linked_repo_limit, Some(16));
+        assert!(from_empty_obj.allow_primary_checkout_access);
         assert!(from_empty_obj.keep_unmerged_branches_on_cleanup);
+        assert!(from_empty_obj.auto_cleanup_completed_enabled);
+        assert!(from_empty_obj.auto_cleanup_inactive_enabled);
+        assert_eq!(from_empty_obj.auto_cleanup_inactive_days, 3);
+        assert!(from_empty_obj.protect_uncommitted_changes);
 
-        // Explicit `null` for `auto_select_linked_repo_limit` MUST produce `None`, NOT `Some(8)`.
+        // Explicit `null` for `auto_select_linked_repo_limit` MUST produce `None`, NOT `Some(16)`.
         let from_explicit_null: super::MultiRepoWorktreeSettings =
             serde_json::from_str(r#"{"auto_select_linked_repo_limit": null}"#)
                 .expect("deserialize explicit null");
         assert_eq!(from_explicit_null.auto_select_linked_repo_limit, None);
-        assert!(!from_explicit_null.allow_primary_checkout_access);
+        assert!(from_explicit_null.allow_primary_checkout_access);
         assert!(from_explicit_null.keep_unmerged_branches_on_cleanup);
 
         // Full JSON round-trip preserves both `None` and explicit custom values.
@@ -808,19 +835,30 @@ mod tests {
                 auto_select_linked_repo_limit: None,
                 allow_primary_checkout_access: true,
                 keep_unmerged_branches_on_cleanup: false,
+                auto_cleanup_completed_enabled: false,
+                auto_cleanup_inactive_enabled: true,
+                auto_cleanup_inactive_days: 14,
+                protect_uncommitted_changes: false,
             },
             ..Config::default()
         };
         let raw_none = serde_json::to_string(&custom_none).expect("serialize custom_none");
         let roundtripped_none: Config =
             serde_json::from_str(&raw_none).expect("deserialize custom_none");
-        assert_eq!(roundtripped_none.worktree_settings, custom_none.worktree_settings);
+        assert_eq!(
+            roundtripped_none.worktree_settings,
+            custom_none.worktree_settings
+        );
 
         let custom_limit = Config {
             worktree_settings: super::MultiRepoWorktreeSettings {
                 auto_select_linked_repo_limit: Some(16),
                 allow_primary_checkout_access: false,
                 keep_unmerged_branches_on_cleanup: true,
+                auto_cleanup_completed_enabled: true,
+                auto_cleanup_inactive_enabled: false,
+                auto_cleanup_inactive_days: 30,
+                protect_uncommitted_changes: true,
             },
             ..Config::default()
         };

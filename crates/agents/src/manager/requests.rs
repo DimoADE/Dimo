@@ -659,6 +659,7 @@ pub(in crate::manager) fn interaction_question_from_permission(
         "header": crate::ext_question::question_header(prompt, 0),
         "question": prompt,
         "multiSelect": false,
+        "allowCustom": false,
         "options": options,
     })]))
 }
@@ -716,20 +717,7 @@ pub(in crate::manager) fn interaction_permission_outcome_from_elicitation(
                 }
             }
 
-            if let Some(custom_answer) = candidates.into_iter().next() {
-                return RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                    custom_answer,
-                ));
-            }
-
-            options
-                .first()
-                .map(|option| {
-                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                        option.option_id.clone(),
-                    ))
-                })
-                .unwrap_or(RequestPermissionOutcome::Cancelled)
+            RequestPermissionOutcome::Cancelled
         }
     }
 }
@@ -868,6 +856,7 @@ mod tests {
         assert_eq!(questions.len(), 1);
         assert_eq!(questions[0]["id"], "interaction_b8486ad3");
         assert_eq!(questions[0]["question"], "您倾向于哪种 HTML 课件视觉风格？");
+        assert_eq!(questions[0]["allowCustom"], false);
         assert_eq!(questions[0]["options"].as_array().unwrap().len(), 2);
 
         // User selects option 1 whose UI label stripped `(Recommended)` prefix and appended `(Recommended)` suffix:
@@ -887,7 +876,7 @@ mod tests {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("1"))
         );
 
-        // User enters custom write-in answer:
+        // Unmatched custom write-in answer must cancel instead of fabricating an invalid optionId:
         let custom_response = AgentElicitationResponse::Accept {
             content: serde_json::json!({
                 "interaction_b8486ad3": "自定义深色主题",
@@ -900,10 +889,21 @@ mod tests {
         };
         let custom_outcome =
             interaction_permission_outcome_from_elicitation(custom_response, &options);
-        assert_eq!(
-            custom_outcome,
-            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("自定义深色主题"))
-        );
+        assert_eq!(custom_outcome, RequestPermissionOutcome::Cancelled);
+
+        // Empty answer must cancel instead of silently selecting the first option:
+        let empty_response = AgentElicitationResponse::Accept {
+            content: serde_json::json!({
+                "answers": [{
+                    "questionId": "interaction_b8486ad3",
+                    "selected": [],
+                    "labels": []
+                }]
+            }),
+        };
+        let empty_outcome =
+            interaction_permission_outcome_from_elicitation(empty_response, &options);
+        assert_eq!(empty_outcome, RequestPermissionOutcome::Cancelled);
     }
 
     #[test]

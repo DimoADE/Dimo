@@ -538,16 +538,20 @@ impl WorkflowAgentDispatcher {
     }
 
     async fn has_active_runs(&self) -> Result<bool, ApplicationError> {
-        let active =
-            db::workflow_queries::workflow_has_active_runs(self.context.deployment.db().read_pool())
-                .await
-                .map_err(|error| ApplicationError::internal(error.to_string()))?;
+        let active = db::workflow_queries::workflow_has_active_runs(
+            self.context.deployment.db().read_pool(),
+        )
+        .await
+        .map_err(|error| ApplicationError::internal(error.to_string()))?;
         Ok(active)
     }
 
     async fn cleanup_retained_runs(&self) -> Result<bool, ApplicationError> {
         let should_run = {
-            let mut next = self.next_retention_at.lock().unwrap();
+            let mut next = self
+                .next_retention_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let now = std::time::Instant::now();
             if now < *next {
                 false

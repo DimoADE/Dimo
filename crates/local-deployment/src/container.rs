@@ -392,27 +392,75 @@ impl LocalContainerService {
         Ok(())
     }
 
+    async fn workspace_has_uncommitted_changes(
+        db: &DBService,
+        git: &GitService,
+        workspace: &Workspace,
+    ) -> bool {
+        let Some(container_ref) = &workspace.container_ref else {
+            return false;
+        };
+        if !workspace.use_worktree {
+            return false;
+        }
+        let workspace_dir = PathBuf::from(container_ref);
+        if !workspace_dir.exists() {
+            return false;
+        }
+        let members = match WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &db.pool,
+            workspace.id,
+        )
+        .await
+        {
+            Ok(members) => members,
+            Err(_) => return true,
+        };
+        for member in &members {
+            let member_path = workspace_dir.join(member.effective_dir_name());
+            if !member_path.exists() {
+                continue;
+            }
+            match git.is_worktree_clean(&member_path) {
+                Ok(true) => {}
+                Ok(false) | Err(_) => return true,
+            }
+        }
+        false
+    }
+
     pub async fn cleanup_expired_workspaces(
         db: &DBService,
         settings_path: &Path,
         pty: &crate::pty::PtyService,
-    ) -> Result<(), DeploymentError> {
+        config: &Arc<RwLock<Config>>,
+        git: &GitService,
+    ) -> Result<(usize, usize), DeploymentError> {
         if std::env::var("DISABLE_WORKTREE_CLEANUP").is_ok() {
             tracing::info!(
                 "Expired workspace cleanup is disabled via DISABLE_WORKTREE_CLEANUP environment variable"
             );
-            return Ok(());
+            return Ok((0, 0));
         }
 
-        let expired_workspaces = Workspace::find_expired_for_cleanup(&db.pool).await?;
+        let policy = config.read().await.worktree_settings.clone();
+        let expired_workspaces = Workspace::find_expired_for_cleanup_with_policy(
+            &db.pool,
+            policy.auto_cleanup_completed_enabled,
+            policy.auto_cleanup_inactive_enabled,
+            policy.auto_cleanup_inactive_days,
+        )
+        .await?;
         if expired_workspaces.is_empty() {
             tracing::debug!("No expired workspaces found");
-            return Ok(());
+            return Ok((0, 0));
         }
         tracing::info!(
             "Found {} expired workspaces to clean up",
             expired_workspaces.len()
         );
+        let mut cleaned_count = 0usize;
+        let mut skipped_protected_count = 0usize;
         for workspace in &expired_workspaces {
             let operation =
                 services::services::workspace_lifecycle::workspace_operation(workspace.id);
@@ -421,23 +469,34 @@ impl LocalContainerService {
                 .await
                 .map_err(|e| DeploymentError::Other(anyhow!(e)))?;
             if matches!(status.phase.as_str(), "running" | "preparing" | "failed") {
+                skipped_protected_count += 1;
                 continue;
             }
             if Self::workspace_is_busy(db, pty, workspace)
                 .await
                 .map_err(|e| DeploymentError::Other(anyhow!(e)))?
             {
+                skipped_protected_count += 1;
                 continue;
             }
-            if let Err(error) = Self::cleanup_workspace(db, workspace, settings_path).await {
-                tracing::warn!(
-                    workspace_id = %workspace.id,
-                    %error,
-                    "Expired worktree cleanup cancelled"
-                );
+            if policy.protect_uncommitted_changes
+                && Self::workspace_has_uncommitted_changes(db, git, workspace).await
+            {
+                skipped_protected_count += 1;
+                continue;
+            }
+            match Self::cleanup_workspace(db, workspace, settings_path).await {
+                Ok(()) => cleaned_count += 1,
+                Err(error) => {
+                    tracing::warn!(
+                        workspace_id = %workspace.id,
+                        %error,
+                        "Expired worktree cleanup cancelled"
+                    );
+                }
             }
         }
-        Ok(())
+        Ok((cleaned_count, skipped_protected_count))
     }
 
     pub fn spawn_workspace_cleanup(&self) {
@@ -445,6 +504,7 @@ impl LocalContainerService {
         let git = self.git.clone();
         let settings_path = self.settings_path.clone();
         let pty = self.pty.clone();
+        let config = self.config.clone();
         tokio::spawn(async move {
             match WorkspaceBundleOrchestrator::recover_in_progress_intents(&db.pool, &git).await {
                 Ok(report)
@@ -483,11 +543,11 @@ impl LocalContainerService {
             loop {
                 cleanup_interval.tick().await;
                 tracing::info!("Starting periodic workspace cleanup...");
-                Self::cleanup_expired_workspaces(&db, &settings_path, &pty)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!("Failed to clean up expired workspaces: {}", e)
-                    });
+                if let Err(e) =
+                    Self::cleanup_expired_workspaces(&db, &settings_path, &pty, &config, &git).await
+                {
+                    tracing::error!("Failed to clean up expired workspaces: {}", e);
+                }
             }
         });
     }

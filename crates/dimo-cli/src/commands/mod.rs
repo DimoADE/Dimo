@@ -43,7 +43,12 @@ pub async fn dispatch(args: &ParsedArgs, client: &HostClient) -> Result<CommandO
         return Ok(CommandOutput::RawMarkdown(spec::render_top_level_help()));
     };
 
-    if args.global.help {
+    let is_plugin_authoring_help = domain == "plugin"
+        && args
+            .pos(1)
+            .is_some_and(|sub| spec::PLUGIN_AUTHORING_SUBCOMMANDS.contains(&sub));
+
+    if args.global.help && !is_plugin_authoring_help {
         if domain == "x" {
             let catalog = plugins::fetch_plugin_cli_catalog_best_effort(client).await;
             return Ok(CommandOutput::RawMarkdown(spec::render_x_help(

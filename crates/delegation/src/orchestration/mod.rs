@@ -191,8 +191,10 @@ pub struct PendingPermissionEntry {
 pub type SharedRemoteForwarder = Arc<dyn RemoteMcpForwarder>;
 
 pub use instructions::{
-    DELEGATED_CHILD_INSTRUCTIONS, ORCHESTRATION_PLUGIN_ID, TOP_LEVEL_ORCHESTRATION_INSTRUCTIONS,
-    build_orchestration_before_turn_blocks, install_orchestration_before_turn_hook,
+    DELEGATED_CHILD_INSTRUCTIONS, ORCHESTRATION_PLUGIN_ID,
+    TOP_LEVEL_ORCHESTRATION_CLI_INSTRUCTIONS, TOP_LEVEL_ORCHESTRATION_INSTRUCTIONS,
+    build_orchestration_before_turn_blocks, build_orchestration_before_turn_blocks_with_cli_mode,
+    install_orchestration_before_turn_hook,
 };
 pub use launch::{
     ActivePreparations, ConversationLaunchService, LaunchTargetSpec, PreparedLaunchResult,

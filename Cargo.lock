@@ -1061,6 +1061,7 @@ dependencies = [
 name = "dimo-cli"
 version = "0.5.5"
 dependencies = [
+ "base64",
  "delegation-proto",
  "dirs",
  "reqwest",

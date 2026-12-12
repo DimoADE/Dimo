@@ -73,9 +73,9 @@ dimo connector tools <google|slack|linear|github> --json
 dimo connector call <provider> <tool> --payload @args.json --json
 
 dimo google status|mail|calendar|drive|docs|sheets|contacts ... --json
-dimo slack status|channels|messages|post|reply|search|dms|users ... --json
-dimo linear status|issues|issue|comment|teams|projects|cycles ... --json
-dimo github status|issues|prs|pr-files|repos|search-code|comment ... --json
+dimo slack status|channels|users|read|post|search ... --json
+dimo linear status|teams|search|get|create|update|comment ... --json
+dimo github status|repos|file|issues|issue-get|issue-create|comment|prs|runs ... --json
 ```
 
 ### Plugins & Isolated Plugin CLI Extensions (`dimo x`)

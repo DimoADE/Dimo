@@ -7,7 +7,11 @@ use super::{
 
 #[test]
 fn host_does_not_embed_plugin_packages() {
-    let src = include_str!("assets.rs");
+    let src = concat!(
+        include_str!("assets/mod.rs"),
+        "\n",
+        include_str!("assets/host_identity.rs")
+    );
     assert!(!src.contains("#[folder = \"../../assets/plugins\"]"));
 }
 
@@ -243,7 +247,11 @@ fn release_data_dir_ignores_the_install_directory() {
 
 #[test]
 fn release_default_data_dir_does_not_create_an_install_directory() {
-    let source = include_str!("assets.rs");
+    let source = concat!(
+        include_str!("assets/mod.rs"),
+        "\n",
+        include_str!("assets/host_identity.rs")
+    );
     let start = source
         .find("pub fn release_default_data_dir()")
         .expect("release_default_data_dir");

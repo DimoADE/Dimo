@@ -1,0 +1,1141 @@
+use super::*;
+
+pub(super) async fn read_mark(
+    pool: &SqlitePool,
+    thread_id: &str,
+) -> Result<Option<i64>, CollaborationError> {
+    sqlx::query_scalar("SELECT last_read_seq FROM collaboration_thread_reads WHERE thread_id = ?")
+        .bind(thread_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)
+}
+
+/// DM unread = agent messages whose ordinal is past the read mark. First sight
+/// baselines at the current tail (upgrades start at zero), like groups.
+pub(super) async fn dm_unread_count_with_read(
+    pool: &SqlitePool,
+    thread_id: &str,
+    conversation_id: Uuid,
+    read: Option<i64>,
+    tail_seq: Option<i64>,
+) -> Result<i64, CollaborationError> {
+    let Some(read) = read else {
+        baseline_thread_read(pool, thread_id, tail_seq).await?;
+        return Ok(0);
+    };
+    if tail_seq.is_some_and(|tail| tail <= read) {
+        return Ok(0);
+    }
+    if dm_cutover_info(pool, conversation_id, thread_id)
+        .await?
+        .is_some()
+    {
+        let space_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM collaboration_space_messages WHERE space_id = ?",
+        )
+        .bind(thread_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
+        if space_count > 0 {
+            let unread: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*)
+                   FROM collaboration_space_messages
+                   WHERE space_id = ? AND seq > ? AND origin = 'agent'"#,
+            )
+            .bind(thread_id)
+            .bind(read)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+            return Ok(unread);
+        }
+    }
+    let rows = dm_rows_since(pool, conversation_id, read, None).await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let messages = grouped_dm_rows(pool, conversation_id, rows).await?;
+    Ok(messages
+        .iter()
+        .filter(|message| message.seq > read && message.origin == "agent")
+        .count() as i64)
+}
+
+pub(super) async fn dm_tail_seq(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+) -> Result<i64, CollaborationError> {
+    Ok(dm_last_message(pool, conversation_id)
+        .await?
+        .and_then(|message| message.seq)
+        .unwrap_or(0))
+}
+
+pub(super) type ThreadMemberJoinRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
+pub(super) async fn workspace_thread_members(
+    pool: &SqlitePool,
+    workspace_id: &str,
+) -> Result<HashMap<String, Vec<SidebarMember>>, CollaborationError> {
+    let rows = sqlx::query_as::<_, ThreadMemberJoinRow>(
+        r#"SELECT tm.thread_id, m.id, m.name, m.avatar, m.color, tm.conversation_id, m.agent, m.model, m.config_values, m.is_supervisor
+           FROM collaboration_thread_members tm
+           JOIN collaboration_members m ON m.id = tm.member_id
+           WHERE tm.status = 'active'
+             AND (
+               tm.thread_id IN (SELECT id FROM collaboration_spaces WHERE workspace_id = ?1)
+               OR tm.thread_id IN (SELECT id FROM collaboration_threads WHERE kind = 'direct' AND workspace_id = ?1)
+             )
+           ORDER BY tm.joined_at, tm.member_id"#,
+    )
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let requests: Vec<(Option<String>, Option<String>, Option<Uuid>)> = rows
+        .iter()
+        .map(|(_, _, _, _, _, conv_id, agent, model_col, cfg_raw, _)| {
+            let explicit_model =
+                extract_explicit_model_from_raw(cfg_raw.as_deref()).or_else(|| {
+                    model_col
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+            (
+                agent.clone(),
+                explicit_model,
+                Uuid::parse_str(conv_id.trim()).ok(),
+            )
+        })
+        .collect();
+    let resolved = crate::collaboration::resolve_agent_models_batch(pool, &requests).await;
+    let mut by_thread: HashMap<String, Vec<SidebarMember>> = HashMap::new();
+    for (
+        (
+            thread_id,
+            member_id,
+            name,
+            avatar,
+            color,
+            conversation_id,
+            agent,
+            _model_col,
+            _cfg_raw,
+            is_supervisor,
+        ),
+        model_info,
+    ) in rows.into_iter().zip(resolved.into_iter())
+    {
+        by_thread.entry(thread_id).or_default().push(SidebarMember {
+            member_id,
+            name,
+            avatar,
+            color,
+            conversation_id,
+            agent: model_info.agent_id.or(agent),
+            model: model_info.model,
+            model_label: model_info.model_label,
+            is_supervisor: is_supervisor != 0,
+        });
+    }
+    Ok(by_thread)
+}
+
+pub(super) async fn workspace_group_last_messages(
+    pool: &SqlitePool,
+    workspace_id: &str,
+) -> Result<HashMap<String, SidebarLastMessage>, CollaborationError> {
+    let rows = sqlx::query_as::<_, (String, String, i64, String, String, String)>(
+        r#"SELECT m.space_id, m.id, m.seq, m.envelope_json, m.origin, m.created_at
+           FROM collaboration_space_messages m
+           JOIN (
+               SELECT space_id, MAX(seq) AS max_seq
+               FROM collaboration_space_messages
+               WHERE space_id IN (SELECT id FROM collaboration_spaces WHERE workspace_id = ?1)
+               GROUP BY space_id
+           ) latest ON latest.space_id = m.space_id AND latest.max_seq = m.seq"#,
+    )
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(space_id, id, seq, envelope, origin, created_at)| {
+            (
+                space_id,
+                sidebar_last_from_group_row(id, seq, envelope, origin, created_at),
+            )
+        })
+        .collect())
+}
+
+pub(super) async fn workspace_read_marks(
+    pool: &SqlitePool,
+    workspace_id: &str,
+) -> Result<HashMap<String, i64>, CollaborationError> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        r#"SELECT thread_id, last_read_seq
+           FROM collaboration_thread_reads
+           WHERE thread_id IN (SELECT id FROM collaboration_spaces WHERE workspace_id = ?1)
+              OR thread_id IN (SELECT id FROM collaboration_threads WHERE kind = 'direct' AND workspace_id = ?1)"#,
+    )
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(rows.into_iter().collect())
+}
+
+pub(super) async fn workspace_group_unreads(
+    pool: &SqlitePool,
+    workspace_id: &str,
+) -> Result<HashMap<String, i64>, CollaborationError> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        r#"SELECT m.space_id, COUNT(*)
+           FROM collaboration_space_messages m
+           JOIN collaboration_thread_reads r ON r.thread_id = m.space_id
+           WHERE m.space_id IN (SELECT id FROM collaboration_spaces WHERE workspace_id = ?1)
+             AND m.seq > r.last_read_seq
+             AND m.origin = 'agent'
+           GROUP BY m.space_id"#,
+    )
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(rows.into_iter().collect())
+}
+
+pub async fn list_sidebar(
+    pool: &SqlitePool,
+    workspace_id: Uuid,
+) -> Result<Vec<SidebarItem>, CollaborationError> {
+    let workspace_str = workspace_id.to_string();
+    let mut items = Vec::new();
+    let groups = sqlx::query_as::<_, (String, String, Option<String>, String)>(
+        r#"SELECT s.id, s.name, s.tag_color, s.created_at
+           FROM collaboration_spaces s
+           LEFT JOIN collaboration_threads t ON t.id = s.id
+           WHERE s.workspace_id = ?
+             AND (t.parent_thread_id IS NULL OR TRIM(t.parent_thread_id) = '')
+           ORDER BY s.created_at, s.id"#,
+    )
+    .bind(&workspace_str)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let directs = sqlx::query_as::<_, (String, String, String)>(
+        r#"SELECT id, title, created_at FROM collaboration_threads
+           WHERE kind = 'direct' AND workspace_id = ?
+             AND (parent_thread_id IS NULL OR TRIM(parent_thread_id) = '')
+             AND id NOT LIKE 'pulse:%'
+           ORDER BY created_at, id"#,
+    )
+    .bind(&workspace_str)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut child_sessions = super::sessions::child_sessions_by_parent(pool, &workspace_str).await?;
+
+    let mut members_by_thread = workspace_thread_members(pool, &workspace_str).await?;
+    let mut group_last_by_space = workspace_group_last_messages(pool, &workspace_str).await?;
+    let read_marks = workspace_read_marks(pool, &workspace_str).await?;
+    let group_unreads = workspace_group_unreads(pool, &workspace_str).await?;
+
+    for (space_id, name, tag_color, created_at) in groups {
+        let members = members_by_thread.remove(&space_id).unwrap_or_default();
+        let last = group_last_by_space.remove(&space_id);
+        let tail_seq = last.as_ref().and_then(|m| m.seq);
+        let unread = if read_marks.contains_key(&space_id) {
+            *group_unreads.get(&space_id).unwrap_or(&0)
+        } else {
+            baseline_thread_read(pool, &space_id, tail_seq).await?;
+            0
+        };
+        let last_activity_at = last
+            .as_ref()
+            .map(|m| m.created_at.clone())
+            .unwrap_or(created_at);
+        items.push(SidebarItem {
+            kind: "group".into(),
+            thread_id: space_id.clone(),
+            space_id: Some(space_id.clone()),
+            name,
+            tag_color,
+            member_count: members.len(),
+            members_preview: members.into_iter().take(MEMBERS_PREVIEW_LIMIT).collect(),
+            member: None,
+            last_message: last,
+            last_activity_at,
+            unread_count: unread,
+            group_id: None,
+            sessions: child_sessions.remove(&space_id).unwrap_or_default(),
+        });
+    }
+
+    for (thread_id, title, created_at) in directs {
+        let members = members_by_thread.remove(&thread_id).unwrap_or_default();
+        let Some(member) = members.into_iter().next() else {
+            continue;
+        };
+        let read_mark = read_marks.get(&thread_id).copied();
+        let (last, unread) = match Uuid::parse_str(&member.conversation_id) {
+            Ok(conversation) => {
+                let last = dm_last_message(pool, conversation).await?;
+                let unread = dm_unread_count_with_read(
+                    pool,
+                    &thread_id,
+                    conversation,
+                    read_mark,
+                    last.as_ref().and_then(|m| m.seq),
+                )
+                .await?;
+                (last, unread)
+            }
+            Err(_) => (None, 0),
+        };
+        let last_activity_at = match last.as_ref() {
+            Some(message) => message.created_at.clone(),
+            None => session_updated_at(pool, &member.conversation_id)
+                .await
+                .unwrap_or(created_at),
+        };
+        let name = if member.name.trim().is_empty() {
+            title
+        } else {
+            member.name.clone()
+        };
+        items.push(SidebarItem {
+            kind: "dm".into(),
+            thread_id: thread_id.clone(),
+            space_id: None,
+            name,
+            tag_color: None,
+            members_preview: vec![member.clone()],
+            member_count: 1,
+            member: Some(member),
+            last_message: last,
+            last_activity_at,
+            unread_count: unread,
+            group_id: None,
+            sessions: child_sessions.remove(&thread_id).unwrap_or_default(),
+        });
+    }
+
+    let assigned = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT tg.thread_id, tg.group_id FROM collaboration_thread_contact_groups tg
+           JOIN collaboration_contact_groups g ON g.id = tg.group_id
+           WHERE g.workspace_id = ?"#,
+    )
+    .bind(workspace_str)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?
+    .into_iter()
+    .collect::<HashMap<_, _>>();
+    for item in &mut items {
+        item.group_id = assigned.get(&item.thread_id).cloned();
+    }
+    items.sort_by_cached_key(|item| {
+        (
+            std::cmp::Reverse(normalize(&item.last_activity_at)),
+            item.thread_id.clone(),
+        )
+    });
+    Ok(items)
+}
+
+/// Comparable instant for mixed RFC3339 / SQLite datetime strings.
+pub(super) fn normalize(stamp: &str) -> i64 {
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(stamp) {
+        return parsed.timestamp_millis();
+    }
+    for format in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(stamp, format) {
+            return parsed.and_utc().timestamp_millis();
+        }
+    }
+    0
+}
+
+/// Mark a thread read up to `seq` (default: its current tail). Never moves back.
+pub async fn mark_thread_read(
+    pool: &SqlitePool,
+    thread_id: &str,
+    seq: Option<i64>,
+) -> Result<i64, CollaborationError> {
+    let dm = dm_conversation(pool, thread_id).await?;
+    let seq = match (seq, dm) {
+        (Some(seq), _) => seq,
+        (None, Some((conversation, _))) => dm_tail_seq(pool, conversation).await?,
+        (None, None) => sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(seq) FROM collaboration_space_messages WHERE space_id = ?",
+        )
+        .bind(thread_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?
+        .unwrap_or(0),
+    };
+    sqlx::query(
+        r#"INSERT INTO collaboration_thread_reads (thread_id, last_read_seq, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(thread_id) DO UPDATE SET
+             last_read_seq = MAX(last_read_seq, excluded.last_read_seq),
+             updated_at = excluded.updated_at"#,
+    )
+    .bind(thread_id)
+    .bind(seq)
+    .bind(now_stamp())
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    sqlx::query_scalar("SELECT last_read_seq FROM collaboration_thread_reads WHERE thread_id = ?")
+        .bind(thread_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
+}
+
+/// Move the read cursor before the tail so the thread shows as unread.
+/// A fully-read thread becomes unread by one (the last message).
+pub async fn mark_thread_unread(
+    pool: &SqlitePool,
+    thread_id: &str,
+) -> Result<i64, CollaborationError> {
+    let dm = dm_conversation(pool, thread_id).await?;
+    let tail = match dm {
+        Some((conversation, _)) => dm_tail_seq(pool, conversation).await?,
+        None => sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(seq) FROM collaboration_space_messages WHERE space_id = ?",
+        )
+        .bind(thread_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?
+        .unwrap_or(0),
+    };
+    let current = read_mark(pool, thread_id).await?.unwrap_or(tail);
+    let seq = if tail <= 0 {
+        0
+    } else if current >= tail {
+        tail - 1
+    } else {
+        current.min(tail - 1)
+    };
+    sqlx::query(
+        r#"INSERT INTO collaboration_thread_reads (thread_id, last_read_seq, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(thread_id) DO UPDATE SET
+             last_read_seq = excluded.last_read_seq,
+             updated_at = excluded.updated_at"#,
+    )
+    .bind(thread_id)
+    .bind(seq)
+    .bind(now_stamp())
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(seq)
+}
+
+pub async fn set_space_tag_color(
+    pool: &SqlitePool,
+    space_id: &str,
+    tag_color: Option<&str>,
+) -> Result<(), CollaborationError> {
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db_err)?;
+    let res = async {
+        let updated = sqlx::query("UPDATE collaboration_spaces SET tag_color = ? WHERE id = ?")
+            .bind(tag_color)
+            .bind(space_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if updated.rows_affected() == 0 {
+            return Err(CollaborationError::new("not_found", "space was not found"));
+        }
+        append_space_event_tx(
+            &mut tx,
+            space_id,
+            "space",
+            None,
+            &json!({
+                "action": "tag_color_updated",
+                "tag_color": tag_color,
+            }),
+            &now_stamp(),
+        )
+        .await
+        .map_err(db_err)?;
+        Ok::<(), CollaborationError>(())
+    }
+    .await;
+    match res {
+        Ok(()) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MemberSummary {
+    pub member_id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub color: Option<String>,
+    pub agent: Option<String>,
+    pub role_id: Option<String>,
+    pub is_supervisor: bool,
+    pub direct_thread_id: String,
+    /// Threads (direct + group) the member is active in, join order.
+    pub thread_ids: Vec<String>,
+}
+
+/// Members that have a session in `workspace_id` (any thread), by creation.
+pub async fn list_members(
+    pool: &SqlitePool,
+    workspace_id: Uuid,
+) -> Result<Vec<MemberSummary>, CollaborationError> {
+    type Row = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    );
+    let workspace_str = workspace_id.to_string();
+    let rows = sqlx::query_as::<_, Row>(
+        r#"SELECT DISTINCT m.id, m.name, m.avatar, m.color, m.agent, m.role_id, m.is_supervisor
+           FROM collaboration_members m
+           JOIN collaboration_thread_members tm ON tm.member_id = m.id AND tm.status = 'active'
+           JOIN collaboration_threads t ON t.id = tm.thread_id
+           WHERE t.workspace_id = ?
+           ORDER BY m.created_at, m.id"#,
+    )
+    .bind(&workspace_str)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let thread_rows = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT tm.member_id, tm.thread_id
+           FROM collaboration_thread_members tm
+           WHERE tm.status = 'active'
+             AND tm.member_id IN (
+               SELECT DISTINCT tm2.member_id
+               FROM collaboration_thread_members tm2
+               JOIN collaboration_threads t ON t.id = tm2.thread_id
+               WHERE tm2.status = 'active' AND t.workspace_id = ?
+             )
+           ORDER BY tm.joined_at, tm.thread_id"#,
+    )
+    .bind(&workspace_str)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut threads_by_member: HashMap<String, Vec<String>> = HashMap::new();
+    for (member_id, thread_id) in thread_rows {
+        threads_by_member
+            .entry(member_id)
+            .or_default()
+            .push(thread_id);
+    }
+    let mut out = Vec::new();
+    for (member_id, name, avatar, color, agent, role_id, is_supervisor) in rows {
+        let thread_ids = threads_by_member.remove(&member_id).unwrap_or_default();
+        out.push(MemberSummary {
+            direct_thread_id: identity::direct_thread_id(&member_id),
+            member_id,
+            name,
+            avatar,
+            color,
+            agent,
+            role_id,
+            is_supervisor: is_supervisor != 0,
+            thread_ids,
+        });
+    }
+    Ok(out)
+}
+
+/// Update identity display fields. `None` leaves a field unchanged; an empty
+/// string clears avatar / color.
+pub async fn update_member_profile(
+    pool: &SqlitePool,
+    member_id: &str,
+    name: Option<&str>,
+    avatar: Option<&str>,
+    color: Option<&str>,
+) -> Result<(), CollaborationError> {
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db_err)?;
+    let res = async {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT id FROM collaboration_members WHERE id = ?")
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if exists.is_none() {
+            return Err(CollaborationError::new("not_found", "member was not found"));
+        }
+        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            sqlx::query("UPDATE collaboration_members SET name = ? WHERE id = ?")
+                .bind(name)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            let direct_tid = identity::direct_thread_id(member_id);
+            sqlx::query("UPDATE collaboration_threads SET title = ? WHERE id = ?")
+                .bind(name)
+                .bind(&direct_tid)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            sqlx::query(
+                r#"UPDATE collaboration_space_members
+                   SET nickname = ?
+                   WHERE member_id = ?
+                      OR conversation_id IN (
+                           SELECT conversation_id FROM collaboration_thread_members WHERE member_id = ?
+                      )"#,
+            )
+            .bind(name)
+            .bind(member_id)
+            .bind(member_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            sqlx::query(
+                r#"UPDATE conversation_personas
+                   SET name = ?
+                   WHERE conversation_id IN (
+                       SELECT conversation_id FROM collaboration_thread_members WHERE member_id = ?
+                   )"#,
+            )
+            .bind(name)
+            .bind(member_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        let blank = |v: &str| {
+            let v = v.trim();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            }
+        };
+        if let Some(avatar) = avatar {
+            sqlx::query("UPDATE collaboration_members SET avatar = ? WHERE id = ?")
+                .bind(blank(avatar))
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        if let Some(color) = color {
+            sqlx::query("UPDATE collaboration_members SET color = ? WHERE id = ?")
+                .bind(blank(color))
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        let threads: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT thread_id FROM collaboration_thread_members WHERE member_id = ? AND status = 'active'",
+        )
+        .bind(member_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let now = now_stamp();
+        let payload = json!({
+            "action": "member_updated",
+            "member_id": member_id,
+            "name": name,
+        });
+        for tid in threads {
+            append_space_event_tx(&mut tx, &tid, "roster", None, &payload, &now)
+                .await
+                .map_err(db_err)?;
+        }
+        Ok::<(), CollaborationError>(())
+    }
+    .await;
+    match res {
+        Ok(()) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+/// Identity id behind a seat conversation (`space.createMember` result).
+pub async fn identity_member_of_conversation(
+    pool: &SqlitePool,
+    conversation_id: &str,
+) -> Result<Option<String>, CollaborationError> {
+    sqlx::query_scalar(
+        "SELECT member_id FROM collaboration_thread_members WHERE conversation_id = ?",
+    )
+    .bind(conversation_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)
+}
+
+/// Batch lookup `(identity_member_id, is_supervisor, avatar, color)` keyed by `conversation_id`.
+pub async fn identity_members_for_conversations_batch(
+    pool: &SqlitePool,
+    conversation_ids: &[String],
+) -> Result<HashMap<String, (String, bool, Option<String>, Option<String>)>, CollaborationError> {
+    let mut unique: Vec<&str> = Vec::new();
+    for cid in conversation_ids {
+        let trimmed = cid.trim();
+        if !trimmed.is_empty() && !unique.contains(&trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = std::iter::repeat_n("?", unique.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        r#"SELECT tm.conversation_id, tm.member_id, COALESCE(m.is_supervisor, 0), m.avatar, m.color
+           FROM collaboration_thread_members tm
+           LEFT JOIN collaboration_members m ON m.id = tm.member_id
+           WHERE tm.conversation_id IN ({placeholders})
+           ORDER BY CASE WHEN tm.status = 'active' THEN 0 ELSE 1 END"#
+    );
+    let mut query =
+        sqlx::query_as::<_, (Option<String>, String, i64, Option<String>, Option<String>)>(&sql);
+    for cid in &unique {
+        query = query.bind(*cid);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_err)?;
+    let mut out = HashMap::with_capacity(rows.len());
+    for (conv_id, member_id, is_sup, avatar, color) in rows {
+        if let Some(cid) = conv_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            out.entry(cid)
+                .or_insert((member_id, is_sup != 0, avatar, color));
+        }
+    }
+
+    let mut derived_to_conv: Vec<(String, String)> = Vec::new();
+    for cid in &unique {
+        if !out.contains_key(*cid)
+            && let Ok(uuid) = Uuid::parse_str(cid)
+        {
+            derived_to_conv.push((
+                identity::member_id_for_conversation(uuid),
+                (*cid).to_string(),
+            ));
+        }
+    }
+    if !derived_to_conv.is_empty() {
+        let derived_placeholders = std::iter::repeat_n("?", derived_to_conv.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let derived_sql = format!(
+            "SELECT id, is_supervisor, avatar, color FROM collaboration_members WHERE id IN ({derived_placeholders})"
+        );
+        let mut derived_query =
+            sqlx::query_as::<_, (String, i64, Option<String>, Option<String>)>(&derived_sql);
+        for (mid, _) in &derived_to_conv {
+            derived_query = derived_query.bind(mid);
+        }
+        let derived_rows = derived_query.fetch_all(pool).await.map_err(db_err)?;
+        let derived_map: HashMap<String, (bool, Option<String>, Option<String>)> = derived_rows
+            .into_iter()
+            .map(|(id, sup, avatar, color)| (id, (sup != 0, avatar, color)))
+            .collect();
+        for (mid, cid) in derived_to_conv {
+            if let Some((is_sup, avatar, color)) = derived_map.get(&mid) {
+                out.entry(cid)
+                    .or_insert((mid, *is_sup, avatar.clone(), color.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Enrich `MemberRecord` items in batch with resolved group `conversation_id`,
+/// `identity_member_id`, `is_supervisor`, `avatar`, and `color` in O(1) SQL queries for initialized group spaces.
+pub async fn enrich_space_members_batch(
+    pool: &SqlitePool,
+    space_id: &str,
+    mut members: Vec<crate::collaboration::MemberRecord>,
+) -> Result<Vec<serde_json::Value>, CollaborationError> {
+    if members.is_empty() {
+        return Ok(Vec::new());
+    }
+    let is_group_space = !space_id.starts_with("unassigned:") && !space_id.starts_with("direct:");
+    let mut identity_by_conv: HashMap<String, (String, bool, Option<String>, Option<String>)> =
+        HashMap::new();
+
+    if is_group_space {
+        let bound_rows =
+            sqlx::query_as::<_, (Option<String>, String, i64, Option<String>, Option<String>)>(
+                r#"SELECT tm.conversation_id, tm.member_id, COALESCE(m.is_supervisor, 0), m.avatar, m.color
+                   FROM collaboration_thread_members tm
+                   JOIN collaboration_threads t ON t.id = tm.thread_id
+                   LEFT JOIN collaboration_members m ON m.id = tm.member_id
+                   WHERE tm.thread_id = ? AND tm.conversation_id IS NOT NULL"#,
+            )
+            .bind(space_id)
+            .fetch_all(pool)
+            .await
+            .map_err(db_err)?;
+
+        for (conv_id, identity_id, is_sup, avatar, color) in bound_rows {
+            if let Some(cid) = conv_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                identity_by_conv
+                    .entry(cid)
+                    .or_insert((identity_id, is_sup != 0, avatar, color));
+            }
+        }
+
+        for member in &mut members {
+            if member.kind != "agent" {
+                continue;
+            }
+            let already_bound = member
+                .conversation_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|cid| identity_by_conv.contains_key(cid));
+            if !already_bound
+                && let Ok(resolved) =
+                    crate::collaboration::resolve_thread_session(pool, &member.member_id, space_id)
+                        .await
+            {
+                member.conversation_id = Some(resolved.to_string());
+            }
+        }
+    }
+
+    let unresolved_convs: Vec<String> = members
+        .iter()
+        .filter_map(|m| m.conversation_id.as_deref())
+        .map(str::trim)
+        .filter(|cid| !cid.is_empty() && !identity_by_conv.contains_key(*cid))
+        .map(str::to_string)
+        .collect();
+
+    if !unresolved_convs.is_empty() {
+        let extra = identity_members_for_conversations_batch(pool, &unresolved_convs).await?;
+        for (cid, info) in extra {
+            identity_by_conv.entry(cid).or_insert(info);
+        }
+    }
+
+    let mut identity_ids: Vec<String> = Vec::new();
+    for member in &members {
+        if member.kind != "agent" {
+            continue;
+        }
+        if let Some((mid, _, _, _)) = member
+            .conversation_id
+            .as_deref()
+            .map(str::trim)
+            .and_then(|cid| identity_by_conv.get(cid))
+            && !identity_ids.iter().any(|existing| existing == mid)
+        {
+            identity_ids.push(mid.clone());
+        }
+    }
+
+    let mut member_cfg_map: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    if !identity_ids.is_empty() {
+        let placeholders = std::iter::repeat_n("?", identity_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, agent, model, config_values FROM collaboration_members WHERE id IN ({placeholders})"
+        );
+        let mut q =
+            sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(&sql);
+        for mid in &identity_ids {
+            q = q.bind(mid);
+        }
+        if let Ok(rows) = q.fetch_all(pool).await {
+            for (mid, agent, model_col, cfg_raw) in rows {
+                let explicit_model =
+                    extract_explicit_model_from_raw(cfg_raw.as_deref()).or_else(|| {
+                        model_col
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
+                member_cfg_map.insert(mid, (agent, explicit_model));
+            }
+        }
+    }
+
+    let model_requests: Vec<(Option<String>, Option<String>, Option<Uuid>)> = members
+        .iter()
+        .map(|member| {
+            if member.kind != "agent" {
+                return (None, None, None);
+            }
+            let identity_id = member
+                .conversation_id
+                .as_deref()
+                .map(str::trim)
+                .and_then(|cid| identity_by_conv.get(cid))
+                .map(|(mid, _, _, _)| mid.as_str());
+            let (agent, explicit_model) = identity_id
+                .and_then(|mid| member_cfg_map.get(mid))
+                .cloned()
+                .unwrap_or((None, None));
+            let conv_uuid = member
+                .conversation_id
+                .as_deref()
+                .map(str::trim)
+                .and_then(|cid| Uuid::parse_str(cid).ok());
+            (agent, explicit_model, conv_uuid)
+        })
+        .collect();
+    let resolved_models =
+        crate::collaboration::resolve_agent_models_batch(pool, &model_requests).await;
+
+    let mut listed = Vec::with_capacity(members.len());
+    for (member, model_info) in members.into_iter().zip(resolved_models.into_iter()) {
+        let (identity_member_id, is_supervisor, avatar, color) = member
+            .conversation_id
+            .as_deref()
+            .map(str::trim)
+            .and_then(|cid| identity_by_conv.get(cid))
+            .map(|(mid, sup, av, col)| (Some(mid.clone()), *sup, av.clone(), col.clone()))
+            .unwrap_or((None, false, None, None));
+        let is_agent = member.kind == "agent";
+        let mut value = serde_json::to_value(&member).map_err(|error| {
+            CollaborationError::new("conversation_control_failed", error.to_string())
+        })?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("identity_member_id".into(), json!(identity_member_id));
+            object.insert("is_supervisor".into(), json!(is_supervisor));
+            if let Some(av) = avatar {
+                object.insert("avatar".into(), json!(av));
+            }
+            if let Some(col) = color {
+                object.insert("color".into(), json!(col));
+            }
+            if is_agent {
+                if let Some(agent_id) = model_info.agent_id {
+                    object.insert("agent".into(), json!(agent_id));
+                    object.insert("agent_id".into(), json!(agent_id));
+                }
+                if let Some(model) = model_info.model {
+                    object.insert("model".into(), json!(model));
+                }
+                if let Some(model_label) = model_info.model_label {
+                    object.insert("model_label".into(), json!(model_label));
+                }
+            }
+        }
+        listed.push(value);
+    }
+    Ok(listed)
+}
+
+/// Display name of the identity member behind a seat conversation.
+pub async fn identity_member_name_of_conversation(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+) -> Result<Option<String>, CollaborationError> {
+    sqlx::query_scalar(
+        r#"SELECT m.name
+           FROM collaboration_members m
+           JOIN collaboration_thread_members tm ON tm.member_id = m.id
+           WHERE tm.conversation_id = ? AND tm.status = 'active'
+           LIMIT 1"#,
+    )
+    .bind(conversation_id.to_string())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)
+}
+
+/// Returns `(member_id, name)` of the active supervisor bot in `workspace_id`, if any.
+pub async fn workspace_supervisor_member(
+    pool: &SqlitePool,
+    workspace_id: Uuid,
+) -> Result<Option<(String, String)>, CollaborationError> {
+    sqlx::query_as::<_, (String, String)>(
+        r#"SELECT m.id, m.name
+           FROM collaboration_members m
+           JOIN collaboration_thread_members tm ON tm.member_id = m.id AND tm.status = 'active'
+           JOIN collaboration_threads t ON t.id = tm.thread_id
+           WHERE t.workspace_id = ? AND m.is_supervisor != 0
+           ORDER BY m.created_at, m.id
+           LIMIT 1"#,
+    )
+    .bind(workspace_id.to_string())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)
+}
+
+/// Assign, replace, or clear (`None` / `Some("")`) the supervisor bot for `workspace_id`.
+/// `member_ref` may be a `collaboration_members.id`, `direct:<member_id>`, or a session `conversation_id`.
+/// Returns the new supervisor `member_id` (or `None` when cleared).
+pub async fn set_workspace_supervisor(
+    pool: &SqlitePool,
+    workspace_id: Uuid,
+    member_ref: Option<&str>,
+) -> Result<Option<String>, CollaborationError> {
+    let workspace_str = workspace_id.to_string();
+    let target_member_id = match member_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let stripped = identity::parse_direct_member_id(raw).unwrap_or(raw);
+            let direct_match: Option<String> = sqlx::query_scalar(
+                r#"SELECT m.id
+                   FROM collaboration_members m
+                   JOIN collaboration_thread_members tm ON tm.member_id = m.id AND tm.status = 'active'
+                   JOIN collaboration_threads t ON t.id = tm.thread_id
+                   WHERE t.workspace_id = ?1
+                     AND (m.id = ?2 OR tm.conversation_id = ?2 OR LOWER(TRIM(m.name)) = LOWER(?2))
+                   ORDER BY CASE
+                     WHEN m.id = ?2 THEN 0
+                     WHEN tm.conversation_id = ?2 THEN 1
+                     ELSE 2
+                   END
+                   LIMIT 1"#,
+            )
+            .bind(&workspace_str)
+            .bind(stripped)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+            let resolved = match direct_match {
+                Some(id) => Some(id),
+                None => {
+                    let fallback_conv: Option<(String, Option<String>, String)> = sqlx::query_as(
+                        r#"SELECT sm.space_id, sm.conversation_id, sm.nickname
+                           FROM collaboration_space_members sm
+                           JOIN collaboration_spaces s ON s.id = sm.space_id
+                           WHERE s.workspace_id = ?1
+                             AND sm.kind = 'agent'
+                             AND (sm.member_id = ?2 OR sm.conversation_id = ?2 OR LOWER(TRIM(sm.nickname)) = LOWER(?2))
+                           ORDER BY CASE
+                             WHEN sm.member_id = ?2 THEN 0
+                             WHEN sm.conversation_id = ?2 THEN 1
+                             ELSE 2
+                           END
+                           LIMIT 1"#,
+                    )
+                    .bind(&workspace_str)
+                    .bind(stripped)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(db_err)?;
+                    if let Some((space_id, Some(conv_raw), nickname)) = fallback_conv
+                        && let Ok(conv_id) = Uuid::parse_str(conv_raw.trim())
+                    {
+                        let (member_id, _, _) =
+                            identity::bind_seat(pool, &space_id, conv_id, Some(&nickname))
+                                .await
+                                .map_err(|e| {
+                                    CollaborationError::new(
+                                        "conversation_control_failed",
+                                        e.to_string(),
+                                    )
+                                })?;
+                        Some(member_id)
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some(resolved) = resolved else {
+                return Err(CollaborationError::new(
+                    "not_found",
+                    "member was not found in this workspace",
+                ));
+            };
+            Some(resolved)
+        }
+        None => None,
+    };
+
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db_err)?;
+    let res = async {
+        sqlx::query(
+            r#"UPDATE collaboration_members
+               SET is_supervisor = 0
+               WHERE is_supervisor != 0
+                 AND id IN (
+                   SELECT DISTINCT tm.member_id
+                   FROM collaboration_thread_members tm
+                   JOIN collaboration_threads t ON t.id = tm.thread_id
+                   WHERE t.workspace_id = ?
+                 )"#,
+        )
+        .bind(&workspace_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some(ref mid) = target_member_id {
+            sqlx::query("UPDATE collaboration_members SET is_supervisor = 1 WHERE id = ?")
+                .bind(mid)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        Ok::<Option<String>, CollaborationError>(target_member_id)
+    }
+    .await;
+    match res {
+        Ok(out) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(out)
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+
+mod contact_groups;
+pub use contact_groups::*;

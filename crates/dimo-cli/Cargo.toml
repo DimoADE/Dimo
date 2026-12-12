@@ -10,13 +10,14 @@ path = "src/main.rs"
 [dependencies]
 delegation-proto = { path = "../delegation-proto" }
 utils = { path = "../utils" }
+base64 = "0.22"
 tokio = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 dirs = { workspace = true }
 
 [dev-dependencies]

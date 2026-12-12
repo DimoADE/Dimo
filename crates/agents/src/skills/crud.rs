@@ -431,7 +431,10 @@ pub async fn delete_agent_skill_with_storage(
                     "系统技能为只读，无法删除".to_string(),
                 ));
             }
-            remove_skill_entry(&entry)
+            let entry_to_remove = entry.clone();
+            tokio::task::spawn_blocking(move || remove_skill_entry(&entry_to_remove))
+                .await
+                .map_err(|e| SkillError::Other(format!("Failed to delete skill {id}: {e}")))?
                 .map_err(|e| SkillError::Other(format!("Failed to delete skill {id}: {e}")))?;
             return Ok(());
         }

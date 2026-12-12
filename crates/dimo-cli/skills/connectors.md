@@ -12,7 +12,7 @@ Always pass `--json`. Plaintext credentials, OAuth tokens, and Vault secrets NEV
 
 ## Ergonomic SaaS CLI Shortcuts
 
-All shortcuts route through `connector.call` (or `connector.list` for `google status`) and accept optional `--bot <id>`:
+All shortcuts route through `connector.call` (or `connector.list` for `<provider> status`) and accept optional `--bot <id>`:
 
 - **Google Workspace (`dimo google`)**:
   - `dimo google status`
@@ -23,11 +23,11 @@ All shortcuts route through `connector.call` (or `connector.list` for `google st
   - `dimo google sheets read <sheet-id> <range>` | `update <sheet-id> <range> --values <2d-json>`
   - `dimo google contacts search <query> [--limit <n>]`
 - **Slack (`dimo slack`)**:
-  - `dimo slack channels [--limit <n>]` | `users [--limit <n>]` | `read <channel-id> [--limit <n>]` | `post <channel-id> --text <str\|@file> [--thread-ts <ts>]` | `search <query> [--count <n>]`
+  - `dimo slack status` | `channels [--limit <n>]` | `users [--limit <n>]` | `read <channel-id> [--limit <n>]` | `post <channel-id> --text <str\|@file> [--thread-ts <ts>]` | `search <query> [--count <n>]`
 - **Linear (`dimo linear`)**:
-  - `dimo linear teams` | `search [query] [--limit <n>]` | `get <id>` | `create --team <id> --title <t> [--description <d>] [--priority <0..4>]` | `update <id> ...` | `comment <id> --body <text\|@file>`
+  - `dimo linear status` | `teams` | `search [query] [--limit <n>]` | `get <id>` | `create --team <id> --title <t> [--description <d>] [--priority <0..4>]` | `update <id> ...` | `comment <id> --body <text\|@file>`
 - **GitHub (`dimo github`)**:
-  - `dimo github repos [--per-page <n>]` | `file <owner/repo> <path> [--ref <r>]` | `issues <query>` | `issue-get <owner/repo> <n>` | `issue-create <owner/repo> --title <t> [--body <b>] [--label <l>...]` | `comment <owner/repo> <n> --body <b>` | `prs <owner/repo> [--state open\|closed\|all]` | `runs <owner/repo>`
+  - `dimo github status` | `repos [--per-page <n>]` | `file <owner/repo> <path> [--ref <r>]` | `issues <query>` | `issue-get <owner/repo> <n>` | `issue-create <owner/repo> --title <t> [--body <b>] [--label <l>...]` | `comment <owner/repo> <n> --body <b>` | `prs <owner/repo> [--state open\|closed\|all]` | `runs <owner/repo>`
 
 ## Connector Offers (Inline Non-Blocking Cards)
 

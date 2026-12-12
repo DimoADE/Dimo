@@ -113,7 +113,7 @@ impl HostConfig {
             .idempotency_key
             .clone()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| format!("op_{}", Uuid::new_v4().simple()));
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         let timeout = Duration::from_secs(global.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
 
         Self {
@@ -220,6 +220,34 @@ fn parse_runtime_endpoint_file(path: &Path) -> Option<RuntimeEndpointMeta> {
         ipc_endpoint,
         token,
     })
+}
+
+/// Normalize any caller-supplied `operation_id` / `--idempotency-key` into a
+/// canonical hyphenated UUID string required by `remote_protocol::CommandRequest`.
+///
+/// - Already-valid UUID strings are returned in canonical hyphenated form.
+/// - Non-UUID strings (e.g. arbitrary `--idempotency-key` values or legacy
+///   `op_*` IDs) are deterministically mapped via UUIDv5 so retries remain
+///   idempotent while satisfying the Host `OperationId` UUID schema.
+/// - Empty or whitespace-only inputs generate a fresh UUIDv4.
+pub fn normalize_command_operation_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Uuid::new_v4().to_string();
+    }
+    if let Ok(uuid) = Uuid::parse_str(trimmed) {
+        return uuid.to_string();
+    }
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, trimmed.as_bytes()).to_string()
+}
+
+/// Derive a deterministic, distinct valid UUID for a secondary Host command
+/// within a multi-call CLI operation (e.g. `worktree create --agent`,
+/// `pulse catalog`, or `workflow inspect`).
+pub fn derive_command_operation_id(base_operation_id: &str, scope: &str) -> String {
+    let base = normalize_command_operation_id(base_operation_id);
+    let base_uuid = Uuid::parse_str(&base).expect("normalized operation_id is a valid UUID");
+    Uuid::new_v5(&base_uuid, scope.as_bytes()).to_string()
 }
 
 /// Stateless Host RPC client shared by all `dimo` subcommands.
@@ -352,8 +380,9 @@ impl HostClient {
     ) -> Result<Value, CliError> {
         let base = self.require_host_url()?;
         let url = format!("{base}/api/v1/call/{command}");
+        let normalized_operation_id = normalize_command_operation_id(operation_id);
         let body = json!({
-            "operation_id": operation_id,
+            "operation_id": normalized_operation_id,
             "args": args,
         });
 

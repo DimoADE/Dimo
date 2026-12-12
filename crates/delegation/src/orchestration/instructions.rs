@@ -28,12 +28,35 @@ Ordinary coding tasks need no orchestration tools.
 - Links: quote returned `dimo://conversation/...` links verbatim when referencing delegated or launched threads.
 </dimo_orchestration_instructions>";
 
+pub const TOP_LEVEL_ORCHESTRATION_CLI_INSTRUCTIONS: &str = "\
+<dimo_orchestration_instructions>
+Ordinary coding tasks need no orchestration commands.
+
+- Subagents & delegation: use your native subagent tool when the child uses your own agent runtime/provider and needs no extra isolation, cross-project target, or remote host. Use `dimo task delegate` for another agent/model (including explicit `[&Agent](dimo://agent/<id>)` user mentions), isolated git worktrees, cross-project work, or paired remote hosts.
+- Discovery before delegating: run `dimo env capabilities` (and `dimo env links` / `dimo project list` when targeting another host or project) before choosing an agent, model, options, or target project. Never guess agent IDs, models, or remote host IDs.
+- Fail honestly: if the requested agent, model, or host is unavailable, report the error — never silently swap to a different agent or model without asking.
+- Async delivery: `dimo task delegate --mode async` automatically pushes coalesced completion results back into this conversation. Follow the returned `next` field; do NOT poll `dimo task status` in a loop.
+- Lifecycle control: use `dimo task cancel` (not `dimo session interrupt`) to stop a delegated task; use `dimo approval` to answer or escalate child permission prompts; use `dimo session launch` only when the user explicitly asks to open separate top-level threads.
+- Worktree switching: to move this conversation between the project root, an existing worktree, or a newly created isolated worktree, use `dimo worktree status` and `dimo worktree switch` (not raw `git worktree add` or `EnterWorktree`) so Dimo's UI, git panel, and session working directory stay in sync. When `dimo worktree switch` returns `status: \"scheduled\"`, stop making edits and finish your turn immediately so the switch commits cleanly.
+- Links: quote returned `dimo://conversation/...` links verbatim when referencing delegated or launched threads.
+</dimo_orchestration_instructions>";
+
 pub const DELEGATED_CHILD_INSTRUCTIONS: &str = "\
 <dimo_delegated_child_instructions>
 You are running inside a delegated child task. Complete the assigned brief directly and report a concise, factual summary. Avoid spawning further nested delegations unless explicitly required by your brief.
 </dimo_delegated_child_instructions>";
 
-/// Compute implicit orchestration prompt blocks for a turn.
+/// Compute implicit orchestration prompt blocks for a turn (legacy MCP surface).
+pub async fn build_orchestration_before_turn_blocks(
+    pool: &SqlitePool,
+    ctx: &BeforeTurnContext,
+    delegation_enabled: bool,
+) -> Vec<InternalPromptBlock> {
+    build_orchestration_before_turn_blocks_with_cli_mode(pool, ctx, delegation_enabled, false).await
+}
+
+/// Compute implicit orchestration prompt blocks for a turn, selecting CLI-first
+/// or MCP instructions based on `cli_first_active`.
 ///
 /// Injects at most once per conversation (on turn #1):
 /// - Skips when `delegation_enabled` is false.
@@ -41,10 +64,11 @@ You are running inside a delegated child task. Complete the assigned brief direc
 ///   registered in `space_members` / `bot_spaces`).
 /// - Injects the compact child block for delegated child sessions and the
 ///   concise top-level orchestration rules for ordinary sessions.
-pub async fn build_orchestration_before_turn_blocks(
+pub async fn build_orchestration_before_turn_blocks_with_cli_mode(
     pool: &SqlitePool,
     ctx: &BeforeTurnContext,
     delegation_enabled: bool,
+    cli_first_active: bool,
 ) -> Vec<InternalPromptBlock> {
     if !delegation_enabled {
         return Vec::new();
@@ -119,6 +143,11 @@ pub async fn build_orchestration_before_turn_blocks(
 
     let (label, content) = if is_delegated_child {
         ("Dimo Delegated Child", DELEGATED_CHILD_INSTRUCTIONS)
+    } else if cli_first_active {
+        (
+            "Dimo Orchestration",
+            TOP_LEVEL_ORCHESTRATION_CLI_INSTRUCTIONS,
+        )
     } else {
         ("Dimo Orchestration", TOP_LEVEL_ORCHESTRATION_INSTRUCTIONS)
     };

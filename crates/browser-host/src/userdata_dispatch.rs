@@ -469,7 +469,7 @@ mod tests {
 
         let import_res = dispatch(
             &service,
-            "dimo.browser",
+            "dimo.builtin.browser",
             "userdata.import.run",
             json!({
                 "targetProfileId": "default",
@@ -487,7 +487,7 @@ mod tests {
 
         let creds_list = dispatch(
             &service,
-            "dimo.browser",
+            "dimo.builtin.browser",
             "userdata.credentials.list",
             json!({ "profileId": "default", "url": "https://github.com/login" }),
         )
@@ -502,7 +502,7 @@ mod tests {
 
         let tab = dispatch(
             &service,
-            "dimo.browser",
+            "dimo.builtin.browser",
             "tab.create",
             json!({ "url": "https://github.com/login" }),
         )
@@ -512,7 +512,7 @@ mod tests {
 
         let fill_ok = dispatch(
             &service,
-            "dimo.browser",
+            "dimo.builtin.browser",
             "userdata.credentials.fill",
             json!({ "tabId": tab_id, "credentialId": cred_id }),
         )
@@ -528,7 +528,7 @@ mod tests {
         *native.current_url.lock().unwrap() = "https://evil.example/login".into();
         let err = dispatch(
             &service,
-            "dimo.browser",
+            "dimo.builtin.browser",
             "userdata.credentials.fill",
             json!({ "tabId": tab_id, "credentialId": cred_id }),
         )

@@ -143,7 +143,8 @@ pub use scoped_control::{
     ScopedConversationControl, ScopedConversationControlError, ScopedConversationWait,
 };
 pub use search::{
-    ConversationSearchHit, backfill_missing, reindex_from_projection, search_conversations,
+    ConversationSearchHit, SearchScope, backfill_missing, reindex_from_projection,
+    search_conversations, search_conversations_scoped_with_offset,
     search_conversations_with_offset,
 };
 pub use service::{

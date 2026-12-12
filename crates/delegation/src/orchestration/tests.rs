@@ -945,3 +945,266 @@ async fn orchestration_before_turn_instructions_gate_first_turn_child_space_and_
         "Collaboration Space sessions must never receive orchestration instructions"
     );
 }
+
+#[tokio::test]
+async fn resolve_caller_mode_limit_respects_live_yolo_config_options_plan_and_monotonic_ceiling() {
+    use agents::{
+        AgentAutoApproveMode, AgentSessionConfigChoice, AgentSessionConfigOption,
+        AgentSessionControlsSnapshot, AgentSessionMode,
+    };
+
+    let pool = setup_test_db().await;
+    let (project_id, workspace_id, parent_id, child_id) = seed_parent_and_child(&pool).await;
+
+    let yolo_controls = AgentSessionControlsSnapshot {
+        modes: vec![
+            AgentSessionMode {
+                id: "default".into(),
+                label: "Default".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "plan".into(),
+                label: "Plan".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "yolo".into(),
+                label: "YOLO".into(),
+                description: None,
+            },
+        ],
+        current_mode: Some("yolo".into()),
+        ..Default::default()
+    };
+
+    // 1. auto_approve_mode == Off, but controls.current_mode == Some("yolo") (Antigravity) -> FullAccess.
+    let resolved_yolo = super::service::resolve_caller_mode_limit_with_pool(
+        &pool,
+        parent_id,
+        OrchestrationModeLimit::full(),
+        Some(&yolo_controls),
+        Some(AgentAutoApproveMode::Off),
+    )
+    .await;
+    assert_eq!(resolved_yolo, OrchestrationModeLimit::full());
+
+    // 2. Only config_options (category = "mode", value = "yolo") sets YOLO -> FullAccess.
+    let config_option_yolo = AgentSessionControlsSnapshot {
+        current_mode: None,
+        config_options: vec![AgentSessionConfigOption {
+            key: "permission_mode".into(),
+            label: "Mode".into(),
+            description: None,
+            category: Some("mode".into()),
+            value: Some(json!("yolo")),
+            choices: vec![
+                AgentSessionConfigChoice {
+                    value: json!("default"),
+                    label: "Default".into(),
+                    description: None,
+                },
+                AgentSessionConfigChoice {
+                    value: json!("yolo"),
+                    label: "YOLO".into(),
+                    description: None,
+                },
+            ],
+            dependency: None,
+        }],
+        ..Default::default()
+    };
+    let resolved_config_yolo = super::service::resolve_caller_mode_limit_with_pool(
+        &pool,
+        parent_id,
+        OrchestrationModeLimit::full(),
+        Some(&config_option_yolo),
+        Some(AgentAutoApproveMode::Off),
+    )
+    .await;
+    assert_eq!(resolved_config_yolo, OrchestrationModeLimit::full());
+
+    // 3. auto_approve_mode == Off and controls.current_mode == Some("default") -> ApprovalRequired.
+    let default_controls = AgentSessionControlsSnapshot {
+        modes: yolo_controls.modes.clone(),
+        current_mode: Some("default".into()),
+        ..Default::default()
+    };
+    let resolved_default = super::service::resolve_caller_mode_limit_with_pool(
+        &pool,
+        parent_id,
+        OrchestrationModeLimit::full(),
+        Some(&default_controls),
+        Some(AgentAutoApproveMode::Off),
+    )
+    .await;
+    assert_eq!(resolved_default, OrchestrationModeLimit::approval_required());
+
+    // 4. Delegated child persisted as ApprovalRequired in SQLite stays clamped even when its
+    //    ACP current_mode == Some("yolo") (monotonic ceiling preserved).
+    let run_id = format!("run_clamp_{}", Uuid::new_v4().simple());
+    ConversationDelegationRecord::create(
+        &pool,
+        CreateConversationDelegation {
+            run_id: &run_id,
+            parent_conversation_id: parent_id,
+            child_conversation_id: child_id,
+            parent_tool_call_id: "tool_clamp",
+            target_project_id: Some(project_id),
+            target_workspace_id: Some(workspace_id),
+            target_environment_id: None,
+            agent_id: "antigravity",
+            provider_instance_id: None,
+            model: None,
+            role: None,
+            task_preview: "Restricted child",
+            isolation: "shared",
+            mode: "async",
+            completion_wake: "always",
+            status: "running",
+            preparation_stage: Some("ready"),
+            worktree_path: None,
+            branch: None,
+            max_runtime_mode: RuntimeModeRank::ApprovalRequired.as_i64(),
+            max_interaction_mode: InteractionModeRank::Default.as_i64(),
+            deadline_at: None,
+        },
+    )
+    .await
+    .expect("create restricted delegation record");
+
+    let resolved_clamped_child = super::service::resolve_caller_mode_limit_with_pool(
+        &pool,
+        child_id,
+        OrchestrationModeLimit::full(),
+        Some(&yolo_controls),
+        Some(AgentAutoApproveMode::Off),
+    )
+    .await;
+    assert_eq!(
+        resolved_clamped_child,
+        OrchestrationModeLimit::approval_required()
+    );
+
+    // 5. controls.current_mode == Some("plan") -> still returns plan_only().
+    let plan_controls = AgentSessionControlsSnapshot {
+        modes: yolo_controls.modes.clone(),
+        current_mode: Some("plan".into()),
+        ..Default::default()
+    };
+    let resolved_plan = super::service::resolve_caller_mode_limit_with_pool(
+        &pool,
+        parent_id,
+        OrchestrationModeLimit::full(),
+        Some(&plan_controls),
+        Some(AgentAutoApproveMode::Yolo),
+    )
+    .await;
+    assert_eq!(resolved_plan, OrchestrationModeLimit::plan_only());
+}
+
+#[test]
+fn launch_mode_enforcement_downgrades_default_yolo_and_applies_requested_full_access() {
+    use std::collections::BTreeMap;
+
+    use agents::{AgentSessionControlsSnapshot, AgentSessionMode};
+
+    use super::launch::resolve_launch_mode_and_overrides;
+
+    let agy_default_yolo = AgentSessionControlsSnapshot {
+        modes: vec![
+            AgentSessionMode {
+                id: "default".into(),
+                label: "Default".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "plan".into(),
+                label: "Plan".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "yolo".into(),
+                label: "YOLO".into(),
+                description: None,
+            },
+        ],
+        current_mode: Some("yolo".into()),
+        ..Default::default()
+    };
+
+    // 1. ApprovalRequired + agent defaults to YOLO -> forces downgrade to "default".
+    let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::approval_required(),
+        None,
+        &agy_default_yolo,
+        None,
+        BTreeMap::new(),
+    );
+    assert_eq!(mode_override.as_deref(), Some("default"));
+    assert!(overrides.is_empty());
+
+    // 1b. ApprovalRequired also strips an explicit options.mode = "yolo" escape attempt.
+    let mut sneaked_yolo = BTreeMap::new();
+    sneaked_yolo.insert("mode".into(), "yolo".into());
+    let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::approval_required(),
+        None,
+        &agy_default_yolo,
+        None,
+        sneaked_yolo,
+    );
+    assert_eq!(mode_override.as_deref(), Some("default"));
+    assert!(overrides.iter().all(|o| !o.key.eq_ignore_ascii_case("mode")));
+
+    // 2. FullAccess + explicit runtime_mode = FullAccess + no options.mode -> auto-applies highest mode.
+    let claude_default = AgentSessionControlsSnapshot {
+        modes: vec![
+            AgentSessionMode {
+                id: "default".into(),
+                label: "Default".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "bypassPermissions".into(),
+                label: "Bypass Permissions".into(),
+                description: None,
+            },
+        ],
+        current_mode: Some("default".into()),
+        ..Default::default()
+    };
+    let (mode_override, _) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::full(),
+        Some(RuntimeModeRank::FullAccess),
+        &claude_default,
+        None,
+        BTreeMap::new(),
+    );
+    assert_eq!(mode_override.as_deref(), Some("bypassPermissions"));
+
+    // 2b. FullAccess + explicit options.mode -> respects caller's explicit options.mode.
+    let mut explicit_opts = BTreeMap::new();
+    explicit_opts.insert("mode".into(), "default".into());
+    let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::full(),
+        Some(RuntimeModeRank::FullAccess),
+        &claude_default,
+        None,
+        explicit_opts,
+    );
+    assert_eq!(mode_override, None);
+    assert!(overrides
+        .iter()
+        .any(|o| o.key == "mode" && o.value == "default"));
+
+    // 2c. FullAccess without explicit requested_runtime_mode -> does not force mode override.
+    let (mode_override, _) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::full(),
+        None,
+        &claude_default,
+        None,
+        BTreeMap::new(),
+    );
+    assert_eq!(mode_override, None);
+}

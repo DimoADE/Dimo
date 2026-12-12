@@ -304,6 +304,11 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
             } else {
                 Map::new()
             };
+            if let Some(legacy_persona) = req.remove("personaPrompt")
+                && !req.contains_key("soulMarkdown")
+            {
+                req.insert("soulMarkdown".to_string(), legacy_persona);
+            }
             if let Some(name) = args.flag("name") {
                 req.insert("name".to_string(), json!(name));
             } else if !req.contains_key("name") {
@@ -322,7 +327,11 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
                 "defaultModel",
                 args.flag_any(&["model", "default-model"]),
             );
-            insert_opt_string(&mut req, "personaPrompt", args.payload_flag("persona")?);
+            let soul = match args.payload_flag("soul")? {
+                Some(v) => Some(v),
+                None => args.payload_flag("persona")?,
+            };
+            insert_opt_string(&mut req, "soulMarkdown", soul);
             client
                 .call_command("bot_v2.create", json!({ "request": Value::Object(req) }))
                 .await?
@@ -334,7 +343,16 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
             } else {
                 Map::new()
             };
-            body.insert("botId".to_string(), json!(bot_id));
+            let file_soul = body
+                .remove("soulMarkdown")
+                .or_else(|| body.remove("personaPrompt"))
+                .and_then(|v| v.as_str().map(str::to_string));
+            let flag_soul = match args.payload_flag("soul")? {
+                Some(v) => Some(v),
+                None => args.payload_flag("persona")?,
+            };
+            let soul = flag_soul.or(file_soul);
+
             insert_opt_str(&mut body, "name", args.flag("name"));
             insert_opt_str(&mut body, "status", args.flag("status"));
             insert_opt_str(
@@ -347,10 +365,53 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
                 "defaultModel",
                 args.flag_any(&["model", "default-model"]),
             );
-            insert_opt_string(&mut body, "personaPrompt", args.payload_flag("persona")?);
-            client
-                .call_command("bot_v2.update", Value::Object(body))
-                .await?
+
+            let has_metadata_fields = !body.is_empty();
+            if has_metadata_fields {
+                body.insert("botId".to_string(), json!(bot_id));
+                let bot_res = client
+                    .call_command("bot_v2.update", Value::Object(body))
+                    .await?;
+                if let Some(soul_content) = soul {
+                    let soul_op = crate::client::derive_command_operation_id(
+                        &client.config().operation_id,
+                        "soul",
+                    );
+                    let soul_res = client
+                        .call_command_with_operation_id(
+                            "bot_v2.home_write_file",
+                            &soul_op,
+                            json!({
+                                "botId": bot_id,
+                                "relativePath": "SOUL.md",
+                                "content": soul_content,
+                            }),
+                        )
+                        .await?;
+                    json!({
+                        "bot": bot_res,
+                        "soul": soul_res,
+                    })
+                } else {
+                    bot_res
+                }
+            } else if let Some(soul_content) = soul {
+                client
+                    .call_command(
+                        "bot_v2.home_write_file",
+                        json!({
+                            "botId": bot_id,
+                            "relativePath": "SOUL.md",
+                            "content": soul_content,
+                        }),
+                    )
+                    .await?
+            } else {
+                body.insert("botId".to_string(), json!(bot_id));
+                client
+                    .call_command("bot_v2.update", Value::Object(body))
+                    .await?
+            }
         }
         other => {
             return Err(CliError::invalid_args_with_hint(
@@ -571,6 +632,11 @@ pub async fn dispatch_group(
             } else {
                 Map::new()
             };
+            if let Some(legacy_desc) = req.remove("description")
+                && !req.contains_key("charterMarkdown")
+            {
+                req.insert("charterMarkdown".to_string(), legacy_desc);
+            }
             if let Some(name) = args.flag("name") {
                 req.insert("name".to_string(), json!(name));
             } else if !req.contains_key("name") {
@@ -578,7 +644,11 @@ pub async fn dispatch_group(
                     "Missing required flag `--name <name>` (or `--file <spec.json>`).",
                 ));
             }
-            insert_opt_string(&mut req, "description", args.payload_flag("description")?);
+            let charter = match args.payload_flag("charter")? {
+                Some(v) => Some(v),
+                None => args.payload_flag("description")?,
+            };
+            insert_opt_string(&mut req, "charterMarkdown", charter);
             if let Some(members) = args.json_flag("members")? {
                 req.insert("members".to_string(), members);
             }
@@ -593,15 +663,65 @@ pub async fn dispatch_group(
             } else {
                 Map::new()
             };
-            body.insert("groupId".to_string(), json!(group_id));
+            let file_charter = body
+                .remove("charterMarkdown")
+                .or_else(|| body.remove("description"))
+                .and_then(|v| v.as_str().map(str::to_string));
+            let flag_charter = match args.payload_flag("charter")? {
+                Some(v) => Some(v),
+                None => args.payload_flag("description")?,
+            };
+            let charter = flag_charter.or(file_charter);
+
             insert_opt_str(&mut body, "name", args.flag("name"));
-            insert_opt_string(&mut body, "description", args.payload_flag("description")?);
             if let Some(members) = args.json_flag("members")? {
                 body.insert("members".to_string(), members);
             }
-            client
-                .call_command("group_v2.update", Value::Object(body))
-                .await?
+
+            let has_metadata_fields = !body.is_empty();
+            if has_metadata_fields {
+                body.insert("groupId".to_string(), json!(group_id));
+                let group_res = client
+                    .call_command("group_v2.update", Value::Object(body))
+                    .await?;
+                if let Some(charter_content) = charter {
+                    let charter_op = crate::client::derive_command_operation_id(
+                        &client.config().operation_id,
+                        "charter",
+                    );
+                    let charter_res = client
+                        .call_command_with_operation_id(
+                            "group_v2.charter_write",
+                            &charter_op,
+                            json!({
+                                "groupId": group_id,
+                                "content": charter_content,
+                            }),
+                        )
+                        .await?;
+                    json!({
+                        "group": group_res,
+                        "charter": charter_res,
+                    })
+                } else {
+                    group_res
+                }
+            } else if let Some(charter_content) = charter {
+                client
+                    .call_command(
+                        "group_v2.charter_write",
+                        json!({
+                            "groupId": group_id,
+                            "content": charter_content,
+                        }),
+                    )
+                    .await?
+            } else {
+                body.insert("groupId".to_string(), json!(group_id));
+                client
+                    .call_command("group_v2.update", Value::Object(body))
+                    .await?
+            }
         }
         other => {
             return Err(CliError::invalid_args_with_hint(

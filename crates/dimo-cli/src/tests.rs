@@ -788,7 +788,8 @@ async fn orca_parity_commands_ask_status_search_agent_context_work() {
     assert_eq!(search_out["transport"], "call");
     assert_eq!(search_out["command"], "conversation_search");
     assert_eq!(search_out["args"]["query"], "migration");
-    assert_eq!(search_out["args"]["workspaceId"], "proj_1");
+    assert_eq!(search_out["args"]["projectId"], "proj_1");
+    assert!(search_out["args"].get("workspaceId").is_none());
     assert_eq!(search_out["args"]["limit"], 15);
 
     // 4. dimo agent-context (offline, complete schema)
@@ -926,17 +927,17 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
         // Workflow (direct /api/v1/call/*)
         (vec!["workflow", "validate", "--file", &def_str], "call", "workflow_validate"),
         (vec!["workflow", "publish", "flow.dimo-workflow.json", "--file", &def_str], "call", "workflow_publish"),
-        (vec!["workflow", "start", "ver_1"], "call", "workflow_start"),
-        (vec!["workflow", "debug", "flow.dimo-workflow.json", "--file", &def_str], "call", "workflow_debug"),
+        (vec!["workflow", "start", "ver_1", "--workspace", "ws_1"], "call", "workflow_start"),
+        (vec!["workflow", "debug", "flow.dimo-workflow.json", "--file", &def_str, "--step", "step_1"], "call", "workflow_debug"),
         (vec!["workflow", "debug", "run_1", "--from-step", "step_2"], "call", "workflow_fork"),
         (vec!["workflow", "pause", "run_1"], "call", "workflow_pause"),
         (vec!["workflow", "resume", "run_1"], "call", "workflow_resume_run"),
         (vec!["workflow", "cancel", "run_1"], "call", "workflow_cancel"),
         (vec!["workflow", "step", "pause", "run_1", "--step", "step_1"], "call", "workflow_pause_step"),
-        (vec!["workflow", "step", "continue", "run_1", "--step", "step_1"], "call", "workflow_step_input"),
+        (vec!["workflow", "step", "continue", "run_1", "--step", "step_1", "--text", "continue"], "call", "workflow_step_input"),
         (vec!["workflow", "step", "accept", "run_1", "--step", "step_1", "--candidate", "cand_1"], "call", "workflow_accept_candidate"),
         (vec!["workflow", "step", "review", "run_1", "--step", "step_1", "--decision", "accept"], "call", "workflow_resume"),
-        (vec!["workflow", "approve", "run_1", "--approval", "app_1", "--decision", "approve"], "call", "workflow_decide"),
+        (vec!["workflow", "approve", "run_1", "--step", "gate_1", "--decision", "approve"], "call", "workflow_decide"),
     ];
 
     for (argv, expected_transport, expected_target) in cases {
@@ -1748,4 +1749,1043 @@ fn zero_hardcoded_plugin_ids_in_dimo_cli_sources() {
     }
 
     check_dir(&src_dir, &forbidden_a, &forbidden_b);
+}
+
+#[tokio::test]
+async fn call_command_always_emits_valid_uuid_operation_id_for_default_and_custom_idempotency_keys()
+{
+    let (base_url, recorded) = spawn_mock_host(default_mock_responder()).await;
+
+    // 1. Default without `--idempotency-key`: discovered operation_id and sent body are valid UUIDs.
+    let parsed_default = parse_args(&["plugin", "list", "--json"]).expect("parse default");
+    let default_cfg = HostConfig::discover_with(
+        |key| (key == "DIMO_HOST_URL").then(|| base_url.clone()),
+        Vec::new(),
+        &parsed_default.global,
+    );
+    assert!(
+        uuid::Uuid::parse_str(&default_cfg.operation_id).is_ok(),
+        "default HostConfig.operation_id must be a valid UUID, got: {}",
+        default_cfg.operation_id
+    );
+    let default_client = HostClient::new(default_cfg.clone());
+    dispatch(&parsed_default, &default_client)
+        .await
+        .expect("default plugin list succeeds");
+
+    // 2. Arbitrary non-UUID `--idempotency-key`: deterministically maps to the same valid UUID.
+    let parsed_custom = parse_args(&[
+        "plugin",
+        "list",
+        "--idempotency-key",
+        "my-custom-retry-key-42",
+        "--json",
+    ])
+    .expect("parse custom key");
+    let custom_cfg_1 = HostConfig::discover_with(
+        |key| (key == "DIMO_HOST_URL").then(|| base_url.clone()),
+        Vec::new(),
+        &parsed_custom.global,
+    );
+    let custom_cfg_2 = HostConfig::discover_with(
+        |key| (key == "DIMO_HOST_URL").then(|| base_url.clone()),
+        Vec::new(),
+        &parsed_custom.global,
+    );
+    let custom_client_1 = HostClient::new(custom_cfg_1);
+    let custom_client_2 = HostClient::new(custom_cfg_2);
+    dispatch(&parsed_custom, &custom_client_1)
+        .await
+        .expect("custom retry call #1");
+    dispatch(&parsed_custom, &custom_client_2)
+        .await
+        .expect("custom retry call #2");
+
+    // 3. Different non-UUID key maps to a different valid UUID.
+    let parsed_other = parse_args(&[
+        "plugin",
+        "list",
+        "--idempotency-key",
+        "another-retry-key-99",
+        "--json",
+    ])
+    .expect("parse other key");
+    let other_cfg = HostConfig::discover_with(
+        |key| (key == "DIMO_HOST_URL").then(|| base_url.clone()),
+        Vec::new(),
+        &parsed_other.global,
+    );
+    dispatch(&parsed_other, &HostClient::new(other_cfg))
+        .await
+        .expect("other key call");
+
+    // 4. Explicit valid UUID `--idempotency-key` is sent verbatim.
+    let explicit_uuid = "550e8400-e29b-41d4-a716-446655440000";
+    let parsed_uuid = parse_args(&[
+        "plugin",
+        "list",
+        "--idempotency-key",
+        explicit_uuid,
+        "--json",
+    ])
+    .expect("parse explicit uuid");
+    let uuid_cfg = HostConfig::discover_with(
+        |key| (key == "DIMO_HOST_URL").then(|| base_url.clone()),
+        Vec::new(),
+        &parsed_uuid.global,
+    );
+    dispatch(&parsed_uuid, &HostClient::new(uuid_cfg))
+        .await
+        .expect("explicit uuid call");
+
+    let reqs = recorded.lock().expect("lock");
+    assert_eq!(reqs.len(), 5);
+
+    let op_default = reqs[0].body["operation_id"]
+        .as_str()
+        .expect("default operation_id string");
+    assert_eq!(op_default, default_cfg.operation_id);
+    assert!(
+        uuid::Uuid::parse_str(op_default).is_ok(),
+        "default request operation_id must be a valid UUID, got: {op_default}"
+    );
+
+    let op_custom_1 = reqs[1].body["operation_id"]
+        .as_str()
+        .expect("custom #1 operation_id string");
+    let op_custom_2 = reqs[2].body["operation_id"]
+        .as_str()
+        .expect("custom #2 operation_id string");
+    let op_other = reqs[3].body["operation_id"]
+        .as_str()
+        .expect("other operation_id string");
+    let op_explicit = reqs[4].body["operation_id"]
+        .as_str()
+        .expect("explicit operation_id string");
+
+    assert!(
+        uuid::Uuid::parse_str(op_custom_1).is_ok(),
+        "mapped non-UUID idempotency key must be a valid UUID, got: {op_custom_1}"
+    );
+    assert_eq!(
+        op_custom_1, op_custom_2,
+        "same non-UUID idempotency key must deterministically produce the same UUID"
+    );
+    assert!(uuid::Uuid::parse_str(op_other).is_ok());
+    assert_ne!(op_custom_1, op_other);
+    assert_eq!(op_explicit, explicit_uuid);
+}
+
+#[tokio::test]
+async fn worktree_create_with_agent_and_composite_fanouts_emit_distinct_valid_uuids() {
+    let responder: MockResponder = Arc::new(|req: &RecordedRequest| {
+        if let Some(cmd) = req.path.strip_prefix("/api/v1/call/") {
+            let op_id = req.body["operation_id"].as_str().unwrap_or("");
+            if uuid::Uuid::parse_str(op_id).is_err() {
+                return (
+                    422,
+                    json!({
+                        "error_code": "invalid_operation_id",
+                        "message": format!("expected UUID operation_id, got `{op_id}`"),
+                    })
+                    .to_string(),
+                );
+            }
+            let data = match cmd {
+                "worktree_create" => json!({ "id": "ws_new_1", "branch": "feat/demo" }),
+                "conversation_create" => json!({ "id": "conv_new_1", "agentId": "codex" }),
+                _ => return default_mock_responder()(req),
+            };
+            return (
+                200,
+                json!({ "operation_id": op_id, "data": data }).to_string(),
+            );
+        }
+        default_mock_responder()(req)
+    });
+
+    let (base_url, recorded) = spawn_mock_host(responder).await;
+    let parsed = parse_args(&[
+        "worktree",
+        "create",
+        "--project",
+        "proj_1",
+        "--branch",
+        "feat/demo",
+        "--agent",
+        "codex",
+        "--idempotency-key",
+        "wt-create-retry-1",
+        "--json",
+    ])
+    .expect("parse worktree create");
+    let cfg = HostConfig::discover_with(
+        |key| (key == "DIMO_HOST_URL").then(|| base_url.clone()),
+        Vec::new(),
+        &parsed.global,
+    );
+    let client = HostClient::new(cfg);
+
+    let out = dispatch(&parsed, &client)
+        .await
+        .expect("worktree create --agent succeeds with strict UUID validation");
+    match out {
+        CommandOutput::Structured(val) => {
+            assert_eq!(val["workspace"]["id"], "ws_new_1");
+            assert_eq!(val["conversation"]["id"], "conv_new_1");
+        }
+        other => panic!("unexpected output: {other:?}"),
+    }
+
+    // Also verify pulse catalog & workflow inspect pass strict UUID validation on every sub-call.
+    let pulse_args = parse_args(&["pulse", "catalog", "--json"]).expect("parse pulse catalog");
+    dispatch(&pulse_args, &client)
+        .await
+        .expect("pulse catalog succeeds with strict UUID validation");
+    let wf_args =
+        parse_args(&["workflow", "inspect", "run_1", "--json"]).expect("parse workflow inspect");
+    dispatch(&wf_args, &client)
+        .await
+        .expect("workflow inspect succeeds with strict UUID validation");
+
+    let reqs = recorded.lock().expect("lock");
+    assert_eq!(reqs[0].path, "/api/v1/call/worktree_create");
+    assert_eq!(reqs[1].path, "/api/v1/call/conversation_create");
+    let wt_op = reqs[0].body["operation_id"].as_str().expect("wt op_id");
+    let conv_op = reqs[1].body["operation_id"].as_str().expect("conv op_id");
+    assert!(uuid::Uuid::parse_str(wt_op).is_ok());
+    assert!(uuid::Uuid::parse_str(conv_op).is_ok());
+    assert_ne!(
+        wt_op, conv_op,
+        "worktree_create and conversation_create must emit distinct UUID operation_ids"
+    );
+
+    // Every recorded /api/v1/call/* request across all fanouts must carry a valid UUID.
+    for req in reqs.iter() {
+        if req.path.starts_with("/api/v1/call/") {
+            let op_id = req.body["operation_id"]
+                .as_str()
+                .expect("call request operation_id");
+            assert!(
+                uuid::Uuid::parse_str(op_id).is_ok(),
+                "request to {} had non-UUID operation_id: {op_id}",
+                req.path
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_list_and_models_parse_real_snake_case_management_view_and_config_options() {
+    let responder: MockResponder = Arc::new(|req: &RecordedRequest| {
+        if let Some(cmd) = req.path.strip_prefix("/api/v1/call/") {
+            let data = match cmd {
+                "agent_management_bar" => json!([
+                    {
+                        "agent_id": "antigravity",
+                        "display_name": "Antigravity",
+                        "description": "Google Antigravity agent",
+                        "source": "built_in_profile",
+                        "built_in": true,
+                        "retired": false,
+                        "enabled": true,
+                        "position": 1,
+                        "lifecycle": "ready",
+                        "authentication": "account",
+                        "runtime_version": "2.4.1",
+                        "acp_version": "0.9.0",
+                        "local_runtime": {
+                            "path": "C:\\Program Files\\Antigravity\\agy.exe",
+                            "version": "2.4.1"
+                        },
+                        "active_operation": null,
+                        "rollback_available": false
+                    },
+                    {
+                        "agent_id": "claude_code",
+                        "display_name": "Claude Code",
+                        "description": "Anthropic Claude Code",
+                        "source": "built_in_profile",
+                        "built_in": true,
+                        "retired": false,
+                        "enabled": true,
+                        "position": 2,
+                        "lifecycle": "needs_auth",
+                        "authentication": "not_logged_in",
+                        "runtime_version": null,
+                        "acp_version": "1.2.3",
+                        "local_runtime": {
+                            "path": "/usr/local/bin/claude",
+                            "version": "1.2.3"
+                        },
+                        "active_operation": null,
+                        "rollback_available": false
+                    },
+                    {
+                        "agent_id": "opencode",
+                        "display_name": "OpenCode",
+                        "description": "OpenCode CLI",
+                        "source": "built_in_profile",
+                        "built_in": true,
+                        "retired": false,
+                        "enabled": true,
+                        "position": 3,
+                        "lifecycle": "uninstalled",
+                        "authentication": "not_logged_in",
+                        "runtime_version": null,
+                        "acp_version": null,
+                        "local_runtime": null,
+                        "active_operation": null,
+                        "rollback_available": false
+                    }
+                ]),
+                "agent_capability_catalogs_snapshot" => json!({
+                    "antigravity": {
+                        "modes": [],
+                        "config_options": [
+                            {
+                                "key": "model",
+                                "label": "Model",
+                                "category": "model",
+                                "value": "gemini-3.5-pro",
+                                "choices": [
+                                    { "value": "gemini-3.5-pro", "label": "Gemini 3.5 Pro" },
+                                    { "value": "gemini-3.5-flash", "label": "Gemini 3.5 Flash" }
+                                ]
+                            },
+                            {
+                                "key": "effort",
+                                "label": "Thinking",
+                                "category": "thought_level",
+                                "value": "high",
+                                "choices": [
+                                    { "value": "low", "label": "Low" },
+                                    { "value": "high", "label": "High" }
+                                ]
+                            }
+                        ]
+                    },
+                    "claude_code": {
+                        "snapshot": {
+                            "config_options": [
+                                {
+                                    "key": "selected_model",
+                                    "label": "Model",
+                                    "category": "model",
+                                    "value": "claude-sonnet-4-6",
+                                    "choices": [
+                                        { "value": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6" }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }),
+                "agent_capability_catalog" | "agent_refresh_capability_catalog" => json!({
+                    "modes": [
+                        { "id": "default", "label": "Default" }
+                    ],
+                    "current_mode": "default",
+                    "config_options": [
+                        {
+                            "key": "model",
+                            "label": "Model",
+                            "category": "model",
+                            "value": "gemini-3.5-pro",
+                            "choices": [
+                                { "value": "gemini-3.5-pro", "label": "Gemini 3.5 Pro" },
+                                { "value": "gemini-3.5-flash", "label": "Gemini 3.5 Flash" }
+                            ]
+                        },
+                        {
+                            "key": "level",
+                            "label": "Thinking Budget",
+                            "category": "thought_level",
+                            "value": "medium",
+                            "choices": [
+                                { "value": "low", "label": "Low" },
+                                { "value": "medium", "label": "Medium" },
+                                { "value": "high", "label": "High" }
+                            ]
+                        }
+                    ]
+                }),
+                "agent_model_provider_catalog" => json!({ "providers": [] }),
+                _ => json!({
+                    "transport": "call",
+                    "command": cmd,
+                    "args": req.body["args"],
+                }),
+            };
+            return (200, json!({ "data": data }).to_string());
+        }
+        (404, String::new())
+    });
+
+    let (base_url, _recorded) = spawn_mock_host(responder).await;
+    let client = test_client(&base_url);
+
+    // 1. `dimo agent list --json` parses snake_case AgentManagementView + config_options snapshots.
+    let CommandOutput::Structured(listed) =
+        dispatch(&parse_args(&["agent", "list", "--json"]).unwrap(), &client)
+            .await
+            .expect("agent list")
+    else {
+        panic!("expected structured agent list");
+    };
+    assert_eq!(listed["count"], 3);
+
+    let agy = &listed["agents"][0];
+    assert_eq!(agy["agentId"], "antigravity");
+    assert_eq!(agy["displayName"], "Antigravity");
+    assert_eq!(agy["lifecycle"], "ready");
+    assert_eq!(agy["installed"], true);
+    assert_eq!(agy["authStatus"], "account");
+    assert_eq!(agy["version"], "2.4.1");
+    assert_eq!(agy["executablePath"], "C:\\Program Files\\Antigravity\\agy.exe");
+    assert_eq!(agy["defaultModel"], "gemini-3.5-pro");
+
+    let claude = &listed["agents"][1];
+    assert_eq!(claude["agentId"], "claude_code");
+    assert_eq!(claude["displayName"], "Claude Code");
+    assert_eq!(claude["lifecycle"], "needs_auth");
+    assert_eq!(claude["installed"], true);
+    assert_eq!(claude["authStatus"], "not_logged_in");
+    assert_eq!(claude["version"], "1.2.3");
+    assert_eq!(claude["defaultModel"], "claude-sonnet-4-6");
+
+    let opencode = &listed["agents"][2];
+    assert_eq!(opencode["agentId"], "opencode");
+    assert_eq!(opencode["displayName"], "OpenCode");
+    assert_eq!(opencode["lifecycle"], "uninstalled");
+    assert_eq!(opencode["installed"], false);
+    assert_eq!(opencode["authStatus"], "not_logged_in");
+    assert_eq!(opencode["version"], Value::Null);
+    assert_eq!(opencode["defaultModel"], Value::Null);
+
+    // 2. `dimo agent models antigravity --json` parses config_options choices & thought_level.
+    let CommandOutput::Structured(models) = dispatch(
+        &parse_args(&["agent", "models", "antigravity", "--json"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("agent models")
+    else {
+        panic!("expected structured agent models");
+    };
+    assert_eq!(models["agentId"], "antigravity");
+    assert_eq!(models["defaultModel"], "gemini-3.5-pro");
+    let model_list = models["models"].as_array().expect("models array");
+    assert_eq!(model_list.len(), 2);
+    assert_eq!(model_list[0]["value"], "gemini-3.5-pro");
+    assert_eq!(model_list[1]["value"], "gemini-3.5-flash");
+    let reasoning = models["reasoningControls"]
+        .as_array()
+        .expect("reasoningControls array");
+    assert_eq!(reasoning.len(), 1);
+    assert_eq!(reasoning[0]["category"], "thought_level");
+    assert_eq!(reasoning[0]["value"], "medium");
+}
+
+#[tokio::test]
+async fn resolve_workspace_id_parses_real_worktree_status_and_errors_without_current_fallback() {
+    let real_ws_uuid = "11111111-2222-3333-4444-555555555555";
+    let responder_ok: MockResponder = Arc::new(move |req| {
+        if req.path == "/mcp" && req.body["params"]["name"] == "worktree_status" {
+            let payload = json!({
+                "current_workspace": {
+                    "workspace_id": real_ws_uuid,
+                    "branch": "main",
+                }
+            });
+            return (
+                200,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req.body["id"],
+                    "result": {
+                        "content": [{ "type": "text", "text": payload.to_string() }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if let Some(cmd) = req.path.strip_prefix("/api/v1/call/") {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "command": cmd,
+                        "args": req.body["args"],
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (404, String::new())
+    });
+
+    let (base_url, _recorded) = spawn_mock_host(responder_ok).await;
+    let client = test_client(&base_url);
+
+    for argv in [
+        vec!["worktree", "show", "current", "--json"],
+        vec!["worktree", "git-status", "--json"],
+        vec!["worktree", "diff", "--json"],
+        vec!["terminal", "create", "--json"],
+    ] {
+        let parsed = parse_args(&argv).unwrap();
+        let CommandOutput::Structured(out) = dispatch(&parsed, &client)
+            .await
+            .unwrap_or_else(|e| panic!("dispatch {:?} failed: {}", argv, e.message))
+        else {
+            panic!("expected structured output for {:?}", argv);
+        };
+        assert_eq!(
+            out["args"]["workspaceId"], real_ws_uuid,
+            "workspaceId must be resolved from current_workspace.workspace_id for {:?}",
+            argv
+        );
+    }
+
+    // When worktree_status cannot supply a workspace UUID, never fall back to literal `"current"`.
+    let responder_empty: MockResponder = Arc::new(|req| {
+        if req.path == "/mcp" {
+            return (
+                200,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req.body["id"],
+                    "result": { "content": [{ "type": "text", "text": "{}" }] }
+                })
+                .to_string(),
+            );
+        }
+        (404, String::new())
+    });
+    let (empty_url, _) = spawn_mock_host(responder_empty).await;
+    let empty_client = test_client(&empty_url);
+    let err = dispatch(
+        &parse_args(&["worktree", "show", "current", "--json"]).unwrap(),
+        &empty_client,
+    )
+    .await
+    .expect_err("must fail instead of falling back to literal current");
+    assert_eq!(err.exit_code, ExitCode::InvalidArgs);
+    assert!(err.message.contains("workspace ID"));
+}
+
+#[tokio::test]
+async fn workflow_control_flow_payloads_match_application_request_contracts() {
+    let ws_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let ver_uuid = "12121212-3434-5656-7878-909090909090";
+    let run_uuid = "99999999-8888-7777-6666-555555555555";
+
+    let responder: MockResponder = Arc::new(move |req| {
+        if req.path == "/mcp" && req.body["params"]["name"] == "worktree_status" {
+            let payload = json!({ "current_workspace": { "workspace_id": ws_uuid } });
+            return (
+                200,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req.body["id"],
+                    "result": { "content": [{ "type": "text", "text": payload.to_string() }] }
+                })
+                .to_string(),
+            );
+        }
+        if let Some(cmd) = req.path.strip_prefix("/api/v1/call/") {
+            let data = match cmd {
+                "workflow_show" => json!({
+                    "id": run_uuid,
+                    "definitionVersionId": ver_uuid,
+                    "status": "paused",
+                }),
+                _ => json!({
+                    "command": cmd,
+                    "args": req.body["args"],
+                }),
+            };
+            return (200, json!({ "data": data }).to_string());
+        }
+        (404, String::new())
+    });
+
+    let (base_url, _) = spawn_mock_host(responder).await;
+    let client = test_client(&base_url);
+
+    // 1. workflow approve sends DecideWorkflowRequest { runId, stepId, decision }
+    let CommandOutput::Structured(approve_out) = dispatch(
+        &parse_args(&[
+            "workflow",
+            "approve",
+            run_uuid,
+            "--step",
+            "gate_review",
+            "--decision",
+            "approve",
+            "--note",
+            "looks good",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("workflow approve")
+    else {
+        panic!("expected structured approve output");
+    };
+    assert_eq!(approve_out["command"], "workflow_decide");
+    let req = &approve_out["args"]["request"];
+    assert_eq!(req["runId"], run_uuid);
+    assert_eq!(req["stepId"], "gate_review");
+    assert_eq!(req["decision"]["approved"], true);
+    assert_eq!(req["decision"]["selectedOptionId"], "approve");
+    assert_eq!(req["decision"]["note"], "looks good");
+
+    // 2. workflow step continue sends SubmitWorkflowStepInputRequest { runId, stepId, text }
+    let CommandOutput::Structured(cont_out) = dispatch(
+        &parse_args(&[
+            "workflow",
+            "step",
+            "continue",
+            run_uuid,
+            "--step",
+            "step_build",
+            "--text",
+            "rerun tests",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("workflow step continue")
+    else {
+        panic!("expected structured step continue output");
+    };
+    assert_eq!(cont_out["command"], "workflow_step_input");
+    assert_eq!(cont_out["args"]["request"]["runId"], run_uuid);
+    assert_eq!(cont_out["args"]["request"]["stepId"], "step_build");
+    assert_eq!(cont_out["args"]["request"]["text"], "rerun tests");
+
+    // 3. workflow debug --from-step auto-fetches definitionVersionId via workflow_show
+    let CommandOutput::Structured(fork_out) = dispatch(
+        &parse_args(&[
+            "workflow",
+            "debug",
+            run_uuid,
+            "--from-step",
+            "step_2",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("workflow debug --from-step")
+    else {
+        panic!("expected structured workflow fork output");
+    };
+    assert_eq!(fork_out["command"], "workflow_fork");
+    assert_eq!(fork_out["args"]["request"]["parentRunId"], run_uuid);
+    assert_eq!(fork_out["args"]["request"]["definitionVersionId"], ver_uuid);
+    assert_eq!(fork_out["args"]["request"]["stepId"], "step_2");
+    assert_eq!(fork_out["args"]["request"]["scope"], "node");
+
+    // 4. workflow debug <path> requires --step
+    let missing_step = dispatch(
+        &parse_args(&["workflow", "debug", "flow.json", "--file", "{}"])
+            .unwrap(),
+        &client,
+    )
+    .await
+    .expect_err("workflow debug without --step must fail");
+    assert_eq!(missing_step.exit_code, ExitCode::InvalidArgs);
+    assert!(missing_step.message.contains("--step"));
+
+    // 5. workflow start auto-resolves workspaceId from worktree_status & rejects --project misuse
+    let CommandOutput::Structured(start_out) = dispatch(
+        &parse_args(&["workflow", "start", ver_uuid]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("workflow start auto workspace")
+    else {
+        panic!("expected structured workflow start");
+    };
+    assert_eq!(start_out["args"]["request"]["definitionVersionId"], ver_uuid);
+    assert_eq!(start_out["args"]["request"]["workspaceId"], ws_uuid);
+
+    let proj_err = dispatch(
+        &parse_args(&["workflow", "start", ver_uuid, "--project", "proj_1"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect_err("workflow start must not treat --project as workspaceId");
+    assert_eq!(proj_err.exit_code, ExitCode::InvalidArgs);
+}
+
+#[test]
+fn host_cli_strips_output_flags_and_parses_status_json() {
+    let raw = vec![
+        "status".to_string(),
+        "--json".to_string(),
+        "--pretty=true".to_string(),
+        "--".to_string(),
+        "--json".to_string(),
+    ];
+    let stripped = crate::commands::host_ops::strip_cli_output_flags(&raw);
+    assert_eq!(stripped, vec!["status", "--", "--json"]);
+
+    let stdout = "\
+Host ID   host_abc123
+Account   Alice (@alice)
+Custom public URLs (1):
+  - https://my.dimo.dev (home) [id=cp_1]
+Published tunnel endpoints (1):
+  - https://t1.trycloudflare.com (cloudflare)
+";
+    let parsed = crate::commands::host_ops::parse_host_cli_stdout("status", stdout, "");
+    assert_eq!(parsed["subcommand"], "status");
+    assert_eq!(parsed["hostId"], "host_abc123");
+    assert_eq!(parsed["account"], "Alice (@alice)");
+    assert_eq!(
+        parsed["customPublicUrls"],
+        json!(["https://my.dimo.dev (home) [id=cp_1]"])
+    );
+    assert_eq!(
+        parsed["publishedTunnelEndpoints"],
+        json!(["https://t1.trycloudflare.com (cloudflare)"])
+    );
+}
+
+#[tokio::test]
+async fn terminal_read_decodes_base64_strips_ansi_slices_lines_and_redacts_secrets() {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
+    let raw_pty = "\u{1b}[31merr1\u{1b}[0m\r\nline2\r\ntoken=sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890\r\nfinal-ok\r\n";
+    let encoded = BASE64.encode(raw_pty.as_bytes());
+
+    let responder: MockResponder = Arc::new(move |req| {
+        if req.path == "/api/v1/call/terminal_snapshot" {
+            // Simulate an older Host that still returns raw base64 HostTerminalSnapshot.
+            return (
+                200,
+                json!({
+                    "data": {
+                        "data": encoded,
+                        "seq": 9,
+                        "alive": true,
+                        "truncated": false
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (404, String::new())
+    });
+
+    let (base_url, recorded) = spawn_mock_host(responder).await;
+    let client = test_client(&base_url);
+
+    let CommandOutput::Structured(out) = dispatch(
+        &parse_args(&["terminal", "read", "term_1", "--lines", "2", "--json"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("terminal read")
+    else {
+        panic!("expected structured terminal read");
+    };
+
+    assert_eq!(out["terminalId"], "term_1");
+    assert_eq!(out["alive"], true);
+    assert_eq!(out["seq"], 9);
+    assert_eq!(out["totalLines"], 4);
+    assert_eq!(out["linesReturned"], 2);
+    assert_eq!(out["truncated"], true);
+    let excerpt = out["excerpt"].as_str().expect("excerpt");
+    assert!(!excerpt.contains("err1"));
+    assert!(!excerpt.contains("sk-ant-api03-"));
+    assert!(excerpt.contains("final-ok"));
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs[0].body["args"]["lines"], 2);
+    assert_eq!(reqs[0].body["args"]["decode"], true);
+}
+
+#[tokio::test]
+async fn browser_screenshot_out_writes_png_file_and_wait_timeout_does_not_pollute_http_secs() {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
+    // 1. `browser wait --timeout 5000` must NOT set global.timeout_secs = 5000.
+    let parsed_wait =
+        parse_args(&["browser", "wait", "--selector", "#ok", "--timeout", "5000"]).unwrap();
+    assert_eq!(parsed_wait.global.timeout_secs, None);
+    assert_eq!(parsed_wait.flag("timeout"), Some("5000"));
+
+    // 2. `browser screenshot --out <path>` falls back to decoding base64 and writing disk file.
+    let fake_png = b"\x89PNG\r\n\x1a\nFAKEPNGDATA".to_vec();
+    let encoded_png = BASE64.encode(&fake_png);
+    let responder: MockResponder = Arc::new(move |req| {
+        if req.path == "/api/v1/call/browser.dispatch" {
+            let op = req.body["args"]["operation"].as_str().unwrap_or("");
+            if op == "screenshot" {
+                return (
+                    200,
+                    json!({
+                        "data": {
+                            "url": "https://example.test/",
+                            "mime": "image/png",
+                            "data": encoded_png,
+                            "width": 100,
+                            "height": 80
+                        }
+                    })
+                    .to_string(),
+                );
+            }
+            return (
+                200,
+                json!({
+                    "data": {
+                        "operation": op,
+                        "input": req.body["args"]["input"],
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (404, String::new())
+    });
+
+    let (base_url, _) = spawn_mock_host(responder).await;
+    let client = test_client(&base_url);
+
+    let dir = tempfile::tempdir().unwrap();
+    let out_file = dir.path().join("captures").join("page.png");
+    let CommandOutput::Structured(shot) = dispatch(
+        &parse_args(&[
+            "browser",
+            "screenshot",
+            "--out",
+            &out_file.to_string_lossy(),
+            "--json",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("screenshot --out")
+    else {
+        panic!("expected structured screenshot output");
+    };
+    assert_eq!(shot["ok"], true);
+    assert_eq!(shot["bytes"], fake_png.len());
+    assert_eq!(shot["mime"], "image/png");
+    assert_eq!(shot["width"], 100);
+    assert_eq!(shot["height"], 80);
+    assert!(shot.get("data").is_none());
+    assert_eq!(std::fs::read(&out_file).unwrap(), fake_png);
+
+    let CommandOutput::Structured(wait_out) = dispatch(&parsed_wait, &client)
+        .await
+        .expect("browser wait")
+    else {
+        panic!("expected structured wait output");
+    };
+    assert_eq!(wait_out["operation"], "browser_wait");
+    assert_eq!(wait_out["input"]["timeoutMs"], 5000);
+}
+
+#[tokio::test]
+async fn bot_and_group_create_update_map_soul_and_charter_contracts() {
+    let responder: MockResponder = Arc::new(|req| {
+        if let Some(cmd) = req.path.strip_prefix("/api/v1/call/") {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "command": cmd,
+                        "args": req.body["args"],
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (404, String::new())
+    });
+    let (base_url, recorded) = spawn_mock_host(responder).await;
+    let client = test_client(&base_url);
+
+    // bot create --persona maps to soulMarkdown
+    let CommandOutput::Structured(bc) = dispatch(
+        &parse_args(&["bot", "create", "--name", "Ops", "--persona", "Be concise"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("bot create")
+    else {
+        panic!("expected structured bot create");
+    };
+    assert_eq!(bc["args"]["request"]["soulMarkdown"], "Be concise");
+    assert!(bc["args"]["request"].get("personaPrompt").is_none());
+
+    // bot update with only --persona writes SOUL.md via bot_v2.home_write_file
+    let CommandOutput::Structured(bu_soul) = dispatch(
+        &parse_args(&["bot", "update", "bot_1", "--persona", "Updated soul"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("bot update soul only")
+    else {
+        panic!("expected structured bot update");
+    };
+    assert_eq!(bu_soul["command"], "bot_v2.home_write_file");
+    assert_eq!(bu_soul["args"]["botId"], "bot_1");
+    assert_eq!(bu_soul["args"]["relativePath"], "SOUL.md");
+    assert_eq!(bu_soul["args"]["content"], "Updated soul");
+
+    // bot update with --name + --soul calls both bot_v2.update and bot_v2.home_write_file
+    let CommandOutput::Structured(bu_both) = dispatch(
+        &parse_args(&[
+            "bot",
+            "update",
+            "bot_1",
+            "--name",
+            "Ops2",
+            "--soul",
+            "New soul",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("bot update both")
+    else {
+        panic!("expected structured bot update both");
+    };
+    assert_eq!(bu_both["bot"]["command"], "bot_v2.update");
+    assert_eq!(bu_both["bot"]["args"]["name"], "Ops2");
+    assert_eq!(bu_both["soul"]["command"], "bot_v2.home_write_file");
+    assert_eq!(bu_both["soul"]["args"]["content"], "New soul");
+
+    // group create --description maps to charterMarkdown
+    let CommandOutput::Structured(gc) = dispatch(
+        &parse_args(&[
+            "group",
+            "create",
+            "--name",
+            "Core",
+            "--description",
+            "Group charter text",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("group create")
+    else {
+        panic!("expected structured group create");
+    };
+    assert_eq!(gc["args"]["request"]["charterMarkdown"], "Group charter text");
+    assert!(gc["args"]["request"].get("description").is_none());
+
+    // group update --description calls group_v2.charter_write
+    let CommandOutput::Structured(gu) = dispatch(
+        &parse_args(&[
+            "group",
+            "update",
+            "grp_1",
+            "--description",
+            "Updated charter",
+        ])
+        .unwrap(),
+        &client,
+    )
+    .await
+    .expect("group update charter")
+    else {
+        panic!("expected structured group update");
+    };
+    assert_eq!(gu["command"], "group_v2.charter_write");
+    assert_eq!(gu["args"]["groupId"], "grp_1");
+    assert_eq!(gu["args"]["content"], "Updated charter");
+
+    // Ensure every operation_id across composite calls was a distinct valid UUID.
+    let reqs = recorded.lock().unwrap();
+    for r in reqs.iter() {
+        let op = r.body["operation_id"].as_str().expect("op id");
+        assert!(uuid::Uuid::parse_str(op).is_ok(), "invalid uuid {op}");
+    }
+}
+
+#[tokio::test]
+async fn connector_status_and_plugin_edge_cases_work() {
+    let responder: MockResponder = Arc::new(|req| {
+        if let Some(cmd) = req.path.strip_prefix("/api/v1/call/") {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "command": cmd,
+                        "args": req.body["args"],
+                    }
+                })
+                .to_string(),
+            );
+        }
+        (404, String::new())
+    });
+    let (base_url, _) = spawn_mock_host(responder).await;
+    let client = test_client(&base_url);
+
+    // 1. slack/linear/github status route to connector.list with provider filter
+    for provider in ["slack", "linear", "github"] {
+        let CommandOutput::Structured(out) = dispatch(
+            &parse_args(&[provider, "status", "--json"]).unwrap(),
+            &client,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{provider} status failed: {}", e.message))
+        else {
+            panic!("expected structured status for {provider}");
+        };
+        assert_eq!(out["command"], "connector.list");
+        assert_eq!(out["args"]["provider"], provider);
+    }
+
+    // 2. `dimo plugin marketplace list` sends empty query (lists all plugins)
+    let CommandOutput::Structured(mp_list) = dispatch(
+        &parse_args(&["plugin", "marketplace", "list", "--json"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("plugin marketplace list")
+    else {
+        panic!("expected structured marketplace list");
+    };
+    assert_eq!(mp_list["command"], "plugin_marketplace_catalog");
+    assert!(mp_list["args"].get("query").is_none());
+
+    // 3. `dimo plugin marketplace notes` still forwards `query: "notes"`
+    let CommandOutput::Structured(mp_query) = dispatch(
+        &parse_args(&["plugin", "marketplace", "notes", "--json"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("plugin marketplace query")
+    else {
+        panic!("expected structured marketplace query");
+    };
+    assert_eq!(mp_query["args"]["query"], "notes");
+
+    // 4. `dimo plugin init --help` is NOT intercepted by generic domain help
+    let parsed_init_help = parse_args(&["plugin", "init", "--help"]).unwrap();
+    assert!(parsed_init_help.global.help);
+    let init_res = dispatch(&parsed_init_help, &client).await;
+    // It should attempt to delegate to bundled plugin-cli (ForwardedExit or error if script missing),
+    // NEVER returning dimo-cli's generic RawMarkdown help!
+    if let Ok(CommandOutput::RawMarkdown(md)) = init_res {
+        panic!("plugin init --help must forward to plugin-cli, not render generic help:\n{md}");
+    }
 }

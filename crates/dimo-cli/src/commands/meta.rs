@@ -97,7 +97,12 @@ pub async fn dispatch_search(
     insert_opt_str(
         &mut body,
         "workspaceId",
-        args.flag_any(&["workspace", "workspace-id", "project", "project-id"]),
+        args.flag_any(&["workspace", "workspace-id"]),
+    );
+    insert_opt_str(
+        &mut body,
+        "projectId",
+        args.flag_any(&["project", "project-id"]),
     );
     insert_opt_u64(&mut body, "limit", args.flag_u64("limit")?);
     insert_opt_u64(&mut body, "offset", args.flag_u64("offset")?);

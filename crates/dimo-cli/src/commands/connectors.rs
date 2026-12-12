@@ -397,13 +397,14 @@ async fn dispatch_google_contacts(
     call_connector_tool(args, client, "google", "google_contacts_search", Value::Object(a)).await
 }
 
-/// `dimo slack channels|users|read|post|search`
+/// `dimo slack status|channels|users|read|post|search`
 pub async fn dispatch_slack(
     args: &ParsedArgs,
     client: &HostClient,
 ) -> Result<CommandOutput, CliError> {
     let sub = args.req_pos(1, "subcommand")?;
     let data = match sub {
+        "status" => call_connector_list(args, client, Some("slack")).await?,
         "channels" => {
             let mut a = Map::new();
             insert_opt_u64(&mut a, "limit", args.flag_u64("limit")?);
@@ -469,20 +470,21 @@ pub async fn dispatch_slack(
         other => {
             return Err(CliError::invalid_args_with_hint(
                 format!("Unknown `slack` subcommand `{other}`."),
-                "Valid subcommands: channels, users, read, post, search.",
+                "Valid subcommands: status, channels, users, read, post, search.",
             ));
         }
     };
     Ok(CommandOutput::Structured(data))
 }
 
-/// `dimo linear teams|search|get|create|update|comment`
+/// `dimo linear status|teams|search|get|create|update|comment`
 pub async fn dispatch_linear(
     args: &ParsedArgs,
     client: &HostClient,
 ) -> Result<CommandOutput, CliError> {
     let sub = args.req_pos(1, "subcommand")?;
     let data = match sub {
+        "status" => call_connector_list(args, client, Some("linear")).await?,
         "teams" => {
             call_connector_tool(args, client, "linear", "linear_list_teams", json!({})).await?
         }
@@ -542,20 +544,21 @@ pub async fn dispatch_linear(
         other => {
             return Err(CliError::invalid_args_with_hint(
                 format!("Unknown `linear` subcommand `{other}`."),
-                "Valid subcommands: teams, search, get, create, update, comment.",
+                "Valid subcommands: status, teams, search, get, create, update, comment.",
             ));
         }
     };
     Ok(CommandOutput::Structured(data))
 }
 
-/// `dimo github repos|file|issues|issue-get|issue-create|comment|prs|runs`
+/// `dimo github status|repos|file|issues|issue-get|issue-create|comment|prs|runs`
 pub async fn dispatch_github(
     args: &ParsedArgs,
     client: &HostClient,
 ) -> Result<CommandOutput, CliError> {
     let sub = args.req_pos(1, "subcommand")?;
     let data = match sub {
+        "status" => call_connector_list(args, client, Some("github")).await?,
         "repos" => {
             let mut a = Map::new();
             insert_opt_u64(
@@ -707,7 +710,7 @@ pub async fn dispatch_github(
         other => {
             return Err(CliError::invalid_args_with_hint(
                 format!("Unknown `github` subcommand `{other}`."),
-                "Valid subcommands: repos, file, issues, issue-get, issue-create, comment, prs, runs.",
+                "Valid subcommands: status, repos, file, issues, issue-get, issue-create, comment, prs, runs.",
             ));
         }
     };

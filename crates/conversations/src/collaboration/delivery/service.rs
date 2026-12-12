@@ -11,9 +11,9 @@ use crate::{ConversationInputControl, SubmitConversationInput};
 
 #[path = "dispatch.rs"]
 mod dispatch;
-#[path = "post.rs"]
+#[path = "post/mod.rs"]
 mod post;
-#[path = "rounds.rs"]
+#[path = "rounds/mod.rs"]
 mod rounds;
 
 pub use dispatch::*;

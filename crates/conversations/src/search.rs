@@ -447,6 +447,40 @@ fn highlight_short_excerpt(text: &str, query: &str) -> String {
     }
 }
 
+/// Optional scope restricting conversation search results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    All,
+    Workspace(Uuid),
+    Project(Uuid),
+}
+
+impl SearchScope {
+    fn from_workspace_opt(workspace_id: Option<Uuid>) -> Self {
+        match workspace_id {
+            Some(id) => Self::Workspace(id),
+            None => Self::All,
+        }
+    }
+
+    fn sql_clause(self, param_idx: usize) -> String {
+        match self {
+            Self::All => String::new(),
+            Self::Workspace(_) => format!("AND s.workspace_id = ?{param_idx}"),
+            Self::Project(_) => format!(
+                "AND s.workspace_id IN (SELECT id FROM workspaces WHERE project_id = ?{param_idx})"
+            ),
+        }
+    }
+
+    fn bind_id(self) -> Option<Uuid> {
+        match self {
+            Self::All => None,
+            Self::Workspace(id) | Self::Project(id) => Some(id),
+        }
+    }
+}
+
 /// Combined session title + row-level `conversation_fts` search, most recently updated first.
 /// `workspace_id`, when set, restricts to one workspace. Soft-deleted conversations are hidden.
 pub async fn search_conversations(
@@ -455,7 +489,14 @@ pub async fn search_conversations(
     workspace_id: Option<Uuid>,
     limit: i64,
 ) -> Result<Vec<ConversationSearchHit>, sqlx::Error> {
-    search_conversations_with_offset(conn, query, workspace_id, limit, 0).await
+    search_conversations_scoped_with_offset(
+        conn,
+        query,
+        SearchScope::from_workspace_opt(workspace_id),
+        limit,
+        0,
+    )
+    .await
 }
 
 /// Combined session title + row-level `conversation_fts` search with offset pagination and
@@ -464,6 +505,25 @@ pub async fn search_conversations_with_offset(
     conn: &mut SqliteConnection,
     query: &str,
     workspace_id: Option<Uuid>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<ConversationSearchHit>, sqlx::Error> {
+    search_conversations_scoped_with_offset(
+        conn,
+        query,
+        SearchScope::from_workspace_opt(workspace_id),
+        limit,
+        offset,
+    )
+    .await
+}
+
+/// Combined session title + row-level `conversation_fts` search restricted by [`SearchScope`]
+/// (all workspaces, a single workspace, or all workspaces under a project).
+pub async fn search_conversations_scoped_with_offset(
+    conn: &mut SqliteConnection,
+    query: &str,
+    scope: SearchScope,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ConversationSearchHit>, sqlx::Error> {
@@ -485,17 +545,13 @@ pub async fn search_conversations_with_offset(
          WHERE s.deleted_at IS NULL AND s.name LIKE ?1 ESCAPE '\\' {} \
          ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC \
          LIMIT ?2",
-        if workspace_id.is_some() {
-            "AND s.workspace_id = ?3"
-        } else {
-            ""
-        }
+        scope.sql_clause(3)
     );
     let mut title_q = sqlx::query(&title_sql)
         .bind(&pattern)
         .bind(total_needed as i64);
-    if let Some(ws_id) = workspace_id {
-        title_q = title_q.bind(ws_id);
+    if let Some(scope_id) = scope.bind_id() {
+        title_q = title_q.bind(scope_id);
     }
     let title_rows = title_q.fetch_all(&mut *conn).await?;
 
@@ -537,16 +593,28 @@ pub async fn search_conversations_with_offset(
     if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
         && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
     {
-        let allowed_conv_ids: Option<HashSet<Uuid>> = if let Some(ws_id) = workspace_id {
-            let ids: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM sessions WHERE workspace_id = ?1 AND deleted_at IS NULL",
-            )
-            .bind(ws_id)
-            .fetch_all(&mut *conn)
-            .await?;
-            Some(ids.into_iter().collect())
-        } else {
-            None
+        let allowed_conv_ids: Option<HashSet<Uuid>> = match scope {
+            SearchScope::Workspace(ws_id) => {
+                let ids: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM sessions WHERE workspace_id = ?1 AND deleted_at IS NULL",
+                )
+                .bind(ws_id)
+                .fetch_all(&mut *conn)
+                .await?;
+                Some(ids.into_iter().collect())
+            }
+            SearchScope::Project(project_id) => {
+                let ids: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM sessions
+                     WHERE deleted_at IS NULL
+                       AND workspace_id IN (SELECT id FROM workspaces WHERE project_id = ?1)",
+                )
+                .bind(project_id)
+                .fetch_all(&mut *conn)
+                .await?;
+                Some(ids.into_iter().collect())
+            }
+            SearchScope::All => None,
         };
         if allowed_conv_ids.as_ref().is_some_and(HashSet::is_empty) {
             handled_by_sidecar = true;
@@ -566,7 +634,7 @@ pub async fn search_conversations_with_offset(
                 hydrate_sidecar_hits(
                     &mut *conn,
                     query,
-                    workspace_id,
+                    scope,
                     total_needed,
                     activity_order,
                     sidecar_rows,
@@ -584,7 +652,7 @@ pub async fn search_conversations_with_offset(
             query,
             trigram_expr.as_deref(),
             &pattern,
-            workspace_id,
+            scope,
             total_needed,
             fetch_cap,
             activity_order,
@@ -606,7 +674,7 @@ pub async fn search_conversations_with_offset(
                 &mut *conn,
                 query,
                 &pattern,
-                workspace_id,
+                scope,
                 total_needed,
                 activity_order,
                 &mut hits,
@@ -627,7 +695,7 @@ pub async fn search_conversations_with_offset(
 async fn hydrate_sidecar_hits(
     conn: &mut SqliteConnection,
     query: &str,
-    workspace_id: Option<Uuid>,
+    scope: SearchScope,
     total_needed: usize,
     activity_order: &str,
     sidecar_rows: Vec<SidecarMatchRow>,
@@ -646,24 +714,20 @@ async fn hydrate_sidecar_hits(
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let ws_clause = if workspace_id.is_some() {
-        format!("AND s.workspace_id = ?{}", conv_ids.len() + 1)
-    } else {
-        String::new()
-    };
+    let scope_clause = scope.sql_clause(conv_ids.len() + 1);
     let sql = format!(
         "SELECT s.id AS conversation_id, s.workspace_id AS workspace_id, s.name AS title
          FROM sessions s
          WHERE s.id IN ({placeholders})
-           AND s.deleted_at IS NULL {ws_clause}
+           AND s.deleted_at IS NULL {scope_clause}
          ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC"
     );
     let mut q = sqlx::query(&sql);
     for id in &conv_ids {
         q = q.bind(*id);
     }
-    if let Some(ws_id) = workspace_id {
-        q = q.bind(ws_id);
+    if let Some(scope_id) = scope.bind_id() {
+        q = q.bind(scope_id);
     }
     let ordered_sessions = q.fetch_all(&mut *conn).await?;
 
@@ -730,7 +794,7 @@ async fn search_main_db_body_fts(
     query: &str,
     trigram_expr: Option<&str>,
     pattern: &str,
-    workspace_id: Option<Uuid>,
+    scope: SearchScope,
     total_needed: usize,
     fetch_cap: i64,
     activity_order: &str,
@@ -755,15 +819,11 @@ async fn search_main_db_body_fts(
                AND s.deleted_at IS NULL {} \
              ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC \
              LIMIT ?2",
-            if workspace_id.is_some() {
-                "AND s.workspace_id = ?3"
-            } else {
-                ""
-            }
+            scope.sql_clause(3)
         );
         let mut fts_q = sqlx::query(&fts_sql).bind(match_expr).bind(fetch_cap);
-        if let Some(ws_id) = workspace_id {
-            fts_q = fts_q.bind(ws_id);
+        if let Some(scope_id) = scope.bind_id() {
+            fts_q = fts_q.bind(scope_id);
         }
         let fts_rows = fts_q.fetch_all(&mut *conn).await?;
         for row in fts_rows {
@@ -812,15 +872,11 @@ async fn search_main_db_body_fts(
                AND s.deleted_at IS NULL {} \
              ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC \
              LIMIT ?2",
-            if workspace_id.is_some() {
-                "AND s.workspace_id = ?3"
-            } else {
-                ""
-            }
+            scope.sql_clause(3)
         );
         let mut like_q = sqlx::query(&like_sql).bind(pattern).bind(fetch_cap);
-        if let Some(ws_id) = workspace_id {
-            like_q = like_q.bind(ws_id);
+        if let Some(scope_id) = scope.bind_id() {
+            like_q = like_q.bind(scope_id);
         }
         let like_rows = like_q.fetch_all(&mut *conn).await?;
         for row in like_rows {
@@ -864,7 +920,7 @@ async fn scan_timeline_rows_fallback(
     conn: &mut SqliteConnection,
     query: &str,
     pattern: &str,
-    workspace_id: Option<Uuid>,
+    scope: SearchScope,
     total_needed: usize,
     activity_order: &str,
     hits: &mut Vec<ConversationSearchHit>,
@@ -882,16 +938,12 @@ async fn scan_timeline_rows_fallback(
            AND s.deleted_at IS NULL {}
          ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC
          LIMIT ?2",
-        if workspace_id.is_some() {
-            "AND s.workspace_id = ?3"
-        } else {
-            ""
-        }
+        scope.sql_clause(3)
     );
     let cap = ((total_needed as i64).saturating_mul(4)).max(16);
     let mut q = sqlx::query(&sql).bind(pattern).bind(cap);
-    if let Some(ws_id) = workspace_id {
-        q = q.bind(ws_id);
+    if let Some(scope_id) = scope.bind_id() {
+        q = q.bind(scope_id);
     }
     let rows = q.fetch_all(&mut *conn).await?;
     let lower_query = query.trim().to_lowercase();

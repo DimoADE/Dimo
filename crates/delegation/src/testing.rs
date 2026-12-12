@@ -90,11 +90,11 @@ impl ConnectionSpawner for MockSpawner {
         if let Some(message) = &self.spawn_error {
             return Err(SpawnerError::Spawn(message.clone()));
         }
-        self.calls.lock().unwrap().spawned.push((
-            parent_connection_id.to_string(),
-            agent_type,
-            working_dir,
-        ));
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawned
+            .push((parent_connection_id.to_string(), agent_type, working_dir));
         Ok(self.child_connection_id.clone())
     }
 
@@ -114,10 +114,13 @@ impl ConnectionSpawner for MockSpawner {
         task: String,
         link: DelegationLink,
     ) -> Result<Uuid, SpawnerError> {
-        *self.captured_call_id.lock().unwrap() = Some(link.delegation_call_id.clone());
+        *self
+            .captured_call_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(link.delegation_call_id.clone());
         self.calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .prompts
             .push((child_connection_id.to_string(), task));
         self.send_reached_gate.notify_one();
@@ -139,21 +142,25 @@ impl ConnectionSpawner for MockSpawner {
     async fn cancel(&self, child_connection_id: &str) -> Result<(), SpawnerError> {
         self.calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .canceled
             .push(child_connection_id.to_string());
         Ok(())
     }
 
     async fn release_child(&self, child_session_id: Uuid) -> Result<(), SpawnerError> {
-        self.calls.lock().unwrap().released.push(child_session_id);
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .released
+            .push(child_session_id);
         Ok(())
     }
 
     async fn disconnect(&self, child_connection_id: &str) -> Result<(), SpawnerError> {
         self.calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .disconnected
             .push(child_connection_id.to_string());
         Ok(())
@@ -219,7 +226,7 @@ pub struct RecordingMetaWriter {
 #[async_trait]
 impl DelegationMetaWriter for RecordingMetaWriter {
     async fn write_meta(&self, parent_connection_id: &str, parent_tool_use_id: &str, meta: Value) {
-        self.writes.lock().unwrap().push((
+        self.writes.lock().unwrap_or_else(|e| e.into_inner()).push((
             parent_connection_id.to_string(),
             parent_tool_use_id.to_string(),
             meta,
@@ -238,12 +245,24 @@ pub struct RecordingEventEmitter {
 #[async_trait]
 impl DelegationEventEmitter for RecordingEventEmitter {
     async fn emit_started(&self, event: DelegationStartedEvent) {
-        self.started.lock().unwrap().push(event);
-        self.order.lock().unwrap().push("started");
+        self.started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push("started");
     }
 
     async fn emit_completed(&self, event: DelegationCompletedEvent) {
-        self.completed.lock().unwrap().push(event);
-        self.order.lock().unwrap().push("completed");
+        self.completed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push("completed");
     }
 }

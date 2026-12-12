@@ -1,5 +1,8 @@
 //! Built-in Browser CLI domain (`browser` — 22 browser operations).
 
+use std::{path::Path, time::Duration};
+
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -96,10 +99,16 @@ pub async fn dispatch_browser(
                 body.insert("reducedMotion".to_string(), json!(true));
             }
             insert_opt_str(&mut body, "colorScheme", args.flag("color-scheme"));
-            insert_opt_str(&mut body, "out", args.flag("out"));
-            client
-                .call_mcp_tool("browser_screenshot", Value::Object(body))
-                .await?
+            if let Some(out_path) = args.flag("out") {
+                body.insert("outPath".to_string(), json!(out_path));
+                body.insert("out".to_string(), json!(out_path));
+                let resp = call_browser_dispatch(client, "screenshot", body).await?;
+                finalize_screenshot_out_file(out_path, resp)?
+            } else {
+                client
+                    .call_mcp_tool("browser_screenshot", Value::Object(body))
+                    .await?
+            }
         }
         "prefer" => {
             let mut body = Map::new();
@@ -271,11 +280,23 @@ pub async fn dispatch_browser(
             if idle {
                 body.insert("idle".to_string(), json!(true));
             }
-            if let Some(timeout_ms) = args.flag_u64("timeout-ms")?.or(args.flag_u64("timeout")?) {
-                body.insert("timeoutMs".to_string(), json!(timeout_ms));
+            let timeout_ms = args.flag_u64("timeout-ms")?.or(args.flag_u64("timeout")?);
+            if let Some(ms) = timeout_ms {
+                body.insert("timeoutMs".to_string(), json!(ms));
             }
             insert_opt_str(&mut body, "tabId", args.flag_any(&["tab", "tab-id"]));
-            call_browser_dispatch(client, "browser_wait", body).await?
+            let http_timeout = timeout_ms
+                .map(|ms| Duration::from_secs((ms / 1000).saturating_add(15).max(30)));
+            client
+                .call_command_with_timeout(
+                    "browser.dispatch",
+                    json!({
+                        "operation": "browser_wait",
+                        "input": Value::Object(body),
+                    }),
+                    http_timeout,
+                )
+                .await?
         }
         "storage" => {
             let scope = args.req_pos(2, "local|session")?;
@@ -373,4 +394,62 @@ pub async fn dispatch_browser(
         }
     };
     Ok(CommandOutput::Structured(data))
+}
+
+fn finalize_screenshot_out_file(out_path: &str, resp: Value) -> Result<Value, CliError> {
+    if resp.get("transport").is_some()
+        || (resp.get("outPath").is_some() && resp.get("data").is_none())
+    {
+        return Ok(resp);
+    }
+    let Some(b64) = resp.get("data").and_then(Value::as_str) else {
+        return Ok(resp);
+    };
+    let bytes = BASE64.decode(b64.trim().as_bytes()).map_err(|err| {
+        CliError::runtime(
+            "screenshot_decode_failed",
+            format!("Failed to decode screenshot base64 payload: {err}"),
+        )
+    })?;
+    let path = Path::new(out_path);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            CliError::runtime(
+                "screenshot_write_failed",
+                format!(
+                    "Failed to create screenshot output directory `{}`: {err}",
+                    parent.display()
+                ),
+            )
+        })?;
+    }
+    std::fs::write(path, &bytes).map_err(|err| {
+        CliError::runtime(
+            "screenshot_write_failed",
+            format!("Failed to write screenshot to `{out_path}`: {err}"),
+        )
+    })?;
+
+    let mut out = Map::new();
+    out.insert("ok".to_string(), json!(true));
+    if let Some(tab_id) = resp.get("tabId").cloned() {
+        out.insert("tabId".to_string(), tab_id);
+    }
+    out.insert("outPath".to_string(), json!(out_path));
+    out.insert("bytes".to_string(), json!(bytes.len()));
+    if let Some(mime) = resp.get("mime").cloned() {
+        out.insert("mime".to_string(), mime);
+    }
+    if let Some(width) = resp.get("width").cloned() {
+        out.insert("width".to_string(), width);
+    }
+    if let Some(height) = resp.get("height").cloned() {
+        out.insert("height".to_string(), height);
+    }
+    if let Some(url) = resp.get("url").cloned() {
+        out.insert("url".to_string(), url);
+    }
+    Ok(Value::Object(out))
 }

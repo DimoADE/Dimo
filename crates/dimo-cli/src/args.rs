@@ -133,12 +133,25 @@ pub fn parse_args<S: AsRef<str>>(raw_args: &[S]) -> Result<ParsedArgs, CliError>
                 }
                 "timeout" if !is_passthrough => {
                     let val = take_flag_value(&name, inline_val, raw_args, &mut i)?;
-                    let secs = val.parse::<u64>().map_err(|_| {
-                        CliError::invalid_args(format!(
-                            "Invalid value for `--timeout`: expected positive integer seconds, got `{val}`"
-                        ))
-                    })?;
-                    parsed.global.timeout_secs = Some(secs);
+                    let is_browser_wait = parsed.positionals.first().map(String::as_str)
+                        == Some("browser")
+                        && parsed.positionals.get(1).map(String::as_str) == Some("wait");
+                    if is_browser_wait {
+                        // `dimo browser wait --timeout <ms>` accepts page-wait milliseconds
+                        // without polluting the global HTTP timeout (seconds).
+                        val.parse::<u64>().map_err(|_| {
+                            CliError::invalid_args(format!(
+                                "Invalid value for `--timeout`: expected positive integer milliseconds, got `{val}`"
+                            ))
+                        })?;
+                    } else {
+                        let secs = val.parse::<u64>().map_err(|_| {
+                            CliError::invalid_args(format!(
+                                "Invalid value for `--timeout`: expected positive integer seconds, got `{val}`"
+                            ))
+                        })?;
+                        parsed.global.timeout_secs = Some(secs);
+                    }
                     parsed.flags.entry(name).or_default().push(val);
                     continue;
                 }

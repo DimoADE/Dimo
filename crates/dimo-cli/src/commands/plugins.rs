@@ -150,7 +150,11 @@ pub async fn dispatch_plugin(
         }
         "marketplace" => {
             let mut body = Map::new();
-            insert_opt_str(&mut body, "query", args.pos(2).or_else(|| args.flag("query")));
+            let positional_query = args
+                .pos(2)
+                .map(str::trim)
+                .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("list"));
+            insert_opt_str(&mut body, "query", args.flag("query").or(positional_query));
             client
                 .call_command("plugin_marketplace_catalog", Value::Object(body))
                 .await?
@@ -251,15 +255,23 @@ pub async fn dispatch_x(
     let target = build_plugin_cli_target(target_raw)?;
     let arguments = collect_plugin_cli_arguments(args)?;
 
+    let invoke_timeout = if args.flag("timeout").is_some() {
+        None
+    } else {
+        Some(client.config().timeout.max(Duration::from_secs(210)))
+    };
+    let mut invoke_payload = json!({
+        "target": target,
+        "subcommand": subcommand,
+        "arguments": arguments,
+    });
+    if let Some(conv_id) = client.config().conversation_id.as_deref()
+        && !conv_id.trim().is_empty()
+    {
+        invoke_payload["conversationId"] = json!(conv_id.trim());
+    }
     let data = client
-        .call_command(
-            "plugin_cli_invoke",
-            json!({
-                "target": target,
-                "subcommand": subcommand,
-                "arguments": arguments,
-            }),
-        )
+        .call_command_with_timeout("plugin_cli_invoke", invoke_payload, invoke_timeout)
         .await?;
     Ok(CommandOutput::Structured(data))
 }

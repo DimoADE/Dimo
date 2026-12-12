@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -82,10 +83,14 @@ pub async fn dispatch_worktree_extended(
                 insert_opt_str(&mut conv_body, "title", args.flag("title"));
                 insert_opt_string(&mut conv_body, "prompt", args.payload_flag("prompt")?);
 
+                let conv_op_id = crate::client::derive_command_operation_id(
+                    &client.config().operation_id,
+                    "conv",
+                );
                 let conversation = client
                     .call_command_with_operation_id(
                         "conversation_create",
-                        &format!("{}-conv", client.config().operation_id),
+                        &conv_op_id,
                         Value::Object(conv_body),
                     )
                     .await?;
@@ -151,11 +156,14 @@ pub async fn dispatch_worktree_extended(
     Ok(CommandOutput::Structured(data))
 }
 
-async fn resolve_workspace_id(
+pub(crate) async fn resolve_workspace_id(
     explicit: Option<&str>,
     client: &HostClient,
 ) -> Result<String, CliError> {
-    if let Some(id) = explicit.map(str::trim).filter(|s| !s.is_empty() && *s != "current") {
+    if let Some(id) = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "current")
+    {
         return Ok(id.to_string());
     }
     if let Ok(env_ws) = std::env::var("DIMO_WORKSPACE_ID") {
@@ -165,17 +173,29 @@ async fn resolve_workspace_id(
         }
     }
     if let Ok(status) = client.call_mcp_tool("worktree_status", json!({})).await
-        && let Some(ws_id) = status
-            .get("workspace_id")
-            .or_else(|| status.get("workspaceId"))
-            .or_else(|| status.pointer("/workspace/id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        && let Some(ws_id) = extract_workspace_id_from_status(&status)
     {
-        return Ok(ws_id.to_string());
+        return Ok(ws_id);
     }
-    Ok("current".to_string())
+    Err(CliError::invalid_args_with_hint(
+        "Could not resolve current workspace ID from `DIMO_WORKSPACE_ID` or `worktree_status`.",
+        "Pass an explicit `<workspace-id>` / `--workspace <uuid>`, or run `dimo worktree list --json` to list workspace UUIDs.",
+    ))
+}
+
+fn extract_workspace_id_from_status(status: &Value) -> Option<String> {
+    status
+        .pointer("/current_workspace/workspace_id")
+        .or_else(|| status.pointer("/current_workspace/id"))
+        .or_else(|| status.pointer("/currentWorkspace/workspaceId"))
+        .or_else(|| status.pointer("/currentWorkspace/id"))
+        .or_else(|| status.get("workspace_id"))
+        .or_else(|| status.get("workspaceId"))
+        .or_else(|| status.pointer("/workspace/id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// `dimo file open|diff|open-changed`
@@ -282,12 +302,15 @@ pub async fn dispatch_terminal(
         }
         "read" => {
             let terminal_id = args.req_pos(2, "terminal-id")?;
+            let max_lines = args.flag_u64("lines")?.unwrap_or(200);
             let mut body = Map::new();
             body.insert("sessionId".to_string(), json!(terminal_id));
-            insert_opt_u64(&mut body, "lines", args.flag_u64("lines")?);
-            client
+            body.insert("lines".to_string(), json!(max_lines));
+            body.insert("decode".to_string(), json!(true));
+            let resp = client
                 .call_command("terminal_snapshot", Value::Object(body))
-                .await?
+                .await?;
+            normalize_terminal_read_output(terminal_id, resp, max_lines as usize)
         }
         "send" => {
             let terminal_id = args.req_pos(2, "terminal-id")?;
@@ -351,4 +374,85 @@ pub async fn dispatch_terminal(
         }
     };
     Ok(CommandOutput::Structured(data))
+}
+
+fn normalize_terminal_read_output(terminal_id: &str, resp: Value, max_lines: usize) -> Value {
+    if resp.get("excerpt").is_some() || resp.get("transport").is_some() {
+        return resp;
+    }
+    let Some(raw_b64) = resp.get("data").and_then(Value::as_str) else {
+        return resp;
+    };
+    let decoded_text = if raw_b64.is_empty() {
+        String::new()
+    } else {
+        match BASE64.decode(raw_b64.as_bytes()) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(_) => raw_b64.to_string(),
+        }
+    };
+    let clean = strip_ansi_sequences(&decoded_text).replace("\r\n", "\n");
+    let all_lines: Vec<&str> = clean
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let total_lines = all_lines.len();
+    let keep = max_lines.min(total_lines);
+    let start = total_lines.saturating_sub(keep);
+    let joined = all_lines[start..].join("\n");
+    let excerpt = utils::secret_scanner::SecretScanner::redact_text(&joined, &[]);
+    let alive = resp.get("alive").and_then(Value::as_bool).unwrap_or(false);
+    let seq = resp.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let truncated = resp
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || total_lines > keep;
+    json!({
+        "terminalId": terminal_id,
+        "alive": alive,
+        "seq": seq,
+        "truncated": truncated,
+        "linesReturned": keep,
+        "totalLines": total_lines,
+        "excerpt": excerpt,
+    })
+}
+
+fn strip_ansi_sequences(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('[') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' {
+                        break;
+                    }
+                    if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    out
 }

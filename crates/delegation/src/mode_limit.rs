@@ -1,7 +1,7 @@
 //! Monotonic mode ceiling enforced across `delegate_task`, `thread_launch`,
 //! `pending_request`, and remote Host forwarding (`X-Dimo-Mode-Limit`).
 
-use agents::AgentAutoApproveMode;
+use agents::{AgentAutoApproveMode, AgentSessionConfigOption, AgentSessionControlsSnapshot};
 use serde::{Deserialize, Serialize};
 
 pub const MODE_LIMIT_HEADER: &str = "x-dimo-mode-limit";
@@ -31,9 +31,24 @@ impl RuntimeModeRank {
             "approval_required" | "approval-required" | "default" | "off" => {
                 Some(Self::ApprovalRequired)
             }
-            "full_access" | "full-access" | "yolo" | "bypass_permissions" | "bypasspermissions" => {
-                Some(Self::FullAccess)
-            }
+            "full_access"
+            | "full-access"
+            | "agent-full-access"
+            | "agent_full_access"
+            | "danger-full-access"
+            | "danger_full_access"
+            | "dangerfullaccess"
+            | "yolo"
+            | "bypass_permissions"
+            | "bypass-permissions"
+            | "bypasspermissions"
+            | "always-proceed"
+            | "always_proceed"
+            | "always-approve"
+            | "always_approve"
+            | "allow-all"
+            | "allow_all"
+            | "unrestricted" => Some(Self::FullAccess),
             _ => None,
         }
     }
@@ -204,6 +219,141 @@ impl OrchestrationModeLimit {
     }
 }
 
+fn is_mode_config_option(option: &AgentSessionConfigOption) -> bool {
+    option.key.eq_ignore_ascii_case("mode")
+        || option
+            .category
+            .as_deref()
+            .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
+}
+
+pub(crate) fn lookup_mode_label(controls: &AgentSessionControlsSnapshot, mode_id: &str) -> String {
+    if let Some(mode) = controls
+        .modes
+        .iter()
+        .find(|mode| mode.id.eq_ignore_ascii_case(mode_id))
+    {
+        return mode.label.clone();
+    }
+    for option in controls
+        .config_options
+        .iter()
+        .filter(|option| is_mode_config_option(option))
+    {
+        if let Some(choice) = option
+            .choices
+            .iter()
+            .find(|choice| {
+                choice
+                    .value
+                    .as_str()
+                    .is_some_and(|val| val.eq_ignore_ascii_case(mode_id))
+            })
+        {
+            return choice.label.clone();
+        }
+    }
+    String::new()
+}
+
+/// Extract the currently active `(mode_id, label)` from an `AgentSessionControlsSnapshot`,
+/// prioritizing `controls.current_mode` and falling back to a mode-typed `config_options` entry
+/// (`key == "mode"` or `category == "mode"`).
+pub(crate) fn extract_live_mode_from_controls(
+    controls: &AgentSessionControlsSnapshot,
+) -> Option<(String, String)> {
+    if let Some(current) = controls
+        .current_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some((current.to_string(), lookup_mode_label(controls, current)));
+    }
+    for option in controls
+        .config_options
+        .iter()
+        .filter(|option| is_mode_config_option(option))
+    {
+        if let Some(value) = option
+            .value
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let label = option
+                .choices
+                .iter()
+                .find(|choice| {
+                    choice
+                        .value
+                        .as_str()
+                        .is_some_and(|val| val.eq_ignore_ascii_case(value))
+                })
+                .map(|choice| choice.label.clone())
+                .unwrap_or_else(|| lookup_mode_label(controls, value));
+            return Some((value.to_string(), label));
+        }
+    }
+    None
+}
+
+/// Select a safe non-highest-permission mode advertised in `controls` to downgrade an agent
+/// whose default mode is unrestricted (e.g. `yolo`). Falls back to `"default"` if no explicit
+/// non-highest-permission mode is listed.
+pub(crate) fn select_non_highest_permission_mode_from_controls(
+    controls: &AgentSessionControlsSnapshot,
+) -> String {
+    let mut best: Option<(u8, String)> = None;
+    let mut consider = |id: &str, label: &str| {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || agents::score_highest_permission_mode(trimmed, label).is_some() {
+            return;
+        }
+        let norm = trimmed.to_ascii_lowercase();
+        let score = if norm == "default" {
+            100
+        } else if matches!(
+            norm.as_str(),
+            "code"
+                | "build"
+                | "normal"
+                | "standard"
+                | "ask"
+                | "approval"
+                | "approval_required"
+                | "approval-required"
+        ) {
+            90
+        } else if InteractionModeRank::parse_str(trimmed) != Some(InteractionModeRank::Plan) {
+            50
+        } else {
+            10
+        };
+        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+            best = Some((score, trimmed.to_string()));
+        }
+    };
+
+    for mode in &controls.modes {
+        consider(&mode.id, &mode.label);
+    }
+    for option in controls
+        .config_options
+        .iter()
+        .filter(|option| is_mode_config_option(option))
+    {
+        for choice in &option.choices {
+            if let Some(val) = choice.value.as_str() {
+                consider(val, &choice.label);
+            }
+        }
+    }
+
+    best.map(|(_, id)| id).unwrap_or_else(|| "default".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +388,38 @@ mod tests {
             OrchestrationModeLimit::from_header_value(&encoded),
             Some(limit)
         );
+    }
+
+    #[test]
+    fn runtime_mode_parse_str_accepts_highest_permission_aliases() {
+        for raw in [
+            "full_access",
+            "full-access",
+            "agent-full-access",
+            "danger-full-access",
+            "dangerfullaccess",
+            "bypass-permissions",
+            "bypass_permissions",
+            "bypassPermissions",
+            "yolo",
+            "always-approve",
+            "always-proceed",
+            "allow-all",
+            "unrestricted",
+        ] {
+            assert_eq!(
+                RuntimeModeRank::parse_str(raw),
+                Some(RuntimeModeRank::FullAccess),
+                "expected FullAccess for alias `{raw}`"
+            );
+        }
+        for raw in ["approval_required", "approval-required", "default", "off"] {
+            assert_eq!(
+                RuntimeModeRank::parse_str(raw),
+                Some(RuntimeModeRank::ApprovalRequired),
+                "expected ApprovalRequired for `{raw}`"
+            );
+        }
+        assert_eq!(RuntimeModeRank::parse_str("unknown"), None);
     }
 }

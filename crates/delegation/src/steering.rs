@@ -257,7 +257,10 @@ impl PendingQuestionWait {
 
 impl Drop for QuestionWaitGuard {
     fn drop(&mut self) {
-        self.questions.lock().unwrap().remove(&self.question_id);
+        self.questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.question_id);
     }
 }
 
@@ -312,7 +315,7 @@ impl InMemoryCompanionFeatures {
             if let Some(question) = self
                 .questions
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .values()
                 .find(|pending| &pending.question.scope == scope)
                 .map(|pending| pending.question.clone())
@@ -335,7 +338,7 @@ impl InMemoryCompanionFeatures {
             questions,
         };
         let (answer_tx, answer_rx) = oneshot::channel();
-        let mut pending_questions = self.questions.lock().unwrap();
+        let mut pending_questions = self.questions.lock().unwrap_or_else(|e| e.into_inner());
         if pending_questions
             .values()
             .any(|pending| pending.question.scope == question.scope)
@@ -367,7 +370,7 @@ impl InMemoryCompanionFeatures {
         parent_conversation_id: Uuid,
         answers: Value,
     ) -> Result<PendingQuestion, &'static str> {
-        let mut questions = self.questions.lock().unwrap();
+        let mut questions = self.questions.lock().unwrap_or_else(|e| e.into_inner());
         let pending = questions.get(question_id).ok_or("question not found")?;
         if pending.question.scope.parent_conversation_id != parent_conversation_id {
             return Err("question does not belong to conversation");
@@ -383,7 +386,7 @@ impl InMemoryCompanionFeatures {
     }
 
     pub async fn list_pending_questions(&self, conversation_id: Uuid) -> Vec<Value> {
-        let questions = self.questions.lock().unwrap();
+        let questions = self.questions.lock().unwrap_or_else(|e| e.into_inner());
         questions
             .values()
             .filter(|state| state.question.scope.parent_conversation_id == conversation_id)
@@ -415,9 +418,12 @@ impl InMemoryCompanionFeatures {
             .lock()
             .await
             .retain(|scope, _| scope.parent_connection_id != parent_connection_id);
-        self.questions.lock().unwrap().retain(|_, pending| {
-            pending.question.scope.parent_connection_id != parent_connection_id
-        });
+        self.questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, pending| {
+                pending.question.scope.parent_connection_id != parent_connection_id
+            });
         self.sessions
             .lock()
             .await

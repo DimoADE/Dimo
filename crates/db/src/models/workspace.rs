@@ -525,6 +525,22 @@ impl Workspace {
     pub async fn find_expired_for_cleanup(
         pool: &SqlitePool,
     ) -> Result<Vec<Workspace>, sqlx::Error> {
+        Self::find_expired_for_cleanup_with_policy(pool, true, true, 3).await
+    }
+
+    pub async fn find_expired_for_cleanup_with_policy(
+        pool: &SqlitePool,
+        include_completed: bool,
+        include_inactive: bool,
+        inactive_days: u32,
+    ) -> Result<Vec<Workspace>, sqlx::Error> {
+        if !include_completed && !include_inactive {
+            return Ok(Vec::new());
+        }
+        let clamped_days = i64::from(inactive_days.clamp(1, 365));
+        let inactive_modifier = format!("-{} hours", clamped_days * 24);
+        let include_completed_flag: i64 = i64::from(include_completed);
+        let include_inactive_flag: i64 = i64::from(include_inactive);
         sqlx::query_as::<_, Workspace>(
             r#"
             SELECT
@@ -548,6 +564,7 @@ impl Workspace {
             LEFT JOIN execution_processes ep ON s.id = ep.session_id AND ep.completed_at IS NOT NULL
             WHERE w.container_ref IS NOT NULL
                 AND w.parent_workspace_id IS NULL
+                AND w.pinned = 0
                 AND NOT EXISTS (
                     SELECT 1
                     FROM member_session_workspaces msw
@@ -581,18 +598,20 @@ impl Workspace {
                     JOIN execution_processes ep2 ON s2.id = ep2.session_id
                     WHERE ep2.completed_at IS NULL
                 )
-            GROUP BY w.id, w.container_ref, w.updated_at
-            HAVING datetime('now',
-                CASE
-                    WHEN w.archived = 1 OR t.status NOT IN ('inprogress', 'inreview')
-                    THEN '-1 hours'
-                    ELSE '-72 hours'
-                END
-            ) > datetime(
-                MAX(
-                    max(
-                        datetime(w.updated_at),
-                        datetime(ep.completed_at)
+            GROUP BY w.id, w.container_ref, w.updated_at, w.archived, t.status
+            HAVING (
+                (
+                    ?1 = 1
+                    AND (w.archived = 1 OR t.status NOT IN ('inprogress', 'inreview'))
+                    AND datetime('now', '-1 hours') > datetime(
+                        MAX(max(datetime(w.updated_at), datetime(ep.completed_at)))
+                    )
+                )
+                OR (
+                    ?2 = 1
+                    AND NOT (w.archived = 1 OR t.status NOT IN ('inprogress', 'inreview'))
+                    AND datetime('now', ?3) > datetime(
+                        MAX(max(datetime(w.updated_at), datetime(ep.completed_at)))
                     )
                 )
             )
@@ -604,6 +623,9 @@ impl Workspace {
             ) ASC
             "#,
         )
+        .bind(include_completed_flag)
+        .bind(include_inactive_flag)
+        .bind(inactive_modifier)
         .fetch_all(pool)
         .await
         .map(Self::normalize_paths_vec)

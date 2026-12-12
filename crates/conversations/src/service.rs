@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::{ConversationEventAppender, ConversationInputControlError};
 
-#[path = "turn/binding.rs"]
+#[path = "turn/binding/mod.rs"]
 pub(crate) mod binding;
 #[path = "turn/binding_controls.rs"]
 mod binding_controls;
@@ -32,7 +32,7 @@ mod commit;
 mod continuation;
 #[path = "turn/queue.rs"]
 mod queue;
-#[path = "turn/recover.rs"]
+#[path = "turn/recover/mod.rs"]
 mod recover;
 #[path = "turn/restart_continuation.rs"]
 pub(crate) mod restart_continuation;

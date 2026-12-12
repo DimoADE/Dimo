@@ -112,8 +112,141 @@ pub fn dispatch_host(args: &ParsedArgs) -> Result<CommandOutput, CliError> {
         ));
     }
     let server_bin = locate_dimo_server_binary()?;
-    let forward = extract_args_after_token(&args.raw_args, "host");
+    let forward = strip_cli_output_flags(&extract_args_after_token(&args.raw_args, "host"));
+    if args.global.json && sub != "login" {
+        return run_captured_host_json(&server_bin, sub, &forward);
+    }
     run_inherited(&server_bin, &forward)
+}
+
+/// Remove `dimo-cli` global output-formatting flags (`--json`, `--pretty`) before forwarding
+/// arguments to `dimo-server`, which does not accept them.
+pub fn strip_cli_output_flags(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut after_double_dash = false;
+    for arg in args {
+        if after_double_dash {
+            out.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if arg == "--json"
+            || arg.starts_with("--json=")
+            || arg == "--pretty"
+            || arg.starts_with("--pretty=")
+        {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+fn run_captured_host_json(
+    server_bin: &Path,
+    sub: &str,
+    forward: &[String],
+) -> Result<CommandOutput, CliError> {
+    let output = Command::new(server_bin)
+        .args(forward)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| {
+            CliError::runtime(
+                "delegate_spawn_failed",
+                format!("Failed to execute `{}`: {err}", server_bin.display()),
+            )
+        })?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        let detail = stderr.trim();
+        let fallback = stdout.trim();
+        let message = if !detail.is_empty() {
+            detail.to_string()
+        } else if !fallback.is_empty() {
+            fallback.to_string()
+        } else {
+            format!(
+                "`dimo-server {sub}` exited with code {}",
+                output.status.code().unwrap_or(1)
+            )
+        };
+        return Err(CliError::runtime("host_command_failed", message));
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(stdout.trim()) {
+        return Ok(CommandOutput::Structured(parsed));
+    }
+    Ok(CommandOutput::Structured(parse_host_cli_stdout(
+        sub,
+        &stdout,
+        stderr.trim(),
+    )))
+}
+
+/// Parse plain-text output from `dimo-server status|tunnel|pairing|logout` into structured JSON.
+pub fn parse_host_cli_stdout(sub: &str, stdout: &str, stderr: &str) -> Value {
+    if sub == "status" {
+        let mut host_id: Option<String> = None;
+        let mut account: Option<String> = None;
+        let mut custom_urls: Vec<String> = Vec::new();
+        let mut published_endpoints: Vec<String> = Vec::new();
+        let mut section: Option<&str> = None;
+        for raw_line in stdout.lines() {
+            let trimmed = raw_line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Host ID") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    host_id = Some(val.to_string());
+                }
+                section = None;
+            } else if let Some(rest) = trimmed.strip_prefix("Account") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    account = Some(val.to_string());
+                }
+                section = None;
+            } else if trimmed.starts_with("Custom public URLs") {
+                section = Some("custom");
+            } else if trimmed.starts_with("Published tunnel endpoints") {
+                section = Some("published");
+            } else if let Some(entry) = trimmed.strip_prefix("- ") {
+                match section {
+                    Some("custom") => custom_urls.push(entry.trim().to_string()),
+                    Some("published") => published_endpoints.push(entry.trim().to_string()),
+                    _ => {}
+                }
+            }
+        }
+        let mut obj = Map::new();
+        obj.insert("subcommand".to_string(), json!("status"));
+        obj.insert("hostId".to_string(), json!(host_id));
+        obj.insert("account".to_string(), json!(account));
+        obj.insert("customPublicUrls".to_string(), json!(custom_urls));
+        obj.insert(
+            "publishedTunnelEndpoints".to_string(),
+            json!(published_endpoints),
+        );
+        obj.insert("output".to_string(), json!(stdout.trim()));
+        if !stderr.is_empty() {
+            obj.insert("stderr".to_string(), json!(stderr));
+        }
+        return Value::Object(obj);
+    }
+
+    let mut obj = Map::new();
+    obj.insert("subcommand".to_string(), json!(sub));
+    obj.insert("output".to_string(), json!(stdout.trim()));
+    if !stderr.is_empty() {
+        obj.insert("stderr".to_string(), json!(stderr));
+    }
+    Value::Object(obj)
 }
 
 /// `dimo agent list|models|detail|install`
@@ -134,12 +267,16 @@ pub async fn dispatch_agent(
                 req.insert("refresh".to_string(), json!(true));
             }
 
+            let snapshots_op = crate::client::derive_command_operation_id(
+                &client.config().operation_id,
+                "catalogs",
+            );
             let (raw_res, snapshots_res) = tokio::join!(
                 client.call_command("agent_management_bar", Value::Object(req)),
-                client.call_command_with_timeout(
+                client.call_command_with_operation_id(
                     "agent_capability_catalogs_snapshot",
+                    &snapshots_op,
                     json!({}),
-                    Some(Duration::from_secs(3)),
                 ),
             );
             let raw = raw_res?;
@@ -164,40 +301,52 @@ pub async fn dispatch_agent(
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     let display_name = item
-                        .get("displayName")
+                        .get("display_name")
+                        .or_else(|| item.get("displayName"))
                         .or_else(|| item.get("name"))
                         .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
                         .unwrap_or(agent_id);
                     let engine_mode = item
                         .get("engineMode")
+                        .or_else(|| item.get("engine_mode"))
                         .or_else(|| item.get("runtimeKind"))
+                        .or_else(|| item.get("runtime_kind"))
                         .or_else(|| item.get("protocol"))
                         .and_then(Value::as_str)
                         .unwrap_or("native");
-                    let installed = item
-                        .get("installed")
-                        .or_else(|| item.pointer("/runtime/installed"))
-                        .or_else(|| item.pointer("/localRuntime/installed"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or_else(|| {
-                            item.get("executablePath")
-                                .or_else(|| item.pointer("/localRuntime/path"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|p| !p.is_empty())
-                        });
+                    let lifecycle = item
+                        .get("lifecycle")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let installed = resolve_agent_installed(item, lifecycle.as_deref());
                     let enabled = item
                         .get("enabled")
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
                     let auth_status = item
-                        .get("authStatus")
-                        .or_else(|| item.get("auth_status"))
-                        .or_else(|| item.pointer("/auth/status"))
+                        .get("authentication")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| item.get("authStatus").filter(|v| !v.is_null()))
+                        .or_else(|| item.get("auth_status").filter(|v| !v.is_null()))
+                        .or_else(|| item.pointer("/auth/status").filter(|v| !v.is_null()))
                         .cloned()
                         .unwrap_or(Value::Null);
                     let version = item
-                        .get("version")
-                        .or_else(|| item.pointer("/localRuntime/version"))
+                        .get("runtime_version")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| item.get("acp_version").filter(|v| !v.is_null()))
+                        .or_else(|| item.pointer("/local_runtime/version").filter(|v| !v.is_null()))
+                        .or_else(|| item.pointer("/localRuntime/version").filter(|v| !v.is_null()))
+                        .or_else(|| item.get("version").filter(|v| !v.is_null()))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let executable_path = item
+                        .pointer("/local_runtime/path")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| item.pointer("/localRuntime/path").filter(|v| !v.is_null()))
+                        .or_else(|| item.get("executablePath").filter(|v| !v.is_null()))
+                        .or_else(|| item.get("executable_path").filter(|v| !v.is_null()))
                         .cloned()
                         .unwrap_or(Value::Null);
                     let default_model = snapshots
@@ -210,11 +359,13 @@ pub async fn dispatch_agent(
                         "agentId": agent_id,
                         "displayName": display_name,
                         "engineMode": engine_mode,
+                        "lifecycle": lifecycle,
                         "installed": installed,
                         "enabled": enabled,
                         "retired": retired,
                         "authStatus": auth_status,
                         "version": version,
+                        "executablePath": executable_path,
                         "defaultModel": default_model,
                     }));
                 }
@@ -235,24 +386,52 @@ pub async fn dispatch_agent(
                 req.insert("providerInstanceId".to_string(), json!(provider));
             }
 
-            let command = if refresh {
-                "agent_refresh_capability_catalog"
-            } else {
-                "agent_capability_catalog"
-            };
+            let provider_op = crate::client::derive_command_operation_id(
+                &client.config().operation_id,
+                "provider-catalog",
+            );
             let (catalog_res, provider_res) = tokio::join!(
-                client.call_command(command, Value::Object(req.clone())),
-                client.call_command_with_timeout(
+                async {
+                    if refresh {
+                        let refreshed = client
+                            .call_command(
+                                "agent_refresh_capability_catalog",
+                                Value::Object(req.clone()),
+                            )
+                            .await?;
+                        if refreshed.is_object() {
+                            Ok(refreshed)
+                        } else {
+                            let fetch_op = crate::client::derive_command_operation_id(
+                                &client.config().operation_id,
+                                "catalog",
+                            );
+                            client
+                                .call_command_with_operation_id(
+                                    "agent_capability_catalog",
+                                    &fetch_op,
+                                    Value::Object(req.clone()),
+                                )
+                                .await
+                        }
+                    } else {
+                        client
+                            .call_command("agent_capability_catalog", Value::Object(req.clone()))
+                            .await
+                    }
+                },
+                client.call_command_with_operation_id(
                     "agent_model_provider_catalog",
-                    Value::Object(req),
-                    Some(Duration::from_secs(3)),
+                    &provider_op,
+                    Value::Object(req.clone()),
                 ),
             );
             let catalog = catalog_res?;
 
-            // If the catalog is a structured capability object (not a mock transport envelope),
-            // normalize exact model IDs, default model, and reasoning/effort controls.
-            if catalog.is_object() && catalog.get("transport").is_none() {
+            // If the catalog is a structured capability object (or null when uncached,
+            // not a mock transport envelope), normalize exact model IDs, default model,
+            // and reasoning/effort controls.
+            if (catalog.is_object() || catalog.is_null()) && catalog.get("transport").is_none() {
                 let provider_catalog = provider_res.ok();
                 let summary =
                     normalize_agent_models_output(agent_id, &catalog, provider_catalog.as_ref());
@@ -301,29 +480,112 @@ pub async fn dispatch_agent(
     }
 }
 
+fn resolve_agent_installed(item: &Value, lifecycle: Option<&str>) -> bool {
+    if let Some(flag) = item
+        .get("installed")
+        .or_else(|| item.pointer("/runtime/installed"))
+        .or_else(|| item.pointer("/localRuntime/installed"))
+        .or_else(|| item.pointer("/local_runtime/installed"))
+        .and_then(Value::as_bool)
+    {
+        return flag;
+    }
+
+    if let Some(state) = lifecycle.map(|s| s.to_ascii_lowercase()) {
+        match state.as_str() {
+            "ready" | "needs_auth" | "needs_config" | "needs_repair" | "updating" | "repairing" => {
+                return true;
+            }
+            "uninstalled" | "retired" | "platform_unsupported" | "queued" | "installing" => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+
+    item.pointer("/local_runtime/path")
+        .or_else(|| item.pointer("/localRuntime/path"))
+        .or_else(|| item.get("executablePath"))
+        .or_else(|| item.get("executable_path"))
+        .and_then(Value::as_str)
+        .is_some_and(|p| !p.trim().is_empty())
+}
+
+fn catalog_option_entries(catalog: &Value) -> Vec<&Value> {
+    let mut entries = Vec::new();
+    for key in ["config_options", "configOptions", "controls"] {
+        if let Some(arr) = catalog.get(key).and_then(Value::as_array) {
+            entries.extend(arr.iter());
+        }
+    }
+    if entries.is_empty()
+        && let Some(nested) = catalog.get("snapshot")
+    {
+        for key in ["config_options", "configOptions", "controls"] {
+            if let Some(arr) = nested.get(key).and_then(Value::as_array) {
+                entries.extend(arr.iter());
+            }
+        }
+    }
+    entries
+}
+
+fn is_model_option(ctrl: &Value) -> bool {
+    let category = ctrl
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let key = ctrl
+        .get("key")
+        .or_else(|| ctrl.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    category.eq_ignore_ascii_case("model") || key.eq_ignore_ascii_case("model")
+}
+
+fn is_reasoning_option(ctrl: &Value) -> bool {
+    let category = ctrl
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if category.eq_ignore_ascii_case("thought_level") {
+        return true;
+    }
+    let key = ctrl
+        .get("key")
+        .or_else(|| ctrl.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    key.contains("reason") || key.contains("effort") || key.contains("think")
+}
+
+fn extract_option_value(ctrl: &Value) -> Option<Value> {
+    ctrl.get("value")
+        .filter(|v| !v.is_null())
+        .or_else(|| ctrl.get("defaultValue").filter(|v| !v.is_null()))
+        .or_else(|| ctrl.get("currentValue").filter(|v| !v.is_null()))
+        .or_else(|| ctrl.get("default").filter(|v| !v.is_null()))
+        .cloned()
+}
+
 fn extract_default_model(catalog: &Value) -> Value {
     if let Some(m) = catalog
         .get("defaultModel")
-        .or_else(|| catalog.get("default_model"))
+        .filter(|v| !v.is_null())
+        .or_else(|| catalog.get("default_model").filter(|v| !v.is_null()))
     {
         return m.clone();
     }
-    if let Some(controls) = catalog.get("controls").and_then(Value::as_array) {
-        for ctrl in controls {
-            let id = ctrl
-                .get("id")
-                .or_else(|| ctrl.get("key"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if id.eq_ignore_ascii_case("model")
-                && let Some(val) = ctrl
-                    .get("defaultValue")
-                    .or_else(|| ctrl.get("currentValue"))
-                    .or_else(|| ctrl.get("default"))
-            {
-                return val.clone();
-            }
+    for ctrl in catalog_option_entries(catalog) {
+        if is_model_option(ctrl)
+            && let Some(val) = extract_option_value(ctrl)
+        {
+            return val;
         }
+    }
+    if let Some(nested) = catalog.get("snapshot") {
+        return extract_default_model(nested);
     }
     Value::Null
 }
@@ -341,30 +603,23 @@ fn normalize_agent_models_output(
         models.extend(arr.iter().cloned());
     }
 
-    if let Some(controls) = catalog.get("controls").and_then(Value::as_array) {
-        for ctrl in controls {
-            let id = ctrl
-                .get("id")
-                .or_else(|| ctrl.get("key"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if id == "model" {
-                if default_model.is_null()
-                    && let Some(v) = ctrl
-                        .get("defaultValue")
-                        .or_else(|| ctrl.get("currentValue"))
-                {
-                    default_model = v.clone();
-                }
-                if models.is_empty()
-                    && let Some(opts) = ctrl.get("options").and_then(Value::as_array)
-                {
-                    models.extend(opts.iter().cloned());
-                }
-            } else if id.contains("reason") || id.contains("effort") || id.contains("think") {
-                reasoning_controls.push(ctrl.clone());
+    for ctrl in catalog_option_entries(catalog) {
+        if is_model_option(ctrl) {
+            if default_model.is_null()
+                && let Some(v) = extract_option_value(ctrl)
+            {
+                default_model = v;
             }
+            if models.is_empty()
+                && let Some(opts) = ctrl
+                    .get("choices")
+                    .or_else(|| ctrl.get("options"))
+                    .and_then(Value::as_array)
+            {
+                models.extend(opts.iter().cloned());
+            }
+        } else if is_reasoning_option(ctrl) {
+            reasoning_controls.push(ctrl.clone());
         }
     }
 

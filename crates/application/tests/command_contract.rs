@@ -112,6 +112,20 @@ fn product_plugin_inventory_and_file_opener_are_remote_read_contracts() {
         "plugin.write"
     );
     assert_eq!(
+        "plugin_resolve_confirm"
+            .parse::<DomainCommand>()
+            .expect("plugin user confirm command")
+            .required_scope(),
+        "plugin.write"
+    );
+    assert_eq!(
+        "plugin_list_pending_confirms"
+            .parse::<DomainCommand>()
+            .expect("plugin list pending confirms command")
+            .required_scope(),
+        "plugin.read"
+    );
+    assert_eq!(
         "plugin_marketplace_install"
             .parse::<DomainCommand>()
             .expect("marketplace install command")
