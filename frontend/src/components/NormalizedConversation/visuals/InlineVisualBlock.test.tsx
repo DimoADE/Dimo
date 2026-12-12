@@ -1,4 +1,12 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fileTreeApi } from '@/lib/api';
 import { openExternalUrl } from '@/lib/desktopShell';
@@ -185,7 +193,9 @@ describe('InlineVisualBlock & VisualSandboxFrame', () => {
 
 describe('HtmlCodeBlock dual-mode switching', () => {
   it('defaults HTML snippets to readable code with a 1-click preview toggle', () => {
-    render(<HtmlCodeBlock code='<div class="card">Hello</div>' language="html" />);
+    render(
+      <HtmlCodeBlock code='<div class="card">Hello</div>' language="html" />
+    );
     expect(screen.queryByTestId('visual-sandbox-iframe')).toBeNull();
     const previewBtn = screen.getByTestId('html-codeblock-preview-toggle');
     fireEvent.click(previewBtn);
@@ -327,5 +337,34 @@ describe('InlineVisualBlock lifecycle & UX regressions', () => {
       />
     );
     expect(screen.getByRole('status')).toHaveTextContent('无法读取视图文件');
+  });
+
+  it('keeps inline visuals frameless while restoring surface container styling in fullscreen', () => {
+    const css = readFileSync(
+      resolve(process.cwd(), 'src/styles/conversation/conv-markdown.css'),
+      'utf8'
+    );
+
+    const shellMatch = css.match(/\.conv-visual-shell\s*\{([^}]*)\}/);
+    expect(shellMatch?.[1]).toContain('border: 0;');
+    expect(shellMatch?.[1]).toContain('background: transparent;');
+    expect(shellMatch?.[1]).toContain('box-shadow: none;');
+
+    const toolbarMatch = css.match(/\.conv-visual-toolbar\s*\{([^}]*)\}/);
+    expect(toolbarMatch?.[1]).toContain('border-bottom: 0;');
+    expect(toolbarMatch?.[1]).toContain('background: transparent;');
+
+    const canvasMatch = css.match(/\.conv-visual-canvas\s*\{([^}]*)\}/);
+    expect(canvasMatch?.[1]).toContain('background: transparent;');
+
+    const fullscreenMatch = css.match(
+      /\.conv-visual-shell:popover-open,\s*\.conv-visual-shell\.is-fullscreen\s*\{([^}]*)\}/
+    );
+    expect(fullscreenMatch?.[1]).toContain(
+      'border: 1px solid var(--conv-border-subtle);'
+    );
+    expect(fullscreenMatch?.[1]).toContain(
+      'background: var(--conv-surface-card);'
+    );
   });
 });

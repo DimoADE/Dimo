@@ -49,8 +49,12 @@ const BUILTIN_WORKFLOW_PULSE_SKILLS: &[(&str, &str)] = &[
         include_str!("pulse-automation-architect/SKILL.md"),
     ),
     ("dimo-browser", include_str!("dimo-browser/SKILL.md")),
+    (
+        "dimo-chat-visuals",
+        include_str!("dimo-chat-visuals/SKILL.md"),
+    ),
 ];
-const BOT_HOME_SHARED_BUILTIN_SKILLS: &[&str] = &["dimo-cli", "dimo-browser"];
+const BOT_HOME_SHARED_BUILTIN_SKILLS: &[&str] = &["dimo-cli", "dimo-browser", "dimo-chat-visuals"];
 
 pub(super) fn merge_hosting_destination(
     destinations: &mut BTreeMap<PathBuf, bool>,
@@ -299,8 +303,8 @@ pub(super) fn sync_host_multi_agent_skill_with_layout(
     Ok(())
 }
 
-/// Projects the host `dimo-bot`, `dimo-cli`, and `dimo-browser` Skills plus any
-/// per-Bot skills under `<bot_home>/skills/` into `<bot_home>`'s native Agent
+/// Projects the host `dimo-bot`, `dimo-cli`, `dimo-browser`, and `dimo-chat-visuals`
+/// Skills plus any per-Bot skills under `<bot_home>/skills/` into `<bot_home>`'s native Agent
 /// workspace skill directories (`.agents/skills`, `.claude/skills`, plus any
 /// dot-prefixed workspace skill directory required by `agent_id`).
 ///
@@ -536,8 +540,8 @@ fn dirs_match_ignoring_marker(src: &Path, dest: &Path) -> bool {
     true
 }
 
-/// Project all built-in host skills (`dimo-cli`, `dimo-browser`, Workflow &
-/// Pulse authoring skills) into `~/.dimo/skills` and every supported Agent CLI
+/// Project all built-in host skills (`dimo-cli`, `dimo-browser`, `dimo-chat-visuals`,
+/// Workflow & Pulse authoring skills) into `~/.dimo/skills` and every supported Agent CLI
 /// global skill directory so CLI-first workflows work out of the box without
 /// enabling any external plugin.
 pub fn sync_builtin_host_skills() -> Result<(), SkillError> {

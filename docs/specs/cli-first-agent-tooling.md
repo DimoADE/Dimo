@@ -399,7 +399,7 @@ When `dimo` exits with code `10` (`DIMO_SANDBOX_TRANSPORT_BLOCKED`), `crates/age
 ## 9. Progressive Skill Architecture & Automatic Provisioning
 
 1. **Built-in CLI-First Skills (Auto-Provisioned on Startup)**:
-   - On `dimo-server` boot, `agents::skills::sync_builtin_workflow_pulse_skills()` and `sync_host_multi_agent_skill()` sync Dimo's built-in CLI-first skills (`dimo-cli`, `dimo-bot`, `dimo-browser`, `dimo-workflow-creator`, `pulse-automation-architect`, `pulse-workflow-author`) into `~/.dimo/skills` and every supported Agent CLI global skill directory.
+   - On `dimo-server` boot, `agents::skills::sync_builtin_workflow_pulse_skills()` and `sync_host_multi_agent_skill()` sync Dimo's built-in CLI-first skills (`dimo-cli`, `dimo-bot`, `dimo-browser`, `dimo-chat-visuals`, `dimo-workflow-creator`, `pulse-automation-architect`, `pulse-workflow-author`) into `~/.dimo/skills` and every supported Agent CLI global skill directory.
    - Plugin-provided skills (such as `plugins/computer-use/contents/skills/computer-use`) continue to be provisioned through the standard `content.skill` plugin pipeline and document `dimo x <namespace> ...` invocations.
 2. **Embedded Topic Guides (Zero Version Skew)**:
    - Compiled into `crates/dimo-cli/skills/*.md` via `include_str!` and served via `dimo skills get <topic>` (`orchestration`, `workspace`, `bots`, `handoffs`, `browser`, `pulse`, `workflow`, `connectors`, `plugins`).

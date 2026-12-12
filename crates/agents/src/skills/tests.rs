@@ -874,6 +874,7 @@ fn sync_builtin_workflow_pulse_skills_projects_into_store_and_agents() {
     for skill_id in [
         "dimo-cli",
         "dimo-browser",
+        "dimo-chat-visuals",
         "dimo-workflow-creator",
         "pulse-workflow-author",
         "pulse-automation-architect",
@@ -966,7 +967,7 @@ fn sync_bot_home_skills_projects_dimo_bot_browser_and_dimo_cli() {
 
     for dot_root in [".agents", ".claude", ".codex"] {
         let skills_root = bot_home.join(dot_root).join("skills");
-        for skill_id in ["dimo-bot", "dimo-browser", "dimo-cli"] {
+        for skill_id in ["dimo-bot", "dimo-browser", "dimo-chat-visuals", "dimo-cli"] {
             let md = skills_root.join(skill_id).join("SKILL.md");
             assert!(
                 md.is_file(),
@@ -982,6 +983,11 @@ fn sync_bot_home_skills_projects_dimo_bot_browser_and_dimo_cli() {
             std::fs::read_to_string(skills_root.join("dimo-browser/SKILL.md"))
                 .unwrap()
                 .contains("dimo browser")
+        );
+        assert!(
+            std::fs::read_to_string(skills_root.join("dimo-chat-visuals/SKILL.md"))
+                .unwrap()
+                .contains("::dimo-visual")
         );
     }
 }
@@ -1016,6 +1022,10 @@ fn embedded_dimo_cli_skill_matches_repo_copy_and_all_builtins_are_cli_first() {
             include_str!("dimo-browser/SKILL.md"),
         ),
         (
+            "dimo-chat-visuals/SKILL.md",
+            include_str!("dimo-chat-visuals/SKILL.md"),
+        ),
+        (
             "dimo-workflow-creator/SKILL.md",
             include_str!("dimo-workflow-creator/SKILL.md"),
         ),
@@ -1038,6 +1048,8 @@ fn embedded_dimo_cli_skill_matches_repo_copy_and_all_builtins_are_cli_first() {
 
     assert!(include_str!("dimo-browser/SKILL.md").contains("dimo browser tabs"));
     assert!(include_str!("dimo-browser/SKILL.md").contains("dimo secret offer"));
+    assert!(include_str!("dimo-chat-visuals/SKILL.md").contains("::dimo-visual"));
+    assert!(include_str!("dimo-chat-visuals/SKILL.md").contains("<!DOCTYPE html>"));
     assert!(include_str!("dimo-workflow-creator/SKILL.md").contains("dimo workflow patch"));
     assert!(include_str!("pulse-automation-architect/SKILL.md").contains("dimo pulse rule-save"));
     assert!(include_str!("pulse-workflow-author/SKILL.md").contains("dimo workflow patch"));

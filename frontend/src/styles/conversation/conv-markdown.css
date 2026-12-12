@@ -360,12 +360,12 @@
   max-width: 100%;
   margin: 0.75rem 0;
   padding: 0;
-  border: 1px solid var(--conv-border-subtle);
-  border-radius: var(--radius-container, var(--radius));
-  background: var(--conv-surface-card);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--conv-text-primary);
-  overflow: hidden;
-  box-shadow: var(--shadow-card);
+  overflow: visible;
+  box-shadow: none;
 }
 
 .conv-visual-shell.is-standalone {
@@ -377,13 +377,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 30px;
-  padding: 4px 8px 4px 12px;
-  border-bottom: 1px solid var(--conv-border-subtle);
-  background: var(--surface-topbar, var(--conv-surface-control));
+  min-height: 24px;
+  padding: 0 0 6px 0;
+  border-bottom: 0;
+  background: transparent;
   color: var(--conv-text-secondary);
   font-size: 12px;
-  opacity: 0.82;
+  opacity: 0.78;
   transition: opacity 140ms ease;
 }
 
@@ -406,6 +406,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+  color: var(--conv-text-secondary);
+  transition: color 140ms ease;
+}
+
+.conv-visual-shell:hover .conv-visual-toolbar-title,
+.conv-visual-shell:focus-within .conv-visual-toolbar-title,
+.conv-visual-shell:popover-open .conv-visual-toolbar-title,
+.conv-visual-shell.is-fullscreen .conv-visual-toolbar-title {
   color: var(--conv-text-primary);
 }
 
@@ -464,7 +472,7 @@
 
 .conv-visual-canvas {
   width: 100%;
-  background: var(--conv-surface-card);
+  background: transparent;
 }
 
 .conv-visual-frame {
@@ -482,7 +490,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--conv-border-subtle);
+  border-radius: var(--radius-container, var(--radius));
+  background: var(--conv-surface-card);
   color: var(--conv-text-secondary);
   font-size: 12px;
 }
@@ -503,8 +514,20 @@
   margin: 0;
   display: flex;
   flex-direction: column;
+  border: 1px solid var(--conv-border-subtle);
   border-radius: var(--radius-container, var(--radius));
+  background: var(--conv-surface-card);
+  overflow: hidden;
   box-shadow: var(--shadow-popover);
+}
+
+.conv-visual-shell:popover-open .conv-visual-toolbar,
+.conv-visual-shell.is-fullscreen .conv-visual-toolbar {
+  min-height: 34px;
+  padding: 5px 10px 5px 14px;
+  border-bottom: 1px solid var(--conv-border-subtle);
+  background: var(--surface-topbar, var(--conv-surface-control));
+  opacity: 1;
 }
 
 .conv-visual-shell:popover-open::backdrop {
@@ -534,6 +557,17 @@ html[data-gpu-mode='software'] .conv-visual-shell:popover-open::backdrop,
   flex: 1;
   min-height: 0;
   display: flex;
+  background: var(--conv-surface-card);
+}
+
+.conv-visual-shell:popover-open .conv-visual-status,
+.conv-visual-shell.is-fullscreen .conv-visual-status,
+.conv-visual-shell:popover-open .conv-visual-retired,
+.conv-visual-shell.is-fullscreen .conv-visual-retired {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .conv-visual-frame.is-fullscreen {
