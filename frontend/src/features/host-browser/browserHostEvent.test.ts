@@ -10,8 +10,8 @@ function readRepoFile(relativePath: string) {
 }
 
 describe('BROWSER_HOST_EVENT', () => {
-  it('uses the canonical plugin:browser event name', () => {
-    expect(BROWSER_HOST_EVENT).toBe('plugin:browser');
+  it('uses the canonical native browser:event name', () => {
+    expect(BROWSER_HOST_EVENT).toBe('browser:event');
   });
 
   it('is the only name native browser emit/listen sites use', () => {
@@ -23,8 +23,8 @@ describe('BROWSER_HOST_EVENT', () => {
 
     for (const file of files) {
       const source = readRepoFile(file);
-      expect(source, file).not.toMatch(/plugin\.browser/);
-      expect(source, file).toMatch(/plugin:browser|BROWSER_HOST_EVENT/);
+      expect(source, file).not.toMatch(/plugin[.:]browser/);
+      expect(source, file).toMatch(/browser:event|BROWSER_HOST_EVENT/);
     }
   });
 });

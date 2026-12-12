@@ -14,6 +14,10 @@ export function loadAppearanceSettings() {
   return import('@/pages/settings/AppearanceSettings');
 }
 
+export function loadBotsSettings() {
+  return import('@/pages/settings/BotsSettings');
+}
+
 export function loadBrowserSettings() {
   return import('@/pages/settings/BrowserSettings');
 }
@@ -62,8 +66,8 @@ export function loadProjectsSettings() {
   return import('@/pages/settings/ProjectsSettings');
 }
 
-export function loadWorktreeSettings() {
-  return import('@/pages/settings/WorktreeSettings');
+export function loadProjectDetailSettings() {
+  return import('@/pages/settings/ProjectDetailSettings');
 }
 
 export function loadWebServiceSettings() {
@@ -91,6 +95,7 @@ const SETTINGS_PATH_LOADERS: Record<string, () => Promise<unknown>> = {
   '/settings/subscription': loadAccountSettings,
   '/settings/usage': loadAccountSettings,
   '/settings/agents': loadAgentSettings,
+  '/settings/bots': loadBotsSettings,
   '/settings/appearance': loadAppearanceSettings,
   '/settings/general': loadGeneralSettings,
   '/settings/mcp': loadMcpSettings,
@@ -100,7 +105,7 @@ const SETTINGS_PATH_LOADERS: Record<string, () => Promise<unknown>> = {
   '/settings/editor': loadEditorSettings,
   '/settings/version-control': loadVersionControlSettings,
   '/settings/projects': loadProjectsSettings,
-  '/settings/worktrees': loadWorktreeSettings,
+  '/settings/worktrees': loadProjectsSettings,
   '/settings/browser': loadBrowserSettings,
   '/settings/chat-channels': loadChatChannelSettings,
   '/settings/web-service': loadWebServiceSettings,
@@ -126,6 +131,10 @@ export function warmDefaultSettingsSurface(
     void loadSettingsAppRoutes();
     if (pathname.startsWith('/settings/plugin/')) {
       void loadPluginSettingsPage();
+      return;
+    }
+    if (pathname.startsWith('/settings/projects/')) {
+      void loadProjectDetailSettings();
       return;
     }
     const exactLoader = SETTINGS_PATH_LOADERS[pathname];

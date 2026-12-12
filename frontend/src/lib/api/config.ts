@@ -252,6 +252,11 @@ export interface WorktreeCleanupStatus {
   should_prompt: boolean;
 }
 
+export interface WorktreeAutoCleanupReport {
+  cleaned_count: number;
+  skipped_protected_count: number;
+}
+
 export const worktreeSettingsApi = {
   get: async (projectId: string): Promise<ProjectWorktreeSettings> => {
     return backendCall<ProjectWorktreeSettings>(
@@ -274,6 +279,9 @@ export const worktreeSettingsApi = {
     return backendCall<WorktreeCleanupStatus>('get_worktree_cleanup_status', {
       projectId,
     });
+  },
+  runCleanup: async (): Promise<WorktreeAutoCleanupReport> => {
+    return backendCall<WorktreeAutoCleanupReport>('run_worktree_cleanup');
   },
 };
 

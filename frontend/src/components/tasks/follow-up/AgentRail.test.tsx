@@ -93,7 +93,7 @@ describe('AgentRail', () => {
     expect(buttons).toHaveLength(3);
   });
 
-  it('marks the active agent with aria-checked=true, transparent background, and a right-side vertical indicator bar', () => {
+  it('marks the active agent with aria-checked=true, displays its name, and styles it as a raised popover pill', () => {
     renderRail(
       <AgentRail
         profiles={{}}
@@ -102,22 +102,15 @@ describe('AgentRail', () => {
         selectableAgents={mockAgents()}
       />
     );
-    const claudeButton = screen.getByLabelText('Claude Code');
+    const claudeButton = screen.getByRole('radio', { name: 'Claude Code' });
     expect(claudeButton).toHaveAttribute('aria-checked', 'true');
-    expect(claudeButton).toHaveClass('bg-transparent');
-    expect(claudeButton).not.toHaveClass('bg-[var(--surface-control-hover)]');
-    expect(claudeButton).not.toHaveClass('ring-1');
-    const indicator = claudeButton.querySelector(
-      '[data-testid="agent-rail-active-indicator"]'
-    );
-    expect(indicator).not.toBeNull();
-    expect(indicator).toHaveClass('bg-foreground', 'w-0.5');
+    expect(claudeButton).toHaveTextContent('Claude Code');
+    expect(claudeButton).toHaveClass('bg-popover', 'text-foreground');
 
-    const codexButton = screen.getByLabelText('Codex');
+    const codexButton = screen.getByRole('radio', { name: 'Codex' });
     expect(codexButton).toHaveAttribute('aria-checked', 'false');
-    expect(
-      codexButton.querySelector('[data-testid="agent-rail-active-indicator"]')
-    ).toBeNull();
+    expect(codexButton).toHaveTextContent('Codex');
+    expect(codexButton).toHaveClass('bg-transparent', 'text-muted-foreground');
   });
 
   it('calls onChangeExecutorProfile when an inactive agent is clicked', () => {

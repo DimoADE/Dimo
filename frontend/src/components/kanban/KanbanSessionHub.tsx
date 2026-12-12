@@ -1,4 +1,8 @@
 import {
+  KanbanCanvasStage,
+  KanbanPulseDispatchSlot,
+} from './KanbanCanvasStage';
+import {
   Fragment,
   Suspense,
   lazy,
@@ -50,10 +54,7 @@ import {
   dismissCollaborationCreateOverlays,
   requestCreateSessionInExecutionArea,
 } from '@/lib/requestCreateSession';
-import {
-  setKanbanCanvasListVisible,
-  useKanbanCanvasListVisible,
-} from '@/lib/kanbanCanvasListVisible';
+import { useKanbanCanvasListVisible } from '@/lib/kanbanCanvasListVisible';
 import type { KanbanZone } from '@/lib/layoutArrangement';
 import {
   resolveCurrentExecutionPlacement,
@@ -82,19 +83,8 @@ import type { SessionCanvasApi } from './canvas/SessionCanvasView';
 import { consumeCanvasParentNodeId } from './canvas/canvasWorkspaceBridge';
 import { SessionHubMonitor } from './session-hub/SessionHubMonitor';
 import { SessionHubSidebar } from './session-hub/SessionHubSidebar';
-import { IssuePulseDispatchPopover } from './IssuePulseDispatchPopover';
 import { OPEN_PULSE_DECK_EVENT } from './pulseDeckEvents';
 
-const LazyCanvasCreateSessionPanel = lazy(() =>
-  import('./canvas/CanvasCreateSessionPanel').then((module) => ({
-    default: module.CanvasCreateSessionPanel,
-  }))
-);
-const LazySessionCanvasView = lazy(() =>
-  import('./canvas/SessionCanvasView').then((module) => ({
-    default: module.SessionCanvasView,
-  }))
-);
 const LazyPulseDeckView = lazy(() =>
   import('./PulseDeckView').then((module) => ({
     default: module.PulseDeckView,
@@ -1400,41 +1390,19 @@ export function KanbanSessionHub({
         }));
       }}
       pulseDispatchSlot={
-        <IssuePulseDispatchPopover
-          compactIconOnly
+        <KanbanPulseDispatchSlot
           projectId={projectId}
-          workspaceId={activeWorktreeId}
-          sessionId={null}
-          sessionTitle={project?.name ?? null}
+          activeWorktreeId={activeWorktreeId}
+          projectName={project?.name ?? null}
           branchName={
             workspaces.find((w) => w.id === activeWorktreeId)?.branch ?? null
           }
           isPulseDeckOpen={isPulseDeckOpen}
-          onCreateTicketSession={async ({ prompt, agentId }) => {
-            if (!projectId) return null;
-            const created = await sessionsApi.createProject({
-              project_id: projectId,
-              workspace_id: activeWorktreeId ?? null,
-              executor: agentId.toUpperCase().replace(/-/g, '_'),
-              name: prompt.slice(0, 60),
-              initial_prompt: prompt,
-            });
-            await Promise.all([
-              queryClient.invalidateQueries({
-                queryKey: ['workspaceSessions', created.workspace_id],
-              }),
-              queryClient.invalidateQueries({
-                queryKey: ['kanbanProjectWorkspaces', projectId],
-              }),
-            ]);
-            placeCreatedSession({
-              sessionId: created.id,
-              workspaceId: created.workspace_id,
-            });
-            if (boardStyle === 'canvas') rememberCreatedCanvasSession(created);
-            return created.id;
-          }}
-          onOpenPulseDeck={() => setIsPulseDeckOpen((prev) => !prev)}
+          boardStyle={boardStyle}
+          queryClient={queryClient}
+          placeCreatedSession={placeCreatedSession}
+          rememberCreatedCanvasSession={rememberCreatedCanvasSession}
+          onTogglePulseDeck={() => setIsPulseDeckOpen((prev) => !prev)}
         />
       }
     />
@@ -1453,149 +1421,58 @@ export function KanbanSessionHub({
     />
   );
 
+
   if (boardStyle === 'canvas') {
     return (
-      <TooltipProvider delayDuration={120}>
-        <div
-          ref={hubRootRef}
-          className="session-hub-shell relative h-full w-full min-h-0 min-w-0"
-        >
-          {isPulseDeckOpen ? (
-            <div className="flex h-full min-h-0 w-full">
-              {workspaceStage ? null : sidebarElement}
-              <Suspense fallback={null}>
-                <LazyPulseDeckView
-                  projectId={projectId}
-                  className="min-w-0 flex-1"
-                />
-              </Suspense>
-            </div>
-          ) : (
-            <Suspense fallback={null}>
-              <LazySessionCanvasView
-                projectId={projectId ?? ''}
-                sessions={sessionsForCanvas}
-                sessionsReady={sessionsResolved}
-                listWidth={sessionListWidth}
-                projectName={project?.name ?? ''}
-                list={sidebarElement}
-                createPanel={
-                  isCreatePopoverVisible ? (
-                    <Suspense fallback={null}>
-                      <LazyCanvasCreateSessionPanel
-                        isGitProject={Boolean(project?.is_git)}
-                        createMode={createMode}
-                        onCreateModeChange={(nextMode) => {
-                          setUserCreateMode(nextMode);
-                          clearLinkedWorktreePreflightIssues();
-                        }}
-                        workspaceBranchOptions={workspaceBranchOptions}
-                        createWorkspaceValue={createWorkspaceValue}
-                        onCreateWorkspaceValueChange={
-                          updateCreateWorkspaceValue
-                        }
-                        profiles={profiles}
-                        selectedExecutorProfile={selectedExecutorProfile}
-                        onSelectedExecutorProfileChange={
-                          updateSelectedExecutorProfile
-                        }
-                        repoBranchConfigs={repoBranchConfigs}
-                        onRepoBranchChange={(repoId, branch) => {
-                          setRepoBranch(repoId, branch);
-                          clearLinkedWorktreePreflightIssues();
-                        }}
-                        isLoadingRepoBranches={isLoadingRepoBranches}
-                        linkedWorktreeItems={linkedWorktreeItems}
-                        onToggleLinkedWorktree={toggleLinkedWorktree}
-                        onToggleAllLinkedWorktrees={toggleAllLinkedWorktrees}
-                        onLinkedWorktreeBranchChange={
-                          setLinkedWorktreeBaseBranch
-                        }
-                        linkedWorktreeIssues={linkedWorktreeIssues}
-                        canCreateSession={canCreateSession}
-                        isCreatePending={
-                          createSessionMutation.isPending ||
-                          isPreflightingLinkedWorktrees
-                        }
-                        createError={createSessionMutation.error}
-                        onSubmit={(input) => {
-                          void handleSubmitCreateSession(input);
-                        }}
-                        onClose={() => handleCreatePopoverOpenChange(false)}
-                        onSessionControlsPresetChange={(preset) => {
-                          sessionControlsPresetRef.current = preset;
-                        }}
-                      />
-                    </Suspense>
-                  ) : null
-                }
-                onRenameSession={renameListedSession}
-                onArchiveSession={async (session) => {
-                  const archived = await handleSessionStatusChange(
-                    session,
-                    ARCHIVED_SESSION_STATUS
-                  );
-                  if (archived) canvasApiRef.current?.removeSession(session.id);
-                }}
-                onDeleteSession={handleDeleteSession}
-                onApiReady={(api) => {
-                  canvasApiRef.current = api;
-                }}
-                onWindowSessionIdsChange={setCanvasWindowSessionIds}
-                onSelectedSessionChange={replaceRightSession}
-                hideSessionList={workspaceStage}
-                registerWorkspaceController={workspaceStage}
-                onCreateSession={() => {
-                  pendingCreateParentNodeIdRef.current =
-                    consumeCanvasParentNodeId();
-                  if (!workspaceStage) setKanbanCanvasListVisible(true);
-                  handleCreatePopoverOpenChange(true);
-                }}
-                onCreateSessionWithExecutor={(executorName) => {
-                  if (createSessionMutation.isPending) return;
-                  pendingCreateParentNodeIdRef.current =
-                    consumeCanvasParentNodeId();
-                  if (!workspaceStage) setKanbanCanvasListVisible(true);
-                  handleCreatePopoverOpenChange(true);
-                  const executorProfile: ExecutorProfileId = {
-                    executor:
-                      executorName as NonNullable<ExecutorProfileId>['executor'],
-                    variant: null,
-                  };
-                  updateSelectedExecutorProfile(executorProfile);
-                  if (
-                    getCanCreateKanbanSession({
-                      executorProfile,
-                      isPending: createSessionMutation.isPending,
-                      isLoadingLinkedWorktrees:
-                        isLoadingLinkedWorktrees ||
-                        (defaultCreateMode === 'new_workspace' &&
-                          !isCreatePopoverVisible),
-                      mode: defaultCreateMode,
-                      selectedWorkspaceOption: findWorkspaceBranchOption(
-                        workspaceBranchOptions,
-                        defaultWorkspaceValue
-                      ),
-                      projectRepoCount: project?.is_git
-                        ? projectRepos.length
-                        : 0,
-                      repoBranchConfigs,
-                    })
-                  ) {
-                    void handleSubmitCreateSession(undefined, {
-                      workspaceValue: defaultWorkspaceValue,
-                      executorProfile,
-                      mode: defaultCreateMode,
-                    });
-                  }
-                }}
-              />
-            </Suspense>
-          )}
-        </div>
-      </TooltipProvider>
+      <KanbanCanvasStage
+        hubRootRef={hubRootRef}
+        isPulseDeckOpen={isPulseDeckOpen}
+        workspaceStage={workspaceStage}
+        sidebarElement={sidebarElement}
+        projectId={projectId}
+        project={project}
+        sessionsForCanvas={sessionsForCanvas}
+        sessionsResolved={sessionsResolved}
+        sessionListWidth={sessionListWidth}
+        isCreatePopoverVisible={isCreatePopoverVisible}
+        createMode={createMode}
+        defaultCreateMode={defaultCreateMode}
+        setUserCreateMode={setUserCreateMode}
+        clearLinkedWorktreePreflightIssues={clearLinkedWorktreePreflightIssues}
+        workspaceBranchOptions={workspaceBranchOptions}
+        createWorkspaceValue={createWorkspaceValue}
+        defaultWorkspaceValue={defaultWorkspaceValue}
+        updateCreateWorkspaceValue={updateCreateWorkspaceValue}
+        profiles={profiles}
+        selectedExecutorProfile={selectedExecutorProfile}
+        updateSelectedExecutorProfile={updateSelectedExecutorProfile}
+        repoBranchConfigs={repoBranchConfigs}
+        setRepoBranch={setRepoBranch}
+        isLoadingRepoBranches={isLoadingRepoBranches}
+        linkedWorktreeItems={linkedWorktreeItems}
+        toggleLinkedWorktree={toggleLinkedWorktree}
+        toggleAllLinkedWorktrees={toggleAllLinkedWorktrees}
+        setLinkedWorktreeBaseBranch={setLinkedWorktreeBaseBranch}
+        linkedWorktreeIssues={linkedWorktreeIssues}
+        isLoadingLinkedWorktrees={isLoadingLinkedWorktrees}
+        canCreateSession={canCreateSession}
+        createSessionMutation={createSessionMutation}
+        isPreflightingLinkedWorktrees={isPreflightingLinkedWorktrees}
+        projectRepos={projectRepos}
+        handleSubmitCreateSession={handleSubmitCreateSession}
+        handleCreatePopoverOpenChange={handleCreatePopoverOpenChange}
+        sessionControlsPresetRef={sessionControlsPresetRef}
+        renameListedSession={renameListedSession}
+        handleSessionStatusChange={handleSessionStatusChange}
+        handleDeleteSession={handleDeleteSession}
+        canvasApiRef={canvasApiRef}
+        setCanvasWindowSessionIds={setCanvasWindowSessionIds}
+        replaceRightSession={replaceRightSession}
+        pendingCreateParentNodeIdRef={pendingCreateParentNodeIdRef}
+      />
     );
   }
+
 
   return (
     <TooltipProvider delayDuration={120}>
@@ -1613,3 +1490,4 @@ export function KanbanSessionHub({
     </TooltipProvider>
   );
 }
+

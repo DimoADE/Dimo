@@ -449,159 +449,161 @@ export function WebServiceSettings({
               title={t('webService.hostSectionTitle')}
               description={t('webService.hostSectionDescription')}
             >
-              <div className="settings-row">
-                <div>
-                  <Label
-                    htmlFor={serviceRunning ? 'web-service-port' : undefined}
-                  >
-                    {t('webService.remoteServiceStatusLabel')}
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  {serviceRunning ? (
-                    <div className="relative flex items-center">
-                      <Input
-                        id="web-service-port"
-                        aria-label={t('webService.portLabel')}
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={draft.port || ''}
-                        className="h-8 w-32 pr-8 font-mono text-sm"
-                        onChange={(event) => {
-                          const port = Number(event.target.value);
-                          commitDraft({ ...draftRef.current, port }, true);
-                        }}
-                        onBlur={() => void flush()}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void probePort()}
-                        disabled={probing || statusBusy}
-                        title={t('webService.refreshStatus')}
-                        aria-label={t('webService.refreshStatus')}
-                        data-testid="web-service-status-lamp"
-                        data-status={portHealthy ? 'healthy' : 'unhealthy'}
-                        className={cn(
-                          'absolute right-2 inline-flex !h-5 !min-h-0 !w-5 cursor-pointer items-center justify-center border-0 bg-transparent p-0 transition-opacity hover:bg-transparent hover:opacity-80 focus-visible:outline-none',
-                          portHealthy ? 'text-success' : 'text-destructive'
-                        )}
-                      >
-                        {probing ? (
-                          <Loader2
-                            className="vu-toast-status-icon vu-toast-status-icon-loading"
-                            aria-hidden="true"
-                          />
-                        ) : portHealthy ? (
-                          <CheckCircle2
-                            className="vu-toast-status-icon"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <CircleAlert
-                            className="vu-toast-status-icon"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    </div>
-                  ) : null}
-                  <Switch
-                    className="settings-switch"
-                    checked={serviceRunning}
-                    onCheckedChange={(checked: boolean) => {
-                      if (checked) {
-                        if (canOfferCloudMode) {
-                          setShowModePrompt(true);
-                          void Promise.resolve(
-                            hostTunnelApi.setEnabled?.(false)
-                          )
-                            .then((next) => {
-                              syncTunnelSummary(next);
-                              window.dispatchEvent(
-                                new CustomEvent('dimo:host-tunnel-updated')
-                              );
-                            })
-                            .catch((error) => {
-                              toast.error(
-                                getErrorMessage(
-                                  error,
-                                  t('webService.tunnelSaveFailed')
-                                )
-                              );
-                              window.dispatchEvent(
-                                new CustomEvent('dimo:host-tunnel-updated')
-                              );
-                            });
-                        }
-                        void startServer();
-                      } else {
-                        setShowModePrompt(false);
-                        void stopServer();
-                      }
-                    }}
-                    disabled={statusBusy}
-                    aria-label={
-                      serviceRunning
-                        ? t('webService.stop')
-                        : t('webService.start')
-                    }
-                  />
-                </div>
-              </div>
-
-              {serviceRunning && showModePrompt && canOfferCloudMode ? (
-                <div
-                  data-testid="remote-connection-mode-prompt"
-                  className="mx-4 my-2 flex flex-col gap-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3.5 text-xs"
-                >
-                  <div className="flex flex-col gap-1">
-                    <span className="font-semibold text-foreground">
-                      是否使用「云服务 Beta」进行远程连接？
-                    </span>
-                    <span className="text-muted-foreground">
-                      开启云服务可跨网络连接；若不使用云服务则采用局域网直连，请确保手机和电脑处于同一个局域网下。
-                    </span>
+              <div className="settings-item">
+                <div className="settings-row">
+                  <div>
+                    <Label
+                      htmlFor={serviceRunning ? 'web-service-port' : undefined}
+                    >
+                      {t('webService.remoteServiceStatusLabel')}
+                    </Label>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-7 px-3 text-xs"
+                    {serviceRunning ? (
+                      <div className="relative flex items-center">
+                        <Input
+                          id="web-service-port"
+                          aria-label={t('webService.portLabel')}
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={draft.port || ''}
+                          className="h-8 w-32 pr-8 font-mono text-sm"
+                          onChange={(event) => {
+                            const port = Number(event.target.value);
+                            commitDraft({ ...draftRef.current, port }, true);
+                          }}
+                          onBlur={() => void flush()}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void probePort()}
+                          disabled={probing || statusBusy}
+                          title={t('webService.refreshStatus')}
+                          aria-label={t('webService.refreshStatus')}
+                          data-testid="web-service-status-lamp"
+                          data-status={portHealthy ? 'healthy' : 'unhealthy'}
+                          className={cn(
+                            'absolute right-2 inline-flex !h-5 !min-h-0 !w-5 cursor-pointer items-center justify-center border-0 bg-transparent p-0 transition-opacity hover:bg-transparent hover:opacity-80 focus-visible:outline-none',
+                            portHealthy ? 'text-success' : 'text-destructive'
+                          )}
+                        >
+                          {probing ? (
+                            <Loader2
+                              className="vu-toast-status-icon vu-toast-status-icon-loading"
+                              aria-hidden="true"
+                            />
+                          ) : portHealthy ? (
+                            <CheckCircle2
+                              className="vu-toast-status-icon"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <CircleAlert
+                              className="vu-toast-status-icon"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      </div>
+                    ) : null}
+                    <Switch
+                      className="settings-switch"
+                      checked={serviceRunning}
+                      onCheckedChange={(checked: boolean) => {
+                        if (checked) {
+                          if (canOfferCloudMode) {
+                            setShowModePrompt(true);
+                            void Promise.resolve(
+                              hostTunnelApi.setEnabled?.(false)
+                            )
+                              .then((next) => {
+                                syncTunnelSummary(next);
+                                window.dispatchEvent(
+                                  new CustomEvent('dimo:host-tunnel-updated')
+                                );
+                              })
+                              .catch((error) => {
+                                toast.error(
+                                  getErrorMessage(
+                                    error,
+                                    t('webService.tunnelSaveFailed')
+                                  )
+                                );
+                                window.dispatchEvent(
+                                  new CustomEvent('dimo:host-tunnel-updated')
+                                );
+                              });
+                          }
+                          void startServer();
+                        } else {
+                          setShowModePrompt(false);
+                          void stopServer();
+                        }
+                      }}
                       disabled={statusBusy}
-                      onClick={() => void selectConnectionMode(true)}
-                    >
-                      使用云服务 Beta
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 px-3 text-xs"
-                      disabled={statusBusy}
-                      onClick={() => void selectConnectionMode(false)}
-                    >
-                      使用局域网直连
-                    </Button>
+                      aria-label={
+                        serviceRunning
+                          ? t('webService.stop')
+                          : t('webService.start')
+                      }
+                    />
                   </div>
                 </div>
-              ) : null}
 
-              {serviceRunning && !tunnelEnabled ? (
-                <div
-                  data-testid="lan-same-network-reminder"
-                  className="mx-4 my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-                >
-                  <Wifi
-                    className="h-3.5 w-3.5 shrink-0 text-primary"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    当前为局域网直连模式：请确保手机和电脑处于同一个局域网（同一
-                    Wi-Fi）下。
-                  </span>
-                </div>
-              ) : null}
+                {serviceRunning && showModePrompt && canOfferCloudMode ? (
+                  <div
+                    data-testid="remote-connection-mode-prompt"
+                    className="mt-3 flex flex-col gap-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3.5 text-xs"
+                  >
+                    <div className="flex flex-col gap-1">
+                      <span className="font-semibold text-foreground">
+                        是否使用「云服务 Beta」进行远程连接？
+                      </span>
+                      <span className="text-muted-foreground">
+                        开启云服务可跨网络连接；若不使用云服务则采用局域网直连，请确保手机和电脑处于同一个局域网下。
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-7 px-3 text-xs"
+                        disabled={statusBusy}
+                        onClick={() => void selectConnectionMode(true)}
+                      >
+                        使用云服务 Beta
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-3 text-xs"
+                        disabled={statusBusy}
+                        onClick={() => void selectConnectionMode(false)}
+                      >
+                        使用局域网直连
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {serviceRunning && !tunnelEnabled ? (
+                  <div
+                    data-testid="lan-same-network-reminder"
+                    className="mt-3 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                  >
+                    <Wifi
+                      className="h-3.5 w-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      当前为局域网直连模式：请确保手机和电脑处于同一个局域网（同一
+                      Wi-Fi）下。
+                    </span>
+                  </div>
+                ) : null}
+              </div>
 
               {serviceRunning ? (
                 <>

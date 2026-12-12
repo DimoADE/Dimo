@@ -44,13 +44,16 @@ export function usePluginUpdates() {
       unlisten?.();
     };
   }, [api, transport]);
-  const check = async () => {
+  const check = async (): Promise<PluginUpdateStatus[] | null> => {
     setChecking(true);
     setError(null);
     try {
-      setUpdates(await api.checkUpdates());
+      const next = await api.checkUpdates();
+      setUpdates(next);
+      return next;
     } catch (cause) {
       setError(getInvokeErrorMessage(cause));
+      return null;
     } finally {
       setChecking(false);
     }

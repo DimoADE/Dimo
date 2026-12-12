@@ -25,6 +25,7 @@ export type QuestionTab = {
   header: string;
   question: string;
   multiSelect: boolean;
+  allowCustom: boolean;
   valueType: 'string' | 'number' | 'integer' | 'boolean';
   choices: QuestionChoice[];
 };
@@ -144,6 +145,8 @@ export function questionTabsFromRequest(
             question.multiSelect === true ||
             question.multi_select === true ||
             question.is_multi_select === true,
+          allowCustom:
+            question.allowCustom !== false && question.allow_custom !== false,
           valueType: 'string' as const,
           choices,
         },
@@ -190,6 +193,7 @@ export function questionTabsFromRequest(
           (names.length === 1 ? request.prompt || title : title) ||
           request.prompt,
         multiSelect: isArray,
+        allowCustom: property['x-dimo-allow-custom'] !== false,
         valueType,
         choices: schemaPropertyChoices(property, rawType),
       };
@@ -211,6 +215,7 @@ export function questionTabsFromRequest(
       header: fallbackPrompt,
       question: fallbackPrompt,
       multiSelect: false,
+      allowCustom: true,
       valueType: 'string',
       choices: request.options.map((label) =>
         choiceFromLabel(label, label, '')
@@ -272,6 +277,9 @@ export function questionRequestFromToolUse(
           question.multiSelect === true ||
           question.multi_select === true ||
           question.is_multi_select === true,
+        ...(question.allowCustom === false || question.allow_custom === false
+          ? { allowCustom: false }
+          : {}),
         options: Array.isArray(question.options) ? question.options : [],
       },
     ];
@@ -287,6 +295,9 @@ export function questionRequestFromToolUse(
         header: prompt,
         question: prompt,
         multiSelect: false,
+        ...(record.allowCustom === false || record.allow_custom === false
+          ? { allowCustom: false }
+          : {}),
         options: Array.isArray(record.options) ? record.options : [],
       });
     }
@@ -428,12 +439,37 @@ export function mergeQuestionRequestWithToolUse(
     return request;
   }
 
+  const existingRawQuestions = Array.isArray(root?.['x-dimo-questions'])
+    ? root['x-dimo-questions']
+        .map((item) => asObject(item))
+        .filter((item): item is Record<string, unknown> => item !== null)
+    : [];
+  const existingDisallowsAllCustom =
+    existingRawQuestions.length > 0 &&
+    existingRawQuestions.every(
+      (q) => q.allowCustom === false || q.allow_custom === false
+    );
+  const mergedUseQuestions = useQuestions.map((q, idx) => {
+    const qId = readString(q.id);
+    const existing =
+      (qId
+        ? existingRawQuestions.find((item) => readString(item.id) === qId)
+        : undefined) ?? existingRawQuestions[idx];
+    const disallowCustom =
+      q.allowCustom === false ||
+      q.allow_custom === false ||
+      existing?.allowCustom === false ||
+      existing?.allow_custom === false ||
+      existingDisallowsAllCustom;
+    return disallowCustom ? { ...q, allowCustom: false } : q;
+  });
+
   return {
     ...request,
     prompt: request.prompt || fromUse.prompt,
     schema: {
       ...(root ?? { type: 'object' }),
-      'x-dimo-questions': rawUseQuestions,
+      'x-dimo-questions': mergedUseQuestions,
     } as ConversationQuestionRequest['schema'],
   };
 }
@@ -530,6 +566,10 @@ export function firstQuestionTitle(questions: QuestionTab[]): string {
   return isQuestionToolName(candidate) ? '' : candidate;
 }
 
+function allowsCustomText(question: QuestionTab): boolean {
+  return question.allowCustom || question.choices.length === 0;
+}
+
 export function responseContent(
   request: ConversationQuestionRequest,
   questions: QuestionTab[],
@@ -547,7 +587,9 @@ export function responseContent(
         };
       }
       const customText =
-        answer?.customActive && answer.customText.trim()
+        allowsCustomText(question) &&
+        answer?.customActive &&
+        answer.customText.trim()
           ? answer.customText.trim()
           : '';
       return {
@@ -571,7 +613,9 @@ export function responseContent(
     const answer = state[question.id];
     const fieldName = question.fieldName ?? question.id;
     const customText =
-      answer?.customActive && answer.customText.trim()
+      allowsCustomText(question) &&
+      answer?.customActive &&
+      answer.customText.trim()
         ? answer.customText.trim()
         : '';
     if (customText && question.customFieldName) {
@@ -925,7 +969,11 @@ function answerLabels(
     if (!choice) return String(selected);
     return choice.recommended ? `${choice.label} (Recommended)` : choice.label;
   });
-  if (answer?.customActive && answer.customText.trim()) {
+  if (
+    allowsCustomText(question) &&
+    answer?.customActive &&
+    answer.customText.trim()
+  ) {
     labels.push(answer.customText.trim());
   }
   return labels;

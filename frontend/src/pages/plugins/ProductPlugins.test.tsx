@@ -467,6 +467,9 @@ describe('product plugin experience', () => {
       within(trustDialog).getByRole('button', { name: /安装|install/i })
     );
 
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    );
     expect(await screen.findByText('Drawio')).toBeVisible();
     expect(catalogRequests).toBeGreaterThanOrEqual(2);
     await waitFor(() =>
@@ -633,6 +636,9 @@ describe('product plugin experience', () => {
     fireEvent.click(
       within(droppedTrust).getByRole('button', { name: /安装|install/i })
     );
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    );
     expect(await screen.findByText('Drawio')).toBeVisible();
     expect(call).toHaveBeenCalledWith('plugin_control_import', {
       path: drawioPlugin.sourcePath,
@@ -645,6 +651,66 @@ describe('product plugin experience', () => {
       pluginId: 'drawio',
       enabled: true,
     });
+  });
+
+  it('keeps the install dialog open with progress feedback while installation is in flight', async () => {
+    let resolveImport: ((value: unknown) => void) | null = null;
+    const call = vi.fn(async (command: string) => {
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [plugin], runtimes: [] };
+      }
+      if (command === 'plugin_check_updates') return [];
+      if (command === 'plugin_control_preview_import') {
+        return { plugin: drawioPlugin, conflict: null };
+      }
+      if (command === 'plugin_control_import') {
+        return new Promise((resolve) => {
+          resolveImport = resolve;
+        });
+      }
+      if (command === 'plugin_control_set_enabled') {
+        return { ...drawioPlugin, enabled: true };
+      }
+      throw new Error(command);
+    });
+    dialogOpenMock.mockResolvedValue('/Users/mac/Projects/dimo-drawio');
+    renderRoute('/plugins', call, [
+      'plugin.read',
+      'plugin.write',
+      'desktop.tauri',
+    ]);
+
+    expect(await screen.findByText('Dimo Office')).toBeVisible();
+    fireEvent.click(
+      screen.getByRole('button', { name: /添加插件|Add plugin/i })
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', {
+        name: /本地目录|Local directory/i,
+      })
+    );
+
+    const trustDialog = await screen.findByRole('dialog');
+    fireEvent.click(
+      within(trustDialog).getByRole('button', { name: /安装|install/i })
+    );
+
+    expect(
+      await within(trustDialog).findByRole('progressbar')
+    ).toBeInTheDocument();
+    expect(
+      within(trustDialog).getByRole('button', { name: /正在安装中|Installing/i })
+    ).toBeDisabled();
+    expect(
+      within(trustDialog).getByRole('button', { name: /取消|cancel/i })
+    ).toBeDisabled();
+
+    await act(async () => {
+      resolveImport?.(drawioPlugin);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    );
   });
 
   it('shows the drop highlight when Electron withholds paths on dragenter and validates on drop', async () => {
@@ -1783,6 +1849,9 @@ describe('product plugin experience', () => {
       within(menu).getByRole('menuitem', { name: /安装包|Package Archive/i })
     ).toBeVisible();
     expect(
+      within(menu).getByRole('menuitem', { name: /本地目录|Local Directory/i })
+    ).toBeVisible();
+    expect(
       within(menu).getByRole('menuitem', {
         name: /GitHub仓库|GitHub Repository/i,
       })
@@ -1863,13 +1932,14 @@ describe('product plugin experience', () => {
     );
     expect(screen.getByRole('heading', { name: 'UI' })).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Skill' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: 'MCP' })).toBeVisible();
     expect(screen.getByText('Computer Use')).toBeVisible();
-    expect(screen.getByText('Computer Use MCP')).toBeVisible();
+    expect(screen.getByText('Computer Use CLI')).toBeVisible();
     expect(
       screen.getByText('app/settings-pages/computer-use.md')
     ).toBeVisible();
-    expect(screen.getByText('app/status/computer-use-status.md')).toBeVisible();
+    expect(
+      screen.queryByText('app/status/computer-use-status.md')
+    ).toBeNull();
   });
 
   it('merges UI, Skill, MCP, and Hook contribution points on an installed plugin detail page', async () => {
@@ -1970,5 +2040,95 @@ describe('product plugin experience', () => {
     expect(
       screen.queryByText(/dimo\.browser: check plugin update/i)
     ).not.toBeInTheDocument();
+  });
+
+  it('adds local directory import option, removes header check-updates button, and moves manual update check into plugin context menu', async () => {
+    dialogOpenMock.mockResolvedValueOnce('C:\\plugins\\computer-use');
+    const call = vi.fn(async (command: string) => {
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [drawioPlugin], runtimes: [] };
+      }
+      if (command === 'plugin_check_updates') {
+        return [
+          {
+            pluginId: drawioPlugin.id,
+            updateAvailable: false,
+            status: 'current',
+            checkedAt: 200,
+          },
+        ];
+      }
+      if (command === 'plugin_control_preview_import') {
+        return {
+          plugin: {
+            id: 'local.demo',
+            name: 'Local Demo',
+            version: '1.0.0',
+            publisher: 'local',
+            description: 'From local dir',
+            sourcePath: 'C:\\plugins\\computer-use',
+          },
+          conflict: null,
+        };
+      }
+      return [];
+    });
+
+    renderRoute('/plugins', call, [
+      'plugin.read',
+      'plugin.write',
+      'desktop.tauri',
+    ]);
+
+    const card = (await screen.findByText('Drawio')).closest(
+      '[data-plugin-card]'
+    );
+    expect(card).not.toBeNull();
+
+    // Header toolbar should no longer have a standalone "Check for updates" button.
+    expect(
+      screen.queryByRole('button', { name: /检查更新|Check for updates/i })
+    ).not.toBeInTheDocument();
+
+    // Right-clicking the installed plugin card exposes "Check for updates".
+    fireEvent.contextMenu(card!);
+    const checkItem = await screen.findByRole('menuitem', {
+      name: /检查更新|Check for updates/i,
+    });
+    fireEvent.click(checkItem);
+
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('plugin_check_updates', {
+        cached: false,
+      })
+    );
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalled());
+
+    // Clicking "Add plugin" -> "Local Directory" opens directory picker and previews import.
+    fireEvent.click(
+      screen.getByRole('button', { name: /添加插件|add plugin/i })
+    );
+    const addMenu = await screen.findByRole('menu', {
+      name: /添加插件|add plugin/i,
+    });
+    fireEvent.click(
+      within(addMenu).getByRole('menuitem', {
+        name: /本地目录|Local Directory/i,
+      })
+    );
+
+    await waitFor(() =>
+      expect(dialogOpenMock).toHaveBeenCalledWith(
+        expect.objectContaining({ directory: true, multiple: false })
+      )
+    );
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        'plugin_control_preview_import',
+        expect.objectContaining({
+          path: 'C:\\plugins\\computer-use',
+        })
+      )
+    );
   });
 });

@@ -222,7 +222,7 @@ Opaque Astryx frame color. Reserved for chrome that frames content across macOS,
 
 Everything users read, edit, or scan uses opaque panels:
 
-- **Inset grouped lists / cards** (`.settings-surface`): solid `--surface-card-strong`, 1px outer hairline, `12px` (`--radius-container`) corners, flat at rest (no drop shadow). Rows inside one card are separated by spacing, not internal rules; a row gains elevation only while dragged or actively hovered.
+- **Inset grouped lists / cards** (`.settings-surface`, `.settings-card`): solid grouped surface with 1px outer hairline, `12px` (`--radius-container`) corners, flat at rest (no drop shadow). Top-level rows inside a settings card are separated by uniform `16px`-inset 1px hairlines (`--settings-row-divider`, never edge-to-edge full-width lines); nested dependent options stay inside their parent row cell with a 2px leading bar and no extra horizontal divider. Setting labels render at `13px / 400` (`--text-strong`, clearly below `14px / 600` section headings) over `12px / 400` descriptions (`--settings-row-description-color`, ≥ 4.5:1 AA contrast).
 - **Editors, tables, conversation, file tree, diffs**: opaque content background with hairline seams.
 
 ### Named Rules
@@ -348,7 +348,7 @@ Group items by function and frequency; tint only the primary action and move sec
 
 ### Inset Grouped Lists & Cards
 
-Opaque `.settings-surface` card with quiet header and spacing-separated rows (leading label, trailing control), `12px` (`--radius-container`) corners, `12px` dense / `16px` comfortable padding, no internal divider hairlines between sibling rows.
+Opaque `.settings-surface` / `.settings-card` with quiet header, `12px` (`--radius-container`) corners, `13px 16px` row padding, and uniform `16px`-inset 1px hairlines between top-level sibling rows (leading `13px / 400` label + `12px / 400` description, trailing control). Dependent sub-options nest inside their parent `.settings-item` cell with a 2px leading bar instead of adding extra horizontal rules.
 
 ### Controls
 
@@ -395,7 +395,7 @@ UI copy labels bots **助手 / Bot** and groups **群组 / Group** (for backend 
 ### Don't
 
 - Paint content or chrome with translucent mixes or platform-specific fallback hexes.
-- Draw full-width dividers between section headers and content or between sibling rows inside a card.
+- Draw edge-to-edge full-width dividers between section headers and content or mix inconsistent per-page `divide-y` rules inside settings cards.
 - Use generic AI-SaaS clichés: oversized promo cards, decorative gradients, ornamental glass panels, hero metrics, or hype copy.
 - Use the accent as decorative fill, or use side-stripe borders `> 1px`, gradient text, or `background-clip: text` in product UI.
 - Invent local palettes with `gray-*`, `bg-white`, `text-white`, or hard-coded hex values where tokens exist.

@@ -42,14 +42,22 @@ export {
   type CorePluginPlaneMetadata,
 };
 
-const CORE_DESCRIPTOR_BY_ID = new Map<string, CoreFoundationPluginDescriptor>(
-  CORE_FOUNDATION_PLUGIN_DESCRIPTORS.map((d) => [d.id, d])
-);
+let coreDescriptorById: Map<string, CoreFoundationPluginDescriptor> | null =
+  null;
+
+function getCoreDescriptorById(): Map<string, CoreFoundationPluginDescriptor> {
+  if (!coreDescriptorById) {
+    coreDescriptorById = new Map<string, CoreFoundationPluginDescriptor>(
+      CORE_FOUNDATION_PLUGIN_DESCRIPTORS.map((d) => [d.id, d])
+    );
+  }
+  return coreDescriptorById;
+}
 
 export function getCoreFoundationPluginDescriptor(
   pluginId: string
 ): CoreFoundationPluginDescriptor | undefined {
-  return CORE_DESCRIPTOR_BY_ID.get(pluginId);
+  return getCoreDescriptorById().get(pluginId);
 }
 
 export function createCoreFoundationModule(
@@ -81,7 +89,7 @@ export function createCoreFoundationModule(
 export function getCoreFoundationPluginSource(
   pluginId: string
 ): PluginRuntimeSource {
-  const descriptor = CORE_DESCRIPTOR_BY_ID.get(pluginId);
+  const descriptor = getCoreDescriptorById().get(pluginId);
   if (!descriptor) {
     throw new Error(`Unknown core foundation plugin "${pluginId}"`);
   }
@@ -98,15 +106,31 @@ export function getCoreFoundationPluginSource(
   };
 }
 
-export const SYSTEM_BUNDLE_PROFILE_ENTRIES: readonly PluginProfileEntry[] =
-  CORE_FOUNDATION_PLUGIN_DESCRIPTORS.map((descriptor) => ({
-    id: descriptor.id,
-    bundle: 'system' as const,
-    locked: true,
-    source: getCoreFoundationPluginSource(descriptor.id),
-  }));
+const systemBundleProfileEntries: PluginProfileEntry[] = [];
 
-registerSystemBundleProfile(SYSTEM_BUNDLE_PROFILE_ENTRIES);
+function ensureSystemBundleProfileEntries(): readonly PluginProfileEntry[] {
+  if (
+    systemBundleProfileEntries.length === 0 &&
+    Array.isArray(CORE_FOUNDATION_PLUGIN_DESCRIPTORS)
+  ) {
+    for (const descriptor of CORE_FOUNDATION_PLUGIN_DESCRIPTORS) {
+      systemBundleProfileEntries.push({
+        id: descriptor.id,
+        bundle: 'system' as const,
+        locked: true,
+        source: getCoreFoundationPluginSource(descriptor.id),
+      });
+    }
+  }
+  return systemBundleProfileEntries;
+}
+
+export const SYSTEM_BUNDLE_PROFILE_ENTRIES: readonly PluginProfileEntry[] =
+  ensureSystemBundleProfileEntries();
+
+if (SYSTEM_BUNDLE_PROFILE_ENTRIES.length > 0) {
+  registerSystemBundleProfile(SYSTEM_BUNDLE_PROFILE_ENTRIES);
+}
 
 let coreBootstrapped = false;
 
@@ -127,7 +151,7 @@ export async function bootstrapCoreFoundationPlugins(options?: {
   force?: boolean;
   onlyIds?: readonly string[];
 }): Promise<string[]> {
-  registerSystemBundleProfile(SYSTEM_BUNDLE_PROFILE_ENTRIES);
+  registerSystemBundleProfile(ensureSystemBundleProfileEntries());
   loadSystemBundleProfile({
     force: options?.force ?? true,
     onlyIds: options?.onlyIds,
@@ -155,7 +179,7 @@ export function ensureCoreFoundationPluginsBootstrapped(options?: {
     return;
   }
   coreBootstrapped = true;
-  registerSystemBundleProfile(SYSTEM_BUNDLE_PROFILE_ENTRIES);
+  registerSystemBundleProfile(ensureSystemBundleProfileEntries());
   loadSystemBundleProfile({
     force: options?.force ?? !anyActive,
     onlyIds: options?.onlyIds,

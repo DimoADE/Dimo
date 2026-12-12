@@ -160,7 +160,7 @@ export function AccountHostConfigSection() {
           {t('settings:account.hostsSectionTitle')}
         </h3>
 
-        <div className="settings-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+        <div className="settings-card overflow-hidden rounded-xl border border-border bg-card">
           {hostEntries.map((entry) => {
             const platformBadge = formatPlatformBadge(
               entry.osType,
@@ -254,7 +254,7 @@ export function AccountHostConfigSection() {
             </button>
           </div>
 
-          <div className="settings-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+          <div className="settings-card overflow-hidden rounded-xl border border-border bg-card">
             {savedHosts.map((item) => (
               <div
                 key={item.id}

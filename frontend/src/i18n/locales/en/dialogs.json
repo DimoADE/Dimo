@@ -531,5 +531,15 @@
     "confirmBind": "Bind",
     "confirmUnbind": "Unbind",
     "expired": "This request expired before you answered. Ask the plugin to try again."
+  },
+  "pluginConfirm": {
+    "requestedBy": "Requested by plugin: {{plugin}}",
+    "reasonLabel": "Reason",
+    "allow": "Allow",
+    "deny": "Deny",
+    "wholeScreen": "Entire screen",
+    "levelControl": "Interactive control",
+    "levelRead": "Read only",
+    "expired": "This confirmation request expired before you answered. Ask the agent or plugin to try again."
   }
 }

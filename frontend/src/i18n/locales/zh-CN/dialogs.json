@@ -531,5 +531,15 @@
     "confirmBind": "绑定",
     "confirmUnbind": "解除绑定",
     "expired": "该请求在你回答前已过期，请让插件重新发起。"
+  },
+  "pluginConfirm": {
+    "requestedBy": "发起插件：{{plugin}}",
+    "reasonLabel": "申请原因",
+    "allow": "允许",
+    "deny": "拒绝",
+    "wholeScreen": "整个屏幕",
+    "levelControl": "可交互控制",
+    "levelRead": "仅读取",
+    "expired": "该确认请求在你回答前已过期，请让 Agent 或插件重新发起。"
   }
 }

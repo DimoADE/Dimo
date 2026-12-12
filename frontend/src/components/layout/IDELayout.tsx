@@ -196,7 +196,7 @@ const WorkspaceStageCreationOverlay = memo(
       <div
         ref={hostRef}
         data-testid="workspace-stage-creation-overlay"
-        className="workspace-stage-creation-overlay pointer-events-none absolute top-0 bottom-0 z-20 min-w-0 overflow-hidden rounded-xl"
+        className="workspace-stage-creation-overlay pointer-events-none absolute top-0 bottom-0 z-40 min-w-0 overflow-hidden rounded-xl"
         style={{
           left: insets.left,
           right: insets.right,
@@ -1209,7 +1209,7 @@ export function IDELayout({
 
           {isWorkspaceCanvasMode ? (
             <div
-              className="kanban-overlay absolute top-0 bottom-0 z-10 min-w-0"
+              className="kanban-overlay absolute top-0 bottom-0 z-30 min-w-0"
               style={{
                 left: canvasStageInsets.left,
                 right: canvasStageInsets.right,
@@ -1270,7 +1270,7 @@ export function IDELayout({
             <KeepAliveSurface
               active={effectiveActiveTab === 'kanban'}
               evictAfterMs={KANBAN_INACTIVE_EVICT_MS}
-              className="kanban-overlay absolute inset-0 z-10"
+              className="kanban-overlay absolute inset-0 z-30"
             >
               <Suspense
                 fallback={
@@ -1288,7 +1288,7 @@ export function IDELayout({
           ) : null}
 
           {ActiveSdkTabComponent ? (
-            <div className="kanban-overlay absolute inset-0 z-10">
+            <div className="kanban-overlay absolute inset-0 z-30">
               <PluginBoundary
                 key={
                   activeSdkTabView?.id ??
@@ -1311,7 +1311,7 @@ export function IDELayout({
           ) : null}
 
           {activePluginTab ? (
-            <div className="kanban-overlay absolute inset-0 z-10">
+            <div className="kanban-overlay absolute inset-0 z-30">
               <PluginRemoteView
                 item={activePluginTab}
                 slot="app.tab"
@@ -1337,7 +1337,7 @@ export function IDELayout({
         }}
       />
       {toolbarContent && (
-        <div className="workspace-divider-bottom z-10 shrink-0">
+        <div className="workspace-divider-bottom z-30 shrink-0">
           {toolbarContent}
         </div>
       )}

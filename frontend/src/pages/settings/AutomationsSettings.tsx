@@ -1295,10 +1295,10 @@ function AutomationList({
               onClick={() => onEdit(automation)}
               disabled={!mutable}
             >
-              <span className="settings-row__label block truncate text-[13px] font-medium">
+              <span className="settings-row__label block truncate">
                 {automation.name}
               </span>
-              <span className="settings-row__description mt-0.5 block text-xs text-muted-foreground">
+              <span className="settings-row__description block">
                 {t(
                   automation.target?.kind === 'workflow'
                     ? 'automations.targetWorkflow'

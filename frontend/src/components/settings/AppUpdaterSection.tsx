@@ -235,27 +235,27 @@ export function AppUpdaterSection({
       title={t('appUpdater.title')}
       description={t('appUpdater.description')}
     >
-      <div className="settings-subrows">
-        <div className="settings-row">
-          <div>
-            <Label htmlFor="auto-update-enabled" className="cursor-pointer">
-              {t('system.autoCheckUpdate')}
-            </Label>
-            <p className="settings-row__description">
-              {t('system.autoCheckUpdateDesc')}
-            </p>
-          </div>
-          <Switch
-            id="auto-update-enabled"
-            className="settings-switch"
-            checked={autoUpdateEnabled}
-            onCheckedChange={onAutoUpdateChange}
-          />
+      <div className="settings-row">
+        <div>
+          <Label htmlFor="auto-update-enabled" className="cursor-pointer">
+            {t('system.autoCheckUpdate')}
+          </Label>
+          <p className="settings-row__description">
+            {t('system.autoCheckUpdateDesc')}
+          </p>
         </div>
+        <Switch
+          id="auto-update-enabled"
+          className="settings-switch"
+          checked={autoUpdateEnabled}
+          onCheckedChange={onAutoUpdateChange}
+        />
+      </div>
 
+      <div className="settings-item gap-3">
         <div className="settings-row">
           <div className="min-w-0">
-            <div className="text-sm font-medium">
+            <div className="settings-row__label">
               {currentVersion
                 ? t('appUpdater.currentVersion', { version: currentVersion })
                 : t('system.checking')}
@@ -338,8 +338,8 @@ export function AppUpdaterSection({
         </div>
 
         {update ? (
-          <div className="settings-row settings-row--stacked pb-3">
-            <div className="text-sm font-medium">
+          <div className="settings-row settings-row--stacked">
+            <div className="settings-row__label">
               {t('appUpdater.releaseNotes')}
             </div>
             <ReleaseNotes
@@ -352,7 +352,7 @@ export function AppUpdaterSection({
         ) : null}
 
         {state === 'downloading' ? (
-          <div className="settings-row settings-row--stacked pb-3">
+          <div className="settings-row settings-row--stacked">
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div
                 className="h-full bg-primary transition-[width]"
@@ -366,15 +366,13 @@ export function AppUpdaterSection({
         ) : null}
 
         {state === 'ready' ? (
-          <div className="settings-row pb-3">
-            <p className="settings-row__description">
-              {t('appUpdater.updateInstalled')}
-            </p>
-          </div>
+          <p className="settings-row__description">
+            {t('appUpdater.updateInstalled')}
+          </p>
         ) : null}
 
         {state === 'error' && message ? (
-          <div className="settings-row settings-row--stacked pb-3">
+          <div className="settings-row settings-row--stacked">
             <div className="flex w-full items-start justify-between gap-2">
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="break-words text-sm text-destructive">

@@ -8,14 +8,11 @@ import type {
   Repo,
 } from 'shared/types';
 import { useUserSystem } from '@/components/ConfigProvider';
-import {
-  repoBranchKeys,
-  repoBranchesStaleTime,
-} from '@/hooks/useRepoBranches';
+import { repoBranchKeys, repoBranchesStaleTime } from '@/hooks/useRepoBranches';
 import { attemptsApi, projectsApi, repoApi } from '@/lib/api';
 import { getSessionUiErrorMessage } from '@/lib/sessionUiErrors';
 
-export const DEFAULT_AUTO_SELECT_LINKED_REPO_LIMIT = 8;
+export const DEFAULT_AUTO_SELECT_LINKED_REPO_LIMIT = 16;
 
 const EMPTY_LINKS: ProjectLinkView[] = [];
 const EMPTY_BRANCHES: GitBranch[] = [];
@@ -369,7 +366,8 @@ export function useLinkedWorktreeSelection({
               severity: 'error',
               message: getSessionUiErrorMessage(
                 error,
-                fallbackErrorMessage ?? 'Failed to validate linked repositories.'
+                fallbackErrorMessage ??
+                  'Failed to validate linked repositories.'
               ),
             },
           ]);

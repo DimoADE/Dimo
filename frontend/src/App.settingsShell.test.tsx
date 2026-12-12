@@ -81,6 +81,10 @@ vi.mock('@/hooks/useProviderBindConfirmations', () => ({
   useProviderBindConfirmations: () => undefined,
 }));
 
+vi.mock('@/hooks/usePluginConfirmations', () => ({
+  usePluginConfirmations: () => undefined,
+}));
+
 vi.mock('@/features/agents/capabilityCatalogSync', () => ({
   useAgentCapabilityCatalogSync: () => undefined,
 }));

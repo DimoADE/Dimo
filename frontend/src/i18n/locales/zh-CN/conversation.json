@@ -280,6 +280,34 @@
     "submitFailed": "提交凭据失败：{{message}}",
     "declineFailed": "拒绝请求失败：{{message}}"
   },
+  "computerControlRequest": {
+    "title": "窗口控制授权申请",
+    "wholeScreenTitle": "整个屏幕",
+    "reasonLabel": "申请原因",
+    "revokeHint": "可随时在状态栏或按急停快捷键撤销授权",
+    "confirmBelowHint": "请在下方授权卡片中点击允许或拒绝",
+    "stopShortcut": "急停: {{shortcut}}",
+    "scope": {
+      "window": "单个窗口",
+      "app": "整个应用 · {{count}} 个窗口",
+      "screen": "整个屏幕"
+    },
+    "level": {
+      "read": "仅读取",
+      "control": "可交互控制"
+    },
+    "status": {
+      "pending": "等待授权",
+      "grantedControl": "已授权 · 可交互控制",
+      "grantedRead": "已授权 · 仅读取",
+      "alreadyGranted": "已拥有权限",
+      "denied": "已拒绝",
+      "timeout": "已超时",
+      "blocked": "安全拦截",
+      "disabled": "未开启电脑控制",
+      "failed": "申请失败"
+    }
+  },
   "permissionRequestCard": {
     "title": "权限申请",
     "types": {

@@ -100,11 +100,14 @@ vi.mock('@/pages/settings/SkillsSettings', () => ({
 vi.mock('@/pages/settings/SystemSettings', () => ({
   SystemSettings: () => <div data-testid="settings-system" />,
 }));
+vi.mock('@/pages/settings/ProjectsSettings', () => ({
+  ProjectsSettings: () => <div data-testid="settings-projects" />,
+}));
+vi.mock('@/pages/settings/ProjectDetailSettings', () => ({
+  ProjectDetailSettings: () => <div data-testid="settings-project-detail" />,
+}));
 vi.mock('@/pages/settings/VersionControlSettings', () => ({
   VersionControlSettings: () => <div data-testid="settings-version-control" />,
-}));
-vi.mock('@/pages/settings/WorktreeSettings', () => ({
-  WorktreeSettings: () => <div data-testid="settings-worktrees" />,
 }));
 vi.mock('@/pages/settings/WebServiceSettings', () => ({
   WebServiceSettings: () => <div data-testid="settings-web-service" />,
@@ -231,6 +234,24 @@ describe('MainAppRoutes', () => {
       await screen.findByTestId('settings-web-service')
     ).toBeInTheDocument();
     expect(screen.queryByTestId('settings-devices')).not.toBeInTheDocument();
+  });
+
+  it('redirects the legacy worktrees settings path to projects settings', async () => {
+    renderAt('/settings/worktrees');
+
+    expect(await screen.findByTestId('settings-projects')).toBeInTheDocument();
+    expect(screen.getByTestId('route-location').textContent).toBe(
+      '/settings/projects'
+    );
+  });
+
+  it('renders the dedicated project detail page and section subpages inside settings layout', async () => {
+    renderAt('/settings/projects/proj-1/links');
+
+    expect(
+      await screen.findByTestId('settings-project-detail')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('settings-layout')).toBeInTheDocument();
   });
 
   it('keeps the product plugin module inside the settings layout', async () => {

@@ -6,6 +6,7 @@ import {
   useState,
   type FocusEvent,
   type PointerEvent,
+  type RefObject,
 } from 'react';
 import {
   getComposerHoverTarget,
@@ -32,7 +33,9 @@ function isSameHoverTarget(
   return false;
 }
 
-export function useSessionComposerHover() {
+export function useSessionComposerHover(
+  composerRootRef?: RefObject<HTMLElement | null>
+) {
   const elementTokenTooltipId = useId();
   const quoteTokenTooltipId = useId();
   const pastedTextTokenTooltipId = useId();
@@ -156,15 +159,22 @@ export function useSessionComposerHover() {
       setActiveHover(null);
       return undefined;
     }
+    const observeRoot =
+      (composerRootRef?.current?.contains(anchor)
+        ? composerRootRef.current
+        : null) ??
+      anchor.closest<HTMLElement>('[contenteditable], form') ??
+      anchor.parentElement;
+    if (!observeRoot) return undefined;
     const observer = new MutationObserver(() => {
       if (!anchor.isConnected) {
         quoteEditingRef.current = false;
         setActiveHover(null);
       }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(observeRoot, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [activeHover]);
+  }, [activeHover, composerRootRef]);
 
   useEffect(() => {
     const anchor = activeHover?.anchor;

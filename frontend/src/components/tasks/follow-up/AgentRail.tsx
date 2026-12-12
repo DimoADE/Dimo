@@ -83,9 +83,9 @@ export function AgentRail({
   if (!profiles || agents.length === 0) return null;
 
   return (
-    <TooltipProvider delayDuration={180}>
+    <TooltipProvider delayDuration={300}>
       <div
-        className="flex flex-col items-center gap-1"
+        className="flex flex-col gap-0.5"
         role="radiogroup"
         aria-label={t('agentRail.label')}
       >
@@ -106,7 +106,7 @@ export function AgentRail({
           return (
             <Tooltip key={agent.agentId}>
               <TooltipTrigger asChild>
-                <span className="inline-flex">
+                <span className="block w-full">
                   <button
                     ref={isActive ? activeButtonRef : undefined}
                     type="button"
@@ -127,27 +127,24 @@ export function AgentRail({
                       onChangeExecutorProfile(nextProfile);
                     }}
                     className={cn(
-                      'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-transparent transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      'relative flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                       isActive
-                        ? 'text-foreground opacity-100'
-                        : 'opacity-55 hover:opacity-100',
-                      !clickable && 'cursor-not-allowed opacity-30'
+                        ? 'bg-popover text-foreground shadow-[var(--shadow-card)] ring-1 ring-border/70'
+                        : 'bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+                      !clickable &&
+                        'cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground'
                     )}
                   >
                     <AgentIcon
                       agent={agent.agentId}
-                      className="h-4 w-4"
+                      className="h-4 w-4 shrink-0"
                       iconLight={agent.iconLight}
                       iconDark={agent.iconDark}
                       iconSvg={agent.iconSvg}
                     />
-                    {isActive ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid="agent-rail-active-indicator"
-                        className="pointer-events-none absolute -right-0.5 top-1/2 h-3.5 w-0.5 -translate-y-1/2 rounded-full bg-foreground"
-                      />
-                    ) : null}
+                    <span className="min-w-0 flex-1 truncate">
+                      {agent.displayName}
+                    </span>
                   </button>
                 </span>
               </TooltipTrigger>

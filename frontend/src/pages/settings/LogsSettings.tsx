@@ -362,143 +362,148 @@ export function LogsSettings() {
           title={t('logs.levelTitle')}
           description={t('logs.levelDescription')}
         >
-          <div className="settings-row">
-            <Label>{t('logs.captureLabel')}</Label>
-            <div className="flex items-center gap-2">
-              <Select
-                value={captureLevel}
-                onValueChange={handleLevelChange}
-                disabled={envLocked}
-              >
-                <SelectTrigger
-                  className="h-8 min-w-32 text-sm"
-                  disabled={saving}
-                  aria-label={t('logs.captureLabel')}
+          <div className="settings-item">
+            <div className="settings-row">
+              <Label>{t('logs.captureLabel')}</Label>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={captureLevel}
+                  onValueChange={handleLevelChange}
+                  disabled={envLocked}
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CAPTURE_LEVELS.map((level) => (
-                    <SelectItem key={level} value={level}>
-                      {t(`logs.levels.${level}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-              ) : null}
+                  <SelectTrigger
+                    className="h-8 min-w-32 text-sm"
+                    disabled={saving}
+                    aria-label={t('logs.captureLabel')}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CAPTURE_LEVELS.map((level) => (
+                      <SelectItem key={level} value={level}>
+                        {t(`logs.levels.${level}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {saving ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                ) : null}
+              </div>
             </div>
-          </div>
-          {envLocked ? (
-            <p className="settings-row__description text-warning">
-              {t('logs.envLocked')}
-            </p>
-          ) : null}
-          <div className="settings-row">
-            <div>
-              <Label>{t('logs.targetsTitle')}</Label>
-              <p className="settings-row__description">
-                {t('logs.targetsDescription')}
+            {envLocked ? (
+              <p className="settings-row__description text-warning">
+                {t('logs.envLocked')}
               </p>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                const module = unusedModule(settingsRef.current.targets);
-                if (!module) return;
-                updateTargets([
-                  ...settingsRef.current.targets,
-                  { target: module, level: 'debug' },
-                ]);
-                queueSave();
-              }}
-              disabled={envLocked || unusedModule(targets) == null}
-            >
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
-              {t('logs.targetsAdd')}
-            </Button>
+            ) : null}
           </div>
-          {targets.length > 0 ? (
-            <div className="space-y-1.5">
-              {targets.map((row, index) => (
-                <div key={index} className="flex items-center gap-2">
-                  <Select
-                    value={row.target}
-                    onValueChange={(value) => {
-                      updateTargets(
-                        settingsRef.current.targets.map((item, i) =>
-                          i === index ? { ...item, target: value } : item
-                        )
-                      );
-                      queueSave();
-                    }}
-                    disabled={envLocked}
-                  >
-                    <SelectTrigger
-                      className="h-8 min-w-0 flex-1 text-sm"
-                      aria-label={t('logs.targetsModule')}
-                    >
-                      <SelectValue placeholder={t('logs.targetsModule')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {moduleOptions(row.target, targets).map((module) => (
-                        <SelectItem key={module} value={module}>
-                          {module}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={row.level}
-                    onValueChange={(value) => {
-                      updateTargets(
-                        settingsRef.current.targets.map((item, i) =>
-                          i === index
-                            ? { ...item, level: value as LogLevel }
-                            : item
-                        )
-                      );
-                      queueSave();
-                    }}
-                    disabled={envLocked}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-28 text-sm"
-                      aria-label={t('logs.targetsLevel')}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {CAPTURE_LEVELS.map((level) => (
-                        <SelectItem key={level} value={level}>
-                          {t(`logs.levels.${level}`)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-8 w-8 shrink-0"
-                    onClick={() => {
-                      updateTargets(
-                        settingsRef.current.targets.filter(
-                          (_, i) => i !== index
-                        )
-                      );
-                      queueSave();
-                    }}
-                    disabled={envLocked}
-                    aria-label={t('logs.targetsRemove')}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))}
+
+          <div className="settings-item">
+            <div className="settings-row">
+              <div>
+                <Label>{t('logs.targetsTitle')}</Label>
+                <p className="settings-row__description">
+                  {t('logs.targetsDescription')}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const module = unusedModule(settingsRef.current.targets);
+                  if (!module) return;
+                  updateTargets([
+                    ...settingsRef.current.targets,
+                    { target: module, level: 'debug' },
+                  ]);
+                  queueSave();
+                }}
+                disabled={envLocked || unusedModule(targets) == null}
+              >
+                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                {t('logs.targetsAdd')}
+              </Button>
             </div>
-          ) : null}
+            {targets.length > 0 ? (
+              <div className="mt-3 space-y-1.5">
+                {targets.map((row, index) => (
+                  <div key={index} className="flex items-center gap-2">
+                    <Select
+                      value={row.target}
+                      onValueChange={(value) => {
+                        updateTargets(
+                          settingsRef.current.targets.map((item, i) =>
+                            i === index ? { ...item, target: value } : item
+                          )
+                        );
+                        queueSave();
+                      }}
+                      disabled={envLocked}
+                    >
+                      <SelectTrigger
+                        className="h-8 min-w-0 flex-1 text-sm"
+                        aria-label={t('logs.targetsModule')}
+                      >
+                        <SelectValue placeholder={t('logs.targetsModule')} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {moduleOptions(row.target, targets).map((module) => (
+                          <SelectItem key={module} value={module}>
+                            {module}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={row.level}
+                      onValueChange={(value) => {
+                        updateTargets(
+                          settingsRef.current.targets.map((item, i) =>
+                            i === index
+                              ? { ...item, level: value as LogLevel }
+                              : item
+                          )
+                        );
+                        queueSave();
+                      }}
+                      disabled={envLocked}
+                    >
+                      <SelectTrigger
+                        className="h-8 w-28 text-sm"
+                        aria-label={t('logs.targetsLevel')}
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {CAPTURE_LEVELS.map((level) => (
+                          <SelectItem key={level} value={level}>
+                            {t(`logs.levels.${level}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-8 w-8 shrink-0"
+                      onClick={() => {
+                        updateTargets(
+                          settingsRef.current.targets.filter(
+                            (_, i) => i !== index
+                          )
+                        );
+                        queueSave();
+                      }}
+                      disabled={envLocked}
+                      aria-label={t('logs.targetsRemove')}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </SettingsSection>
 
         <SettingsSection

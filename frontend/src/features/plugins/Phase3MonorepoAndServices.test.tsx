@@ -99,8 +99,7 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
       ).toBeTypeOf('function');
       expect(
         viewRegistry.get('dimo-plugin-computer-use:computer-use-status')
-          ?.component
-      ).toBeTypeOf('function');
+      ).toBeUndefined();
       expect(
         settingsPageRegistry
           .getAll()

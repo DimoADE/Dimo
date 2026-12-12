@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ExternalLink,
   FolderArchive,
+  FolderOpen,
   GitBranch,
   Loader2,
   PackageOpen,
@@ -45,6 +46,7 @@ export function PluginCatalogActions({
   adding,
   search,
   onAdd,
+  onAddDirectory,
   onPullGithubRepo,
   onConfirmGithubInstall,
   onOpenExternalMarketplace,
@@ -53,6 +55,7 @@ export function PluginCatalogActions({
   adding: boolean;
   search?: ReactNode;
   onAdd: () => void;
+  onAddDirectory?: () => void;
   onPullGithubRepo?: (repoUrl: string) => Promise<PluginImportPreview>;
   onConfirmGithubInstall?: (
     preview: PluginImportPreview,
@@ -113,6 +116,12 @@ export function PluginCatalogActions({
     setMenuOpen(false);
     setGithubPopOpen(false);
     onAdd();
+  };
+
+  const handleSelectDirectory = () => {
+    setMenuOpen(false);
+    setGithubPopOpen(false);
+    onAddDirectory?.();
   };
 
   const handleSelectGithub = () => {
@@ -195,7 +204,9 @@ export function PluginCatalogActions({
                   className="h-3.5 w-3.5 animate-spin"
                 />
               ) : null}
-              <span>{t('plugins.addPlugin')}</span>
+              <span>
+                {t(adding ? 'plugins.readingPlugin' : 'plugins.addPlugin')}
+              </span>
             </span>
             <span aria-hidden="true" className="dsh-add-plugin-divider" />
             <span aria-hidden="true" className="dsh-add-plugin-caret-cell">
@@ -224,6 +235,20 @@ export function PluginCatalogActions({
                 />
                 <span>{t('pluginsUi.add.packageArchive')}</span>
               </button>
+              {onAddDirectory ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dsh-add-plugin-menu-item"
+                  onClick={handleSelectDirectory}
+                >
+                  <FolderOpen
+                    aria-hidden="true"
+                    className="dsh-add-menu-icon"
+                  />
+                  <span>{t('pluginsUi.add.localDirectory')}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 role="menuitem"

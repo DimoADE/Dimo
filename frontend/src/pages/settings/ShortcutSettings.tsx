@@ -85,10 +85,10 @@ function ShortcutRow({
   const { t } = useTranslation(['settings', 'common']);
 
   return (
-    <div className="settings-row flex items-center justify-between gap-4">
+    <div className="settings-row">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="settings-row__label text-[13px] font-medium">
+          <span className="settings-row__label">
             {bindingLabel(t, binding.id, binding.description)}
           </span>
           {binding.scopes?.map((scope) => (
@@ -285,7 +285,7 @@ export function ShortcutSettings() {
 
   return (
     <div className="settings-content">
-      <div className="space-y-3">
+      <div className="settings-sections">
         <section className="settings-section space-y-3">
           <div className="flex items-center gap-2">
             <Keyboard className="h-4 w-4 text-muted-foreground" />
@@ -294,12 +294,12 @@ export function ShortcutSettings() {
             </h3>
           </div>
           <div className="settings-card overflow-hidden rounded-lg border">
-            <div className="settings-row flex items-center justify-between gap-4">
+            <div className="settings-row">
               <div className="min-w-0">
-                <div className="settings-row__label text-[13px] font-medium">
+                <div className="settings-row__label">
                   {t('shortcuts.sendLabel')}
                 </div>
-                <p className="settings-row__description mt-1 text-xs text-muted-foreground">
+                <p className="settings-row__description">
                   {selectedShortcutHelper}
                 </p>
               </div>
@@ -354,7 +354,7 @@ export function ShortcutSettings() {
                 <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                   {groupLabel(t, group)}
                 </div>
-                <div className="settings-card flex flex-col gap-3 overflow-hidden rounded-[var(--radius)] border py-1">
+                <div className="settings-card overflow-hidden rounded-[var(--radius)] border">
                   {bindings.map((binding) => (
                     <ShortcutRow
                       key={binding.id}
@@ -385,15 +385,12 @@ export function ShortcutSettings() {
               {t('shortcuts.sequentialDescription')}
             </p>
           </div>
-          <div className="settings-card flex flex-col gap-3 overflow-hidden rounded-[var(--radius)] border py-1">
+          <div className="settings-card overflow-hidden rounded-[var(--radius)] border">
             {sequentialBindings.map((binding) => (
-              <div
-                key={binding.id}
-                className="settings-row flex items-center justify-between gap-4"
-              >
+              <div key={binding.id} className="settings-row">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="settings-row__label text-[13px] font-medium">
+                    <span className="settings-row__label">
                       {bindingLabel(t, binding.id, binding.description)}
                     </span>
                     <span className="settings-meta-chip px-1.5 py-0.5 text-[10px]">

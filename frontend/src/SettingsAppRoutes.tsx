@@ -7,6 +7,7 @@ import {
   loadAccountSettings,
   loadAgentSettings,
   loadAppearanceSettings,
+  loadBotsSettings,
   loadBrowserSettings,
   loadChatChannelSettings,
   loadEditorSettings,
@@ -17,12 +18,12 @@ import {
   loadPluginDetailPage,
   loadPluginSettingsPage,
   loadPluginsPage,
+  loadProjectDetailSettings,
   loadProjectsSettings,
   loadShortcutSettings,
   loadSkillsSettings,
   loadSystemSettings,
   loadVersionControlSettings,
-  loadWorktreeSettings,
   loadWebServiceSettings,
 } from '@/lib/settingsPreload';
 import { SettingsLayout } from '@/pages/settings/SettingsLayout';
@@ -50,6 +51,7 @@ const AppearanceSettings = lazyNamed(
   loadAppearanceSettings,
   'AppearanceSettings'
 );
+const BotsSettings = lazyNamed(loadBotsSettings, 'BotsSettings');
 const BrowserSettings = lazyNamed(loadBrowserSettings, 'BrowserSettings');
 const ChatChannelSettings = lazyNamed(
   loadChatChannelSettings,
@@ -64,6 +66,10 @@ const InstructionsSettings = lazyNamed(
 const LogsSettings = lazyNamed(loadLogsSettings, 'LogsSettings');
 const McpSettings = lazyNamed(loadMcpSettings, 'McpSettings');
 const ProjectsSettings = lazyNamed(loadProjectsSettings, 'ProjectsSettings');
+const ProjectDetailSettings = lazyNamed(
+  loadProjectDetailSettings,
+  'ProjectDetailSettings'
+);
 const ShortcutSettings = lazyNamed(loadShortcutSettings, 'ShortcutSettings');
 const SkillsSettings = lazyNamed(loadSkillsSettings, 'SkillsSettings');
 const SystemSettings = lazyNamed(loadSystemSettings, 'SystemSettings');
@@ -71,7 +77,6 @@ const VersionControlSettings = lazyNamed(
   loadVersionControlSettings,
   'VersionControlSettings'
 );
-const WorktreeSettings = lazyNamed(loadWorktreeSettings, 'WorktreeSettings');
 const WebServiceSettings = lazyNamed(
   loadWebServiceSettings,
   'WebServiceSettings'
@@ -119,6 +124,7 @@ export function SettingsAppRoutes() {
             element={<Navigate to="/settings/account" replace />}
           />
           <Route path="agents" element={<AgentSettings />} />
+          <Route path="bots" element={<BotsSettings />} />
           <Route path="appearance" element={<AppearanceSettings />} />
           <Route path="general" element={<GeneralSettings />} />
           <Route path="mcp" element={<McpSettings />} />
@@ -128,7 +134,18 @@ export function SettingsAppRoutes() {
           <Route path="editor" element={<EditorSettings />} />
           <Route path="version-control" element={<VersionControlSettings />} />
           <Route path="projects" element={<ProjectsSettings />} />
-          <Route path="worktrees" element={<WorktreeSettings />} />
+          <Route
+            path="projects/:projectId"
+            element={<ProjectDetailSettings />}
+          />
+          <Route
+            path="projects/:projectId/:section"
+            element={<ProjectDetailSettings />}
+          />
+          <Route
+            path="worktrees"
+            element={<Navigate to="/settings/projects" replace />}
+          />
           <Route path="browser" element={<BrowserSettings />} />
           <Route path="chat-channels" element={<ChatChannelSettings />} />
           <Route path="plugins" element={<Navigate to="/plugins" replace />} />

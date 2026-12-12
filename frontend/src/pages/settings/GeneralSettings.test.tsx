@@ -216,136 +216,22 @@ describe('GeneralSettings Agent model catalogs', () => {
     });
   });
 
-  it('turns MultiAgent collaboration on immediately and renders default Agent roles in Custom Roles', async () => {
-    const user = userEvent.setup();
-    const { updateAndSaveConfig } = renderSettings(
-      'opencode/minimax-m2.5-free',
-      { multi_agent_enabled: false }
-    );
-
-    await user.click(await screen.findByRole('switch', { name: '协作空间' }));
-
-    await waitFor(() => {
-      expect(updateAndSaveConfig).toHaveBeenCalledWith({
-        multi_agent_enabled: true,
-      });
+  it('does not render the moved Collaboration space section in General settings', async () => {
+    renderSettings('opencode/minimax-m2.5-free', {
+      multi_agent_enabled: true,
     });
-    expect(screen.queryByText('暂不可用')).not.toBeInTheDocument();
+
     expect(
-      screen.queryByRole('heading', { name: '角色' })
+      screen.queryByRole('heading', { name: '协作空间' })
     ).not.toBeInTheDocument();
-    expect(screen.queryByText('默认Agent委派配置')).not.toBeInTheDocument();
-    expect(await screen.findByText('OpenCode · 默认配置')).toBeInTheDocument();
-  });
-
-  it('merges default Agent configs into Custom Roles with locked name/Agent and editable session config/persona', async () => {
-    const user = userEvent.setup();
-    agentsApiMock.capabilityCatalog.mockResolvedValue({
-      modes: [{ id: 'code', label: 'Code' }],
-      current_mode: 'code',
-      config_options: [
-        {
-          key: 'model',
-          label: 'Model',
-          description: null,
-          category: 'model',
-          value: 'gpt-5',
-          choices: [
-            { value: 'gpt-5', label: 'GPT-5', description: null },
-            { value: 'gpt-4o', label: 'GPT-4o', description: null },
-          ],
-        },
-      ],
-    });
-
-    const { updateAndSaveConfig } = renderSettings(
-      'opencode/minimax-m2.5-free',
-      {
-        multi_agent_enabled: true,
-      }
-    );
-
-    expect(screen.queryByText('默认Agent委派配置')).not.toBeInTheDocument();
     expect(
-      screen.queryByTestId('multi-agent-default-picker')
+      screen.queryByRole('switch', { name: '协作空间' })
     ).not.toBeInTheDocument();
-
-    expect(screen.getByText('自定义角色')).toBeInTheDocument();
-    const headerCreateBtn = screen.getByTestId(
-      'custom-roles-header-create-btn'
-    );
-    expect(headerCreateBtn).toBeInTheDocument();
-    const rolesContainer = screen.getByTestId('custom-roles-list-container');
-    expect(rolesContainer).toBeInTheDocument();
-
-    const defaultRoleRow = await screen.findByTestId(
-      'custom-role-row-default-agent:opencode'
-    );
-    expect(defaultRoleRow).toBeInTheDocument();
-    expect(screen.getByText('OpenCode · 默认配置')).toBeInTheDocument();
     expect(
-      screen.queryByRole('button', {
-        name: '删除角色 OpenCode · 默认配置',
-      })
+      screen.queryByRole('switch', { name: /隐藏\s*Bot\s*会话/ })
     ).not.toBeInTheDocument();
-
-    // Edit default Agent role: name and Agent are disabled, session config and persona are editable
-    await user.click(
-      screen.getByRole('button', { name: '编辑角色 OpenCode · 默认配置' })
-    );
-    const overlay = await screen.findByTestId('custom-role-modal-overlay');
-    expect(overlay).toHaveClass('collaboration-settings-modal-overlay');
-    expect(overlay).toHaveClass('inset-y-0', 'right-0');
-    expect(overlay.style.left).toBe('12.5rem');
-    expect(overlay.style.backdropFilter).toBe(
-      usesSolidHostChrome() ? '' : 'blur(16px)'
-    );
     expect(
-      await screen.findByRole('dialog', { name: '编辑角色' })
-    ).toBeInTheDocument();
-
-    const roleNameInput = screen.getByRole('textbox', { name: '角色名称' });
-    expect(roleNameInput).toHaveValue('OpenCode · 默认配置');
-    expect(roleNameInput).toBeDisabled();
-
-    const roleAgentTrigger = screen.getByRole('combobox', {
-      name: '选择角色 Agent',
-    });
-    expect(roleAgentTrigger).toBeDisabled();
-
-    const sessionConfigSection = screen.getByTestId(
-      'custom-role-session-config'
-    );
-    expect(sessionConfigSection).toBeInTheDocument();
-
-    const personaInput = screen.getByRole('textbox', {
-      name: '人设（可选）',
-    });
-    expect(personaInput).not.toBeDisabled();
-    await user.type(personaInput, '专注于严谨架构审查');
-
-    await user.click(screen.getByRole('button', { name: '保存' }));
-
-    await waitFor(() => {
-      expect(updateAndSaveConfig).toHaveBeenCalledWith(
-        expect.objectContaining({
-          multi_agent_agent_defaults: {
-            opencode: {
-              mode_id: 'code',
-              config_values: { model: 'gpt-5' },
-            },
-          },
-        })
-      );
-    });
-    expect(screen.getByText('专注于严谨架构审查')).toBeInTheDocument();
-
-    expect(screen.queryByText('委派深度')).not.toBeInTheDocument();
-    expect(screen.queryByText('完成缓存 (MB)')).not.toBeInTheDocument();
-    expect(screen.queryByText('查询窗口（天）')).not.toBeInTheDocument();
-    expect(screen.queryByText('延时上限（小时）')).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('heading', { name: '团队' })
+      screen.queryByTestId('custom-roles-list-container')
     ).not.toBeInTheDocument();
   });
 
@@ -662,82 +548,15 @@ describe('GeneralSettings Agent model catalogs', () => {
     ).toBeInTheDocument();
   });
 
-  it('toggles Hide Bot sessions in the Collaboration space section', async () => {
-    localStorage.removeItem('dimo:hide-bot-sessions');
-    const user = userEvent.setup();
-    renderSettings();
-
-    const toggle = await screen.findByRole('switch', {
-      name: '隐藏Bot会话',
-    });
-    expect(toggle).not.toBeChecked();
-
-    await user.click(toggle);
-
-    expect(toggle).toBeChecked();
-    expect(localStorage.getItem('dimo:hide-bot-sessions')).toBe('true');
-  });
-
-  it('truncates long custom role persona prompts without overflowing the settings width or crushing the role name', async () => {
-    const collaborationApi = await import(
-      '@/features/collaboration/collaborationApi'
-    );
-    const spy = vi
-      .spyOn(collaborationApi, 'collaborationCall')
-      .mockResolvedValue({
-        roles: [
-          {
-            id: 'role-anber',
-            name: 'Anber',
-            agent_id: 'claude-code',
-            persona_prompt:
-              '你是 Anber，一名产品调研专家。你的职责是用证据回答产品决策问题，而不是复述行业常识。【擅长】- 竞品分析：功能矩阵、定位差异、迭代节奏、商业模式与用户评价',
-          },
-        ],
-      });
-
-    try {
-      renderSettings('opencode/minimax-m2.5-free', {
-        multi_agent_enabled: true,
-      });
-
-      const row = await screen.findByTestId('custom-role-row-role-anber');
-      expect(row).toHaveClass('min-w-0');
-      const listContainer = screen.getByTestId('custom-roles-list-container');
-      expect(listContainer).toHaveClass('min-w-0', 'overflow-hidden');
-      const scrollBox = screen.getByTestId('custom-roles-scroll-box');
-      expect(scrollBox).toHaveClass(
-        'settings-bounded-list',
-        'max-h-56',
-        'overflow-y-auto'
-      );
-
-      const nameSpan = screen.getByText('Anber');
-      expect(nameSpan).toHaveClass('shrink-0', 'truncate');
-
-      const personaSpan = screen.getByText(/你是 Anber，一名产品调研专家/);
-      expect(personaSpan).toHaveClass('min-w-0', 'flex-1', 'truncate');
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it('displays Agent connection error card in New Role and Prompt Enhancement modals when loading session controls fails', async () => {
+  it('displays Agent connection error card in Prompt Enhancement modal when loading session controls fails', async () => {
     const user = userEvent.setup();
     agentsApiMock.capabilityCatalog.mockRejectedValue(
       new Error("Executable `opencode` was not found in the system's PATH")
     );
     renderSettings('unused', {
-      multi_agent_enabled: true,
       prompt_enhancement_agent_id: 'opencode',
     });
 
-    await user.click(await screen.findByRole('button', { name: '新建角色' }));
-    expect(
-      await screen.findByTestId('session-creation-status-card')
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: '取消' }));
     await user.click(screen.getByTestId('prompt-enhancement-edit-btn'));
     expect(
       await screen.findByTestId('session-creation-status-card')
@@ -806,9 +625,7 @@ describe('GeneralSettings Agent model catalogs', () => {
 
     // Restoring inheritance sets collaboration_message_send_mode back to null.
     await user.click(collabSelect);
-    await user.click(
-      screen.getByRole('option', { name: '跟随默认（插入）' })
-    );
+    await user.click(screen.getByRole('option', { name: '跟随默认（插入）' }));
     expect(collabSelect).toHaveTextContent('跟随默认（插入）');
 
     await waitFor(() => {
@@ -821,4 +638,3 @@ describe('GeneralSettings Agent model catalogs', () => {
     });
   });
 });
-

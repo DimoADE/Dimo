@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 
 export interface ProfileOption {
   id: string;
@@ -67,6 +76,8 @@ export interface BrowserUserDataImportProps {
   ) => Promise<T>;
   onSummariesRefresh: () => Promise<void>;
   onStatus: (tone: 'success' | 'danger' | 'neutral', message: string) => void;
+  /** Omit outer top divider and header when rendered inside a Dialog. */
+  embedded?: boolean;
 }
 
 export function BrowserUserDataImport({
@@ -76,6 +87,7 @@ export function BrowserUserDataImport({
   dispatch,
   onSummariesRefresh,
   onStatus,
+  embedded = false,
 }: BrowserUserDataImportProps) {
   const { t } = useTranslation('settings');
   const usableProfiles = useMemo(
@@ -106,6 +118,8 @@ export function BrowserUserDataImport({
   const htmlInputRef = useRef<HTMLInputElement | null>(null);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const targetSelectId = useId();
+  const bookmarksCheckboxId = useId();
+  const historyCheckboxId = useId();
 
   useEffect(() => {
     if (
@@ -332,42 +346,60 @@ export function BrowserUserDataImport({
 
   return (
     <div
-      className="mt-1 w-full space-y-3 border-t border-[var(--border-subtle,hsl(var(--border)))] pt-3"
+      className={
+        embedded
+          ? 'w-full space-y-4'
+          : 'mt-1 w-full space-y-3 border-t border-[var(--border-subtle,hsl(var(--border)))] pt-3'
+      }
       data-testid="browser-userdata-import"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <span>{t('browser.import.title')}</span>
-            <span className="settings-status-pill-success px-2 py-0.5 text-[11px] font-medium">
-              {t('browser.import.localOnlyBadge')}
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t('browser.import.description')}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <label
+        {embedded ? (
+          <Label
             htmlFor={targetSelectId}
-            className="text-xs text-muted-foreground"
+            className="text-[13px] font-medium text-foreground"
           >
             {t('browser.import.targetLabel')}
-          </label>
-          <select
-            id={targetSelectId}
-            aria-label={t('browser.import.targetAria')}
-            value={targetProfileId}
-            onChange={(e) => setTargetProfileId(e.target.value)}
-            className="raised-control h-7 rounded-lg border border-border bg-background px-2 text-xs font-medium text-foreground outline-none"
-          >
-            {usableProfiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          </Label>
+        ) : (
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+              <span>{t('browser.import.title')}</span>
+              <span className="settings-status-pill-success px-2 py-0.5 text-[11px] font-medium">
+                {t('browser.import.localOnlyBadge')}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              {t('browser.import.description')}
+            </p>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2">
+          {!embedded ? (
+            <Label
+              htmlFor={targetSelectId}
+              className="text-xs font-normal text-muted-foreground"
+            >
+              {t('browser.import.targetLabel')}
+            </Label>
+          ) : null}
+          <Select value={targetProfileId} onValueChange={setTargetProfileId}>
+            <SelectTrigger
+              id={targetSelectId}
+              aria-label={t('browser.import.targetAria')}
+              className="h-8 w-48 shrink-0 text-xs"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {usableProfiles.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
@@ -441,27 +473,35 @@ export function BrowserUserDataImport({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <span className="font-medium text-foreground">
+            <span className="text-[13px] font-medium text-foreground">
               {t('browser.import.step1Title')}
             </span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-              <input
-                type="checkbox"
+            <div className="inline-flex items-center gap-1.5">
+              <Checkbox
+                id={bookmarksCheckboxId}
                 checked={includeBookmarks}
-                onChange={(e) => setIncludeBookmarks(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border"
+                onCheckedChange={setIncludeBookmarks}
               />
-              <span>{t('browser.import.bookmarks')}</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-              <input
-                type="checkbox"
+              <Label
+                htmlFor={bookmarksCheckboxId}
+                className="cursor-pointer text-xs font-normal text-muted-foreground"
+              >
+                {t('browser.import.bookmarks')}
+              </Label>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <Checkbox
+                id={historyCheckboxId}
                 checked={includeHistory}
-                onChange={(e) => setIncludeHistory(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border"
+                onCheckedChange={setIncludeHistory}
               />
-              <span>{t('browser.import.frequentHistory')}</span>
-            </label>
+              <Label
+                htmlFor={historyCheckboxId}
+                className="cursor-pointer text-xs font-normal text-muted-foreground"
+              >
+                {t('browser.import.frequentHistory')}
+              </Label>
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">

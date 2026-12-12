@@ -218,9 +218,7 @@ export function ConversationBundlePanel({
     >
       <div className="settings-row">
         <div>
-          <Label id="conversation-bundle-title" className="text-sm">
-            {t('bundle.title')}
-          </Label>
+          <Label id="conversation-bundle-title">{t('bundle.title')}</Label>
           <p className="settings-row__description">{t('bundle.description')}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">

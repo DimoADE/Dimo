@@ -688,4 +688,136 @@ describe('agentQuestionModel', () => {
       retries: 'not-a-num',
     });
   });
+
+  it('defaults allowCustom to true and parses allowCustom/allow_custom/x-dimo-allow-custom false', () => {
+    const defaultTabs = questionTabsFromRequest(grokRequest());
+    expect(defaultTabs.every((tab) => tab.allowCustom)).toBe(true);
+
+    const claudeTabs = questionTabsFromRequest(claudeSingleQuestion());
+    expect(claudeTabs[0]?.allowCustom).toBe(true);
+
+    const fallbackTabs = questionTabsFromRequest({
+      question_id: 'fallback-1',
+      prompt: 'Pick one',
+      options: ['A', 'B'],
+      schema: null,
+    });
+    expect(fallbackTabs[0]?.allowCustom).toBe(true);
+
+    const restrictedDimo: ConversationQuestionRequest = {
+      question_id: 'interaction_allow_custom',
+      prompt: 'Choose style',
+      options: [],
+      schema: {
+        type: 'object',
+        'x-dimo-questions': [
+          {
+            id: 'q-camel',
+            question: 'Choose style',
+            allowCustom: false,
+            options: [
+              { id: '1', label: 'Dark' },
+              { id: '2', label: 'Light' },
+            ],
+          },
+          {
+            id: 'q-snake',
+            question: 'Choose layout',
+            allow_custom: false,
+            options: [{ id: '1', label: 'Compact' }],
+          },
+        ],
+      },
+    };
+    const restrictedTabs = questionTabsFromRequest(restrictedDimo);
+    expect(restrictedTabs.map((tab) => tab.allowCustom)).toEqual([
+      false,
+      false,
+    ]);
+
+    const restrictedSchema: ConversationQuestionRequest = {
+      question_id: 'schema-no-custom',
+      prompt: 'Pick one',
+      options: [],
+      schema: {
+        type: 'object',
+        properties: {
+          mode: {
+            type: 'string',
+            title: 'Mode',
+            'x-dimo-allow-custom': false,
+            oneOf: [
+              { const: 'fast', title: 'Fast' },
+              { const: 'safe', title: 'Safe' },
+            ],
+          },
+        },
+      },
+    };
+    const schemaTabs = questionTabsFromRequest(restrictedSchema);
+    expect(schemaTabs[0]?.allowCustom).toBe(false);
+    expect(
+      responseContent(restrictedSchema, schemaTabs, {
+        mode: { selected: ['fast'], customActive: true, customText: 'ignored' },
+      })
+    ).toEqual({ mode: 'fast' });
+
+    expect(
+      responseContent(restrictedDimo, restrictedTabs, {
+        'q-camel': {
+          selected: ['1'],
+          customActive: true,
+          customText: 'should not be sent',
+        },
+        'q-snake': {
+          selected: [],
+          customActive: true,
+          customText: 'also ignored',
+        },
+      })
+    ).toEqual({
+      answers: [
+        { questionId: 'q-camel', labels: ['Dark'] },
+        { questionId: 'q-snake', labels: [] },
+      ],
+    });
+  });
+
+  it('preserves allowCustom false across mergeQuestionRequestWithToolUse', () => {
+    const request: ConversationQuestionRequest = {
+      question_id: 'interaction_merge',
+      prompt: 'Choose visual style',
+      options: [],
+      schema: {
+        type: 'object',
+        'x-dimo-questions': [
+          {
+            id: 'interaction_merge',
+            question: 'Choose visual style',
+            allowCustom: false,
+            options: [],
+          },
+        ],
+      },
+    };
+    const use: ToolUseBlock = {
+      type: 'tool_use',
+      tool_use_id: 'interaction_merge',
+      tool_name: 'ask_question',
+      input_preview: JSON.stringify({
+        questions: [
+          {
+            id: 'interaction_merge',
+            question: 'Choose visual style',
+            options: [{ id: '1', label: 'Dark' }],
+          },
+        ],
+      }),
+    };
+
+    const merged = mergeQuestionRequestWithToolUse(request, use);
+    const tabs = questionTabsFromRequest(merged);
+    expect(tabs[0]?.allowCustom).toBe(false);
+    expect(tabs[0]?.choices[0]?.label).toBe('Dark');
+  });
 });

@@ -277,25 +277,45 @@ export function fitOptionMenuElement(popover: HTMLElement): void {
 
 export function useOptionMenuViewportFit(): void {
   useEffect(() => {
-    const positioned = new Set<HTMLElement>();
+    const positionedRefs = new Set<WeakRef<HTMLElement>>();
+    const refByPopover = new WeakMap<HTMLElement, WeakRef<HTMLElement>>();
     let refitFrame = 0;
     let viewportListenersAttached = false;
 
+    const trackPopover = (popover: HTMLElement) => {
+      let ref = refByPopover.get(popover);
+      if (!ref) {
+        ref = new WeakRef(popover);
+        refByPopover.set(popover, ref);
+      }
+      positionedRefs.add(ref);
+    };
+
+    const untrackPopover = (popover: HTMLElement) => {
+      const ref = refByPopover.get(popover);
+      if (ref) {
+        positionedRefs.delete(ref);
+        refByPopover.delete(popover);
+      }
+    };
+
     const refit = () => {
-      for (const popover of positioned) {
-        if (!popover.isConnected) {
-          positioned.delete(popover);
+      for (const ref of positionedRefs) {
+        const popover = ref.deref();
+        if (!popover || !popover.isConnected) {
+          positionedRefs.delete(ref);
+          if (popover) refByPopover.delete(popover);
           continue;
         }
         fitOptionMenuElement(popover);
       }
-      if (positioned.size === 0) {
+      if (positionedRefs.size === 0) {
         detachViewportListeners();
       }
     };
 
     const scheduleRefit = () => {
-      if (positioned.size === 0 || refitFrame !== 0) return;
+      if (positionedRefs.size === 0 || refitFrame !== 0) return;
       refitFrame = window.requestAnimationFrame(() => {
         refitFrame = 0;
         refit();
@@ -322,7 +342,7 @@ export function useOptionMenuViewportFit(): void {
     const fit = (popover: HTMLElement) => {
       if (!popover.querySelector('[role="listbox"]')) return;
       fitOptionMenuElement(popover);
-      positioned.add(popover);
+      trackPopover(popover);
       attachViewportListeners();
     };
 
@@ -341,8 +361,8 @@ export function useOptionMenuViewportFit(): void {
         });
         return;
       }
-      positioned.delete(target);
-      if (positioned.size === 0) {
+      untrackPopover(target);
+      if (positionedRefs.size === 0) {
         detachViewportListeners();
       }
     };
@@ -351,6 +371,7 @@ export function useOptionMenuViewportFit(): void {
     return () => {
       window.cancelAnimationFrame(refitFrame);
       document.removeEventListener('toggle', onToggle, true);
+      positionedRefs.clear();
       detachViewportListeners();
     };
   }, []);

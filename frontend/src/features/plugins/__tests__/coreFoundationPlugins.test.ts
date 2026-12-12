@@ -122,14 +122,14 @@ describe('System Bundle (coreFoundationPlugins) lifecycle & EffectScope isolatio
       settingsPageRegistry.get('builtin:/settings/version-control')?.pluginId
     ).toBe('dimo.core.workspace-git');
     expect(
-      settingsPageRegistry.get('builtin:/settings/worktrees')?.pluginId
+      settingsPageRegistry.get('builtin:/settings/projects')?.pluginId
     ).toBe('dimo.core.workspace-git');
     const gitService = serviceContainer.get<{
       getGitPanelId: () => string;
       getWorktreeSettingsPath: () => string;
     }>('dimo.core.workspace-git');
     expect(gitService?.getGitPanelId()).toBe(PANEL_IDS.GIT);
-    expect(gitService?.getWorktreeSettingsPath()).toBe('/settings/worktrees');
+    expect(gitService?.getWorktreeSettingsPath()).toBe('/settings/projects');
 
     // 2. dimo.core.shell
     expect(panelRegistry.get(PANEL_IDS.TERMINAL)?.pluginId).toBe(

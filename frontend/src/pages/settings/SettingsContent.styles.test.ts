@@ -172,16 +172,49 @@ describe('settings page alignment', () => {
     expect(notes.get('overflow')).toBe('auto');
   });
 
-  it('keeps setting labels larger than descriptions in the 4-tier type scale', () => {
+  it('separates setting labels from descriptions with a clear weight/size/tone step outside @layer base and uses uniform 16px inset hairlines', () => {
     const description = declarationsFor(
       '.settings-page .settings-row__description'
     );
     const label = declarationsFor(
       '.settings-page .settings-row :where(label, .settings-row__label)'
     );
+    const settingsPage = declarationsFor('.settings-page');
+    const insetDivider = declarationsFor(
+      '.settings-page .settings-card:not(.flex):not(.grid):not(.p-3):not(.p-5):not( .product-plugin-config ) > :not([hidden]) + :not([hidden])::before'
+    );
 
     expect(label.get('font-size')).toBe('0.8125rem');
+    expect(label.get('font-weight')).toBe('400');
     expect(description.get('font-size')).toBe('0.75rem');
+    expect(description.get('color')).toBe(
+      'var(--settings-row-description-color, var(--text-muted))'
+    );
+    expect(settingsPage.get('--settings-row-description-color')).toContain(
+      'var(--text-muted)'
+    );
+    expect(settingsPage.get('--settings-row-divider')).toContain(
+      'var(--border-subtle)'
+    );
+    expect(insetDivider.get('left')).toBe('1rem');
+    expect(insetDivider.get('right')).toBe('1rem');
+    expect(insetDivider.get('height')).toBe('1px');
+    expect(insetDivider.get('background')).toBe('var(--settings-row-divider)');
+
+    // Ensure row typography rules live outside @layer base so Tailwind utilities
+    // on <Label> (text-sm / font-medium) never flatten the label-vs-description step.
+    let labelRuleInLayer = false;
+    stylesheetRoot().walkRules((rule) => {
+      if (
+        rule.selector.replace(/\s+/g, ' ').trim() ===
+        '.settings-page .settings-row :where(label, .settings-row__label)'
+      ) {
+        if (rule.parent?.type === 'atrule' && rule.parent.name === 'layer') {
+          labelRuleInLayer = true;
+        }
+      }
+    });
+    expect(labelRuleInLayer).toBe(false);
 
     const pairingDescription = declarationsFor(
       '.settings-page .settings-pairing-devices__row .settings-row__description'
@@ -761,5 +794,30 @@ describe('settings page alignment', () => {
     expect(urlOpenLink.get('display')).toBe('inline-flex');
     expect(urlOpenLink.get('width')).toBe('32px');
     expect(urlOpenLink.get('height')).toBe('32px');
+  });
+
+  it('uses min-height instead of fixed height on generic settings buttons so multi-line row buttons expand cleanly', () => {
+    const genericButtonDeclarations = new Map<string, string>();
+    stylesheetRoot().walkRules((rule) => {
+      if (rule.parent?.type === 'atrule' && rule.parent.name !== 'layer') {
+        return;
+      }
+      const normalized = rule.selector.replace(/\s+/g, ' ').trim();
+      if (
+        normalized.includes(
+          ":where( button:not(.astryx-button):not([role='switch'])"
+        ) ||
+        normalized.includes(
+          ":where(button:not(.astryx-button):not([role='switch'])"
+        )
+      ) {
+        rule.walkDecls((declaration) => {
+          genericButtonDeclarations.set(declaration.prop, declaration.value);
+        });
+      }
+    });
+
+    expect(genericButtonDeclarations.get('min-height')).toBe('2rem');
+    expect(genericButtonDeclarations.get('height')).toBeUndefined();
   });
 });

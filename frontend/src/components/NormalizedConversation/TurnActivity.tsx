@@ -48,6 +48,10 @@ import {
   SecretRequestCard,
   isRequestSecretTool,
 } from './tools/SecretRequestCard';
+import {
+  ComputerControlRequestCard,
+  isComputerControlRequestTool,
+} from './tools/ComputerControlRequestCard';
 import { GoalToolCall, isGoalToolUse } from './tools/GoalToolCall';
 import {
   groupConsecutiveBackgroundTasks,
@@ -563,6 +567,7 @@ export function TurnActivity({
             isSubagent: isNativeSubagentTool(item.use),
             isAskQuestion: isAskQuestionTool(item.use),
             isSecretRequest: isRequestSecretTool(item.use),
+            isComputerControlRequest: isComputerControlRequestTool(item.use),
             isGoal: isGoalToolUse(item.use),
           },
         ];
@@ -617,6 +622,7 @@ export function TurnActivity({
         }
         if (entry.isSubagent) return false;
         if (entry.isSecretRequest) return false;
+        if (entry.isComputerControlRequest) return false;
         if (isRenderableAskQuestionEntry(entry)) return false;
         if (entry.toolUseId && folded.hiddenToolUseIds.has(entry.toolUseId)) {
           return false;
@@ -647,6 +653,10 @@ export function TurnActivity({
   );
   const secretRequestEntries = useMemo(
     () => entries.filter((entry) => entry.isSecretRequest),
+    [entries]
+  );
+  const computerControlRequestEntries = useMemo(
+    () => entries.filter((entry) => entry.isComputerControlRequest),
     [entries]
   );
   const hostDelegationEntries = useMemo(
@@ -1043,6 +1053,21 @@ export function TurnActivity({
         alwaysVisible: true,
         content: (
           <SecretRequestCard
+            use={use}
+            result={result}
+            conversationId={attempt.session?.id ?? null}
+          />
+        ),
+      })
+    ),
+    ...computerControlRequestEntries.map(
+      ({ use, result, toolUseId, index }): ActivityEntry => ({
+        kind: 'visible',
+        key: `tool-batch:${turnId}:${toolUseId || index}`,
+        index,
+        alwaysVisible: true,
+        content: (
+          <ComputerControlRequestCard
             use={use}
             result={result}
             conversationId={attempt.session?.id ?? null}

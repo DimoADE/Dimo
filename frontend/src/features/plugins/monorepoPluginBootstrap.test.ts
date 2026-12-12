@@ -220,8 +220,7 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
     ).toBeTypeOf('function');
     expect(
       viewRegistry.get('dimo-plugin-computer-use:computer-use-status')
-        ?.component
-    ).toBeTypeOf('function');
+    ).toBeUndefined();
     expect(
       settingsPageRegistry
         .getAll()

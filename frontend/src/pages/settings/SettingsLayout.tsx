@@ -19,12 +19,12 @@ import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   Bot,
+  BotMessageSquare,
   BookOpenText,
   ChevronDown,
   FileText,
   FolderKanban,
   GitBranch,
-  GitFork,
   Globe,
   Keyboard,
   MessageSquareText,
@@ -121,12 +121,6 @@ export const SETTINGS_NAV_GROUPS: Omit<SettingsNavGroup, 'id'>[] = [
         capability: 'application.call',
       },
       {
-        path: '/settings/worktrees',
-        labelKey: 'worktrees',
-        icon: GitFork,
-        capability: 'application.call',
-      },
-      {
         path: '/settings/browser',
         labelKey: 'browser',
         icon: Globe,
@@ -141,6 +135,12 @@ export const SETTINGS_NAV_GROUPS: Omit<SettingsNavGroup, 'id'>[] = [
         path: '/settings/agents',
         labelKey: 'agents',
         icon: Bot,
+        capability: 'application.call',
+      },
+      {
+        path: '/settings/bots',
+        labelKey: 'bots',
+        icon: BotMessageSquare,
         capability: 'application.call',
       },
       {
@@ -460,6 +460,7 @@ export function SettingsLayout() {
       ) : null}
       <div className="flex min-h-0 flex-1">
         <aside
+          data-overlay-scrollbar="off"
           className={cn(
             'settings-sidebar flex min-h-0 w-44 shrink-0 flex-col overflow-hidden p-2.5',
             settingsNavFloat ? 'm-3' : 'settings-sidebar--flush'

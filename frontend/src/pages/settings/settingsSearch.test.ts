@@ -47,14 +47,35 @@ describe('SETTINGS_SEARCH_ENTRIES', () => {
     );
   });
 
-  it('indexes worktree settings under /settings/worktrees rather than version-control', () => {
+  it('indexes Bots settings under /settings/bots rather than general', () => {
+    const byId = new Map(SETTINGS_SEARCH_ENTRIES.map((e) => [e.id, e]));
+    expect(byId.get('general.multiAgentTitle')).toBeUndefined();
+    expect(byId.get('general.multiAgentHideBotSessions')).toBeUndefined();
+    for (const key of [
+      'nav.bots',
+      'bots.switchesTitle',
+      'bots.enabledLabel',
+      'bots.hideBotSessionsLabel',
+      'bots.templatesTitle',
+      'bots.connectionsTitle',
+    ]) {
+      expect(byId.get(key)?.path).toBe('/settings/bots');
+    }
+  });
+
+  it('indexes worktree and cleanup settings under /settings/projects rather than version-control', () => {
     const byId = new Map(SETTINGS_SEARCH_ENTRIES.map((e) => [e.id, e]));
     for (const key of [
-      'versionControl.worktreeSectionTitle',
-      'versionControl.workspaceDirLabel',
-      'versionControl.branchPrefixLabel',
+      'projects.globalProjectTitle',
+      'projects.worktreeDirLabel',
+      'projects.autoCleanupTitle',
+      'projects.protectionTitle',
+      'projects.protectUncommittedTitle',
+      'worktrees.keepUnmergedBranch',
+      'worktrees.createCommand',
+      'worktrees.cleanupThreshold',
     ]) {
-      expect(byId.get(key)?.path).toBe('/settings/worktrees');
+      expect(byId.get(key)?.path).toBe('/settings/projects');
     }
   });
 });

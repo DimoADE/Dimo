@@ -154,6 +154,7 @@ const BOOLEAN_FLAGS = new Set([
   'local',
   'rotate-token',
   'idle',
+  'screen',
 ]);
 
 const GLOBAL_VALUE_FLAGS = new Set([

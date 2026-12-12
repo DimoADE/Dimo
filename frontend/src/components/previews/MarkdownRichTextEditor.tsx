@@ -93,7 +93,7 @@ export function MarkdownMermaidPreviewPlugin() {
 
     const syncMermaidBlocks = () => {
       const nextTargets: MermaidBlockTarget[] = [];
-      const activeHosts = new Set<HTMLElement>();
+      const activeHosts = new WeakSet<HTMLElement>();
 
       editor.getEditorState().read(() => {
         for (const node of $getRoot().getChildren()) {

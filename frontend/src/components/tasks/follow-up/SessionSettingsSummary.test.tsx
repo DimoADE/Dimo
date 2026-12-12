@@ -202,7 +202,10 @@ describe('SessionSettingsSummary', () => {
     expect(container.querySelector('.lucide-zap')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('session-settings-summary'));
-    expect(screen.getByText('开启')).toHaveClass('text-primary');
+    expect(screen.getByRole('switch', { name: 'Fast mode' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     rerender(
       <SessionSettingsSummary
@@ -221,7 +224,7 @@ describe('SessionSettingsSummary', () => {
     ).not.toHaveTextContent('Fast');
   });
 
-  it('opens an option row into its choices and toggles Fast in place', async () => {
+  it('opens option rows into secondary lists and toggles Fast in place', async () => {
     const user = userEvent.setup();
     const onSelectConfigOption = vi.fn();
     render(
@@ -234,11 +237,17 @@ describe('SessionSettingsSummary', () => {
 
     await user.click(screen.getByRole('button', { name: /本次会话/ }));
     await user.click(screen.getByText('Model'));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '5.6 Sol' }));
+    await user.click(await screen.findByRole('menuitem', { name: '5.6 Sol' }));
     expect(onSelectConfigOption).toHaveBeenCalledWith('model', 'sol');
 
-    await user.click(screen.getByRole('button', { name: /本次会话/ }));
-    await user.click(screen.getByText('Fast'));
+    await user.click(screen.getByText('推理强度'));
+    await user.click(await screen.findByRole('menuitem', { name: '中' }));
+    expect(onSelectConfigOption).toHaveBeenCalledWith(
+      'reasoning_effort',
+      'medium'
+    );
+
+    await user.click(screen.getByRole('switch', { name: 'Fast' }));
     expect(onSelectConfigOption).toHaveBeenCalledWith('fast_mode', 'true');
   });
 
@@ -341,7 +350,7 @@ describe('SessionSettingsSummary', () => {
     );
   });
 
-  it('shows Agent full access as the compact 完全访问 label', async () => {
+  it('shows Agent full access as the compact 完全访问 label in the secondary mode list', async () => {
     const user = userEvent.setup();
     const onSelectMode = vi.fn();
     render(
@@ -364,13 +373,12 @@ describe('SessionSettingsSummary', () => {
 
     await user.click(screen.getByRole('button', { name: '本次会话: Agent' }));
     await user.click(screen.getByText('会话模式'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '允许危险操作关闭' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '完全访问' }));
+    await user.click(await screen.findByRole('menuitem', { name: '完全访问' }));
 
     expect(onSelectMode).toHaveBeenCalledWith('bypassPermissions');
   });
 
-  it('keeps the closed summary compact and renders the left AgentRail only inside the expanded popover', async () => {
+  it('renders the labeled left AgentRail with a right detail card and resets drill-down when switching agents', async () => {
     const user = userEvent.setup();
     const onChangeExecutorProfile = vi.fn();
     render(
@@ -429,42 +437,33 @@ describe('SessionSettingsSummary', () => {
       'bg-popover'
     );
     expect(outerPopover).not.toHaveClass('border-2');
-    expect(layeredShell).toHaveClass(
-      'flex',
-      'min-h-[11rem]',
-      'items-stretch',
-      'p-1'
-    );
+    expect(layeredShell).toHaveClass('flex', 'min-h-[9.5rem]', 'items-stretch');
     expect(railContainer).toHaveClass(
-      'absolute',
-      'inset-0',
       'overflow-y-auto',
       '[scrollbar-width:none]',
-      '[&::-webkit-scrollbar]:hidden',
-      'bg-muted'
+      '[&::-webkit-scrollbar]:hidden'
     );
     expect(railContainer).toHaveAttribute('data-overlay-scrollbar', 'off');
     expect(railContainer.parentElement).toHaveClass(
-      'overflow-hidden',
-      'rounded-md',
+      'border-r',
+      'border-border/70',
       'bg-muted'
     );
-    expect(railContainer).not.toHaveClass('bg-[var(--surface-sidebar)]');
-    expect(railContainer).not.toHaveClass('bg-popover');
-    expect(detailCard).toHaveClass('min-h-[10.5rem]', 'bg-popover', 'p-1');
-    expect(detailCard).not.toHaveClass('border');
-    expect(detailCard).not.toHaveClass('border-border/80');
-    expect(
-      within(detailCard).queryByText('Claude Code')
-    ).not.toBeInTheDocument();
-    expect(within(detailCard).queryByText('本次会话')).not.toBeInTheDocument();
+    expect(detailCard).toHaveClass('bg-popover', 'flex-col');
+    expect(within(detailCard).getByText('Claude Code')).toBeInTheDocument();
     expect(within(detailCard).getByText('Model')).toBeInTheDocument();
+
+    await user.click(within(detailCard).getByText('Model'));
+    expect(
+      within(detailCard).getByRole('menuitem', { name: '5.6 Sol' })
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole('radio', { name: 'Codex' }));
     expect(onChangeExecutorProfile).toHaveBeenCalledWith({
       executor: 'codex',
       variant: null,
     });
+    expect(within(detailCard).getByText('Model')).toBeInTheDocument();
     expect(
       screen.getByRole('radiogroup', { name: '切换 Agent' })
     ).toBeInTheDocument();
@@ -733,9 +732,7 @@ describe('SessionSettingsSummary', () => {
       screen.queryByRole('menuitem', { name: 'google/Gemini 2.5 Flash' })
     ).not.toBeInTheDocument();
 
-    fireEvent.pointerMove(screen.getByTestId('model-provider-google'), {
-      pointerType: 'mouse',
-    });
+    await user.click(screen.getByTestId('model-provider-google'));
 
     const flash = await screen.findByRole('menuitem', {
       name: 'Gemini 2.5 Flash',
@@ -747,7 +744,7 @@ describe('SessionSettingsSummary', () => {
       screen.queryByRole('menuitem', { name: 'Beam Free' })
     ).not.toBeInTheDocument();
 
-    fireEvent.click(flash);
+    await user.click(flash);
     expect(onSelectConfigOption).toHaveBeenCalledWith(
       'model',
       'google/gemini-2.5-flash'

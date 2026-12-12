@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { lazy } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -682,7 +688,7 @@ describe('SettingsLayout window title', () => {
         Array.from(aiGroup.querySelectorAll('button')).map((b) =>
           b.textContent?.trim()
         )
-      ).toEqual(['Agent', 'Skill', 'MCP', '消息渠道']);
+      ).toEqual(['Agent', 'Bots', 'Skill', 'MCP', '消息渠道']);
 
       expect(
         Array.from(humanGroup.querySelectorAll('button')).map((b) =>
@@ -695,8 +701,7 @@ describe('SettingsLayout window title', () => {
         '快捷指令',
         '交互',
         '版本管理',
-        '项目与关联',
-        '工作树',
+        '项目',
         '浏览器',
       ]);
 
@@ -820,7 +825,7 @@ describe('SettingsLayout menu float', () => {
     const nav = sidebar?.querySelector('.settings-nav-groups');
 
     expect(sidebar).toHaveClass('flex', 'flex-col', 'overflow-hidden');
-    expect(sidebar).not.toHaveAttribute('data-overlay-scrollbar', 'off');
+    expect(sidebar).toHaveAttribute('data-overlay-scrollbar', 'off');
     expect(sidebar).not.toHaveClass('overflow-y-auto');
     expect(search).toHaveClass('shrink-0');
     expect(nav).toHaveClass('min-h-0', 'h-full', 'overflow-y-auto');

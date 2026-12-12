@@ -145,36 +145,48 @@ function isRootVisible(root: HTMLElement): boolean {
 }
 
 export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
-  const labels = new Set<HTMLElement>();
-  const pendingResizeLabels = new Set<HTMLElement>();
+  const watchedLabels = new WeakSet<HTMLElement>();
+  const refByLabel = new WeakMap<HTMLElement, WeakRef<HTMLElement>>();
+  const labelRefs = new Set<WeakRef<HTMLElement>>();
+  const pendingResizeRefs = new Set<WeakRef<HTMLElement>>();
   let active: HTMLElement | null = null;
   let resizeFrame = 0;
+
+  const refFor = (label: HTMLElement): WeakRef<HTMLElement> => {
+    let ref = refByLabel.get(label);
+    if (!ref) {
+      ref = new WeakRef(label);
+      refByLabel.set(label, ref);
+    }
+    return ref;
+  };
 
   const flushPendingResizes = () => {
     resizeFrame = 0;
     if (!isRootVisible(root)) {
-      pendingResizeLabels.clear();
+      pendingResizeRefs.clear();
       return;
     }
-    for (const label of pendingResizeLabels) {
-      if (!label.isConnected || !labels.has(label)) continue;
+    for (const ref of pendingResizeRefs) {
+      const label = ref.deref();
+      if (!label || !label.isConnected || !watchedLabels.has(label)) continue;
       const overflow = syncOverflowMarker(label);
       if (label === active) {
         shiftText(label, overflow, !prefersReducedMarquee(label));
       }
     }
-    pendingResizeLabels.clear();
+    pendingResizeRefs.clear();
   };
 
   const resize = new ResizeObserver((entries) => {
     if (!isRootVisible(root)) return;
     for (const entry of entries) {
       const label = entry.target;
-      if (label instanceof HTMLElement && labels.has(label)) {
-        pendingResizeLabels.add(label);
+      if (label instanceof HTMLElement && watchedLabels.has(label)) {
+        pendingResizeRefs.add(refFor(label));
       }
     }
-    if (pendingResizeLabels.size === 0 || resizeFrame !== 0) return;
+    if (pendingResizeRefs.size === 0 || resizeFrame !== 0) return;
     const view = root.ownerDocument.defaultView;
     if (!view) {
       flushPendingResizes();
@@ -184,10 +196,18 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
   });
 
   const forgetDisconnected = () => {
-    for (const label of labels) {
+    for (const ref of labelRefs) {
+      const label = ref.deref();
+      if (!label) {
+        labelRefs.delete(ref);
+        pendingResizeRefs.delete(ref);
+        continue;
+      }
       if (label.isConnected) continue;
-      labels.delete(label);
-      pendingResizeLabels.delete(label);
+      labelRefs.delete(ref);
+      pendingResizeRefs.delete(ref);
+      watchedLabels.delete(label);
+      refByLabel.delete(label);
       resize.unobserve(label);
       marqueeAnimations.get(label)?.cancel();
       marqueeAnimations.delete(label);
@@ -196,8 +216,9 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
   };
 
   const watch = (label: HTMLElement) => {
-    if (labels.has(label)) return;
-    labels.add(label);
+    if (watchedLabels.has(label)) return;
+    watchedLabels.add(label);
+    labelRefs.add(refFor(label));
     resize.observe(label);
     syncOverflowMarker(label);
   };
@@ -259,8 +280,11 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
     let shouldScan = false;
     for (const record of records) {
       if (record.type !== 'childList') continue;
-      if (record.target instanceof HTMLElement && labels.has(record.target)) {
-        pendingResizeLabels.add(record.target);
+      if (
+        record.target instanceof HTMLElement &&
+        watchedLabels.has(record.target)
+      ) {
+        pendingResizeRefs.add(refFor(record.target));
       }
       if (!shouldScan) {
         for (const node of record.addedNodes) {
@@ -270,11 +294,11 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
           }
         }
       }
-      if (!shouldScan && record.removedNodes.length > 0 && labels.size > 0) {
+      if (!shouldScan && record.removedNodes.length > 0 && labelRefs.size > 0) {
         shouldScan = true;
       }
     }
-    if (pendingResizeLabels.size > 0 && resizeFrame === 0) {
+    if (pendingResizeRefs.size > 0 && resizeFrame === 0) {
       const view = root.ownerDocument.defaultView;
       if (view) {
         resizeFrame = view.requestAnimationFrame(flushPendingResizes);
@@ -296,7 +320,7 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
   return () => {
     mutations.disconnect();
     resize.disconnect();
-    pendingResizeLabels.clear();
+    pendingResizeRefs.clear();
     if (scanFrame !== 0) {
       root.ownerDocument.defaultView?.cancelAnimationFrame(scanFrame);
     }
@@ -307,11 +331,13 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
     root.removeEventListener('pointerout', onOut);
     root.removeEventListener('focusin', onOver);
     root.removeEventListener('focusout', onOut);
-    for (const label of labels) {
+    for (const ref of labelRefs) {
+      const label = ref.deref();
+      if (!label) continue;
       marqueeAnimations.get(label)?.cancel();
       marqueeAnimations.delete(label);
     }
-    labels.clear();
+    labelRefs.clear();
     active = null;
   };
 }

@@ -541,7 +541,7 @@ export function SystemSettings() {
 
   return (
     <div className="settings-content">
-      <div className="space-y-7">
+      <div className="settings-sections">
         <SettingsSection icon={HardDrive} title={t('system.storageTitle')}>
           <div className="settings-row settings-row--stacked">
             <div className="settings-row__stack">
@@ -634,74 +634,78 @@ export function SystemSettings() {
         />
 
         <SettingsSection icon={Cpu} title={t('system.featuresTitle')}>
-          <div className="settings-row">
-            <div className="min-w-0">
-              <Label htmlFor="system-proxy-mode">
-                {t('system.proxyTitle')}
-              </Label>
-              <p className="settings-row__description">
-                {proxyDraft.mode === 'auto'
-                  ? proxyDetectionCopy(proxyDraft, t)
-                  : t('system.proxyManualHint')}
-              </p>
+          <div className="settings-item">
+            <div className="settings-row">
+              <div className="min-w-0">
+                <Label htmlFor="system-proxy-mode">
+                  {t('system.proxyTitle')}
+                </Label>
+                <p className="settings-row__description">
+                  {proxyDraft.mode === 'auto'
+                    ? proxyDetectionCopy(proxyDraft, t)
+                    : t('system.proxyManualHint')}
+                </p>
+              </div>
+              <Select
+                value={proxyDraft.mode}
+                onValueChange={(value: SystemProxySettings['mode']) => {
+                  const previous = proxyDraftRef.current;
+                  updateProxyDraft({
+                    ...previous,
+                    mode: value,
+                    proxy_url:
+                      value === 'manual' &&
+                      !previous.proxy_url?.trim() &&
+                      previous.detected_source !== 'pac'
+                        ? (previous.detected_url ?? previous.proxy_url)
+                        : previous.proxy_url,
+                  });
+                }}
+                disabled={proxyLoading}
+              >
+                <SelectTrigger id="system-proxy-mode" className="!w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="auto">
+                    {t('system.proxyModeAuto')}
+                  </SelectItem>
+                  <SelectItem value="manual">
+                    {t('system.proxyModeManual')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <Select
-              value={proxyDraft.mode}
-              onValueChange={(value: SystemProxySettings['mode']) => {
-                const previous = proxyDraftRef.current;
-                updateProxyDraft({
-                  ...previous,
-                  mode: value,
-                  proxy_url:
-                    value === 'manual' &&
-                    !previous.proxy_url?.trim() &&
-                    previous.detected_source !== 'pac'
-                      ? (previous.detected_url ?? previous.proxy_url)
-                      : previous.proxy_url,
-                });
-              }}
-              disabled={proxyLoading}
-            >
-              <SelectTrigger id="system-proxy-mode" className="!w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="auto">
-                  {t('system.proxyModeAuto')}
-                </SelectItem>
-                <SelectItem value="manual">
-                  {t('system.proxyModeManual')}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
 
-          {proxyDraft.mode === 'manual' ? (
-            <div className="settings-row settings-row--stacked">
-              <TextInput
-                label={t('system.proxyUrl')}
-                isLabelHidden
-                value={proxyDraft.proxy_url ?? ''}
-                placeholder="http://127.0.0.1:7890"
-                isDisabled={proxyLoading}
-                onChange={(value) =>
-                  updateProxyDraft(
-                    {
-                      ...proxyDraftRef.current,
-                      proxy_url: value,
-                    },
-                    true
-                  )
-                }
-                onBlur={() => void flushProxy()}
-                width="100%"
-                className="[&_input]:text-sm"
-              />
-              <p className="settings-row__description">
-                {t('system.proxyProtocolHint')}
-              </p>
-            </div>
-          ) : null}
+            {proxyDraft.mode === 'manual' ? (
+              <div className="settings-row__nested">
+                <div className="settings-row settings-row--stacked">
+                  <TextInput
+                    label={t('system.proxyUrl')}
+                    isLabelHidden
+                    value={proxyDraft.proxy_url ?? ''}
+                    placeholder="http://127.0.0.1:7890"
+                    isDisabled={proxyLoading}
+                    onChange={(value) =>
+                      updateProxyDraft(
+                        {
+                          ...proxyDraftRef.current,
+                          proxy_url: value,
+                        },
+                        true
+                      )
+                    }
+                    onBlur={() => void flushProxy()}
+                    width="100%"
+                    className="[&_input]:text-sm"
+                  />
+                  <p className="settings-row__description">
+                    {t('system.proxyProtocolHint')}
+                  </p>
+                </div>
+              </div>
+            ) : null}
+          </div>
 
           {localDesktopHost ? (
             <div className="settings-row">
@@ -783,8 +787,8 @@ export function SystemSettings() {
         ) : null}
 
         <SettingsSection icon={Trash2} title={t('system.clearLocalDataTitle')}>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-sm font-medium">
+          <div className="settings-row">
+            <span className="settings-row__label">
               {t('system.clearLocalDataLabel')}
             </span>
             <Button

@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// Regression: the computer-use status item used to be registered as a slot
-// *component*, so <Slot name="status.after-mcp" /> rendered the full window
-// picker (view.tsx status branch) inline on every screen, including the
-// start/welcome page. The status item must be a plain button whose UI comes
-// from the registered popover view.
+// Regression: computer-use uses OS-level fast authorization and must not
+// register a main-window status bar icon or full-screen tab view; it only
+// exposes its Settings page (`computer-use`).
 describe('computer-use plugin registration', () => {
-  it('registers the status item without an inline component', async () => {
+  it('registers only the settings page without a status bar item or tab view', async () => {
     const statusItems: Array<Record<string, unknown>> = [];
     const views: Array<Record<string, unknown>> = [];
     const settingsPages: Array<Record<string, unknown>> = [];
@@ -37,17 +35,8 @@ describe('computer-use plugin registration', () => {
     const mod = await import('../../../../plugins/computer-use/app/main.js');
     await mod.default.activate(ctx as never);
 
-    const status = statusItems.find((c) => c.id === 'computer-use-status');
-    expect(status).toBeDefined();
-    expect(status?.slot).toBe('status.after-mcp');
-    expect(status?.component).toBeUndefined();
-    expect(status?.render).toBeUndefined();
-
-    // Popover view still available for the status button.
-    expect(
-      views.some((v) => v.id === 'computer-use-status' && v.component)
-    ).toBe(true);
-    // No tab view that IDELayout could render as a full-screen overlay.
+    expect(statusItems).toHaveLength(0);
+    expect(views.some((v) => v.id === 'computer-use-status')).toBe(false);
     expect(views.some((v) => v.kind === 'tab' || v.slot === 'tab.main')).toBe(
       false
     );

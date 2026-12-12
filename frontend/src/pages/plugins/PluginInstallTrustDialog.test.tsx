@@ -122,4 +122,38 @@ describe('PluginInstallTrustDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /安装|install/i }));
     expect(onConfirm).toHaveBeenCalled();
   });
+
+  it('keeps dialog open with live stage progress and disabled actions while installing', () => {
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn();
+    render(
+      <PluginInstallTrustDialog
+        listing={listing()}
+        installing
+        progress={{
+          stage: 'downloading',
+          percent: 42,
+          downloadedBytes: 1024 * 1024,
+          totalBytes: 2.5 * 1024 * 1024,
+        }}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />
+    );
+
+    expect(
+      screen.getByRole('heading', { name: /正在安装插件|Installing plugin/ })
+    ).toBeVisible();
+    const bar = screen.getByRole('progressbar');
+    expect(bar).toHaveAttribute('aria-valuenow', '42');
+    expect(screen.getByText('42%')).toBeVisible();
+    expect(screen.getByText('1.0 MB / 2.5 MB')).toBeVisible();
+    expect(
+      screen.getByText(/正在下载插件包|Downloading plugin package/)
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: /取消|cancel/i })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: /正在安装中|Installing/ })
+    ).toBeDisabled();
+  });
 });

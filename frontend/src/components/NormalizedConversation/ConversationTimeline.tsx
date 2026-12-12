@@ -1,3 +1,4 @@
+import { useTimelineTurnActions } from './useTimelineTurnActions';
 import {
   conversationRuntimeStatus,
   requestStatusKey,
@@ -10,7 +11,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { ConversationTimelineSkeleton } from '@/components/logs/ConversationTimelineSkeleton';
@@ -19,14 +19,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAppContextMenu } from '@/components/context-menu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
-import {
-  buildConversationResourceMenuItems,
-  findConversationResourceTarget,
-  type ConversationResourceTarget,
-} from '@/components/NormalizedConversation/conversationResourceContextMenu';
-import { desktopApi } from '@/lib/api/misc';
+import { findConversationResourceTarget } from '@/components/NormalizedConversation/conversationResourceContextMenu';
 import { projectsApi, sessionsApi } from '@/lib/api';
-import { openInSystemBrowser } from '@/hooks/useOpenLink';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
 import { copyConversationMarkdown } from '@/lib/copyConversationMarkdown';
 import { exportConversation } from '@/lib/exportConversation';
@@ -40,8 +34,6 @@ import type {
   AgentKind,
   AgentPermissionResponse,
   AgentSessionConfigOption,
-  ConversationFileChange,
-  MessageTurn,
   TaskWithAttemptStatus,
   TimelineRow,
 } from 'shared/types';
@@ -51,6 +43,7 @@ import {
   PermissionRequestCard,
   type PermissionLinkAndAllowParams,
 } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import { PluginConfirmStack } from '@/components/NormalizedConversation/conversation/PluginConfirmCard';
 import { SESSION_EXTRA_DIRECTORIES_QUERY_KEY } from '@/components/tasks/follow-up/SessionLinkedDirectoriesPopover';
 import { SessionAsyncTaskBar } from '@/components/NormalizedConversation/conversation/SessionAsyncTaskBar';
 import { SessionGoalBar } from '@/components/NormalizedConversation/conversation/SessionGoalBar';
@@ -72,27 +65,13 @@ import {
 import { SubagentLifecycleProvider } from '@/components/NormalizedConversation/tools/SubagentLifecycleContext';
 import { ConversationStatusDock } from '@/components/tasks/follow-up/ConversationStatusDock';
 import { PluginTimelineCards } from '@/components/plugins/PluginTimelineCards';
-import { agentsApi } from '@/features/agents/api';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
 import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
-import { conversationApi } from '@/features/conversation/conversationApi';
 import { buildForkTargetSubmenu } from '@/features/conversation/ForkTargetMenu';
-import {
-  beginPendingForkHandoff,
-  endPendingForkHandoff,
-  usePendingForkHandoff,
-} from '@/features/conversation/pendingForkStore';
+import { usePendingForkHandoff } from '@/features/conversation/pendingForkStore';
 import { ConversationChildrenSummary } from '@/features/conversation/ConversationChildrenSummary';
 import { PiProjectTrustBanner } from '@/features/conversation/PiProjectTrustBanner';
 import { nextSurfaceActive } from '@/features/conversation/surfaceActivity';
-import { sendAgentRuntimeTurn } from '@/features/agents/sendAgentRuntimeTurn';
-import { ConfirmDialog } from '@/components/dialogs';
-import {
-  ResendCheckpointDialog,
-  shouldConfirmResendCheckpoint,
-  type RollbackSafetyReport,
-} from '@/components/dialogs';
-import { loadResendCheckpointPreview } from '@/components/logs/resendCheckpointPreview';
 import { getErrorMessage } from '@/lib/modals';
 import { toast } from '@/components/ui/toast';
 import { SideChatPane } from './sidechat/SideChatPane';
@@ -113,10 +92,7 @@ import { useOptionalConversationStatus } from '@/contexts/ConversationStatusCont
 import { useSessionSurfaceChrome } from '@/contexts/SessionSurfaceChromeContext';
 import { useOptionalKanbanSessionContext } from '@/contexts/KanbanSessionContext';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
-import {
-  resolveResendExecutorProfile,
-  useActiveExecutorProfile,
-} from '@/contexts/ActiveExecutorProfileContext';
+import { useActiveExecutorProfile } from '@/contexts/ActiveExecutorProfileContext';
 import { useAttemptRepo } from '@/hooks/useAttemptRepo';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import {
@@ -573,143 +549,7 @@ const AgentTimelineConversation = forwardRef<
     [attempt.id, panelActions]
   );
 
-  const openResourceContextMenu = useCallback(
-    (event: ReactMouseEvent, resource: ConversationResourceTarget) => {
-      event.preventDefault();
-      event.stopPropagation();
-      open({
-        x: event.clientX,
-        y: event.clientY,
-        items: buildConversationResourceMenuItems(
-          resource,
-          {
-            copyRelativePath: t('common:contextMenu.copyRelativePath'),
-            copyAbsolutePath: t('common:contextMenu.copyAbsolutePath'),
-            openInNewTab: t('common:contextMenu.openInNewTab'),
-            openInFolder: t('common:contextMenu.openInFolder'),
-            openInDefaultBrowser: t('common:contextMenu.openInDefaultBrowser'),
-          },
-          {
-            onCopy: (text) => {
-              void writeClipboardViaBridge(text);
-            },
-            onOpenInNewTab: (target) => {
-              if (target.kind === 'web') {
-                if (panelActions) {
-                  panelActions.openWebPreview(target.href);
-                } else {
-                  void openInSystemBrowser(target.href);
-                }
-                return;
-              }
-              if (target.kind === 'folder') {
-                panelActions?.openDirectoryExplorer(target.absolutePath, {
-                  title: target.relativePath,
-                });
-                return;
-              }
-              panelActions?.openFilePreview(target.absolutePath, {
-                displayPath: target.relativePath,
-                title: target.relativePath,
-              });
-            },
-            onOpenInFolder: (target) => {
-              void desktopApi
-                .revealInFileManager(target.absolutePath)
-                .catch((error) => {
-                  console.error(
-                    'Failed to reveal path in file manager:',
-                    error
-                  );
-                });
-            },
-            onOpenInDefaultBrowser: (target) => {
-              void openInSystemBrowser(target.href);
-            },
-          }
-        ),
-      });
-    },
-    [open, panelActions, t]
-  );
 
-  const timelineRef = useRef(timeline);
-  timelineRef.current = timeline;
-
-  const handleForkFromTurn = useCallback(
-    async (turnId?: string, targetAgentId?: string) => {
-      if (!sessionId) return;
-      const currentTimeline = timelineRef.current;
-      const fromAgent =
-        attempt.session?.agent_id ??
-        attempt.session?.executor ??
-        targetAgentId ??
-        'claude_code';
-      const toAgent = targetAgentId ?? fromAgent;
-      const turnModel = turnId
-        ? currentTimeline.find(
-            (r) =>
-              r.turn.role === 'assistant' &&
-              dimoTurnIdFromTimelineRowId(r.turn.id) === turnId
-          )?.turn.model
-        : null;
-      const fallbackModel = currentTimeline.reduce<string | null>(
-        (acc, r) =>
-          r.turn.role === 'assistant' && r.turn.model ? r.turn.model : acc,
-        null
-      );
-      const pendingId = beginPendingForkHandoff({
-        sessionId,
-        afterTurnId: turnId ?? null,
-        fromAgent,
-        toAgent,
-        fromModelLabel: turnModel ?? fallbackModel,
-      });
-      try {
-        const result = await conversationApi.fork(
-          sessionId,
-          turnId,
-          targetAgentId
-        );
-        if (result.continuity === 'history_only') {
-          toast.warning(
-            t('tasks:hubListItem.forkHistoryOnly', {
-              reason: result.continuityNote,
-            })
-          );
-        }
-        void queryClient?.invalidateQueries({
-          queryKey: ['workspaceSessions', attempt.id],
-        });
-        kanbanSessions?.placeForkedChild(
-          { sessionId: result.conversationId, workspaceId: attempt.id },
-          sessionId
-        );
-        panelActions?.openSessionTab({
-          sessionId: result.conversationId,
-          workspaceId: attempt.id,
-          agentId: toAgent,
-          activate: true,
-        });
-      } catch (error) {
-        toast.error(
-          t('tasks:hubListItem.forkFailed', { error: getErrorMessage(error) })
-        );
-      } finally {
-        endPendingForkHandoff(pendingId);
-      }
-    },
-    [
-      attempt.id,
-      attempt.session?.agent_id,
-      attempt.session?.executor,
-      kanbanSessions,
-      panelActions,
-      queryClient,
-      sessionId,
-      t,
-    ]
-  );
   // The Nth user turn maps to the Nth checkpoint ordinal (see G-R1).
   const userOrdinalByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -805,71 +645,7 @@ const AgentTimelineConversation = forwardRef<
     return map;
   }, [conversation.currentTurnId, sideRows, timeline]);
 
-  const handleUndoTurnChanges = useCallback(
-    async (turnId: string) => {
-      const session = attempt.session;
-      const ordinal = userOrdinalByTurnId.get(turnId);
-      if (!session || ordinal === undefined) return;
 
-      let previewFiles: ConversationFileChange[] = [];
-      try {
-        const preview = await loadResendCheckpointPreview(() =>
-          conversationApi.previewCheckpointFileChanges({
-            conversationId: session.id,
-            ordinal,
-          })
-        );
-        previewFiles = preview.files;
-      } catch {
-        // Fall back to standard confirmation dialog when preview is unavailable.
-      }
-
-      const distinctRepoIds = new Set(
-        previewFiles.map((file) => file.repo_id).filter(Boolean)
-      );
-      let selectedRepoIds: string[] | undefined;
-
-      if (distinctRepoIds.size > 1) {
-        const choice = await ResendCheckpointDialog.show({
-          title: t('timeline.undoTurnTitle'),
-          files: previewFiles,
-          mode: 'undo',
-          onRestoreRepoIds: (repoIds) => {
-            if (repoIds.length < distinctRepoIds.size) {
-              selectedRepoIds = repoIds;
-            }
-          },
-        });
-        if (choice !== 'restore') return;
-      } else {
-        const choice = await ConfirmDialog.show({
-          title: t('conversation:turnFileChanges.undoConfirmTitle'),
-          message: t('conversation:turnFileChanges.undoConfirmMessage'),
-          confirmText: t('conversation:turnFileChanges.undoConfirm'),
-          cancelText: t('common:cancel'),
-          variant: 'destructive',
-        });
-        if (choice !== 'confirmed') return;
-      }
-
-      try {
-        if (selectedRepoIds) {
-          await agentsApi.resetToCheckpoint(
-            session.id,
-            ordinal,
-            true,
-            false,
-            selectedRepoIds
-          );
-        } else {
-          await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
-        }
-      } catch (error) {
-        toast.error(getErrorMessage(error));
-      }
-    },
-    [attempt.session, t, userOrdinalByTurnId]
-  );
 
   const sessionAgentType = (attempt.session?.agent_id ??
     attempt.session?.executor) as AgentKind | null;
@@ -885,135 +661,28 @@ const AgentTimelineConversation = forwardRef<
     ? conversation.sessionConfigOptions
     : EMPTY_TIMELINE_CONFIG_OPTIONS;
 
-  const handleRetry = useCallback(
-    async (
-      turn: MessageTurn,
-      ordinal: number,
-      replacementText?: string
-    ): Promise<boolean> => {
-      const session = attempt.session;
-      if (!session?.executor) return false;
-      const resendPayload = buildResendTurnPayload({
-        turn,
-        replacementText,
-        sessionModes: conversationSessionModes,
-        sessionConfigOptions: conversationSessionConfigOptions,
-      });
-      if (!resendPayload) return false;
 
-      let rollbackFiles: ConversationFileChange[] = [];
-      let previewUnavailable = false;
-      try {
-        const preview = await loadResendCheckpointPreview(() =>
-          conversationApi.previewCheckpointFileChanges({
-            conversationId: session.id,
-            ordinal,
-          })
-        );
-        rollbackFiles = preview.files;
-        previewUnavailable = preview.previewUnavailable;
-      } catch (error) {
-        previewUnavailable = true;
-        console.warn('checkpoint preview unavailable', error);
-      }
+  const {
+    openResourceContextMenu,
+    handleForkFromTurn,
+    handleUndoTurnChanges,
+    handleRetry,
+  } = useTimelineTurnActions({
+    attempt,
+    sessionId,
+    timeline,
+    userOrdinalByTurnId,
+    conversationSessionModes,
+    conversationSessionConfigOptions,
+    conversationResetAndReload,
+    getActiveExecutorProfile,
+    open,
+    panelActions,
+    kanbanSessions,
+    queryClient,
+    t,
+  });
 
-      let safetyReport: RollbackSafetyReport | undefined;
-      if (typeof conversationApi.checkRollbackSafety === 'function') {
-        try {
-          safetyReport = await conversationApi.checkRollbackSafety({
-            conversationId: session.id,
-            ordinal,
-          });
-        } catch (error) {
-          console.warn('rollback safety check unavailable', error);
-        }
-      }
-
-      let restoreFiles = false;
-      let selectedRepoIds: string[] | undefined;
-      if (
-        shouldConfirmResendCheckpoint({
-          files: rollbackFiles,
-          previewUnavailable,
-          safetyReport,
-        })
-      ) {
-        const distinctRepoIds = new Set(
-          rollbackFiles.map((file) => file.repo_id).filter(Boolean)
-        );
-        const choice = await ResendCheckpointDialog.show({
-          title: t('timeline.resendMessageTitle'),
-          files: rollbackFiles,
-          previewUnavailable,
-          safetyReport,
-          onRestoreRepoIds: (repoIds) => {
-            if (
-              distinctRepoIds.size > 1 &&
-              repoIds.length < distinctRepoIds.size
-            ) {
-              selectedRepoIds = repoIds;
-            }
-          },
-        });
-        if (choice === 'dismissed') return false;
-        restoreFiles = choice === 'restore';
-      }
-
-      try {
-        if (restoreFiles) {
-          try {
-            if (selectedRepoIds) {
-              await agentsApi.resetToCheckpoint(
-                session.id,
-                ordinal,
-                true,
-                false,
-                selectedRepoIds
-              );
-            } else {
-              await agentsApi.resetToCheckpoint(
-                session.id,
-                ordinal,
-                true,
-                false
-              );
-            }
-          } catch (error) {
-            console.warn('checkpoint restore skipped', error);
-          }
-        }
-
-        await conversationApi.truncateToTurn({
-          conversationId: session.id,
-          ordinal,
-        });
-        await conversationResetAndReload();
-
-        await sendAgentRuntimeTurn({
-          workspaceId: attempt.id,
-          sessionId: session.id,
-          executorProfileId: resolveResendExecutorProfile(
-            getActiveExecutorProfile(),
-            session.executor as AgentKind
-          ),
-          ...resendPayload,
-        });
-        return true;
-      } catch (error) {
-        toast.error(getErrorMessage(error));
-        return false;
-      }
-    },
-    [
-      attempt.id,
-      attempt.session,
-      conversationResetAndReload,
-      conversationSessionConfigOptions,
-      conversationSessionModes,
-      getActiveExecutorProfile,
-      t,
-    ]
-  );
 
   const handleCancelRuntimeRequest = useCallback(async () => {
     try {
@@ -1671,9 +1340,9 @@ const AgentTimelineConversation = forwardRef<
                       workingDir={workspaceRoot}
                       onRetry={handleRetryLatestTurn}
                     />
-                    {!usesComposerStatusDock &&
-                    pendingPermissions.length > 0 ? (
+                    {!usesComposerStatusDock ? (
                       <div className="sticky bottom-0 z-10 space-y-2 pt-2">
+                        <PluginConfirmStack conversationId={sessionId} />
                         {pendingPermissions.map((request) => (
                           <PermissionRequestCard
                             key={`permission-${request.permission_id}`}
@@ -1792,3 +1461,4 @@ const AgentTimelineConversation = forwardRef<
 });
 
 export default AgentTimelineConversation;
+

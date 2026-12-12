@@ -817,11 +817,9 @@ export function ChatChannelSettings() {
       {tab === 'commands' ? (
         <div role="tabpanel" className="space-y-3">
           <div className="settings-card overflow-hidden rounded-lg border">
-            <div className="flex items-end justify-between gap-3 px-4 py-3">
+            <div className="settings-row items-end">
               <div className="min-w-0 flex-1 space-y-1.5">
-                <Label className="text-sm">
-                  {t('chatChannels.prefixLabel')}
-                </Label>
+                <Label>{t('chatChannels.prefixLabel')}</Label>
                 <TextInput
                   label={t('chatChannels.prefixLabel')}
                   isLabelHidden
@@ -846,10 +844,8 @@ export function ChatChannelSettings() {
                 {t('common:save')}
               </Button>
             </div>
-            <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] px-4 py-3">
-              <Label className="text-sm">
-                {t('chatChannels.messageLanguage')}
-              </Label>
+            <div className="settings-row">
+              <Label>{t('chatChannels.messageLanguage')}</Label>
               <Select
                 value={messageLanguage}
                 onValueChange={(value) => {
@@ -892,15 +888,18 @@ export function ChatChannelSettings() {
             {EVENT_OPTIONS.map((event) => {
               const checked = eventFilter.includes(event.value);
               return (
-                <div key={event.value} className="chat-channel-event">
+                <div
+                  key={event.value}
+                  className="chat-channel-event settings-row"
+                >
                   <div className="min-w-0">
                     <Label
                       htmlFor={`chat-event-${event.value}`}
-                      className="cursor-pointer text-sm font-medium"
+                      className="cursor-pointer"
                     >
                       {t(event.labelKey)}
                     </Label>
-                    <p className="mt-1 text-xs text-muted-foreground">
+                    <p className="settings-row__description">
                       {t(event.descriptionKey)}
                     </p>
                   </div>
@@ -916,15 +915,12 @@ export function ChatChannelSettings() {
                 </div>
               );
             })}
-            <div className="chat-channel-event border-t border-[var(--border-subtle)]">
+            <div className="chat-channel-event settings-row">
               <div className="min-w-0">
-                <Label
-                  htmlFor="chat-include-prompt"
-                  className="cursor-pointer text-sm font-medium"
-                >
+                <Label htmlFor="chat-include-prompt" className="cursor-pointer">
                   {t('chatChannels.includePromptLabel')}
                 </Label>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="settings-row__description">
                   {t('chatChannels.includePromptDescription')}
                 </p>
               </div>
@@ -941,11 +937,11 @@ export function ChatChannelSettings() {
           </div>
 
           <div className="settings-card overflow-hidden rounded-lg border">
-            <div className="px-4 py-3">
+            <div>
               <h3 className="text-sm font-semibold">
                 {t('chatChannels.webhooksTitle')}
               </h3>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="settings-row__description">
                 {t('chatChannels.webhooksDescription')}
               </p>
             </div>
@@ -987,7 +983,7 @@ export function ChatChannelSettings() {
                 </Button>
               </div>
             ))}
-            <div className="flex gap-2 border-t border-[var(--border-subtle)] px-4 py-3">
+            <div className="flex gap-2">
               <TextInput
                 label={t('chatChannels.addWebhook')}
                 isLabelHidden
@@ -1005,23 +1001,23 @@ export function ChatChannelSettings() {
                 {t('chatChannels.addWebhook')}
               </Button>
             </div>
-            <div className="px-4 pb-2 pt-3">
-              <p className="text-sm font-medium">
+            <div className="settings-item">
+              <p className="settings-row__label">
                 {t('chatChannels.webhookPayloadTitle')}
               </p>
-            </div>
-            <div className="chat-channel-payload-list">
-              {WEBHOOK_PAYLOAD_EXAMPLES.map((example) => (
-                <figure
-                  key={example.event}
-                  className="chat-channel-payload-card"
-                >
-                  <figcaption>{t(example.labelKey)}</figcaption>
-                  <pre>
-                    <code>{example.value}</code>
-                  </pre>
-                </figure>
-              ))}
+              <div className="chat-channel-payload-list">
+                {WEBHOOK_PAYLOAD_EXAMPLES.map((example) => (
+                  <figure
+                    key={example.event}
+                    className="chat-channel-payload-card"
+                  >
+                    <figcaption>{t(example.labelKey)}</figcaption>
+                    <pre>
+                      <code>{example.value}</code>
+                    </pre>
+                  </figure>
+                ))}
+              </div>
             </div>
           </div>
         </div>

@@ -162,7 +162,7 @@ export function ExternalEditorPicker({
       : availability[value.editor_type];
 
   return (
-    <div className={cn('space-y-4', className)}>
+    <div className={cn('settings-item', className)}>
       <div className="settings-row">
         <div>
           <Label htmlFor="external-editor-picker">
@@ -236,29 +236,31 @@ export function ExternalEditorPicker({
       </div>
 
       {value?.editor_type === EditorType.CUSTOM ? (
-        <div className="settings-row settings-row--stacked">
-          <div>
-            <Label htmlFor="custom-editor-command">
-              {t('general.customEditorCommand')}
-            </Label>
-            <p className="settings-row__description">
-              {t('general.customEditorCommandHint')}
-            </p>
+        <div className="settings-row__nested">
+          <div className="settings-row settings-row--stacked">
+            <div>
+              <Label htmlFor="custom-editor-command">
+                {t('general.customEditorCommand')}
+              </Label>
+              <p className="settings-row__description">
+                {t('general.customEditorCommandHint')}
+              </p>
+            </div>
+            <TextInput
+              label={t('general.customEditorCommand')}
+              isLabelHidden
+              placeholder={t('general.customEditorCommandPlaceholder')}
+              value={value.custom_command || ''}
+              onChange={(next) =>
+                onChange({
+                  ...value,
+                  custom_command: next || null,
+                })
+              }
+              width="100%"
+              className="[&_input]:text-sm"
+            />
           </div>
-          <TextInput
-            label={t('general.customEditorCommand')}
-            isLabelHidden
-            placeholder={t('general.customEditorCommandPlaceholder')}
-            value={value.custom_command || ''}
-            onChange={(next) =>
-              onChange({
-                ...value,
-                custom_command: next || null,
-              })
-            }
-            width="100%"
-            className="[&_input]:text-sm"
-          />
         </div>
       ) : null}
     </div>

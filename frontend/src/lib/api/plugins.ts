@@ -255,6 +255,44 @@ export interface PluginDiagnostics {
 }
 
 /** One line a plugin Worker wrote to stdout or stderr. */
+export interface PluginConfirmOption {
+  id: string;
+  label: string;
+  style?: 'primary' | 'secondary' | 'danger' | string | null;
+}
+
+export interface ComputerAccessConfirmMetadata {
+  kind: 'computer_access';
+  scope: 'window' | 'app' | 'screen';
+  targetId?: string | null;
+  appName?: string | null;
+  appId?: string | null;
+  windowTitle?: string | null;
+  pid?: number | null;
+  windowCount?: number | null;
+  requestedLevel?: 'read' | 'control' | string | null;
+  stopShortcut?: string | null;
+  thumbnailDataUrl?: string | null;
+}
+
+export interface PendingPluginConfirm {
+  requestId: string;
+  pluginId: string;
+  pluginName: string;
+  conversationId?: string | null;
+  title: string;
+  description: string;
+  detail?: string | null;
+  reason?: string | null;
+  confirmLabel?: string | null;
+  cancelLabel?: string | null;
+  options?: PluginConfirmOption[];
+  metadata?: ComputerAccessConfirmMetadata | Record<string, unknown> | null;
+  timeoutSecs?: number;
+  createdAtMs?: number;
+  expiresAtMs?: number;
+}
+
 export interface PluginLogLine {
   seq: number;
   pluginId: string;
@@ -565,6 +603,25 @@ export function createPluginControlApi(transport: BackendTransport) {
         requestId,
         approved,
       }) as Promise<boolean>,
+    /** Resolves a generic plugin `ui.confirm` prompt with an optional chosen option id. */
+    resolveUserConfirm: (
+      requestId: string,
+      approved: boolean,
+      choice?: string | null
+    ) =>
+      transport.call('plugin_resolve_confirm', {
+        requestId,
+        approved,
+        ...(choice ? { choice } : {}),
+      }) as Promise<boolean>,
+    /** Lists currently pending `ui.confirm` prompts (optionally scoped to one conversation). */
+    listPendingUserConfirms: async (conversationId?: string | null) => {
+      const response = (await transport.call(
+        'plugin_list_pending_confirms',
+        conversationId ? { conversationId } : {}
+      )) as { requests?: PendingPluginConfirm[] } | null;
+      return Array.isArray(response?.requests) ? response.requests : [];
+    },
     contributionCatalog: () =>
       transport.call(
         'plugin_contribution_catalog'

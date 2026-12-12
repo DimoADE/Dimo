@@ -277,9 +277,11 @@ export function attachOverlayScrollbars(
   const reconnectObservers = () => {
     observer.disconnect();
     resizeObserver.disconnect();
-    const targets = new Set<HTMLElement>();
-    if (activeVertical) targets.add(activeVertical);
-    if (activeHorizontal) targets.add(activeHorizontal);
+    const targets: HTMLElement[] = [];
+    if (activeVertical) targets.push(activeVertical);
+    if (activeHorizontal && activeHorizontal !== activeVertical) {
+      targets.push(activeHorizontal);
+    }
     for (const scroller of targets) {
       observer.observe(scroller, {
         childList: true,

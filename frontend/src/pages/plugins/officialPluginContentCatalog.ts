@@ -119,22 +119,16 @@ export const OFFICIAL_PLUGIN_COMPONENTS: Partial<
       content: '电脑控制',
     },
     {
-      path: 'app/status/computer-use-status.md',
-      kind: 'status',
-      title: '电脑控制',
-      content: '电脑控制',
-    },
-    {
       path: 'contents/skills/computer-use/SKILL.md',
       kind: 'skill',
       title: 'Computer Use',
       content: 'Computer Use',
     },
     {
-      path: 'contents/mcps/computer-use.json',
-      kind: 'mcp',
-      title: 'Computer Use MCP',
-      content: 'Computer Use MCP',
+      path: 'contents/cli/computer.json',
+      kind: 'cli',
+      title: 'Computer Use CLI',
+      content: 'dimo x computer',
     },
   ],
   office: [
@@ -693,7 +687,6 @@ const OFFICIAL_COMPONENT_TITLE_KEYS: Record<
   { key: string; zh: string }
 > = {
   'app/settings-pages/computer-use.md': { key: 'computerUse', zh: '电脑控制' },
-  'app/status/computer-use-status.md': { key: 'computerUse', zh: '电脑控制' },
   'contents/workflows/create-document/workflow.json': {
     key: 'createDocument',
     zh: '创建文档',

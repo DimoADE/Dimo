@@ -642,11 +642,9 @@ describe('SessionCreationForm agent capability catalog controls', () => {
     await user.click(screen.getByText('sessionModeSelector.title'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Plan' }));
 
-    await user.click(screen.getByTestId('session-settings-summary'));
     await user.click(screen.getByText('Model'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Opus' }));
 
-    await user.click(screen.getByTestId('session-settings-summary'));
     await user.click(screen.getByText('Fast mode'));
 
     await waitFor(() =>
@@ -778,7 +776,6 @@ describe('SessionCreationForm agent capability catalog controls', () => {
       })
     ).toBeInTheDocument();
 
-    await user.click(summary);
     await user.click(screen.getByText('Model'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Sonnet' }));
 

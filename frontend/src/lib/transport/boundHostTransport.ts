@@ -47,7 +47,7 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'agent-events',
   'terminal-output',
   'terminal-exit',
-  'plugin:browser',
+  'browser:event',
   'plugin-contributions-changed',
   'plugin-conversation-draft-insert',
   'plugin-internal-message',
@@ -56,7 +56,10 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'plugin-notify-toast',
   'plugin-updates-changed',
   'plugin-updates-available',
+  'plugin-install-progress',
   'provider-bind-confirm',
+  'plugin-confirm-request',
+  'plugin-confirm-resolved',
 ] as const;
 
 function isHostPushEvent(event: string): boolean {

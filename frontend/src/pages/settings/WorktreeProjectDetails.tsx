@@ -308,15 +308,9 @@ function ManagedWorkspace({
               className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-2xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               {expanded ? (
-                <ChevronDown
-                  className="h-3 w-3 shrink-0"
-                  aria-hidden="true"
-                />
+                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
               ) : (
-                <ChevronRight
-                  className="h-3 w-3 shrink-0"
-                  aria-hidden="true"
-                />
+                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
               )}
               <span>
                 {t('worktrees.repoCount', { count: memberStatuses.length })}
@@ -639,14 +633,52 @@ function ManagedWorkspace({
   );
 }
 
-export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
+export function ProjectRepoCopyFiles({
+  projectId,
+  hideHeading = false,
+}: {
+  projectId: string;
+  hideHeading?: boolean;
+}) {
   const { t } = useTranslation('settings');
-  const queryClient = useQueryClient();
-
   const { data: repos = [], error: reposError } = useQuery<Repo[]>({
     queryKey: ['projectRepos', projectId],
     queryFn: () => projectsApi.getRepositories(projectId),
   });
+
+  return (
+    <div className="space-y-3">
+      {!hideHeading ? (
+        <h4 className="text-sm font-semibold text-foreground">
+          {t('worktrees.copyFiles')}
+        </h4>
+      ) : null}
+      <p className="settings-row__description">
+        {t('worktrees.copyFilesHint')}
+      </p>
+      {reposError ? (
+        <p role="alert" className="break-all text-sm text-destructive">
+          {String(reposError)}
+        </p>
+      ) : null}
+      {repos.map((repo) => (
+        <RepositoryCopyFiles key={repo.id} repo={repo} />
+      ))}
+    </div>
+  );
+}
+
+export function ProjectWorktreeList({
+  projectId,
+  hideHeading = false,
+  onWorkspacesChanged,
+}: {
+  projectId: string;
+  hideHeading?: boolean;
+  onWorkspacesChanged?: () => void;
+}) {
+  const { t } = useTranslation('settings');
+  const queryClient = useQueryClient();
 
   const { data: allWorkspaces = [], error: workspacesError } = useQuery<
     Workspace[]
@@ -682,6 +714,7 @@ export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
               void queryClient.invalidateQueries({
                 queryKey: ['projectWorkspaces', projectId],
               });
+              onWorkspacesChanged?.();
             }
           }
         );
@@ -700,16 +733,12 @@ export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
       active = false;
       unlisten?.();
     };
-  }, [projectId, queryClient]);
+  }, [onWorkspacesChanged, projectId, queryClient]);
 
   const workspaces = allWorkspaces.filter(
     (workspace) => workspace.use_worktree
   );
-  const error = reposError
-    ? String(reposError)
-    : workspacesError
-      ? String(workspacesError)
-      : '';
+  const error = workspacesError ? String(workspacesError) : '';
 
   const refreshAll = () => {
     void Promise.all([
@@ -719,47 +748,59 @@ export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
       }),
       queryClient.invalidateQueries({ queryKey: ['workspaceRepoStatuses'] }),
     ]);
+    onWorkspacesChanged?.();
   };
 
   return (
-    <div className="space-y-5">
-      <div className="space-y-3">
-        <h4>{t('worktrees.copyFiles')}</h4>
-        <p className="settings-row__description">
-          {t('worktrees.copyFilesHint')}
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        {!hideHeading ? (
+          <h4 className="text-sm font-semibold text-foreground">
+            {t('worktrees.manage')}
+          </h4>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            {t('worktrees.manage')}
+          </span>
+        )}
+        <Button
+          size="sm"
+          variant="outline"
+          className="raised-control h-8"
+          onClick={refreshAll}
+        >
+          {t('worktrees.refresh')}
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="break-all text-sm text-destructive">
+          {error}
         </p>
-        {repos.map((repo) => (
-          <RepositoryCopyFiles key={repo.id} repo={repo} />
+      )}
+      <ul>
+        {workspaces.map((workspace) => (
+          <ManagedWorkspace
+            key={workspace.id}
+            workspace={workspace}
+            projectId={projectId}
+            onChanged={refreshAll}
+          />
         ))}
-      </div>
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <h4>{t('worktrees.manage')}</h4>
-          <Button size="sm" variant="outline" onClick={refreshAll}>
-            {t('worktrees.refresh')}
-          </Button>
-        </div>
-        {error && (
-          <p role="alert" className="break-all text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <ul>
-          {workspaces.map((workspace) => (
-            <ManagedWorkspace
-              key={workspace.id}
-              workspace={workspace}
-              projectId={projectId}
-              onChanged={refreshAll}
-            />
-          ))}
-        </ul>
-        {!error && workspaces.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            {t('worktrees.noWorkspaces')}
-          </p>
-        )}
-      </div>
+      </ul>
+      {!error && workspaces.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          {t('worktrees.noWorkspaces')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
+  return (
+    <div className="space-y-5">
+      <ProjectRepoCopyFiles projectId={projectId} />
+      <ProjectWorktreeList projectId={projectId} />
     </div>
   );
 }

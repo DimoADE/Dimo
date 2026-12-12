@@ -131,7 +131,7 @@ export function SessionComposerInput({
     handleTokenPointerOut,
     handleTokenFocus,
     handleTokenBlur,
-  } = useSessionComposerHover();
+  } = useSessionComposerHover(composerRootRef);
   const agentMentions = useAgentMentions();
   const executor = executorProfile?.executor ?? null;
 

@@ -599,81 +599,76 @@ export function VersionControlSettings() {
           title={t('versionControl.gitVersionSectionTitle')}
           description={t('versionControl.gitVersionSectionDescription')}
         >
-          <div className="space-y-4">
+          <div className="settings-row">
+            <div>
+              <Label>{t('versionControl.currentGitLabel')}</Label>
+              <p className="settings-row__description">
+                {gitStatus?.path ?? t('versionControl.currentGitFallback')}
+              </p>
+            </div>
+            <StatusLine ok={Boolean(gitStatus?.installed)} loading={gitLoading}>
+              {gitStatus?.installed
+                ? (gitStatus.version ?? t('versionControl.gitAvailable'))
+                : (gitStatus?.message ?? t('versionControl.gitNotDetected'))}
+            </StatusLine>
+          </div>
+
+          <div className="settings-item gap-2">
             <div className="settings-row">
               <div>
-                <Label>{t('versionControl.currentGitLabel')}</Label>
+                <Label>{t('versionControl.customGitPathLabel')}</Label>
                 <p className="settings-row__description">
-                  {gitStatus?.path ?? t('versionControl.currentGitFallback')}
+                  {t('versionControl.customGitPathDescription')}
                 </p>
               </div>
-              <StatusLine
-                ok={Boolean(gitStatus?.installed)}
-                loading={gitLoading}
-              >
-                {gitStatus?.installed
-                  ? (gitStatus.version ?? t('versionControl.gitAvailable'))
-                  : (gitStatus?.message ?? t('versionControl.gitNotDetected'))}
-              </StatusLine>
-            </div>
-
-            <div className="space-y-2">
-              <div className="settings-row">
-                <div>
-                  <Label>{t('versionControl.customGitPathLabel')}</Label>
-                  <p className="settings-row__description">
-                    {t('versionControl.customGitPathDescription')}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <TextInput
-                    label={t('versionControl.customGitPathLabel')}
-                    isLabelHidden
-                    value={customGitPath}
-                    onChange={setCustomGitPath}
-                    placeholder={t('versionControl.customGitPathPlaceholder')}
-                    width="220px"
-                    className="w-[220px] [&_input]:text-sm"
-                  />
-                  <Button
-                    variant="outline"
-                    type="button"
-                    onClick={handleTestGitPath}
-                    disabled={gitLoading}
-                  >
-                    {gitLoading ? (
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="mr-2 h-4 w-4" />
-                    )}
-                    {t('versionControl.detect')}
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() =>
-                      handleSaveGitPath(customGitPath.trim() || null)
-                    }
-                    disabled={gitSaving}
-                  >
-                    {gitSaving ? (
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                    ) : null}
-                    {t('common:save')}
-                  </Button>
-                </div>
-              </div>
-              {cliSettings?.git_custom_path ? (
+              <div className="flex shrink-0 items-center gap-2">
+                <TextInput
+                  label={t('versionControl.customGitPathLabel')}
+                  isLabelHidden
+                  value={customGitPath}
+                  onChange={setCustomGitPath}
+                  placeholder={t('versionControl.customGitPathPlaceholder')}
+                  width="220px"
+                  className="w-[220px] [&_input]:text-sm"
+                />
                 <Button
-                  className="w-fit"
-                  variant="ghost"
+                  variant="outline"
                   type="button"
-                  onClick={() => handleSaveGitPath(null)}
+                  onClick={handleTestGitPath}
+                  disabled={gitLoading}
+                >
+                  {gitLoading ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="mr-2 h-4 w-4" />
+                  )}
+                  {t('versionControl.detect')}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() =>
+                    handleSaveGitPath(customGitPath.trim() || null)
+                  }
                   disabled={gitSaving}
                 >
-                  {t('versionControl.useSystemGit')}
+                  {gitSaving ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  {t('common:save')}
                 </Button>
-              ) : null}
+              </div>
             </div>
+            {cliSettings?.git_custom_path ? (
+              <Button
+                className="w-fit"
+                variant="ghost"
+                type="button"
+                onClick={() => handleSaveGitPath(null)}
+                disabled={gitSaving}
+              >
+                {t('versionControl.useSystemGit')}
+              </Button>
+            ) : null}
           </div>
         </SettingsSection>
 
@@ -682,100 +677,104 @@ export function VersionControlSettings() {
           title={t('versionControl.commitReminderSectionTitle')}
           description={t('versionControl.commitReminderSectionDescription')}
         >
-          <div className="settings-row">
-            <div>
-              <Label id="commit-reminder-enabled-label">
-                {t('versionControl.enableCommitReminderLabel')}
-              </Label>
-              <p className="settings-row__description">
-                {t('versionControl.enableCommitReminderDescription')}
-              </p>
-            </div>
-            <Switch
-              aria-label={t('versionControl.enableCommitReminderLabel')}
-              checked={draft.commit_reminder_enabled ?? true}
-              onCheckedChange={(checked) =>
-                updateDraft({ commit_reminder_enabled: checked })
-              }
-            />
-          </div>
-          <fieldset
-            className="settings-subrows"
-            aria-labelledby="commit-reminder-enabled-label"
-            disabled={!draft.commit_reminder_enabled}
-          >
+          <div className="settings-item">
             <div className="settings-row">
-              <div className="settings-row__copy">
-                <Label htmlFor="commit-reminder-mode">
-                  {t('versionControl.commitReminderModeLabel')}
+              <div>
+                <Label id="commit-reminder-enabled-label">
+                  {t('versionControl.enableCommitReminderLabel')}
                 </Label>
                 <p className="settings-row__description">
-                  {t('versionControl.commitReminderModeDescription')}
+                  {t('versionControl.enableCommitReminderDescription')}
                 </p>
               </div>
-              <AstryxSelect
-                id="commit-reminder-mode"
-                ariaLabel={t('versionControl.commitReminderModeLabel')}
-                value={draft.commit_reminder_mode ?? 'smart'}
-                className="!w-36 shrink-0"
-                options={[
-                  {
-                    value: 'separate_turn',
-                    label: t('versionControl.commitReminderModeSeparate'),
-                  },
-                  {
-                    value: 'smart',
-                    label: t('versionControl.commitReminderModeSmart'),
-                  },
-                ]}
-                onChange={(value) =>
-                  updateDraft({
-                    commit_reminder_mode: value as 'separate_turn' | 'smart',
-                  })
+              <Switch
+                aria-label={t('versionControl.enableCommitReminderLabel')}
+                checked={draft.commit_reminder_enabled ?? true}
+                onCheckedChange={(checked) =>
+                  updateDraft({ commit_reminder_enabled: checked })
                 }
-                disabled={!draft.commit_reminder_enabled}
               />
             </div>
-            <div className="settings-row">
-              <div className="settings-row__copy">
-                <Label htmlFor="commit-reminder-threshold">
-                  {t('versionControl.commitReminderThresholdLabel')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('versionControl.commitReminderThresholdDescription')}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  id="commit-reminder-threshold"
-                  aria-label={t('versionControl.commitReminderThresholdLabel')}
-                  className="w-28 text-right tabular-nums"
-                  type="number"
-                  min={0}
-                  step={100}
-                  value={draft.commit_reminder_line_threshold ?? 10000}
-                  onChange={(event) =>
-                    updateDraft(
-                      {
-                        commit_reminder_line_threshold: Math.max(
-                          0,
-                          Math.min(
-                            4_294_967_295,
-                            Number.parseInt(event.target.value || '0', 10)
-                          )
-                        ),
-                      },
-                      true
-                    )
+            <fieldset
+              className="settings-subrows"
+              aria-labelledby="commit-reminder-enabled-label"
+              disabled={!draft.commit_reminder_enabled}
+            >
+              <div className="settings-row">
+                <div className="settings-row__copy">
+                  <Label htmlFor="commit-reminder-mode">
+                    {t('versionControl.commitReminderModeLabel')}
+                  </Label>
+                  <p className="settings-row__description">
+                    {t('versionControl.commitReminderModeDescription')}
+                  </p>
+                </div>
+                <AstryxSelect
+                  id="commit-reminder-mode"
+                  ariaLabel={t('versionControl.commitReminderModeLabel')}
+                  value={draft.commit_reminder_mode ?? 'smart'}
+                  className="!w-36 shrink-0"
+                  options={[
+                    {
+                      value: 'separate_turn',
+                      label: t('versionControl.commitReminderModeSeparate'),
+                    },
+                    {
+                      value: 'smart',
+                      label: t('versionControl.commitReminderModeSmart'),
+                    },
+                  ]}
+                  onChange={(value) =>
+                    updateDraft({
+                      commit_reminder_mode: value as 'separate_turn' | 'smart',
+                    })
                   }
-                  onBlur={() => void flush()}
+                  disabled={!draft.commit_reminder_enabled}
                 />
-                <span className="text-xs text-muted-foreground">
-                  {t('versionControl.linesUnit')}
-                </span>
               </div>
-            </div>
-          </fieldset>
+              <div className="settings-row">
+                <div className="settings-row__copy">
+                  <Label htmlFor="commit-reminder-threshold">
+                    {t('versionControl.commitReminderThresholdLabel')}
+                  </Label>
+                  <p className="settings-row__description">
+                    {t('versionControl.commitReminderThresholdDescription')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="commit-reminder-threshold"
+                    aria-label={t(
+                      'versionControl.commitReminderThresholdLabel'
+                    )}
+                    className="w-28 text-right tabular-nums"
+                    type="number"
+                    min={0}
+                    step={100}
+                    value={draft.commit_reminder_line_threshold ?? 10000}
+                    onChange={(event) =>
+                      updateDraft(
+                        {
+                          commit_reminder_line_threshold: Math.max(
+                            0,
+                            Math.min(
+                              4_294_967_295,
+                              Number.parseInt(event.target.value || '0', 10)
+                            )
+                          ),
+                        },
+                        true
+                      )
+                    }
+                    onBlur={() => void flush()}
+                  />
+                  <span className="text-xs text-muted-foreground">
+                    {t('versionControl.linesUnit')}
+                  </span>
+                </div>
+              </div>
+            </fieldset>
+          </div>
         </SettingsSection>
 
         <SettingsSection
@@ -783,7 +782,7 @@ export function VersionControlSettings() {
           title={t('versionControl.prSectionTitle')}
           description={t('versionControl.prSectionDescription')}
         >
-          <div className="space-y-4">
+          <div className="settings-item">
             <div className="settings-row">
               <div>
                 <Label
@@ -810,7 +809,7 @@ export function VersionControlSettings() {
 
             {draft.pr_auto_description_enabled ? (
               <div
-                className="min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
+                className="mt-3 min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
                 data-testid="pr-description-list-container"
               >
                 <div className="divide-y divide-border/60">
@@ -864,103 +863,101 @@ export function VersionControlSettings() {
           title={t('versionControl.githubAccountSectionTitle')}
           description={t('versionControl.githubAccountSectionDescription')}
         >
-          <div className="space-y-4">
-            <div className="settings-row">
-              <div>
-                <Label>{t('versionControl.loginStatusLabel')}</Label>
-                <p className="settings-row__description">
-                  {githubStatus?.gh_path ??
-                    t('versionControl.loginStatusFallback')}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-3">
-                <StatusLine
-                  ok={Boolean(githubStatus?.authenticated)}
-                  loading={githubLoading}
-                >
-                  {githubStatus?.authenticated
-                    ? (githubStatus.username ?? t('versionControl.loggedIn'))
-                    : githubStatus?.gh_installed
-                      ? t('versionControl.notLoggedIn')
-                      : t('versionControl.ghNotInstalled')}
-                </StatusLine>
-                {!githubLoading && githubStatus?.gh_installed === false && (
-                  <Button
-                    type="button"
-                    onClick={handleInstallGithubCli}
-                    disabled={githubInstalling}
-                  >
-                    {githubInstalling ? (
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="mr-2 h-4 w-4" />
-                    )}
-                    {githubInstalling
-                      ? t('versionControl.installingGithubCli')
-                      : t('versionControl.installGithubCli')}
-                  </Button>
-                )}
-              </div>
+          <div className="settings-row">
+            <div>
+              <Label>{t('versionControl.loginStatusLabel')}</Label>
+              <p className="settings-row__description">
+                {githubStatus?.gh_path ??
+                  t('versionControl.loginStatusFallback')}
+              </p>
             </div>
-
-            <div className="settings-row">
-              <div>
-                <Label>GitHub Host</Label>
-                <p className="settings-row__description">
-                  {t('versionControl.githubHostDescription')}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <TextInput
-                  label="GitHub Host"
-                  isLabelHidden
-                  value={githubHost}
-                  onChange={setGithubHost}
-                  placeholder="github.com"
-                  isDisabled={githubInstalling}
-                  width="180px"
-                  className="w-[180px] [&_input]:text-sm"
-                />
+            <div className="flex shrink-0 items-center gap-3">
+              <StatusLine
+                ok={Boolean(githubStatus?.authenticated)}
+                loading={githubLoading}
+              >
+                {githubStatus?.authenticated
+                  ? (githubStatus.username ?? t('versionControl.loggedIn'))
+                  : githubStatus?.gh_installed
+                    ? t('versionControl.notLoggedIn')
+                    : t('versionControl.ghNotInstalled')}
+              </StatusLine>
+              {!githubLoading && githubStatus?.gh_installed === false && (
                 <Button
-                  variant="outline"
                   type="button"
-                  onClick={refreshGithub}
-                  disabled={githubLoading || githubInstalling}
+                  onClick={handleInstallGithubCli}
+                  disabled={githubInstalling}
                 >
-                  {githubLoading ? (
+                  {githubInstalling ? (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <RefreshCw className="mr-2 h-4 w-4" />
+                    <Download className="mr-2 h-4 w-4" />
                   )}
-                  {t('versionControl.refresh')}
+                  {githubInstalling
+                    ? t('versionControl.installingGithubCli')
+                    : t('versionControl.installGithubCli')}
                 </Button>
-                <Button
-                  variant="outline"
-                  type="button"
-                  onClick={handleOpenGithubLogin}
-                  disabled={
-                    githubLoading ||
-                    githubInstalling ||
-                    !githubStatus?.gh_installed
-                  }
-                >
-                  <LogIn className="mr-2 h-4 w-4" />
-                  {t('versionControl.login')}
-                </Button>
-                <Button
-                  variant="outline"
-                  type="button"
-                  onClick={handleGithubLogout}
-                  disabled={
-                    githubLoading ||
-                    githubInstalling ||
-                    !githubStatus?.authenticated
-                  }
-                >
-                  <LogOut className="mr-2 h-4 w-4" />
-                  {t('versionControl.logout')}
-                </Button>
-              </div>
+              )}
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div>
+              <Label>GitHub Host</Label>
+              <p className="settings-row__description">
+                {t('versionControl.githubHostDescription')}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <TextInput
+                label="GitHub Host"
+                isLabelHidden
+                value={githubHost}
+                onChange={setGithubHost}
+                placeholder="github.com"
+                isDisabled={githubInstalling}
+                width="180px"
+                className="w-[180px] [&_input]:text-sm"
+              />
+              <Button
+                variant="outline"
+                type="button"
+                onClick={refreshGithub}
+                disabled={githubLoading || githubInstalling}
+              >
+                {githubLoading ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                )}
+                {t('versionControl.refresh')}
+              </Button>
+              <Button
+                variant="outline"
+                type="button"
+                onClick={handleOpenGithubLogin}
+                disabled={
+                  githubLoading ||
+                  githubInstalling ||
+                  !githubStatus?.gh_installed
+                }
+              >
+                <LogIn className="mr-2 h-4 w-4" />
+                {t('versionControl.login')}
+              </Button>
+              <Button
+                variant="outline"
+                type="button"
+                onClick={handleGithubLogout}
+                disabled={
+                  githubLoading ||
+                  githubInstalling ||
+                  !githubStatus?.authenticated
+                }
+              >
+                <LogOut className="mr-2 h-4 w-4" />
+                {t('versionControl.logout')}
+              </Button>
             </div>
           </div>
         </SettingsSection>

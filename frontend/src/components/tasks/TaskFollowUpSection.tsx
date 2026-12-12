@@ -1,11 +1,10 @@
-import { TooltipProvider } from '@/components/ui/tooltip';
+import { TaskFollowUpComposerView } from './TaskFollowUpComposerView';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentKind } from 'shared/types';
 import { useBranchStatus } from '@/hooks';
 import { useAttemptExecution } from '@/hooks/useAttemptExecution';
-import { cn } from '@/lib/utils';
 import {
   useReviewOptional,
   type ReviewComment,
@@ -14,7 +13,6 @@ import { useEntriesMeta } from '@/contexts/EntriesContext';
 import { useConversationStatus } from '@/contexts/ConversationStatusContext';
 import { useHotkeysContext } from 'react-hotkeys-hook';
 import { useUserSystem } from '@/components/ConfigProvider';
-import { FollowUpConflictSection } from '@/components/tasks/follow-up/FollowUpConflictSection';
 import { useRetryUi } from '@/contexts/RetryUiContext';
 import { useActiveExecutorProfile } from '@/contexts/ActiveExecutorProfileContext';
 import { useFollowUpSend } from '@/hooks/useFollowUpSend';
@@ -40,20 +38,13 @@ import { buildPromptEnhancementContext } from '@/lib/promptEnhancement';
 import type { UseWorkspaceSessionsResult } from '@/hooks/useWorkspaceSessions';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { useParams } from 'react-router-dom';
-
-import { ReviewCommentsPreview } from './follow-up/ReviewCommentsPreview';
-import {
-  ComposerTabDock,
-  splitConversationStatusNotices,
-} from './follow-up/ComposerTabDock';
-import { ComposerContextFooter } from './follow-up/ComposerContextFooter';
+import { splitConversationStatusNotices } from './follow-up/ComposerTabDock';
 import {
   resolveAdditionalDirectoriesSupported,
   SESSION_EXTRA_DIRECTORIES_QUERY_KEY,
 } from './follow-up/SessionLinkedDirectoriesPopover';
 import { useComposerWorkspaceContext } from './follow-up/useComposerWorkspaceContext';
 import { useComposerWorkspaceSwitcher } from './follow-up/useComposerWorkspaceSwitcher';
-import { ActionBar } from './follow-up/ActionBar';
 import { useComposerContextUsage } from './follow-up/composerContextUsage';
 import { useComposerEngineHandoff } from './follow-up/ComposerEngineHandoffControl';
 import type { SessionProviderInstanceConfig } from './follow-up/SessionSettingsSummary';
@@ -65,21 +56,8 @@ import {
 } from '@/lib/providerInstancesApi';
 import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { useNewSessionDefaultExecutorProfile } from '@/lib/lastSessionAgent';
-import { ConversationStatusDock } from './follow-up/ConversationStatusDock';
-import { AgentQuestionCard } from './follow-up/AgentQuestionCard';
-import {
-  PermissionRequestStack,
-  type PermissionLinkAndAllowParams,
-} from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
-import { RateLimitRecoveryBanner } from '@/components/NormalizedConversation/RateLimitRecoveryBanner';
+import { type PermissionLinkAndAllowParams } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { sanitizeDependentConfigValues } from './follow-up/SessionConfigOptionSelectors';
-import {
-  SessionComposerAttachmentDrawer,
-  SessionComposerInput,
-} from './follow-up/SessionComposerInput';
-import { SessionComposerFrame } from './follow-up/SessionComposerFrame';
-import { AgentMentionProvider } from './follow-up/AgentMention';
-import { LiveFeedbackNotes } from './follow-up/LiveFeedbackBar';
 import { getDefaultExecutorProfile } from './follow-up/sessionComposerDraft';
 import {
   clearComposerImageAttachments,
@@ -131,7 +109,6 @@ import {
   useSessionComposerProfileSelection,
 } from './follow-up/useSessionComposerLocalState';
 import { codexGoalStateFromSessionGoal } from '@/lib/codexGoalState';
-import { requestConversationScrollToGoal } from '@/lib/conversationScroll';
 import { configuredBackendTransport } from '@/lib/backendTransport';
 import { createPluginControlApi } from '@/lib/api/plugins';
 import { useConversationAvailableCommands } from '@/features/conversation/useConversationAvailableCommands';
@@ -1353,233 +1330,109 @@ export function TaskFollowUpSection({
 
   if (!workspaceId) return null;
 
+
   return (
-    <TooltipProvider delayDuration={200}>
-      <div
-        className={cn(
-          'flex shrink-0 flex-col overflow-visible',
-          isRetryActive && 'opacity-50'
-        )}
-      >
-        {/* Scrollable priority area (review comments, git conflicts, rate limit) */}
-        <div className="min-h-0 overflow-y-auto px-3">
-          <div
-            className={cn(
-              'pointer-events-auto mx-auto w-full space-y-2',
-              composerMaxWidthClass
-            )}
-          >
-            <ReviewCommentsPreview reviewMarkdown={reviewMarkdown} />
-
-            {branchStatus && (
-              <FollowUpConflictSection
-                workspaceId={workspaceId}
-                attemptBranch={attemptBranch}
-                branchStatus={branchStatus}
-                enableResolve={conflictActionState.enableResolve}
-                enableAbort={conflictActionState.enableAbort}
-                conflictResolutionInstructions={conflictResolutionInstructions}
-              />
-            )}
-
-            {activeRateLimit ? (
-              <RateLimitRecoveryBanner
-                key={activeRateLimit.conversationId}
-                conversationId={activeRateLimit.conversationId}
-                rateLimit={activeRateLimit.state}
-                onUpdateAutoResume={activeRateLimit.onUpdateAutoResume}
-                onCancelWait={activeRateLimit.onCancelWait}
-              />
-            ) : null}
-          </div>
-        </div>
-
-        <SessionComposerFrame
-          widthClassName={composerMaxWidthClass}
-          status={
-            <ConversationStatusDock
-              notices={priorityNotices}
-              localError={followUpError}
-              onDismissLocalError={() => setFollowUpError(null)}
-              dismissalScope={session?.id ?? null}
-            />
-          }
-          tabs={
-            <ComposerTabDock
-              dismissalScope={session?.id ?? null}
-              isQueued={queueIndicatorState.isQueued}
-              queuedMessages={queueIndicatorState.queuedMessages}
-              delayedMessages={queueIndicatorState.delayedMessages}
-              editingMessageId={editingInput?.id ?? null}
-              isAttemptRunning={isComposerExecutionRunning}
-              canSteerQueued={Boolean(queueSteerChannel)}
-              steerChannel={queueSteerChannel}
-              steeringQueued={isSteering}
-              onSteerQueuedMessage={handleSteerQueuedMessage}
-              onEditQueuedMessage={handleEditQueuedMessage}
-              onCancelEditQueuedMessage={handleCancelEditQueuedMessage}
-              onDeleteQueuedMessage={cancelQueue}
-              onMoveQueuedMessage={moveQueue}
-              onDelayQueuedMessage={delayQueue}
-              childrenDock={childrenDock}
-              asyncTasks={storedAsyncTasks}
-              sessionBindReady={sessionBindReady}
-              onStopAsyncTask={sessionId ? handleStopAsyncTask : undefined}
-              sessionGoal={storedSessionGoal}
-              fallbackGoal={codexGoalState}
-              onGoalControl={sessionId ? handleGoalControl : undefined}
-              onSelectGoal={
-                sessionId
-                  ? () => requestConversationScrollToGoal(sessionId)
-                  : undefined
-              }
-              notices={tabNotices}
-            />
-          }
-          overlay={
-            pendingPermissions.length > 0 || visibleAgentQuestion ? (
-              <div className="mb-2 space-y-2">
-                <PermissionRequestStack
-                  items={pendingPermissions}
-                  workingDir={composerWorkspacePath}
-                  projects={allProjects}
-                  canLinkPermanently={Boolean(
-                    composerWorkspace.effectiveProjectId
-                  )}
-                  onLinkAndAllow={
-                    sessionId ? handleLinkAndAllowPermission : undefined
-                  }
-                />
-                {visibleAgentQuestion ? (
-                  <AgentQuestionCard
-                    key={visibleAgentQuestion.request.question_id}
-                    request={visibleAgentQuestion.request}
-                    responding={visibleAgentQuestion.responding}
-                    onRespond={visibleAgentQuestion.onRespond}
-                    onDismiss={handleDismissQuestion}
-                  />
-                ) : null}
-              </div>
-            ) : null
-          }
-          drawer={
-            <SessionComposerAttachmentDrawer
-              images={attachedImages}
-              disabled={!isEditable}
-              taskAttemptId={workspaceId}
-              taskId={taskId ?? undefined}
-              onRemoveImage={handleRemoveImage}
-            />
-          }
-          footer={
-            <ComposerContextFooter
-              useWorktree={isWorktreeWorkspace}
-              workspaceId={workspaceId ?? null}
-              sessionId={sessionId ?? null}
-              projectId={composerWorkspace.effectiveProjectId ?? null}
-              additionalDirectoriesSupported={
-                liveAdditionalDirectoriesSupported ?? undefined
-              }
-              projectName={composerProjectName}
-              workspacePath={composerWorkspacePath}
-              branchName={composerBranchName}
-              workspaceSwitcher={composerWorkspaceSwitcher}
-              sessionModes={displaySessionModes}
-              selectedMode={selectedMode}
-              onSelectMode={handleSelectMode}
-              sessionConfigOptions={displaySessionConfigOptions}
-              selectedConfigValues={selectedConfigValues}
-              onSelectConfigOption={handleSelectConfigOption}
-              contextUsage={composerContextUsage}
-              disabled={!isEditable}
-            />
-          }
-          onFocus={() => {
-            markDraftTargetFocused();
-            handleComposerFocus();
-          }}
-          onBlur={handleComposerBlur}
-        >
-          <LiveFeedbackNotes
-            notes={liveFeedbackNotes}
-            conversationId={sessionId}
-            onResend={handleResendLiveFeedback}
-          />
-          <AgentMentionProvider
-            transport={configuredBackendTransport}
-            conversationId={sessionId}
-          >
-            <SessionComposerInput
-              value={localMessage ?? ''}
-              onChange={handleEditorChange}
-              replaceValueRef={composerReplaceValueRef}
-              disabled={!isEditable}
-              promptSuggestion={
-                isEditable &&
-                canTypeFollowUp &&
-                !isComposerExecutionRunning &&
-                !editingInput
-                  ? storedPromptSuggestion
-                  : null
-              }
-              onDismissPromptSuggestion={handleDismissPromptSuggestion}
-              messageHistory={userMessageHistory}
-              context={composerInputContext}
-              onSubmit={handleComposerSubmit}
-              onAttachImages={handleAttachImages}
-            />
-          </AgentMentionProvider>
-
-          <ActionBar
-            profiles={profiles}
-            effectiveExecutorProfile={effectiveExecutorProfile}
-            onChangeExecutorProfile={engineHandoff.handleChangeExecutorProfile}
-            providerInstanceConfig={providerInstanceConfig}
-            sessionModes={displaySessionModes}
-            selectedMode={selectedMode}
-            onSelectMode={handleSelectMode}
-            sessionConfigOptions={displaySessionConfigOptions}
-            selectedConfigValues={selectedConfigValues}
-            onSelectConfigOption={handleSelectConfigOption}
-            sessionControlsLoading={
-              catalogQuery.isLoading ||
-              ((isChangingAgent || isChangingInstance || handoffPending) &&
-                displaySessionModes.modes.length === 0 &&
-                displaySessionConfigOptions.length === 0)
-            }
-            isEditable={isEditable}
-            isAttemptRunning={isComposerExecutionRunning}
-            compactContextEnabled={config?.compact_context_enabled ?? false}
-            canCompactContext={canCompactContext}
-            isCompactingContext={isCompactingContext}
-            isStopping={isStopping}
-            isSendingFollowUp={isSendingFollowUp}
-            canSendFollowUp={canSendFollowUp}
-            isAwaitingNewSessionConfirmation={isAwaitingNewSessionConfirmation}
-            promptEnhancementEnabled={
-              config?.prompt_enhancement_enabled ?? false
-            }
-            isEnhancingPrompt={isEnhancingPrompt}
-            canEnhancePrompt={canEnhancePrompt}
-            conflictResolutionInstructions={conflictResolutionInstructions}
-            hasComments={comments.length > 0}
-            sendShortcut={config?.send_message_shortcut ?? 'Enter'}
-            onCompactContext={handleCompactContext}
-            onStopExecution={stopExecution}
-            onSendFollowUp={handleStableSendFollowUp}
-            onEnhancePrompt={handleEnhancePrompt}
-            onClearComments={clearComments}
-            onAttachImages={handleAttachImages}
-            stashScopeId={workspaceIdValue ?? sessionId ?? 'global'}
-            hasDraft={hasDraft}
-            getDraftValue={getLatestDraftValue}
-            attachmentCount={attachedImages.length}
-            attachmentPaths={attachedImagePaths}
-            onStashDraft={handleStashDraft}
-            onRestoreDraft={handleRestoreDraft}
-          />
-        </SessionComposerFrame>
-      </div>
-    </TooltipProvider>
+    <TaskFollowUpComposerView
+      isRetryActive={isRetryActive}
+      composerMaxWidthClass={composerMaxWidthClass}
+      reviewMarkdown={reviewMarkdown}
+      branchStatus={branchStatus}
+      workspaceId={workspaceId}
+      attemptBranch={attemptBranch}
+      conflictActionState={conflictActionState}
+      conflictResolutionInstructions={conflictResolutionInstructions}
+      activeRateLimit={activeRateLimit}
+      priorityNotices={priorityNotices}
+      followUpError={followUpError}
+      setFollowUpError={setFollowUpError}
+      session={session}
+      queueIndicatorState={queueIndicatorState}
+      editingInput={editingInput}
+      isComposerExecutionRunning={isComposerExecutionRunning}
+      queueSteerChannel={queueSteerChannel}
+      isSteering={isSteering}
+      handleSteerQueuedMessage={handleSteerQueuedMessage}
+      handleEditQueuedMessage={handleEditQueuedMessage}
+      handleCancelEditQueuedMessage={handleCancelEditQueuedMessage}
+      cancelQueue={cancelQueue}
+      moveQueue={moveQueue}
+      delayQueue={delayQueue}
+      childrenDock={childrenDock}
+      storedAsyncTasks={storedAsyncTasks}
+      sessionBindReady={sessionBindReady}
+      sessionId={sessionId}
+      handleStopAsyncTask={handleStopAsyncTask}
+      storedSessionGoal={storedSessionGoal}
+      codexGoalState={codexGoalState}
+      handleGoalControl={handleGoalControl}
+      tabNotices={tabNotices}
+      pendingPermissions={pendingPermissions}
+      visibleAgentQuestion={visibleAgentQuestion}
+      composerWorkspacePath={composerWorkspacePath}
+      allProjects={allProjects}
+      composerWorkspace={composerWorkspace}
+      handleLinkAndAllowPermission={handleLinkAndAllowPermission}
+      handleDismissQuestion={handleDismissQuestion}
+      attachedImages={attachedImages}
+      isEditable={isEditable}
+      taskId={taskId}
+      handleRemoveImage={handleRemoveImage}
+      isWorktreeWorkspace={isWorktreeWorkspace}
+      liveAdditionalDirectoriesSupported={liveAdditionalDirectoriesSupported}
+      composerProjectName={composerProjectName}
+      composerBranchName={composerBranchName}
+      composerWorkspaceSwitcher={composerWorkspaceSwitcher}
+      displaySessionModes={displaySessionModes}
+      selectedMode={selectedMode}
+      handleSelectMode={handleSelectMode}
+      displaySessionConfigOptions={displaySessionConfigOptions}
+      selectedConfigValues={selectedConfigValues}
+      handleSelectConfigOption={handleSelectConfigOption}
+      composerContextUsage={composerContextUsage}
+      markDraftTargetFocused={markDraftTargetFocused}
+      handleComposerFocus={handleComposerFocus}
+      handleComposerBlur={handleComposerBlur}
+      liveFeedbackNotes={liveFeedbackNotes}
+      handleResendLiveFeedback={handleResendLiveFeedback}
+      localMessage={localMessage}
+      handleEditorChange={handleEditorChange}
+      composerReplaceValueRef={composerReplaceValueRef}
+      canTypeFollowUp={canTypeFollowUp}
+      storedPromptSuggestion={storedPromptSuggestion}
+      handleDismissPromptSuggestion={handleDismissPromptSuggestion}
+      userMessageHistory={userMessageHistory}
+      composerInputContext={composerInputContext}
+      handleComposerSubmit={handleComposerSubmit}
+      handleAttachImages={handleAttachImages}
+      profiles={profiles}
+      effectiveExecutorProfile={effectiveExecutorProfile}
+      engineHandoff={engineHandoff}
+      providerInstanceConfig={providerInstanceConfig}
+      catalogQuery={catalogQuery}
+      isChangingAgent={isChangingAgent}
+      isChangingInstance={isChangingInstance}
+      handoffPending={handoffPending}
+      config={config}
+      canCompactContext={canCompactContext}
+      isCompactingContext={isCompactingContext}
+      isStopping={isStopping}
+      isSendingFollowUp={isSendingFollowUp}
+      canSendFollowUp={canSendFollowUp}
+      isAwaitingNewSessionConfirmation={isAwaitingNewSessionConfirmation}
+      isEnhancingPrompt={isEnhancingPrompt}
+      canEnhancePrompt={canEnhancePrompt}
+      comments={comments}
+      handleCompactContext={handleCompactContext}
+      stopExecution={stopExecution}
+      handleStableSendFollowUp={handleStableSendFollowUp}
+      handleEnhancePrompt={handleEnhancePrompt}
+      clearComments={clearComments}
+      workspaceIdValue={workspaceIdValue}
+      hasDraft={hasDraft}
+      getLatestDraftValue={getLatestDraftValue}
+      attachedImagePaths={attachedImagePaths}
+      handleStashDraft={handleStashDraft}
+      handleRestoreDraft={handleRestoreDraft}
+    />
   );
 }

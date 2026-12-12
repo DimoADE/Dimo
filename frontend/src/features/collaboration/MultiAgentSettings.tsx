@@ -1,11 +1,4 @@
-import {
-  LoaderCircle,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { LoaderCircle, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -126,31 +119,32 @@ export function CustomRoleSessionControls({
     setLoadError(null);
     onCatalogChangeRef.current?.(null);
 
-    const loadCatalog = async (): Promise<AgentSessionControlsSnapshot | null> => {
-      if (isManualRefresh) {
-        const refreshed =
-          await agentsApi.refreshCapabilityCatalog(normalizedAgentId);
-        if (refreshed === false) {
-          throw new Error('Agent session controls discovery failed');
+    const loadCatalog =
+      async (): Promise<AgentSessionControlsSnapshot | null> => {
+        if (isManualRefresh) {
+          const refreshed =
+            await agentsApi.refreshCapabilityCatalog(normalizedAgentId);
+          if (refreshed === false) {
+            throw new Error('Agent session controls discovery failed');
+          }
+          return loadAgentSessionControlsCatalog(trimmed);
+        }
+
+        const cached = await loadAgentSessionControlsCatalog(trimmed);
+        if (cached !== null) {
+          return cached;
+        }
+
+        // Uncached agent: probe once in the background so switching to an
+        // enabled Agent without prior sessions still renders its controls.
+        const refreshed = await agentsApi
+          .refreshCapabilityCatalog(normalizedAgentId)
+          .catch(() => false);
+        if (!refreshed) {
+          return null;
         }
         return loadAgentSessionControlsCatalog(trimmed);
-      }
-
-      const cached = await loadAgentSessionControlsCatalog(trimmed);
-      if (cached !== null) {
-        return cached;
-      }
-
-      // Uncached agent: probe once in the background so switching to an
-      // enabled Agent without prior sessions still renders its controls.
-      const refreshed = await agentsApi
-        .refreshCapabilityCatalog(normalizedAgentId)
-        .catch(() => false);
-      if (!refreshed) {
-        return null;
-      }
-      return loadAgentSessionControlsCatalog(trimmed);
-    };
+      };
 
     void loadCatalog()
       .then((next) => {
@@ -194,7 +188,10 @@ export function CustomRoleSessionControls({
   if (loading && !catalog) {
     return (
       <div className="custom-role-session-fallback flex h-8 items-center gap-2 rounded-[var(--radius)] border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] px-2.5 text-xs text-muted-foreground">
-        <LoaderCircle className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+        <LoaderCircle
+          className="h-3.5 w-3.5 animate-spin shrink-0"
+          aria-hidden="true"
+        />
         <span>{i18n.t('common:loading', { defaultValue: 'Loading...' })}</span>
       </div>
     );
@@ -306,14 +303,61 @@ export function MultiAgentSettings({
   draft,
   updateDraft,
   onRangeError,
+  terminology = 'role',
 }: {
   draft: Config;
   hostReady?: boolean;
   revision?: number;
   updateDraft: (patch: Partial<Config>) => void;
   onRangeError: (message: string | null) => void;
+  terminology?: 'role' | 'template';
 }) {
   const { t } = useTranslation('settings');
+  const isTemplateMode = terminology === 'template';
+  const copy = useMemo(
+    () => ({
+      listLabel: isTemplateMode
+        ? i18n.t('panels:ui.multiAgent.assistantTemplates', {
+            defaultValue: '助手模板',
+          })
+        : i18n.t('panels:ui.multiAgent.customRoles'),
+      createAction: isTemplateMode
+        ? i18n.t('panels:ui.multiAgent.newTemplate', {
+            defaultValue: '新建模板',
+          })
+        : i18n.t('panels:ui.multiAgent.newRole'),
+      editDialogTitle: isTemplateMode
+        ? i18n.t('panels:ui.multiAgent.editTemplate', {
+            defaultValue: '编辑模板',
+          })
+        : i18n.t('panels:ui.multiAgent.editRole'),
+      editNameAria: (name: string) =>
+        isTemplateMode
+          ? i18n.t('panels:ui.multiAgent.editTemplateName', {
+              name,
+              defaultValue: `编辑模板 ${name}`,
+            })
+          : i18n.t('panels:ui.multiAgent.editRoleName', { name }),
+      deleteNameAria: (name: string) =>
+        isTemplateMode
+          ? i18n.t('panels:ui.multiAgent.deleteTemplateName', {
+              name,
+              defaultValue: `删除模板 ${name}`,
+            })
+          : i18n.t('panels:ui.multiAgent.deleteRoleName', { name }),
+      nameLabel: isTemplateMode
+        ? i18n.t('panels:ui.multiAgent.templateName', {
+            defaultValue: '模板名称',
+          })
+        : i18n.t('panels:ui.multiAgent.roleName'),
+      chooseAgentAria: isTemplateMode
+        ? i18n.t('panels:ui.multiAgent.chooseTemplateAgent', {
+            defaultValue: '选择模板 Agent',
+          })
+        : i18n.t('panels:ui.multiAgent.chooseRoleAgent'),
+    }),
+    [isTemplateMode]
+  );
   const portalContainer = usePortalContainer();
   const managedOptions = useManagedAgentOptions(undefined, true);
   const [barAgents, setBarAgents] = useState<AgentManagementView[]>([]);
@@ -704,7 +748,16 @@ export function MultiAgentSettings({
       <div className="min-w-0 space-y-2">
         <div className="settings-row">
           <div>
-            <Label>{i18n.t('panels:ui.multiAgent.customRoles')}</Label>
+            {isTemplateMode ? (
+              <span className="text-xs text-muted-foreground">
+                {i18n.t('panels:ui.multiAgent.templatesCount', {
+                  count: displayRoles.length,
+                  defaultValue: `共 ${displayRoles.length} 个模板`,
+                })}
+              </span>
+            ) : (
+              <Label>{copy.listLabel}</Label>
+            )}
           </div>
           <Button
             type="button"
@@ -714,7 +767,7 @@ export function MultiAgentSettings({
             onClick={openCreateRoleDialog}
           >
             <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            {i18n.t('panels:ui.multiAgent.newRole')}
+            {copy.createAction}
           </Button>
         </div>
 
@@ -732,7 +785,7 @@ export function MultiAgentSettings({
                 onClick={openCreateRoleDialog}
               >
                 <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                {i18n.t('panels:ui.multiAgent.newRole')}
+                {copy.createAction}
               </Button>
             </div>
           ) : (
@@ -784,10 +837,7 @@ export function MultiAgentSettings({
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7"
-                        aria-label={i18n.t(
-                          'panels:ui.multiAgent.editRoleName',
-                          { name: role.name }
-                        )}
+                        aria-label={copy.editNameAria(role.name)}
                         onClick={() => openEditRoleDialog(role)}
                       >
                         <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -798,10 +848,7 @@ export function MultiAgentSettings({
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          aria-label={i18n.t(
-                            'panels:ui.multiAgent.deleteRoleName',
-                            { name: role.name }
-                          )}
+                          aria-label={copy.deleteNameAria(role.name)}
                           onClick={() => void handleDeleteRole(role.id)}
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -840,17 +887,13 @@ export function MultiAgentSettings({
                 role="dialog"
                 aria-modal="true"
                 aria-label={
-                  editingRoleId
-                    ? i18n.t('panels:ui.multiAgent.editRole')
-                    : i18n.t('panels:ui.multiAgent.newRole')
+                  editingRoleId ? copy.editDialogTitle : copy.createAction
                 }
                 className="dialog-surface relative flex max-h-[calc(100dvh-3rem)] w-full max-w-[440px] flex-col overflow-y-auto rounded-xl border border-border/70 p-4 shadow-xl"
               >
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h3 className="text-[14px] font-semibold text-foreground">
-                    {editingRoleId
-                      ? i18n.t('panels:ui.multiAgent.editRole')
-                      : i18n.t('panels:ui.multiAgent.newRole')}
+                    {editingRoleId ? copy.editDialogTitle : copy.createAction}
                   </h3>
                   <Button
                     type="button"
@@ -873,11 +916,11 @@ export function MultiAgentSettings({
                 >
                   <div className="space-y-1.5">
                     <Label htmlFor="custom-role-name-input">
-                      {i18n.t('panels:ui.multiAgent.roleName')}
+                      {copy.nameLabel}
                     </Label>
                     <Input
                       id="custom-role-name-input"
-                      aria-label={i18n.t('panels:ui.multiAgent.roleName')}
+                      aria-label={copy.nameLabel}
                       value={roleName}
                       disabled={isEditingDefaultRole}
                       readOnly={isEditingDefaultRole}
@@ -896,9 +939,7 @@ export function MultiAgentSettings({
                   <div className="space-y-1.5">
                     <Label>Agent</Label>
                     <AstryxSelect
-                      ariaLabel={i18n.t(
-                        'panels:ui.multiAgent.chooseRoleAgent'
-                      )}
+                      ariaLabel={copy.chooseAgentAria}
                       value={roleAgentId}
                       options={roleAgentOptions}
                       placeholder={i18n.t('panels:ui.multiAgent.chooseAgent')}
@@ -991,7 +1032,7 @@ export function MultiAgentSettings({
                     >
                       {editingRoleId
                         ? i18n.t('panels:ui.multiAgent.save')
-                        : i18n.t('panels:ui.multiAgent.newRole')}
+                        : copy.createAction}
                     </Button>
                   </div>
                 </form>

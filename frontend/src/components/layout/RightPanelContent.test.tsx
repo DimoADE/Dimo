@@ -309,9 +309,13 @@ describe('RightPanelContent detached host deduplication', () => {
       act(() => {
         requestWorkspaceCreateSessionOverlay('right-group');
       });
-      expect(
-        stageCreationHost.querySelector('[data-testid="session-creation-form"]')
-      ).not.toBeNull();
+      const formEl = stageCreationHost.querySelector(
+        '[data-testid="session-creation-form"]'
+      );
+      expect(formEl).not.toBeNull();
+      expect(formEl?.closest('.collaboration-thread-overlay')).toHaveClass(
+        'z-40'
+      );
 
       // Attaching the host (e.g. KanbanSessionSlot or unbound ai-chat panel) mounts header + conversation.
       let releaseHost!: () => void;

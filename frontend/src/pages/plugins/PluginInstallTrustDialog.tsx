@@ -1,4 +1,4 @@
-import { ShieldAlert } from 'lucide-react';
+import { Loader2, ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
@@ -18,6 +18,10 @@ import {
   getSiteHost,
 } from '@/lib/branding';
 import { officialListingName } from './officialPlugins';
+import {
+  PluginInstallProgressBar,
+  type PluginInstallProgress,
+} from './PluginInstallProgress';
 
 export function listingSourceLabel(
   listing: CatalogListing,
@@ -65,10 +69,14 @@ export function listingSourceLabel(
 
 export function PluginInstallTrustDialog({
   listing,
+  installing = false,
+  progress = null,
   onCancel,
   onConfirm,
 }: {
   listing: CatalogListing | null;
+  installing?: boolean;
+  progress?: PluginInstallProgress | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -81,12 +89,18 @@ export function PluginInstallTrustDialog({
       open={Boolean(listing)}
       className="product-plugin-trust-dialog !max-w-[22rem]"
       onOpenChange={(open) => {
-        if (!open) onCancel();
+        if (!open && !installing) onCancel();
       }}
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t('plugins.installPreviewTitle')}</DialogTitle>
+          <DialogTitle>
+            {t(
+              installing
+                ? 'plugins.installingPluginTitle'
+                : 'plugins.installPreviewTitle'
+            )}
+          </DialogTitle>
           <DialogDescription className="sr-only">
             {t('plugins.fullTrustConfirm')}
           </DialogDescription>
@@ -102,21 +116,40 @@ export function PluginInstallTrustDialog({
                 </div>
               </dl>
             </div>
-            <div className="product-plugin-trust-callout" role="note">
-              <ShieldAlert aria-hidden="true" />
-              <div>
-                <strong>{t('plugins.installPreviewPermissionLabel')}</strong>
-                <p>{t('plugins.fullTrustConfirm')}</p>
+            {installing ? (
+              <PluginInstallProgressBar progress={progress} />
+            ) : (
+              <div className="product-plugin-trust-callout" role="note">
+                <ShieldAlert aria-hidden="true" />
+                <div>
+                  <strong>{t('plugins.installPreviewPermissionLabel')}</strong>
+                  <p>{t('plugins.fullTrustConfirm')}</p>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         ) : null}
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onCancel}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={installing}
+            onClick={onCancel}
+          >
             {t('common:cancel')}
           </Button>
-          <Button type="button" onClick={onConfirm}>
-            {t('plugins.install')}
+          <Button type="button" disabled={installing} onClick={onConfirm}>
+            {installing ? (
+              <>
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+                {t('plugins.installingStatus')}
+              </>
+            ) : (
+              t('plugins.install')
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -24,6 +24,9 @@ const PAGES = {
   agents: page('agents', '/settings/agents', {
     capability: 'application.call',
   }),
+  bots: page('bots', '/settings/bots', {
+    capability: 'application.call',
+  }),
   appearance: page('appearance', '/settings/appearance'),
   general: page('general', '/settings/general', {
     capability: 'application.call',
@@ -40,9 +43,6 @@ const PAGES = {
     capability: 'application.call',
   }),
   projects: page('projects', '/settings/projects', {
-    capability: 'application.call',
-  }),
-  worktrees: page('worktrees', '/settings/worktrees', {
     capability: 'application.call',
   }),
   browser: page('browser', '/settings/browser', {
@@ -134,8 +134,6 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     'appearance.language.label',
     'general.messageSendMode',
     'general.collaborationMessageSendMode',
-    'general.multiAgentTitle',
-    'general.multiAgentHideBotSessions',
     'general.utilityFeaturesTitle',
     'general.enablePromptEnhancement',
     'general.promptEnhancementAgent',
@@ -152,6 +150,13 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
   ...entriesFor('agents', [
     'agents.environmentTitle',
     'agents.environmentDiagnosticsTitle',
+  ]),
+  ...entriesFor('bots', [
+    'bots.switchesTitle',
+    'bots.enabledLabel',
+    'bots.hideBotSessionsLabel',
+    'bots.templatesTitle',
+    'bots.connectionsTitle',
   ]),
   ...entriesFor('mcp', ['mcp.localTab', 'mcp.marketTab', 'mcp.newMcp']),
   ...entriesFor('skills', ['skills.localTab', 'skills.marketTab']),
@@ -182,20 +187,21 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     'versionControl.loginStatusLabel',
   ]),
   ...entriesFor('projects', [
+    'projects.title',
+    'projects.globalProjectTitle',
+    'projects.worktreeDirLabel',
+    'projects.autoCleanupTitle',
+    'projects.autoCleanupCompletedTitle',
+    'projects.autoCleanupInactiveTitle',
+    'projects.protectionTitle',
+    'projects.protectUncommittedTitle',
+    'worktrees.keepUnmergedBranch',
+    'projects.listTitle',
     'projects.linkedTitle',
     'projects.linkExisting',
     'projects.addFolder',
-  ]),
-  ...entriesFor('worktrees', [
-    'worktrees.title',
-    'versionControl.worktreeSectionTitle',
-    'versionControl.workspaceDirLabel',
-    'versionControl.branchPrefixLabel',
-    'worktrees.multiRepoSection',
-    'worktrees.autoSelectLimit',
-    'worktrees.allowPrimaryCheckout',
-    'worktrees.keepUnmergedBranch',
-    'worktrees.projectTitle',
+    'projects.workspacesSection',
+    'projects.hooksSection',
     'worktrees.commandsTitle',
     'worktrees.createCommand',
     'worktrees.deleteCommand',

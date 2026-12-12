@@ -8,7 +8,6 @@ import {
   Pencil,
   RefreshCw,
   Terminal,
-  Users,
   Volume2,
   X,
 } from 'lucide-react';
@@ -65,10 +64,8 @@ import { restartBasicGuide } from '@/features/basic-guide/basicGuideState';
 import { writeBasicGuide } from '@/features/basic-guide/basicGuideStorage';
 import {
   CustomRoleSessionControls,
-  MultiAgentSettings,
   stringRecord,
 } from '@/features/collaboration/MultiAgentSettings';
-import { setHideBotSessions, useHideBotSessions } from '@/lib/hideBotSessions';
 import i18n, { setUiLanguage } from '@/i18n';
 import {
   LANGUAGE_LABELS,
@@ -109,7 +106,6 @@ export function GeneralSettings() {
   const { config, environment, loading, updateAndSaveConfig } = useUserSystem();
   const basicGuide = useOptionalBasicGuide();
   const localDesktopHost = useLocalDesktopHost();
-  const hideBotSessions = useHideBotSessions();
   const [language, setLanguage] = useState<UiLanguage>(() => getUiLanguage());
   const [barAgents, setBarAgents] = useState<AgentManagementView[]>([]);
 
@@ -120,14 +116,7 @@ export function GeneralSettings() {
   draftRef.current = draft;
 
   const [importOpen, setImportOpen] = useState(false);
-  const [multiAgentRangeError, setMultiAgentRangeError] = useState<
-    string | null
-  >(null);
-  const [multiAgentRevision, setMultiAgentRevision] = useState(0);
   const importJob = useLocalHistoryImportJob();
-  const reportMultiAgentRange = useCallback((message: string | null) => {
-    setMultiAgentRangeError(message);
-  }, []);
 
   const [peDialogOpen, setPeDialogOpen] = useState(false);
   const [peDialogSource, setPeDialogSource] = useState<'toggle' | 'edit'>(
@@ -321,9 +310,6 @@ export function GeneralSettings() {
     }
   };
 
-  void multiAgentRangeError;
-  void setMultiAgentRevision;
-
   if (loading) {
     return <SurfaceLoading />;
   }
@@ -364,107 +350,107 @@ export function GeneralSettings() {
           icon={Terminal}
           title={t('general.basicFeaturesTitle')}
         >
-          <div className="space-y-4">
-            <div className="settings-row">
-              <div>
-                <Label>{t('general.defaultTerminal')}</Label>
-                <p className="settings-row__description">
-                  {t('general.defaultTerminalDescription')}
-                </p>
-              </div>
-              <Select
-                value={getDefaultTerminalShell(draft, environment?.os_type)}
-                onValueChange={(value) =>
-                  updateDraft({ default_terminal_shell: value })
-                }
-              >
-                <SelectTrigger className="!w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="start">
-                  {terminalShellOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          <div className="settings-row">
+            <div>
+              <Label>{t('general.defaultTerminal')}</Label>
+              <p className="settings-row__description">
+                {t('general.defaultTerminalDescription')}
+              </p>
             </div>
+            <Select
+              value={getDefaultTerminalShell(draft, environment?.os_type)}
+              onValueChange={(value) =>
+                updateDraft({ default_terminal_shell: value })
+              }
+            >
+              <SelectTrigger className="!w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                {terminalShellOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
-            {localDesktopHost ? (
-              <ExternalEditorPicker
-                value={draft.editor}
-                onChange={(editor) => updateDraft({ editor })}
-              />
-            ) : null}
+          {localDesktopHost ? (
+            <ExternalEditorPicker
+              value={draft.editor}
+              onChange={(editor) => updateDraft({ editor })}
+            />
+          ) : null}
 
+          <div className="settings-row">
+            <div>
+              <Label>{t('appearance.language.label')}</Label>
+              <p className="settings-row__description">
+                {t('appearance.language.hint')}
+              </p>
+            </div>
+            <Select
+              value={language}
+              onValueChange={(value) => {
+                const next = value as UiLanguage;
+                setLanguage(next);
+                setUiLanguage(next);
+              }}
+            >
+              <SelectTrigger
+                className="!w-40"
+                aria-label={t('appearance.language.label')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                {SUPPORTED_LANGUAGES.map((lng) => (
+                  <SelectItem key={lng} value={lng}>
+                    {LANGUAGE_LABELS[lng]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="settings-item" data-testid="message-send-mode-group">
             <div className="settings-row">
               <div>
-                <Label>{t('appearance.language.label')}</Label>
+                <Label>{t('general.messageSendMode')}</Label>
                 <p className="settings-row__description">
-                  {t('appearance.language.hint')}
+                  {t('general.messageSendModeDescription')}
                 </p>
               </div>
               <Select
-                value={language}
-                onValueChange={(value) => {
-                  const next = value as UiLanguage;
-                  setLanguage(next);
-                  setUiLanguage(next);
-                }}
+                value={draft.message_send_mode ?? 'queue'}
+                onValueChange={(value) =>
+                  updateDraft({
+                    message_send_mode: value as MessageSendMode,
+                  })
+                }
               >
                 <SelectTrigger
                   className="!w-40"
-                  aria-label={t('appearance.language.label')}
+                  aria-label={t('general.messageSendMode')}
                 >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent align="start">
-                  {SUPPORTED_LANGUAGES.map((lng) => (
-                    <SelectItem key={lng} value={lng}>
-                      {LANGUAGE_LABELS[lng]}
-                    </SelectItem>
-                  ))}
+                  <SelectItem value="queue">
+                    {t('general.messageSendModeQueue')}
+                  </SelectItem>
+                  <SelectItem value="insert">
+                    {t('general.messageSendModeInsert')}
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
-            <div className="space-y-3" data-testid="message-send-mode-group">
-              <div className="settings-row">
-                <div>
-                  <Label>{t('general.messageSendMode')}</Label>
-                  <p className="settings-row__description">
-                    {t('general.messageSendModeDescription')}
-                  </p>
-                </div>
-                <Select
-                  value={draft.message_send_mode ?? 'queue'}
-                  onValueChange={(value) =>
-                    updateDraft({
-                      message_send_mode: value as MessageSendMode,
-                    })
-                  }
-                >
-                  <SelectTrigger
-                    className="!w-40"
-                    aria-label={t('general.messageSendMode')}
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="start">
-                    <SelectItem value="queue">
-                      {t('general.messageSendModeQueue')}
-                    </SelectItem>
-                    <SelectItem value="insert">
-                      {t('general.messageSendModeInsert')}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {draft.multi_agent_enabled ? (
+            {draft.multi_agent_enabled ? (
+              <div className="settings-row__nested">
                 <div
-                  className="settings-row border-l border-border/60 pl-4"
+                  className="settings-row"
                   data-testid="collaboration-message-send-mode-row"
                 >
                   <div>
@@ -492,13 +478,16 @@ export function GeneralSettings() {
                     </SelectTrigger>
                     <SelectContent align="start">
                       <SelectItem value="inherit">
-                        {t('general.collaborationMessageSendModeFollowDefault', {
-                          mode: t(
-                            draft.message_send_mode === 'insert'
-                              ? 'general.messageSendModeInsert'
-                              : 'general.messageSendModeQueue'
-                          ),
-                        })}
+                        {t(
+                          'general.collaborationMessageSendModeFollowDefault',
+                          {
+                            mode: t(
+                              draft.message_send_mode === 'insert'
+                                ? 'general.messageSendModeInsert'
+                                : 'general.messageSendModeQueue'
+                            ),
+                          }
+                        )}
                       </SelectItem>
                       <SelectItem value="queue">
                         {t('general.messageSendModeQueue')}
@@ -509,77 +498,7 @@ export function GeneralSettings() {
                     </SelectContent>
                   </Select>
                 </div>
-              ) : null}
-            </div>
-          </div>
-        </SettingsSection>
-
-        <SettingsSection icon={Users} title={t('general.multiAgentTitle')}>
-          <div className="space-y-4">
-            <div className="settings-row">
-              <div>
-                <Label htmlFor="multi-agent-enabled" className="cursor-pointer">
-                  {t('general.multiAgentEnabled')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.multiAgentEnabledHint')}
-                </p>
               </div>
-              <Switch
-                id="multi-agent-enabled"
-                className="settings-switch"
-                checked={Boolean(draft.multi_agent_enabled)}
-                onCheckedChange={(checked: boolean) => {
-                  const previous = draft.multi_agent_enabled;
-                  setDraft((current) =>
-                    current
-                      ? { ...current, multi_agent_enabled: checked }
-                      : current
-                  );
-                  if (!checked) setMultiAgentRangeError(null);
-                  void updateAndSaveConfig({
-                    multi_agent_enabled: checked,
-                  }).then((saved) => {
-                    if (saved) return;
-                    setDraft((current) =>
-                      current
-                        ? { ...current, multi_agent_enabled: previous }
-                        : current
-                    );
-                    toast.error(t('general.saveFailed'));
-                  });
-                }}
-              />
-            </div>
-            <div className="settings-row">
-              <div>
-                <Label
-                  htmlFor="multi-agent-hide-bot-sessions"
-                  className="cursor-pointer"
-                >
-                  {t('general.multiAgentHideBotSessions')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.multiAgentHideBotSessionsHint')}
-                </p>
-              </div>
-              <Switch
-                id="multi-agent-hide-bot-sessions"
-                className="settings-switch"
-                checked={hideBotSessions}
-                onCheckedChange={(checked: boolean) => {
-                  setHideBotSessions(checked);
-                }}
-              />
-            </div>
-            {draft.multi_agent_enabled ? (
-              <MultiAgentSettings
-                draft={draft}
-                hostReady={Boolean(config?.multi_agent_enabled)}
-                revision={multiAgentRevision}
-                updateDraft={updateDraft}
-                onRangeError={reportMultiAgentRange}
-              />
             ) : null}
           </div>
         </SettingsSection>
@@ -588,7 +507,7 @@ export function GeneralSettings() {
           icon={Lightbulb}
           title={t('general.utilityFeaturesTitle')}
         >
-          <div className="space-y-4">
+          <div className="settings-item">
             <div className="settings-row">
               <div>
                 <Label
@@ -614,7 +533,7 @@ export function GeneralSettings() {
 
             {draft.prompt_enhancement_enabled ? (
               <div
-                className="min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
+                className="mt-3 min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
                 data-testid="prompt-enhancement-list-container"
               >
                 <div className="divide-y divide-border/60">
@@ -660,77 +579,79 @@ export function GeneralSettings() {
                 </div>
               </div>
             ) : null}
+          </div>
 
-            <div className="settings-row">
-              <div>
-                <Label
-                  htmlFor="compact-context-enabled"
-                  className="cursor-pointer"
-                >
-                  {t('general.enableCompactContext')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.enableCompactContextHint')}
-                </p>
-              </div>
-              <Switch
-                id="compact-context-enabled"
-                className="settings-switch"
-                checked={draft.compact_context_enabled ?? false}
-                onCheckedChange={(checked: boolean) =>
-                  updateDraft({ compact_context_enabled: checked })
-                }
-              />
+          <div className="settings-row">
+            <div>
+              <Label
+                htmlFor="compact-context-enabled"
+                className="cursor-pointer"
+              >
+                {t('general.enableCompactContext')}
+              </Label>
+              <p className="settings-row__description">
+                {t('general.enableCompactContextHint')}
+              </p>
             </div>
+            <Switch
+              id="compact-context-enabled"
+              className="settings-switch"
+              checked={draft.compact_context_enabled ?? false}
+              onCheckedChange={(checked: boolean) =>
+                updateDraft({ compact_context_enabled: checked })
+              }
+            />
+          </div>
 
-            <div className="settings-row">
-              <div>
-                <Label
-                  htmlFor="previous-session-continuation-enabled"
-                  className="cursor-pointer"
-                >
-                  {t('general.enablePreviousSessionContinuation')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.enablePreviousSessionContinuationHint')}
-                </p>
-              </div>
-              <Switch
-                id="previous-session-continuation-enabled"
-                className="settings-switch"
-                checked={draft.previous_session_continuation_enabled ?? false}
-                onCheckedChange={(checked: boolean) =>
-                  updateDraft({
-                    previous_session_continuation_enabled: checked,
-                  })
-                }
-              />
+          <div className="settings-row">
+            <div>
+              <Label
+                htmlFor="previous-session-continuation-enabled"
+                className="cursor-pointer"
+              >
+                {t('general.enablePreviousSessionContinuation')}
+              </Label>
+              <p className="settings-row__description">
+                {t('general.enablePreviousSessionContinuationHint')}
+              </p>
             </div>
+            <Switch
+              id="previous-session-continuation-enabled"
+              className="settings-switch"
+              checked={draft.previous_session_continuation_enabled ?? false}
+              onCheckedChange={(checked: boolean) =>
+                updateDraft({
+                  previous_session_continuation_enabled: checked,
+                })
+              }
+            />
+          </div>
 
-            <div className="settings-row">
-              <div>
-                <Label
-                  htmlFor="continue-conversations-after-restart"
-                  className="cursor-pointer"
-                >
-                  {t('general.enableRestartContinuation')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.enableRestartContinuationHint')}
-                </p>
-              </div>
-              <Switch
-                id="continue-conversations-after-restart"
-                className="settings-switch"
-                checked={draft.continue_conversations_after_restart ?? true}
-                onCheckedChange={(checked: boolean) =>
-                  updateDraft({
-                    continue_conversations_after_restart: checked,
-                  })
-                }
-              />
+          <div className="settings-row">
+            <div>
+              <Label
+                htmlFor="continue-conversations-after-restart"
+                className="cursor-pointer"
+              >
+                {t('general.enableRestartContinuation')}
+              </Label>
+              <p className="settings-row__description">
+                {t('general.enableRestartContinuationHint')}
+              </p>
             </div>
+            <Switch
+              id="continue-conversations-after-restart"
+              className="settings-switch"
+              checked={draft.continue_conversations_after_restart ?? true}
+              onCheckedChange={(checked: boolean) =>
+                updateDraft({
+                  continue_conversations_after_restart: checked,
+                })
+              }
+            />
+          </div>
 
+          <div className="settings-item">
             <div className="settings-row">
               <div>
                 <Label>{t('general.importLocalSessions')}</Label>
@@ -755,7 +676,7 @@ export function GeneralSettings() {
           title={t('general.notificationsTitle')}
           description={t('general.notificationsDescription')}
         >
-          <div className="space-y-3">
+          <div className="settings-item">
             <div className="settings-row">
               <div>
                 <Label htmlFor="sound-enabled" className="cursor-pointer">
@@ -781,118 +702,117 @@ export function GeneralSettings() {
             </div>
 
             {draft.notifications.sound_enabled ? (
-              <div className="settings-row">
-                <Label className="shrink-0">{t('general.sound')}</Label>
-                <div className="flex items-center justify-end gap-2">
-                  <Select
-                    value={draft.notifications.sound_file}
-                    onValueChange={(value: SoundFile) =>
-                      updateDraft({
-                        notifications: {
-                          ...draft.notifications,
-                          sound_file: value,
-                        },
-                      })
-                    }
-                  >
-                    <SelectTrigger className="!w-36">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="start">
-                      {Object.values(SoundFile).map((soundFile) => (
-                        <SelectItem key={soundFile} value={soundFile}>
-                          {toPrettyCase(soundFile)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-8 w-8 p-0"
-                    onClick={() => playSound(draft.notifications.sound_file)}
-                  >
-                    <Volume2 className="h-3.5 w-3.5" />
-                  </Button>
+              <div className="settings-row__nested">
+                <div className="settings-row">
+                  <Label className="shrink-0">{t('general.sound')}</Label>
+                  <div className="flex items-center justify-end gap-2">
+                    <Select
+                      value={draft.notifications.sound_file}
+                      onValueChange={(value: SoundFile) =>
+                        updateDraft({
+                          notifications: {
+                            ...draft.notifications,
+                            sound_file: value,
+                          },
+                        })
+                      }
+                    >
+                      <SelectTrigger className="!w-36">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="start">
+                        {Object.values(SoundFile).map((soundFile) => (
+                          <SelectItem key={soundFile} value={soundFile}>
+                            {toPrettyCase(soundFile)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 w-8 p-0"
+                      onClick={() => playSound(draft.notifications.sound_file)}
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
               </div>
             ) : null}
+          </div>
 
-            <div className="settings-row">
-              <div>
-                <Label htmlFor="push-notifications" className="cursor-pointer">
-                  {t('general.pushNotification')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.pushNotificationDescription')}
-                </p>
-              </div>
-              <Switch
-                id="push-notifications"
-                className="settings-switch"
-                checked={draft.notifications.push_enabled}
-                onCheckedChange={(checked: boolean) =>
-                  updateDraft({
-                    notifications: {
-                      ...draft.notifications,
-                      push_enabled: checked,
-                    },
-                  })
-                }
-              />
+          <div className="settings-row">
+            <div>
+              <Label htmlFor="push-notifications" className="cursor-pointer">
+                {t('general.pushNotification')}
+              </Label>
+              <p className="settings-row__description">
+                {t('general.pushNotificationDescription')}
+              </p>
             </div>
+            <Switch
+              id="push-notifications"
+              className="settings-switch"
+              checked={draft.notifications.push_enabled}
+              onCheckedChange={(checked: boolean) =>
+                updateDraft({
+                  notifications: {
+                    ...draft.notifications,
+                    push_enabled: checked,
+                  },
+                })
+              }
+            />
+          </div>
 
-            <div className="settings-row">
-              <Label className="shrink-0">{t('general.notifyWhen')}</Label>
-              <Select
-                value={draft.notifications.notify_when ?? 'unfocused'}
-                onValueChange={(value: NotificationWhen) =>
-                  updateDraft({
-                    notifications: {
-                      ...draft.notifications,
-                      notify_when: value,
-                    },
-                  })
-                }
+          <div className="settings-row">
+            <Label className="shrink-0">{t('general.notifyWhen')}</Label>
+            <Select
+              value={draft.notifications.notify_when ?? 'unfocused'}
+              onValueChange={(value: NotificationWhen) =>
+                updateDraft({
+                  notifications: {
+                    ...draft.notifications,
+                    notify_when: value,
+                  },
+                })
+              }
+            >
+              <SelectTrigger
+                className="!w-40"
+                aria-label={t('general.notifyWhen')}
               >
-                <SelectTrigger
-                  className="!w-40"
-                  aria-label={t('general.notifyWhen')}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="start">
-                  <SelectItem value="unfocused">
-                    {t('general.notifyWhenUnfocused')}
-                  </SelectItem>
-                  <SelectItem value="always">
-                    {t('general.notifyWhenAlways')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value="unfocused">
+                  {t('general.notifyWhenUnfocused')}
+                </SelectItem>
+                <SelectItem value="always">
+                  {t('general.notifyWhenAlways')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
 
-            <div className="settings-row">
-              <div>
-                <Label
-                  htmlFor="crash-reports-enabled"
-                  className="cursor-pointer"
-                >
-                  {t('general.crashReportsToggle')}
-                </Label>
-                <p className="settings-row__description">
-                  {t('general.crashReportsPrivacy')}
-                </p>
-              </div>
-              <Switch
-                id="crash-reports-enabled"
-                className="settings-switch"
-                checked={draft.crash_reports_enabled}
-                onCheckedChange={(checked: boolean) =>
-                  updateDraft({ crash_reports_enabled: checked })
-                }
-              />
+          <div className="settings-row">
+            <div>
+              <Label htmlFor="crash-reports-enabled" className="cursor-pointer">
+                {t('general.crashReportsToggle')}
+              </Label>
+              <p className="settings-row__description">
+                {t('general.crashReportsPrivacy')}
+              </p>
             </div>
+            <Switch
+              id="crash-reports-enabled"
+              className="settings-switch"
+              checked={draft.crash_reports_enabled}
+              onCheckedChange={(checked: boolean) =>
+                updateDraft({ crash_reports_enabled: checked })
+              }
+            />
           </div>
         </SettingsSection>
         <PluginSettingsSections />

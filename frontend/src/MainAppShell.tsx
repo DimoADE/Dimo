@@ -47,6 +47,7 @@ import { revealDesktopWindowAfterPaint } from '@/lib/revealDesktopWindow';
 import { getDesktopWindowLabel, useTauriClient } from '@/lib/desktopShell';
 import { useRemoteHostReleaseUpdateToast } from '@/hooks/useRemoteHostReleaseUpdateToast';
 import { usePluginContributionCatalogSync } from '@/hooks/usePluginHostContributions';
+import { usePluginConfirmations } from '@/hooks/usePluginConfirmations';
 import { useProviderBindConfirmations } from '@/hooks/useProviderBindConfirmations';
 import { useAgentCapabilityCatalogSync } from '@/features/agents/capabilityCatalogSync';
 import {
@@ -375,6 +376,7 @@ function GlobalShortcutActionBridge() {
 function PluginContributionBridge() {
   usePluginContributionCatalogSync();
   useProviderBindConfirmations();
+  usePluginConfirmations();
   useAgentCapabilityCatalogSync();
   return (
     <Suspense fallback={null}>

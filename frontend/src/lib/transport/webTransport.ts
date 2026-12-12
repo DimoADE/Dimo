@@ -39,242 +39,53 @@ import {
   classifyCommandChannel,
 } from './orcaTransportPrimitives';
 
-const PROTOCOL_VERSION = '1.0';
-export const WEB_SOCKET_KEEPALIVE_MS = 15_000;
-export const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
-export const DEFAULT_CALL_REQUEST_TIMEOUT_MS = 30_000;
-export const MAX_CONCURRENT_PLUGIN_CALLS = 2;
-export const STREAM_RECONNECT_EVENT_KIND = 'reconnect';
+import {
+  AsyncEventQueue,
+  CONTROL_REQUEST_TIMEOUT_MS,
+  DEFAULT_CALL_REQUEST_TIMEOUT_MS,
+  LONG_RUNNING_COMMANDS,
+  MAX_ASYNC_EVENT_QUEUE_SIZE,
+  MAX_CONCURRENT_PLUGIN_CALLS,
+  PROTOCOL_VERSION,
+  STREAM_RECONNECT_EVENT_KIND,
+  StreamOverflowError,
+  WEB_SOCKET_KEEPALIVE_MS,
+  WebTransportError,
+  acquireWsAuthSubprotocolWithContext,
+  applyBackoffJitter,
+  globalReconnectListeners,
+  isNonRetryableWsSetupError,
+  listenHostEventWithContext,
+  normalizeEndpointCandidates,
+  onWebTransportReconnected,
+  parseJsonResponse,
+  sequenceFromWire,
+  sequenceToWire,
+  type ActiveSubscription,
+  type CommandResponse,
+  type ErrorEnvelope,
+  type RouteChangeInfo,
+  type RouteKind,
+  type WebTransportCallOptions,
+  type WebTransportOptions,
+  type WireServerMessage,
+} from './webTransportSupport';
 
-const LONG_RUNNING_COMMANDS = new Set([
-  'conversation_ensure_session_controls',
-  'conversation_rebind_session',
-  'plugin_invoke_contribution',
-  'plugin_command_invoke',
-  'plugin_install',
-  'plugin_update',
-  'agent_install',
-  'agent_repair',
-  'agent_uninstall',
-  'agent_login',
-  'clone_repository',
-]);
-
-export interface WebTransportCallOptions {
-  operationId?: string;
-  /** Override request timeout in ms; pass `null` or `0` to disable timeout for this call. */
-  timeoutMs?: number | null;
-}
-
-export type RouteKind = 'direct' | 'lan' | 'relay';
-
-export interface RouteChangeInfo {
-  baseUrl: string;
-  routeKind: RouteKind;
-}
-
-export interface WebTransportOptions {
-  baseUrl: string;
-  token: string;
-  /** Optional sidecar incarnation identifier for generation isolation. */
-  incarnation?: string;
-  /**
-   * Optional scoped WebSocket ticket issuer (used by Electron Preload closure so
-   * the Renderer Main World never holds the raw bearer token).
-   */
-  issueWsTicket?: (options?: {
-    e2eeSessionId?: string;
-  }) => Promise<{ ticket: string; incarnation?: string }>;
-  onActivity?: () => void;
-  onAuthError?: (error: WebTransportError) => void;
-  /** Default timeout in ms for `call()` requests (`30_000` when omitted; pass `null` or `0` to disable). */
-  requestTimeoutMs?: number | null;
-  endpoints?: ReadonlyArray<EndpointCandidate>;
-  hostId?: string;
-  hostIdentityPubkey?: string;
-  securityFloor?: SecurityFloor;
-  onRouteChange?: (info: RouteChangeInfo) => void;
-  onHostIdentityPinned?: (pubkey: string) => void;
-}
-
-type CommandResponse = {
-  operation_id: string;
-  data: unknown;
+export {
+  CONTROL_REQUEST_TIMEOUT_MS,
+  DEFAULT_CALL_REQUEST_TIMEOUT_MS,
+  MAX_ASYNC_EVENT_QUEUE_SIZE,
+  MAX_CONCURRENT_PLUGIN_CALLS,
+  STREAM_RECONNECT_EVENT_KIND,
+  StreamOverflowError,
+  WEB_SOCKET_KEEPALIVE_MS,
+  WebTransportError,
+  onWebTransportReconnected,
+  type RouteChangeInfo,
+  type RouteKind,
+  type WebTransportCallOptions,
+  type WebTransportOptions,
 };
-
-type ErrorEnvelope = {
-  code?: string;
-  message?: string;
-  retryable?: boolean;
-  operation_id?: string;
-  details?: unknown;
-};
-
-export class WebTransportError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-    readonly retryable: boolean,
-    readonly operationId?: string,
-    readonly status?: number,
-    readonly details?: unknown
-  ) {
-    super(message);
-    this.name = 'WebTransportError';
-  }
-}
-
-type WireRemoteEvent = Omit<RemoteEvent, 'sequence'> & { sequence: number };
-
-type WireServerMessage =
-  | { type: 'ready'; subscription_id: string }
-  | {
-      type: 'snapshot';
-      subscription_id: string;
-      snapshot: {
-        through_sequence: number;
-        payload: RemoteEvent['payload'];
-      };
-    }
-  | {
-      type: 'event';
-      subscription_id: string;
-      event: WireRemoteEvent;
-    }
-  | {
-      type: 'live';
-      subscription_id: string;
-      high_water_mark: number;
-    }
-  | { type: 'detached'; subscription_id: string; reason: string }
-  | { type: 'pong' }
-  | { type: 'error'; error: unknown; subscription_id?: string };
-
-export class StreamOverflowError extends WebTransportError {
-  constructor(
-    message = `Subscription event queue exceeded capacity (${MAX_ASYNC_EVENT_QUEUE_SIZE}); resync required`
-  ) {
-    super(message, 'stream_overflow', true);
-    this.name = 'StreamOverflowError';
-  }
-}
-
-export const MAX_ASYNC_EVENT_QUEUE_SIZE = 4096;
-
-class AsyncEventQueue {
-  private values: Array<RemoteEvent | undefined> = [];
-  private head = 0;
-  private readonly waiters: Array<{
-    resolve: (result: IteratorResult<RemoteEvent>) => void;
-    reject: (error: unknown) => void;
-  }> = [];
-  private ended = false;
-  private overflowed = false;
-  private failure: unknown = null;
-
-  private compactIfNeeded(): void {
-    if (this.head === 0) return;
-    if (this.head >= this.values.length) {
-      this.values.length = 0;
-      this.head = 0;
-    } else if (this.head >= 256 && this.head * 2 >= this.values.length) {
-      this.values = this.values.slice(this.head);
-      this.head = 0;
-    }
-  }
-
-  push(value: RemoteEvent): boolean {
-    if (this.ended || this.failure !== null || this.overflowed) {
-      return false;
-    }
-    const waiter = this.waiters.shift();
-    if (waiter) {
-      waiter.resolve({ done: false, value });
-      return true;
-    }
-    if (this.values.length - this.head >= MAX_ASYNC_EVENT_QUEUE_SIZE) {
-      this.overflowed = true;
-      this.values.length = 0;
-      this.head = 0;
-      this.error(new StreamOverflowError());
-      return false;
-    }
-    this.values.push(value);
-    return true;
-  }
-
-  isOverflowed(): boolean {
-    return this.overflowed;
-  }
-
-  next(): Promise<IteratorResult<RemoteEvent>> {
-    if (this.head < this.values.length) {
-      const value = this.values[this.head]!;
-      this.values[this.head] = undefined;
-      this.head += 1;
-      this.compactIfNeeded();
-      return Promise.resolve({ done: false, value });
-    }
-    if (this.failure !== null) {
-      const err = this.failure;
-      this.failure = null;
-      this.ended = true;
-      return Promise.reject(err);
-    }
-    if (this.ended) {
-      return Promise.resolve({ done: true, value: undefined });
-    }
-    return new Promise((resolve, reject) =>
-      this.waiters.push({ resolve, reject })
-    );
-  }
-
-  error(err: unknown): void {
-    if (this.ended || this.failure !== null) {
-      return;
-    }
-    const normalized =
-      err instanceof Error ? err : new Error(String(err ?? 'Stream error'));
-    if (this.waiters.length > 0) {
-      this.ended = true;
-      for (const waiter of this.waiters.splice(0)) {
-        waiter.reject(normalized);
-      }
-      return;
-    }
-    this.failure = normalized;
-  }
-
-  close(): void {
-    this.ended = true;
-    this.values.length = 0;
-    this.head = 0;
-    for (const waiter of this.waiters.splice(0)) {
-      waiter.resolve({ done: true, value: undefined });
-    }
-  }
-}
-
-type ActiveSubscription = {
-  request: SubscriptionRequest;
-  cursor: bigint;
-  queue: AsyncEventQueue;
-};
-
-const globalReconnectListeners = new Set<(transport: WebTransport) => void>();
-
-/**
- * Subscribe to WebSocket reconnect notifications across any active `WebTransport`
- * instance (including internal transports wrapped by desktop adapters).
- */
-export function onWebTransportReconnected(
-  listener: (transport: WebTransport) => void
-): () => void {
-  globalReconnectListeners.add(listener);
-  return () => {
-    globalReconnectListeners.delete(listener);
-  };
-}
 
 export class WebTransport implements BackendTransport {
   readonly environment = 'web' as const;
@@ -1007,98 +818,29 @@ export class WebTransport implements BackendTransport {
     return { response, session: activeSession };
   }
 
+
   private async acquireWsAuthSubprotocol(
     initialSession: WebE2eeSession | null
   ): Promise<{ session: WebE2eeSession | null; authSubprotocol: string }> {
-    if (this.issueWsTicketFn) {
-      const issued = await this.issueWsTicketFn(
-        initialSession ? { e2eeSessionId: initialSession.sessionId } : undefined
-      );
-      const ticket =
-        typeof issued?.ticket === 'string' ? issued.ticket.trim() : '';
-      if (!ticket) {
-        throw new WebTransportError(
-          'Preload WebSocket ticket issuer returned an invalid ticket',
-          'ws_ticket_invalid',
-          true
-        );
-      }
-      return {
-        session: initialSession,
-        authSubprotocol: `dimo.ticket.${ticket}`,
-      };
-    }
-    if (this.wsTicketUnsupported) {
-      return {
-        session: initialSession,
-        authSubprotocol: `dimo.token.${base64UrlEncode(this.token)}`,
-      };
-    }
-    try {
-      const { response, session } = await this.requestInternal(
-        '/api/v1/auth/ws-ticket',
-        {
-          method: 'POST',
-          body: (activeSession) =>
-            JSON.stringify(
-              activeSession ? { e2ee_session_id: activeSession.sessionId } : {}
-            ),
+    return acquireWsAuthSubprotocolWithContext(
+      {
+        issueWsTicketFn: this.issueWsTicketFn,
+        wsTicketUnsupported: this.wsTicketUnsupported,
+        setWsTicketUnsupported: (value) => {
+          this.wsTicketUnsupported = value;
         },
-        this.requestTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS
-      );
-      const raw = await parseJsonResponse<{
-        ticket?: unknown;
-        expires_at_ms?: unknown;
-        data?: { ticket?: unknown; expires_at_ms?: unknown };
-      }>(response, 'WebSocket ticket');
-      const ticket =
-        typeof raw?.ticket === 'string' && raw.ticket.trim()
-          ? raw.ticket.trim()
-          : typeof raw?.data?.ticket === 'string' && raw.data.ticket.trim()
-            ? raw.data.ticket.trim()
-            : '';
-      if (!ticket) {
-        throw new WebTransportError(
-          'Host returned an invalid WebSocket ticket payload',
-          'ws_ticket_invalid',
-          true
-        );
-      }
-      return {
-        session: session ?? initialSession,
-        authSubprotocol: `dimo.ticket.${ticket}`,
-      };
-    } catch (err) {
-      if (
-        err instanceof WebTransportError &&
-        (err.status === 404 || err.status === 405)
-      ) {
-        // Backward-compatible fallback ONLY for legacy servers lacking /api/v1/auth/ws-ticket.
-        this.wsTicketUnsupported = true;
-        return {
-          session: this.e2eeSession ?? initialSession,
-          authSubprotocol: `dimo.token.${base64UrlEncode(this.token)}`,
-        };
-      }
-      throw err;
-    }
+        token: this.token,
+        e2eeSession: this.e2eeSession,
+        requestTimeoutMs: this.requestTimeoutMs,
+        requestInternal: (path, init, timeoutMs) =>
+          this.requestInternal(path, init, timeoutMs),
+      },
+      initialSession
+    );
   }
 
   private isNonRetryableWsSetupError(err: unknown): boolean {
-    if (!(err instanceof WebTransportError)) {
-      return false;
-    }
-    if (err.status === 401 || err.status === 403) {
-      return true;
-    }
-    return (
-      err.code === 'unauthorized' ||
-      err.code === 'forbidden' ||
-      err.code === 'e2ee_required' ||
-      err.code === 'e2ee_host_identity_mismatch' ||
-      err.code === 'e2ee_signature_invalid' ||
-      err.code === 'e2ee_downgrade_blocked'
-    );
+    return isNonRetryableWsSetupError(err);
   }
 
   private connectSocket(): void {
@@ -1432,129 +1174,24 @@ export class WebTransport implements BackendTransport {
     );
   }
 
+
   private async listenHostEvent<T>(
     channel: string,
     handler: (payload: T) => void
   ): Promise<() => void> {
-    let stopped = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let retryAttempts = 0;
-    let currentIterator: AsyncIterator<RemoteEvent> | undefined;
-
-    const createIterator = (subscriptionId = randomUUID()) =>
-      this.subscribe({
-        subscription_id: subscriptionId,
-        resource: 'host_event',
-        channel,
-        after_sequence: 0n,
-      } as SubscriptionRequest)[Symbol.asyncIterator]();
-
-    const initialSubscriptionId = randomUUID();
-    const shouldAwaitReady = this.socket?.readyState === WebSocket.OPEN;
-    let readyTimer: ReturnType<typeof setTimeout> | undefined;
-    const readyPromise = shouldAwaitReady
-      ? new Promise<void>((resolve) => {
-          const finish = () => {
-            if (readyTimer !== undefined) {
-              clearTimeout(readyTimer);
-              readyTimer = undefined;
-            }
-            this.readyResolvers.delete(initialSubscriptionId);
-            resolve();
-          };
-          this.readyResolvers.set(initialSubscriptionId, finish);
-          readyTimer = setTimeout(finish, 500);
-        })
-      : Promise.resolve();
-
-    currentIterator = createIterator(initialSubscriptionId);
-
-    const isNonRetriableError = (err: unknown): boolean => {
-      if (!(err instanceof WebTransportError)) {
-        return false;
-      }
-      if (
-        err.status === 400 ||
-        err.status === 401 ||
-        err.status === 403 ||
-        err.status === 404
-      ) {
-        return true;
-      }
-      return (
-        err.code === 'unauthorized' ||
-        err.code === 'forbidden' ||
-        err.code === 'not_found' ||
-        err.code === 'bad_request' ||
-        err.code === 'invalid_request'
-      );
-    };
-
-    const run = async (initialIterator: AsyncIterator<RemoteEvent>) => {
-      let iterator: AsyncIterator<RemoteEvent> | undefined = initialIterator;
-      while (!stopped && !this.destroyed) {
-        try {
-          if (!iterator) {
-            iterator = createIterator();
-            currentIterator = iterator;
-          }
-          const next = await iterator.next();
-          if (stopped || this.destroyed) {
-            return;
-          }
-          if (next.done) {
-            throw new WebTransportError(
-              `Host event stream "${channel}" ended unexpectedly`,
-              'stream_ended',
-              true
-            );
-          }
-          retryAttempts = 0;
-          handler(next.value.payload as T);
-        } catch (err) {
-          if (stopped || this.destroyed) {
-            return;
-          }
-          void iterator?.return?.();
-          if (currentIterator === iterator) {
-            currentIterator = undefined;
-          }
-          iterator = undefined;
-          console.warn(
-            `[WebTransport] Host event listener "${channel}" interrupted:`,
-            err
-          );
-          if (isNonRetriableError(err)) {
-            return;
-          }
-          const baseDelay = Math.min(500 * 2 ** retryAttempts, 8_000);
-          const delay = applyBackoffJitter(baseDelay);
-          retryAttempts += 1;
-          await new Promise<void>((resolve) => {
-            retryTimer = setTimeout(() => {
-              retryTimer = undefined;
-              resolve();
-            }, delay);
-          });
-        }
-      }
-    };
-
-    void run(currentIterator);
-    await readyPromise;
-
-    return () => {
-      stopped = true;
-      this.resolveReady(initialSubscriptionId);
-      if (retryTimer !== undefined) {
-        clearTimeout(retryTimer);
-        retryTimer = undefined;
-      }
-      const active = currentIterator;
-      currentIterator = undefined;
-      void active?.return?.();
-    };
+    return listenHostEventWithContext(
+      {
+        isDestroyed: () => this.destroyed,
+        isSocketOpen: () => this.socket?.readyState === WebSocket.OPEN,
+        readyResolvers: this.readyResolvers,
+        resolveReady: (subscriptionId) => this.resolveReady(subscriptionId),
+        subscribe: (request) => this.subscribe(request),
+      },
+      channel,
+      handler
+    );
   }
+
 
   private startKeepalive(): void {
     this.stopKeepalive();
@@ -1850,79 +1487,3 @@ export class WebTransport implements BackendTransport {
   }
 }
 
-async function parseJsonResponse<T>(
-  response: Response,
-  context: string
-): Promise<T> {
-  try {
-    return (await response.json()) as T;
-  } catch (error) {
-    throw new WebTransportError(
-      `Invalid JSON in ${context}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      'invalid_json',
-      true
-    );
-  }
-}
-
-function normalizeEndpointCandidates(
-  baseUrl: string,
-  endpoints?: ReadonlyArray<EndpointCandidate>
-): ReachabilityEndpoint[] {
-  if (!endpoints || endpoints.length === 0) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const normalized: ReachabilityEndpoint[] = [];
-  const push = (origin: string, kind?: string) => {
-    const clean = normalizeRemoteOrigin(origin);
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    normalized.push(kind ? { origin: clean, kind } : { origin: clean });
-  };
-  for (const item of endpoints) {
-    if (typeof item === 'string') {
-      push(item);
-    } else {
-      push(item.origin, item.kind);
-    }
-  }
-  push(baseUrl);
-  return normalized;
-}
-
-function applyBackoffJitter(baseDelayMs: number): number {
-  const jitterFactor = 0.75 + Math.random() * 0.5;
-  return Math.max(1, Math.round(baseDelayMs * jitterFactor));
-}
-
-function sequenceToWire(sequence: bigint): number {
-  if (
-    sequence < BigInt(Number.MIN_SAFE_INTEGER) ||
-    sequence > BigInt(Number.MAX_SAFE_INTEGER)
-  ) {
-    throw new Error('Conversation sequence exceeds JSON-safe integer range');
-  }
-  return Number(sequence);
-}
-
-function sequenceFromWire(sequence: number): bigint {
-  if (!Number.isSafeInteger(sequence)) {
-    throw new Error('Server returned a non-JSON-safe conversation sequence');
-  }
-  return BigInt(sequence);
-}
-
-function base64UrlEncode(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-}

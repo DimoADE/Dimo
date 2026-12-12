@@ -280,6 +280,34 @@
     "submitFailed": "Could not submit secrets: {{message}}",
     "declineFailed": "Could not decline request: {{message}}"
   },
+  "computerControlRequest": {
+    "title": "Window control authorization",
+    "wholeScreenTitle": "Entire screen",
+    "reasonLabel": "Reason",
+    "revokeHint": "Revoke anytime from the status bar or Stop shortcut",
+    "confirmBelowHint": "Confirm or decline in the authorization card below",
+    "stopShortcut": "Stop: {{shortcut}}",
+    "scope": {
+      "window": "Single window",
+      "app": "Whole app · {{count}} windows",
+      "screen": "Entire screen"
+    },
+    "level": {
+      "read": "Read only",
+      "control": "Interactive control"
+    },
+    "status": {
+      "pending": "Awaiting approval",
+      "grantedControl": "Granted · Control",
+      "grantedRead": "Granted · Read only",
+      "alreadyGranted": "Already granted",
+      "denied": "Denied",
+      "timeout": "Timed out",
+      "blocked": "Blocked by safety rules",
+      "disabled": "Computer Control disabled",
+      "failed": "Request failed"
+    }
+  },
   "permissionRequestCard": {
     "title": "Permission Request",
     "types": {

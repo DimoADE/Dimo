@@ -1,20 +1,19 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CoreFoundationInventoryView,
+  MarketplacePluginDetailPage,
+  PluginDetailPage,
+} from './ProductPluginDetails';
 import { getDesktopShell } from '@/lib/desktopShell';
-import { pickHostFile } from '@/lib/hostFs';
-import { safeDecodeURIComponent } from '@/lib/safeDecode';
+import { pickHostDirectory, pickHostFile } from '@/lib/hostFs';
 import {
   AlertTriangle,
-  ArrowLeft,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
   Loader2,
   Puzzle,
   Search,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -27,7 +26,6 @@ import {
 } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
-import { AppSurfaceHost } from '@/components/plugins/AppSurfaceHost';
 import {
   clearPluginCrashState,
   getPluginQuarantineReason,
@@ -35,32 +33,19 @@ import {
 } from '@/components/plugins/PluginBoundary';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
-import {
-  CORE_PLUGIN_PLANES,
-  useCoreFoundationInventory,
-  type CoreFoundationArtworkKey,
-  type CorePluginRuntimeSnapshot,
-} from '@/features/plugins/coreFoundationPlugins';
 import { syncMonorepoPluginRuntime } from '@/features/plugins/monorepoPluginBootstrap';
 import {
-  appSurfaceDescriptors,
-  createBackendAppSurfaceTransport,
-} from '@/lib/api/appSurfaceTransport';
-import {
   createPluginControlApi,
-  type PluginContributionCatalog,
   type CatalogListing,
   type CatalogPage,
   type PluginControlItem,
   type PluginImportPreview,
-  type PluginProductDetail,
 } from '@/lib/api/plugins';
 import { useBackendCapabilities, useBackendTransport } from '@/lib/transport';
 import {
   OFFICIAL_MARKETPLACE_WEB_URL,
   PluginCatalogActions,
   PluginCatalogLoading,
-  PluginDetailLoading,
   PluginDropOverlay,
 } from './PluginCatalogControls';
 import { usePluginUpdates } from '@/hooks/usePluginUpdates';
@@ -70,33 +55,20 @@ import {
 } from './PluginUpdateDialog';
 import { PluginInstallTrustDialog } from './PluginInstallTrustDialog';
 import {
+  PluginInstallProgressBar,
+  usePluginInstallProgress,
+} from './PluginInstallProgress';
+import {
   PluginCatalogModeTabs,
   PluginMarketplaceList,
   type PluginCatalogMode,
 } from './PluginMarketplace';
 import { findInstalledPluginForListing } from './marketplaceListing';
-import { PluginConfigForm } from './PluginConfigForm';
-import {
-  PluginContentsView,
-  PluginPackageTree,
-  PluginReadmeView,
-} from './PluginContentBrowser';
-import { PluginInspectTabs, type PluginInspectTab } from './PluginDetailTabs';
-import { PluginIdentityMeta } from './PluginIdentity';
-import {
-  CoreFoundationPluginIcon,
-  PluginProductIcon,
-} from './OfficialPluginIcon';
-import {
-  PluginRowMetaColumns,
-  PluginTelemetrySidebar,
-  formatPluginVersion,
-} from './PluginAttributeBadges';
+import { PluginProductIcon } from './OfficialPluginIcon';
+import { PluginRowMetaColumns } from './PluginAttributeBadges';
 import {
   PLUGIN_CATEGORY_ORDER,
-  isOpenSourcePluginOrigin,
   officialListingName,
-  officialListingSummary,
   officialPluginName,
   officialPluginSummary,
   pluginCanUninstall,
@@ -104,23 +76,17 @@ import {
   resolvePluginCategory,
   type PluginCategoryKey,
 } from './officialPlugins';
-import {
-  errorMessage,
-  pluginDetailQueryKey,
-  usePluginContributionCatalog,
-  useProductPluginCatalog,
-  useProductPluginDetail,
-} from './pluginQueries';
+import { errorMessage, useProductPluginCatalog } from './pluginQueries';
 import { EmptyState } from '@/components/ui/empty-state';
 
-function usePluginControl() {
+export function usePluginControl() {
   const transport = useBackendTransport();
   const api = useMemo(() => createPluginControlApi(transport), [transport]);
   const catalog = useProductPluginCatalog(api);
   return { api, ...catalog };
 }
 
-function resolvePluginQuarantine(plugin: PluginControlItem): {
+export function resolvePluginQuarantine(plugin: PluginControlItem): {
   quarantined: boolean;
   reason: string | null;
 } {
@@ -136,7 +102,7 @@ function resolvePluginQuarantine(plugin: PluginControlItem): {
   return { quarantined, reason };
 }
 
-function replacePlugin(
+export function replacePlugin(
   plugins: PluginControlItem[],
   replacement: PluginControlItem
 ) {
@@ -145,7 +111,7 @@ function replacePlugin(
   );
 }
 
-function upsertPlugin(
+export function upsertPlugin(
   plugins: PluginControlItem[],
   replacement: PluginControlItem
 ) {
@@ -171,7 +137,7 @@ type PluginActivationApi = {
   ) => Promise<unknown>;
 };
 
-async function activateInstalledPlugin(
+export async function activateInstalledPlugin(
   plugin: PluginControlItem,
   deps: {
     api: PluginActivationApi;
@@ -212,7 +178,7 @@ function isVxpPackagePath(path: string) {
   return path.toLocaleLowerCase().endsWith('.vxp');
 }
 
-function pluginsCatalogPath(mode: PluginCatalogMode = 'installed') {
+export function pluginsCatalogPath(mode: PluginCatalogMode = 'installed') {
   if (mode === 'marketplace') return '/plugins?tab=marketplace';
   if (mode === 'core') return '/plugins?tab=core';
   return '/plugins';
@@ -261,6 +227,14 @@ export function PluginCatalogPage() {
     path: string;
     preview: PluginImportPreview;
   } | null>(null);
+  const {
+    progress: installProgress,
+    begin: beginInstallProgress,
+    advance: advanceInstallProgress,
+    reset: resetInstallProgress,
+  } = usePluginInstallProgress(
+    Boolean(installingId || (importing && replacement))
+  );
   const [contextMenu, setContextMenu] = useState<{
     plugin: PluginControlItem;
     x: number;
@@ -269,6 +243,34 @@ export function PluginCatalogPage() {
   const [uninstallTarget, setUninstallTarget] =
     useState<PluginControlItem | null>(null);
   const [deletePluginData, setDeletePluginData] = useState(false);
+
+  const checkPluginUpdate = useCallback(
+    async (plugin: PluginControlItem) => {
+      const name = officialPluginName(plugin.id, plugin.name, t);
+      const latest = await check();
+      if (!latest) {
+        toast.error(t('plugins.updateCheckFailed'));
+        return;
+      }
+      const status = latest.find((item) => item.pluginId === plugin.id);
+      if (status?.updateAvailable) {
+        await update.prepare(plugin.id);
+        return;
+      }
+      if (status?.status === 'failed') {
+        toast.error(t('plugins.updateCheckFailed'), {
+          description: status.error ?? undefined,
+        });
+        return;
+      }
+      if (status?.status === 'unsupported') {
+        toast.info(t('plugins.updateUnsupported', { name }));
+        return;
+      }
+      toast.success(t('plugins.pluginUpToDate', { name }));
+    },
+    [check, t, update]
+  );
 
   const contextMenuItems = useMemo<ProductContextMenuItem[]>(() => {
     if (!contextMenu) return [];
@@ -281,6 +283,16 @@ export function PluginCatalogPage() {
         },
       },
     ];
+    if (canInstall) {
+      items.push({
+        id: 'check-plugin-update',
+        label: t(checking ? 'plugins.checkingUpdates' : 'plugins.checkUpdates'),
+        disabled: checking,
+        onSelect: () => {
+          void checkPluginUpdate(contextMenu.plugin);
+        },
+      });
+    }
     if (canInstall && pluginCanUninstall(contextMenu.plugin)) {
       items.push({
         id: 'uninstall-plugin',
@@ -292,7 +304,7 @@ export function PluginCatalogPage() {
       });
     }
     return items;
-  }, [contextMenu, canInstall, navigate, t]);
+  }, [canInstall, checkPluginUpdate, checking, contextMenu, navigate, t]);
 
   useEffect(() => {
     if (catalogMode !== 'marketplace') return;
@@ -449,6 +461,7 @@ export function PluginCatalogPage() {
     if (!replacement || importingRef.current) return;
     importingRef.current = true;
     setImporting(true);
+    beginInstallProgress('inspecting', 20);
     try {
       const permissionIds = (replacement.preview.plugin.permissionDelta ?? [])
         .filter((permission) => !permission.optional)
@@ -460,9 +473,16 @@ export function PluginCatalogPage() {
         'dimo',
         permissionIds
       );
-      setReplacement(null);
+      advanceInstallProgress('activating', 92);
       setPlugins((current) => upsertPlugin(current, imported));
       await refresh(false);
+      advanceInstallProgress('completed', 100);
+      setReplacement(null);
+      toast.success(
+        t('plugins.productInstalled', {
+          name: officialPluginName(imported.id, imported.name, t),
+        })
+      );
     } catch (error) {
       toast.error(t('plugins.productImportFailed'), {
         description: errorMessage(error),
@@ -470,18 +490,27 @@ export function PluginCatalogPage() {
     } finally {
       importingRef.current = false;
       setImporting(false);
+      resetInstallProgress();
     }
-  }, [api, refresh, replacement, setPlugins, t]);
+  }, [
+    advanceInstallProgress,
+    api,
+    beginInstallProgress,
+    refresh,
+    replacement,
+    resetInstallProgress,
+    setPlugins,
+    t,
+  ]);
 
   const confirmMarketplaceInstall = useCallback(async () => {
-    if (!pendingListing) return;
+    if (!pendingListing || installingId) return;
     const listing = pendingListing;
     const path = pendingPath;
-    setPendingListing(null);
-    setPendingPath(null);
     const id = `${listing.owner}/${listing.pluginName}`;
     const name = officialListingName(listing, t);
     setInstallingId(id);
+    beginInstallProgress(path ? 'inspecting' : 'downloading', path ? 20 : 10);
     try {
       const already = Boolean(findInstalledPluginForListing(listing, plugins));
       const imported = path
@@ -492,9 +521,9 @@ export function PluginCatalogPage() {
             listing.tag,
             already ? 'replace' : 'reject'
           );
+      advanceInstallProgress('activating', 92);
       setPlugins((current) => upsertPlugin(current, imported));
       await refresh(false);
-      toast.success(t('plugins.productInstalled', { name }));
       if (!already)
         try {
           const { plugin: activated } = await activateInstalledPlugin(
@@ -510,19 +539,28 @@ export function PluginCatalogPage() {
             description: errorMessage(error),
           });
         }
+      advanceInstallProgress('completed', 100);
+      toast.success(t('plugins.productInstalled', { name }));
     } catch (error) {
       toast.error(t('plugins.productImportFailed'), {
         description: errorMessage(error),
       });
     } finally {
       setInstallingId(null);
+      setPendingListing(null);
+      setPendingPath(null);
+      resetInstallProgress();
     }
   }, [
+    advanceInstallProgress,
     api,
+    beginInstallProgress,
+    installingId,
     pendingListing,
     pendingPath,
     plugins,
     refresh,
+    resetInstallProgress,
     setPlugins,
     supports,
     t,
@@ -535,6 +573,20 @@ export function PluginCatalogPage() {
         extensions: ['vxp', 'zip'],
       });
       if (!selected || Array.isArray(selected)) return;
+      await installPlugin(selected);
+    } catch (error) {
+      toast.error(t('plugins.productImportFailed'), {
+        description: errorMessage(error),
+      });
+    }
+  }, [installPlugin, t]);
+
+  const addPluginDirectory = useCallback(async () => {
+    try {
+      const selected = await pickHostDirectory({
+        title: t('pluginsUi.add.localDirectoryTitle'),
+      });
+      if (!selected) return;
       await installPlugin(selected);
     } catch (error) {
       toast.error(t('plugins.productImportFailed'), {
@@ -809,18 +861,11 @@ export function PluginCatalogPage() {
                 </label>
               }
               onAdd={() => void addPlugin()}
+              onAddDirectory={() => void addPluginDirectory()}
               onPullGithubRepo={pullGithubRepo}
               onConfirmGithubInstall={confirmGithubInstall}
               onOpenExternalMarketplace={openExternalMarketplace}
             />
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={checking || !canInstall}
-              onClick={() => void check()}
-            >
-              {t(checking ? 'plugins.checkingUpdates' : 'plugins.checkUpdates')}
-            </Button>
             <PluginCatalogModeTabs
               value={catalogMode}
               onChange={setCatalogMode}
@@ -910,7 +955,10 @@ export function PluginCatalogPage() {
       <PluginUpdateDialog {...update} />
       <PluginInstallTrustDialog
         listing={pendingListing}
+        installing={Boolean(installingId)}
+        progress={installProgress}
         onCancel={() => {
+          if (installingId) return;
           setPendingListing(null);
           setPendingPath(null);
         }}
@@ -933,20 +981,26 @@ export function PluginCatalogPage() {
 
       <Dialog
         open={Boolean(replacement)}
-        onOpenChange={(open) => !open && setReplacement(null)}
+        onOpenChange={(open) => {
+          if (!open && !importing) setReplacement(null);
+        }}
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {t('plugins.importTitle', {
-                name: replacement?.preview.plugin.name ?? '',
-              })}
+              {importing
+                ? t('plugins.installingPluginTitle')
+                : t('plugins.importTitle', {
+                    name: replacement?.preview.plugin.name ?? '',
+                  })}
             </DialogTitle>
             <DialogDescription>
               {t('plugins.sameIdConflictDescription')}
             </DialogDescription>
           </DialogHeader>
-          {replacement?.preview.conflict ? (
+          {importing ? (
+            <PluginInstallProgressBar progress={installProgress} />
+          ) : replacement?.preview.conflict ? (
             <div className="plugin-import-conflict" role="alert">
               <AlertTriangle aria-hidden="true" />
               <div>
@@ -974,8 +1028,14 @@ export function PluginCatalogPage() {
               onClick={() => void replacePluginPackage()}
               disabled={importing}
             >
-              {importing ? <Loader2 className="animate-spin" /> : null}
-              {t('plugins.replaceInstall')}
+              {importing ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  {t('plugins.installingStatus')}
+                </>
+              ) : (
+                t('plugins.replaceInstall')
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1058,757 +1118,5 @@ export function PluginCatalogPage() {
   );
 }
 
-function CoreFoundationInventoryView({ query }: { query: string }) {
-  const { i18n } = useTranslation('settings');
-  const navigate = useNavigate();
-  const isZh = i18n.language.toLowerCase().startsWith('zh');
-  const inventory = useCoreFoundationInventory();
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
-    if (!needle) return inventory;
-    return inventory.filter(({ descriptor }) =>
-      [
-        descriptor.id,
-        descriptor.packageName,
-        descriptor.titleZh,
-        descriptor.titleEn,
-        descriptor.summaryZh,
-        descriptor.summaryEn,
-        ...descriptor.provides,
-        ...descriptor.parts.map((part) => part.moduleName),
-      ]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(needle)
-    );
-  }, [inventory, query]);
-
-  const toggleExpand = (id: string) => {
-    setExpandedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  return (
-    <div
-      className="dsh-plugin-groups dsh-inventory-container"
-      data-core-inventory
-    >
-      {CORE_PLUGIN_PLANES.map((plane) => {
-        const items = filtered.filter(
-          (entry) => entry.descriptor.plane === plane.id
-        );
-        if (items.length === 0) return null;
-        return (
-          <section
-            key={plane.id}
-            className="dsh-plugin-group dsh-inventory-plane"
-            data-plane={plane.id}
-          >
-            <div className="dsh-plugin-group-head">
-              <div className="dsh-inventory-plane-title-row">
-                <h3 className="dsh-plugin-group-title">
-                  {isZh ? plane.titleZh : plane.titleEn}
-                </h3>
-                <span className="dsh-inventory-count-pill">{items.length}</span>
-              </div>
-            </div>
-            <div className="dsh-plugin-group-cards">
-              {items.map((item) => (
-                <CoreFoundationRow
-                  key={item.descriptor.id}
-                  snapshot={item}
-                  isZh={isZh}
-                  expanded={expandedIds.has(item.descriptor.id)}
-                  onToggle={() => toggleExpand(item.descriptor.id)}
-                  onOpenSettings={
-                    item.descriptor.settingsPath
-                      ? () => navigate(item.descriptor.settingsPath!)
-                      : undefined
-                  }
-                />
-              ))}
-            </div>
-          </section>
-        );
-      })}
-    </div>
-  );
-}
-
-function CoreFoundationRow({
-  snapshot,
-  isZh,
-  expanded,
-  onToggle,
-  onOpenSettings,
-}: {
-  snapshot: CorePluginRuntimeSnapshot;
-  isZh: boolean;
-  expanded: boolean;
-  onToggle: () => void;
-  onOpenSettings?: () => void;
-}) {
-  const { t } = useTranslation('settings');
-  const { descriptor, active, liveRegistrationCount } = snapshot;
-  const title = isZh ? descriptor.titleZh : descriptor.titleEn;
-  const summary = isZh ? descriptor.summaryZh : descriptor.summaryEn;
-  return (
-    <div
-      className="dsh-core-item-wrap"
-      data-core-plugin-id={descriptor.id}
-      data-expanded={expanded ? 'true' : 'false'}
-    >
-      <div className="product-plugin-row dsh-plugin-card dsh-core-row">
-        <button
-          type="button"
-          className="product-plugin-open"
-          aria-expanded={expanded}
-          onClick={onToggle}
-        >
-          <CoreFoundationPluginIcon
-            artworkKey={descriptor.artworkKey as CoreFoundationArtworkKey}
-            pluginId={descriptor.id}
-          />
-          <span className="product-plugin-row-copy">
-            <span className="product-plugin-row-title">
-              <strong>{title}</strong>
-              <span className="product-plugin-version">
-                v{descriptor.version}
-              </span>
-              <code className="dsh-package-chip">{descriptor.packageName}</code>
-            </span>
-            <span className="product-plugin-row-summary">{summary}</span>
-          </span>
-        </button>
-        <span className="product-plugin-row-actions">
-          <span
-            className="dsh-state-badge"
-            data-state={active ? 'done' : 'idle'}
-          >
-            <span
-              className="dsh-state-dot"
-              data-state={active ? 'done' : 'idle'}
-            />
-            {t('pluginsUi.core.running')}
-          </span>
-          <button
-            type="button"
-            className="dsh-core-expand-btn"
-            aria-label={title}
-            onClick={onToggle}
-          >
-            {expanded ? (
-              <ChevronDown aria-hidden="true" />
-            ) : (
-              <ChevronRight aria-hidden="true" />
-            )}
-          </button>
-        </span>
-      </div>
-      {expanded ? (
-        <div className="dsh-inventory-card-details dsh-core-row-details">
-          <dl className="dsh-card-facts">
-            <div>
-              <dt>{t('pluginsUi.core.entryId')}</dt>
-              <dd>
-                <code>{descriptor.id}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsUi.core.module')}</dt>
-              <dd>
-                <code>{descriptor.packageName}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsUi.core.provides')}</dt>
-              <dd>
-                <code>{descriptor.provides.join(', ')}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsUi.core.injects')}</dt>
-              <dd>
-                <code>
-                  {descriptor.injects.length > 0
-                    ? descriptor.injects.join(', ')
-                    : t('pluginsUi.core.noInjects')}
-                </code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsUi.core.activeRegistrations')}</dt>
-              <dd>{liveRegistrationCount}</dd>
-            </div>
-          </dl>
-          <div className="dsh-inventory-parts">
-            <h5>
-              {t('pluginsUi.core.decomposedParts', {
-                count: descriptor.parts.length,
-              })}
-            </h5>
-            <ul className="dsh-detail-rows">
-              {descriptor.parts.map((part) => (
-                <li key={part.id} className="dsh-detail-row" data-plugin-row>
-                  <div className="dsh-row-main">
-                    <div className="dsh-row-title-line">
-                      <span className="dsh-row-id">
-                        {isZh ? part.titleZh : part.titleEn}
-                      </span>
-                      <span className="dsh-status-tag">{part.kind}</span>
-                    </div>
-                    <code className="dsh-row-module">{part.moduleName}</code>
-                    <span className="dsh-row-desc">
-                      {isZh ? part.summaryZh : part.summaryEn}
-                    </span>
-                  </div>
-                  <span className="dsh-row-state">
-                    <span className="dsh-state-dot" data-state="done" />
-                    <span>{t('pluginsUi.core.running')}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          {onOpenSettings ? (
-            <div className="dsh-inventory-card-footer">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onOpenSettings}
-              >
-                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
-                {t('pluginsUi.core.openSettingsPanel')}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function PluginDetailPage() {
-  const { pluginId = '' } = useParams();
-  const decodedId = safeDecodeURIComponent(pluginId);
-  const { t } = useTranslation('settings');
-  const navigate = useNavigate();
-  const transport = useBackendTransport();
-  const { supports } = useBackendCapabilities();
-  const queryClient = useQueryClient();
-  const { api, plugins, setPlugins, loading } = usePluginControl();
-  const plugin = plugins.find((candidate) => candidate.id === decodedId);
-  const detailQuery = useProductPluginDetail(api, decodedId);
-  const contributionsQuery = usePluginContributionCatalog(api);
-  const [tab, setTab] = useState<PluginInspectTab>('readme');
-  const [openedTabs, setOpenedTabs] = useState<Set<PluginInspectTab>>(
-    () => new Set(['readme'])
-  );
-  const [recovering, setRecovering] = useState(false);
-  const showTree = isOpenSourcePluginOrigin(plugin ?? {});
-  const inspectTabs: PluginInspectTab[] = showTree
-    ? ['readme', 'contents', 'tree', 'config']
-    : ['readme', 'contents', 'config'];
-  const detail = detailQuery.data ?? null;
-  const contributions = contributionsQuery.data ?? null;
-  const appSurfaceTransport = useMemo(
-    () => createBackendAppSurfaceTransport(transport),
-    [transport]
-  );
-
-  const handleRecover = useCallback(async () => {
-    if (!plugin) return;
-    const name = officialPluginName(plugin.id, plugin.name, t);
-    setRecovering(true);
-    try {
-      const result = await activateInstalledPlugin(plugin, { api, supports });
-      setPlugins((current) => replacePlugin(current, result.plugin));
-      if (result.configureError) {
-        toast.error(t('plugins.productEnableFailed', { name }), {
-          description: errorMessage(result.configureError),
-        });
-        return;
-      }
-      toast.success(t('plugins.productEnabled', { name }));
-    } catch (error) {
-      toast.error(t('plugins.productEnableFailed', { name }), {
-        description: errorMessage(error),
-      });
-    } finally {
-      setRecovering(false);
-    }
-  }, [api, plugin, setPlugins, supports, t]);
-
-  const openTab = (next: PluginInspectTab) => {
-    setTab(next);
-    setOpenedTabs((current) => {
-      if (current.has(next)) return current;
-      const nextTabs = new Set(current);
-      nextTabs.add(next);
-      return nextTabs;
-    });
-  };
-
-  if (!plugin && !loading) {
-    return (
-      <main className="product-plugins-page">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/plugins')}>
-          <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('plugins.backToPlugins')}
-        </Button>
-        <EmptyState
-          className="min-h-[220px]"
-          icon={<Puzzle />}
-          title={t('plugins.productNotFound')}
-        />
-      </main>
-    );
-  }
-
-  const quarantineState = plugin
-    ? resolvePluginQuarantine(plugin)
-    : { quarantined: false, reason: null };
-
-  return (
-    <main className="product-plugins-page product-plugin-detail-page dsh-detail-page">
-      <div className="product-plugin-detail-nav">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/plugins')}>
-          <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('plugins.backToPlugins')}
-        </Button>
-      </div>
-      {plugin && detail ? (
-        <>
-          <header className="product-plugin-detail-header dsh-detail-header">
-            <div className="product-plugin-detail-identity">
-              <PluginProductIcon pluginId={plugin.id} />
-              <div className="product-plugin-detail-copy">
-                <div className="product-plugin-detail-title-row">
-                  <h1>{officialPluginName(plugin.id, plugin.name, t)}</h1>
-                  {quarantineState.quarantined ? (
-                    <span
-                      className="dsh-status-tag"
-                      data-tone="danger"
-                      data-plugin-quarantined-badge={plugin.id}
-                    >
-                      {t('plugins.statusQuarantined')}
-                    </span>
-                  ) : null}
-                  <PluginIdentityMeta plugin={plugin} />
-                </div>
-                <code className="dsh-detail-package-id" data-plugin-name>
-                  {plugin.id}
-                </code>
-                <p>
-                  {officialPluginSummary(
-                    plugin.id,
-                    detail.summary ?? plugin.description,
-                    t
-                  )}
-                </p>
-              </div>
-            </div>
-          </header>
-
-          {quarantineState.quarantined ? (
-            <div
-              role="alert"
-              data-testid="plugin-quarantine-banner"
-              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
-            >
-              <div className="flex min-w-0 items-start gap-2.5">
-                <AlertTriangle
-                  aria-hidden="true"
-                  className="mt-0.5 h-4 w-4 shrink-0"
-                />
-                <div className="min-w-0 space-y-0.5">
-                  <strong className="block font-medium">
-                    {t('plugins.quarantinedBannerTitle')}
-                  </strong>
-                  {quarantineState.reason ? (
-                    <p className="truncate text-destructive/90">
-                      {quarantineState.reason}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-plugin-recover={plugin.id}
-                disabled={
-                  recovering ||
-                  !supports('plugin.write') ||
-                  !plugin.enableSupported
-                }
-                onClick={() => void handleRecover()}
-              >
-                {recovering ? (
-                  <Loader2 className="animate-spin" aria-hidden="true" />
-                ) : null}
-                {t('plugins.recoverQuarantined')}
-              </Button>
-            </div>
-          ) : null}
-
-          <PluginInspectTabs
-            value={tab}
-            tabs={inspectTabs}
-            onChange={openTab}
-          />
-
-          <div
-            className="dsh-detail-split-layout"
-            data-has-sidebar={showTree ? 'true' : 'false'}
-          >
-            <div className="dsh-detail-main-col">
-              {tab === 'readme' ? (
-                <>
-                  <PluginReadmeView
-                    pluginId={decodedId}
-                    readme={detail.readme}
-                  />
-                  <PluginDetailDshSourceSection plugin={plugin} />
-                </>
-              ) : null}
-
-              {tab === 'contents' ? (
-                <PluginContentsView
-                  contents={detail.contents}
-                  pluginId={plugin.id}
-                  owner={plugin.publisher}
-                  plugin={plugin}
-                  contributions={contributions?.items}
-                />
-              ) : null}
-
-              {tab === 'tree' && showTree ? (
-                <PluginPackageTree
-                  contents={detail.contents}
-                  pluginId={plugin.id}
-                  owner={plugin.publisher}
-                  sourceOrigin={plugin.sourceOrigin}
-                />
-              ) : null}
-
-              {openedTabs.has('config') ? (
-                <div
-                  className="product-plugin-detail-body"
-                  hidden={tab !== 'config'}
-                >
-                  <PluginDetailConfig
-                    plugin={plugin}
-                    pluginId={decodedId}
-                    detail={detail}
-                    contributions={contributions}
-                    canSurface={supports('plugin.surface')}
-                    transport={appSurfaceTransport}
-                    onSaved={(updated) => {
-                      queryClient.setQueryData(
-                        pluginDetailQueryKey(decodedId),
-                        updated
-                      );
-                    }}
-                  />
-                </div>
-              ) : null}
-            </div>
-            {showTree ? (
-              <PluginTelemetrySidebar
-                pluginId={plugin.id}
-                owner={plugin.publisher}
-                version={plugin.version}
-                sourceOrigin={plugin.sourceOrigin}
-              />
-            ) : null}
-          </div>
-        </>
-      ) : (
-        <PluginDetailLoading />
-      )}
-    </main>
-  );
-}
-
-function PluginDetailDshSourceSection({
-  plugin,
-}: {
-  plugin: PluginControlItem;
-}) {
-  const { t } = useTranslation('settings');
-  const sourceValue =
-    plugin.sourceOrigin ??
-    plugin.sourcePath ??
-    t(`plugins.sourceKind.${plugin.sourceKind}`, {
-      defaultValue: plugin.sourceKind,
-    });
-  return (
-    <section className="dsh-detail-section" data-plugin-source>
-      <div className="dsh-section-head">
-        <h4 className="dsh-section-title">{t('plugins.sourceSectionTitle')}</h4>
-      </div>
-      <dl className="dsh-detail-facts">
-        <div>
-          <dt>{t('plugins.packageIdLabel')}</dt>
-          <dd>
-            <code>{plugin.id}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>{t('plugins.currentVersionLabel')}</dt>
-          <dd>{plugin.version}</dd>
-        </div>
-        <div>
-          <dt>{t('plugins.publisherLabel')}</dt>
-          <dd>{plugin.publisher ?? 'dimo'}</dd>
-        </div>
-        <div>
-          <dt>{t('plugins.codeSourceLabel')}</dt>
-          <dd>
-            <code>{sourceValue}</code>
-          </dd>
-        </div>
-      </dl>
-    </section>
-  );
-}
-
-function PluginDetailConfig({
-  plugin,
-  pluginId,
-  detail,
-  contributions,
-  canSurface,
-  transport,
-  onSaved,
-}: {
-  plugin: PluginControlItem;
-  pluginId: string;
-  detail: PluginProductDetail;
-  contributions: PluginContributionCatalog | null;
-  canSurface: boolean;
-  transport: ReturnType<typeof createBackendAppSurfaceTransport>;
-  onSaved: (detail: PluginProductDetail) => void;
-}) {
-  const surfaces = plugin
-    ? appSurfaceDescriptors(plugin, contributions?.items ?? [])
-    : [];
-  if (canSurface && surfaces.length > 0) {
-    return (
-      <div className="product-plugin-config-surfaces">
-        {surfaces.map((surface) => (
-          <AppSurfaceHost
-            key={`${surface.surfaceId}:${surface.generation}`}
-            descriptor={surface}
-            enabled={plugin.enabled}
-            transport={transport}
-          />
-        ))}
-      </div>
-    );
-  }
-  return (
-    <PluginConfigForm pluginId={pluginId} detail={detail} onSaved={onSaved} />
-  );
-}
-
-export function MarketplacePluginDetailPage() {
-  const { owner = '', pluginName = '' } = useParams();
-  const decodedOwner = safeDecodeURIComponent(owner);
-  const decodedName = safeDecodeURIComponent(pluginName);
-  const { t } = useTranslation('settings');
-  const navigate = useNavigate();
-  const { supports } = useBackendCapabilities();
-  const { api, plugins, setPlugins, refresh } = usePluginControl();
-  const canInstall = supports('plugin.write');
-  const [pendingListing, setPendingListing] = useState<CatalogListing | null>(
-    null
-  );
-  const [installing, setInstalling] = useState(false);
-  const [tab, setTab] = useState<PluginInspectTab>('readme');
-  const query = useQuery({
-    queryKey: ['plugin-marketplace-listing', decodedOwner, decodedName],
-    queryFn: () => api.marketplaceListing(decodedOwner, decodedName),
-    enabled: Boolean(decodedOwner && decodedName),
-    retry: false,
-  });
-  const market = query.data ?? null;
-  const installed = findInstalledPluginForListing(
-    {
-      owner: decodedOwner,
-      pluginName: decodedName,
-      offlinePluginId: market?.listing.offlinePluginId,
-    },
-    plugins
-  );
-
-  const confirmInstall = async () => {
-    if (!pendingListing) return;
-    const listing = pendingListing;
-    const name = officialListingName(listing, t);
-    setPendingListing(null);
-    setInstalling(true);
-    try {
-      const imported = await api.marketplaceInstall(
-        listing.owner,
-        listing.pluginName,
-        listing.tag,
-        installed ? 'replace' : 'reject'
-      );
-      setPlugins((current) => upsertPlugin(current, imported));
-      await refresh(false);
-      toast.success(t('plugins.productInstalled', { name }));
-      try {
-        const { plugin: activated } = await activateInstalledPlugin(imported, {
-          api,
-          supports,
-        });
-        setPlugins((current) => upsertPlugin(current, activated));
-      } catch (error) {
-        toast.error(t('plugins.productEnableFailed', { name }), {
-          description: errorMessage(error),
-        });
-      }
-      navigate(`/plugins/${encodeURIComponent(imported.id)}`);
-    } catch (error) {
-      toast.error(t('plugins.productImportFailed'), {
-        description: errorMessage(error),
-      });
-    } finally {
-      setInstalling(false);
-    }
-  };
-
-  if (query.isError) {
-    return (
-      <main className="product-plugins-page">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => navigate(pluginsCatalogPath('marketplace'))}
-        >
-          <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('plugins.backToPlugins')}
-        </Button>
-        <EmptyState
-          className="min-h-[220px]"
-          icon={<Puzzle />}
-          title={t('plugins.productNotFound')}
-        />
-      </main>
-    );
-  }
-
-  if (!market) {
-    return (
-      <main className="product-plugins-page product-plugin-detail-page">
-        <PluginDetailLoading />
-      </main>
-    );
-  }
-
-  const showTree = isOpenSourcePluginOrigin(market.listing);
-  const inspectTabs: PluginInspectTab[] = showTree
-    ? ['readme', 'contents', 'tree']
-    : ['readme', 'contents'];
-  const pluginId = market.listing.offlinePluginId ?? market.listing.pluginName;
-
-  return (
-    <main className="product-plugins-page product-plugin-detail-page dsh-detail-page">
-      <div className="product-plugin-detail-nav">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => navigate(pluginsCatalogPath('marketplace'))}
-        >
-          <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('plugins.backToPlugins')}
-        </Button>
-      </div>
-      <header className="product-plugin-detail-header dsh-detail-header">
-        <div className="product-plugin-detail-identity">
-          <PluginProductIcon pluginId={pluginId} />
-          <div className="product-plugin-detail-copy">
-            <div className="product-plugin-detail-title-row">
-              <h1>{officialListingName(market.listing, t)}</h1>
-              <span className="product-plugin-version">
-                {formatPluginVersion(
-                  market.listing.version,
-                  market.listing.tag
-                )}
-              </span>
-            </div>
-            <p>{officialListingSummary(market.listing, t)}</p>
-          </div>
-        </div>
-        {installed ? (
-          <span className="product-plugin-installed">
-            {t('plugins.installedStatus')}
-          </span>
-        ) : canInstall ? (
-          <Button
-            type="button"
-            disabled={installing}
-            onClick={() => setPendingListing(market.listing)}
-          >
-            {installing ? t('plugins.installingPlugin') : t('plugins.install')}
-          </Button>
-        ) : null}
-      </header>
-      <PluginInspectTabs value={tab} tabs={inspectTabs} onChange={setTab} />
-      <div
-        className="dsh-detail-split-layout"
-        data-has-sidebar={showTree ? 'true' : 'false'}
-      >
-        <div className="dsh-detail-main-col">
-          {tab === 'readme' ? (
-            <PluginReadmeView pluginId={pluginId} readme={market.readme} />
-          ) : null}
-          {tab === 'contents' ? (
-            <PluginContentsView
-              contents={market.contents}
-              pluginId={pluginId}
-              owner={market.listing.owner}
-              plugin={installed}
-              listing={market.listing}
-              preferOfficialCatalog
-            />
-          ) : null}
-          {tab === 'tree' && showTree ? (
-            <PluginPackageTree
-              contents={market.contents}
-              pluginId={pluginId}
-              owner={market.listing.owner}
-              homepage={market.listing.homepage}
-              repo={market.listing.repo}
-            />
-          ) : null}
-        </div>
-        {showTree ? (
-          <PluginTelemetrySidebar
-            pluginId={pluginId}
-            owner={market.listing.owner}
-            version={market.listing.version}
-            tag={market.listing.tag}
-            homepage={market.listing.homepage}
-            repo={market.listing.repo}
-            stars={market.listing.stars}
-          />
-        ) : null}
-      </div>
-      <PluginInstallTrustDialog
-        listing={pendingListing}
-        onCancel={() => setPendingListing(null)}
-        onConfirm={() => void confirmInstall()}
-      />
-    </main>
-  );
-}
+export { MarketplacePluginDetailPage, PluginDetailPage };
