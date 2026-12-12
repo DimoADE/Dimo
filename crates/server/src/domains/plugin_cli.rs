@@ -44,6 +44,8 @@ struct PluginCliInvokeArgs {
     subcommand: String,
     #[serde(default)]
     arguments: Value,
+    #[serde(default)]
+    conversation_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -188,15 +190,25 @@ impl ServerApplicationDomains {
 
         let raw_result = match &resolved.command.binding {
             CliExtensionBinding::Worker { handler } => {
-                self.plugin_command_invoke(
-                    principal,
-                    json!({
-                        "pluginId": resolved.plugin_id,
-                        "command": handler,
-                        "input": mapped_args,
-                    }),
-                )
-                .await?
+                let mut worker_input = mapped_args;
+                if let Some(conv_id) = parsed
+                    .conversation_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    && let Some(obj) = worker_input.as_object_mut()
+                {
+                    obj.insert("_dimoConversationId".to_string(), json!(conv_id));
+                }
+                let mut invoke_args = json!({
+                    "pluginId": resolved.plugin_id,
+                    "command": handler,
+                    "input": worker_input,
+                });
+                if let Some(timeout_secs) = resolved.command.timeout_seconds {
+                    invoke_args["timeoutSeconds"] = json!(timeout_secs);
+                }
+                self.plugin_command_invoke(principal, invoke_args).await?
             }
             CliExtensionBinding::Mcp { tool } => {
                 let plugin = installed
@@ -757,6 +769,7 @@ mod tests {
                 },
             ],
             examples: Vec::new(),
+            timeout_seconds: None,
         }
     }
 

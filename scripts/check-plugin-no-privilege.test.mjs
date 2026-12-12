@@ -280,3 +280,40 @@ test("runChecks：遵循 No Fail-Fast，单个插件 manifest 损坏或缺 id �
   }
 });
 
+test("collectOfficialPlugins 与 runChecks 同时扫描仓库根 plugins/ 与旧路径 assets/plugins/", () => {
+  const root = mkdtempSync(join(tmpdir(), "no-privilege-monorepo-"));
+  try {
+    const monorepoPlugin = join(root, "plugins", "demo-live");
+    mkdirSync(join(monorepoPlugin, ".dimo-plugin"), { recursive: true });
+    mkdirSync(join(monorepoPlugin, "app"), { recursive: true });
+    writeFileSync(
+      join(monorepoPlugin, ".dimo-plugin", "plugin.json"),
+      JSON.stringify({ id: "dimo.demo-live", publisher: "dimo" })
+    );
+    writeFileSync(join(monorepoPlugin, "package.json"), JSON.stringify({ name: "demo-live" }));
+    writeFileSync(
+      join(monorepoPlugin, "app", "main.js"),
+      "import 'undeclared-runtime-dep';\n"
+    );
+
+    mkdirSync(join(root, "crates", "host", "src"), { recursive: true });
+    writeFileSync(
+      join(root, "crates", "host", "src", "lib.rs"),
+      'pub fn bad(id: &str) -> bool { id == "dimo.demo-live" }\n'
+    );
+
+    const { plugins, violations } = runChecks(root);
+    assert.deepEqual(
+      plugins.map((p) => p.id),
+      ["dimo.demo-live"]
+    );
+    assert.equal(violations.length, 2);
+    assert.deepEqual(
+      violations.map((v) => v.rule).sort(),
+      ["A", "B"]
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+

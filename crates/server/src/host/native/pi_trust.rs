@@ -32,7 +32,8 @@ pub async fn set(
     let env = pi_configuration::read_pi_env(pool).await?;
     let agent_dir = pi_configuration::pi_agent_dir(home, &env);
     let workspace = PathBuf::from(request.workspace);
-    pi_trust::write_trust_decision(&agent_dir.join("trust.json"), &workspace, request.trusted)?;
+    pi_trust::write_trust_decision(&agent_dir.join("trust.json"), &workspace, request.trusted)
+        .await?;
     pi_trust::set_acknowledged(
         &pi_trust::default_ack_path(),
         &workspace,

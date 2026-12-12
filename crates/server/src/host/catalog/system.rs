@@ -783,6 +783,29 @@ pub(super) async fn worktree_cleanup(
     })
 }
 
+pub(super) async fn run_worktree_cleanup(
+    domains: &ServerApplicationDomains,
+) -> Result<Value, ApplicationError> {
+    services::services::workspace_manager::WorkspaceManager::cleanup_orphan_workspaces(
+        &domains.pool,
+    )
+    .await;
+    let (cleaned_count, skipped_protected_count) =
+        local_deployment::container::LocalContainerService::cleanup_expired_workspaces(
+            domains.deployment.db(),
+            domains.deployment.settings_path(),
+            domains.deployment.pty(),
+            domains.deployment.config(),
+            domains.deployment.git(),
+        )
+        .await
+        .map_err(internal_error)?;
+    serialize(serde_json::json!({
+        "cleaned_count": cleaned_count,
+        "skipped_protected_count": skipped_protected_count,
+    }))
+}
+
 pub(super) async fn crash_reports_list() -> Result<Value, ApplicationError> {
     let mut reports = Vec::new();
     if let Ok(mut entries) = tokio::fs::read_dir(crashes_dir()).await {

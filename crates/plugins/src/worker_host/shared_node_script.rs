@@ -677,13 +677,23 @@ function attachExportedWorkerLoop(slot, mod) {
   const host = {
     call(capability, operation, input = null) {
       const id = `host:${++hostSeq}`;
+      const requestedSecs =
+        input && typeof input === "object" && !Array.isArray(input) && typeof input.timeoutSecs === "number" && Number.isFinite(input.timeoutSecs)
+          ? Math.min(220, Math.max(1, Math.ceil(input.timeoutSecs)))
+          : 0;
+      const callTimeoutMs =
+        requestedSecs > 0
+          ? Math.max(30000, (requestedSecs + 15) * 1000)
+          : capability === "ui" && operation === "confirm"
+            ? 195000
+            : 30000;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           const pending = hostPending.get(id);
           if (!pending) return;
           hostPending.delete(id);
           pending.reject(new Error("Host call timed out"));
-        }, 30000);
+        }, callTimeoutMs);
         hostPending.set(id, {
           timer,
           resolve: (value) => {

@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::DesktopRuntimeState;
 use crate::HostEventBus;
 
-pub const BROWSER_HOST_EVENT: &str = "plugin:browser";
+pub const BROWSER_HOST_EVENT: &str = "browser:event";
 pub const BROWSER_BRIDGE_SUBPROTOCOL: &str = "dimo-browser-bridge";
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTBOUND_CHANNEL_CAPACITY: usize = 256;
@@ -853,7 +853,7 @@ mod tests {
         assert_eq!(policy_json["id"], 7);
         assert_eq!(policy_json["allowed"], true);
 
-        // Verify HostEventBus received plugin:browser event
+        // Verify HostEventBus received browser:event
         let first_event = sub.recv().await.expect("event emitted");
         assert_eq!(first_event.channel, BROWSER_HOST_EVENT);
         assert_eq!(first_event.payload["kind"], "tab.open");

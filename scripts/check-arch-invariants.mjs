@@ -212,7 +212,7 @@ const FRONTEND_STRONG_DOM_SET_PATTERN =
   /new\s+Set<\s*(?:HTML[A-Za-z]*Element|SVG[A-Za-z]*Element|Element)\b/g;
 
 function isRustTestFile(file) {
-  return /(?:^|\/)tests?(?:\/|_|\.rs$)|_tests?\.rs$|\/test_[^/]+\.rs$/.test(
+  return /(?:^|\/)tests?(?:\/|_|\.rs$)|_tests?(?:_[^/]*)?\.rs$|\/test_[^/]+\.rs$/.test(
     file
   );
 }

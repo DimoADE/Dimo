@@ -533,6 +533,22 @@ impl PluginControlPlane {
         command_name: &str,
         input: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerHostError> {
+        self.invoke_plugin_command_with_timeout(
+            plugin_id,
+            command_name,
+            input,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    }
+
+    pub async fn invoke_plugin_command_with_timeout(
+        &self,
+        plugin_id: &str,
+        command_name: &str,
+        input: serde_json::Value,
+        request_timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, WorkerHostError> {
         let plugin_id = plugin_id.trim();
         let command_name = command_name.trim();
         if plugin_id.is_empty() || command_name.is_empty() {
@@ -585,7 +601,7 @@ impl PluginControlPlane {
             && !lease.is_lightweight()
         {
             return lease
-                .invoke_with_timeout(command_name, input, std::time::Duration::from_secs(30))
+                .invoke_with_timeout(command_name, input, request_timeout)
                 .await;
         }
 

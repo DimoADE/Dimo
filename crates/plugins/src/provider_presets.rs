@@ -18,19 +18,30 @@ pub struct ProviderBindPrompts {
 impl ProviderBindPrompts {
     pub fn park(&self, request_id: String) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(request_id, tx);
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(request_id, tx);
         rx
     }
 
     pub fn answer(&self, request_id: &str, approved: bool) -> bool {
-        let Some(sender) = self.waiting.lock().unwrap().remove(request_id) else {
+        let Some(sender) = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id)
+        else {
             return false;
         };
         sender.send(approved).is_ok()
     }
 
     pub fn abandon(&self, request_id: &str) {
-        self.waiting.lock().unwrap().remove(request_id);
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id);
     }
 }
 

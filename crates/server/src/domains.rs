@@ -190,6 +190,8 @@ impl ServerApplicationDomains {
             | DomainCommand::PluginControlImport
             | DomainCommand::PluginControlImportCli
             | DomainCommand::PluginResolveProviderBind
+            | DomainCommand::PluginResolveConfirm
+            | DomainCommand::PluginListPendingConfirms
             | DomainCommand::PluginMarketplaceCatalog
             | DomainCommand::PluginMarketplaceListing
             | DomainCommand::PluginMarketplaceInstall
@@ -580,6 +582,10 @@ impl ServerApplicationDomains {
             DomainCommand::PluginControlImportCli => Box::pin(self.plugin_control_import_cli(args)),
             DomainCommand::PluginResolveProviderBind => {
                 Box::pin(self.plugin_resolve_provider_bind(args))
+            }
+            DomainCommand::PluginResolveConfirm => Box::pin(self.plugin_resolve_confirm(args)),
+            DomainCommand::PluginListPendingConfirms => {
+                Box::pin(self.plugin_list_pending_confirms(args))
             }
             DomainCommand::PluginMarketplaceCatalog => {
                 Box::pin(self.plugin_marketplace_catalog(args))

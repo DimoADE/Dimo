@@ -88,6 +88,58 @@ impl HostCapabilityBroker {
         }
     }
 
+    pub(super) async fn call_ui(
+        &self,
+        plugin_id: &str,
+        operation: &str,
+        input: Value,
+    ) -> Result<Value, crate::WorkerHostError> {
+        match operation {
+            "confirm" => {
+                let request: crate::PluginConfirmRequest = serde_json::from_value(input)
+                    .map_err(|error| broker_error("ui_confirm_invalid", error))?;
+                if request.title.trim().is_empty() {
+                    return Err(broker_error(
+                        "ui_confirm_invalid",
+                        "title must not be empty",
+                    ));
+                }
+                if request.description.trim().is_empty() {
+                    return Err(broker_error(
+                        "ui_confirm_invalid",
+                        "description must not be empty",
+                    ));
+                }
+                let title = request.title.clone();
+                let outcome = self
+                    .user_confirm
+                    .confirm(plugin_id, request)
+                    .await
+                    .map_err(|error| broker_error(error.code, error.message))?;
+                self.audit(
+                    plugin_id,
+                    "plugin_user_confirm",
+                    json!({
+                        "title": title,
+                        "approved": outcome.approved,
+                        "timedOut": outcome.timed_out,
+                        "choice": outcome.choice,
+                    }),
+                )
+                .await;
+                Ok(json!({
+                    "approved": outcome.approved,
+                    "timedOut": outcome.timed_out,
+                    "choice": outcome.choice,
+                }))
+            }
+            _ => Err(broker_error(
+                "capability_unimplemented",
+                format!("ui.{operation} is not implemented"),
+            )),
+        }
+    }
+
     pub(super) async fn call_remote(
         &self,
         plugin_id: &str,

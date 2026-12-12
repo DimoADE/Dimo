@@ -2755,19 +2755,34 @@ export type LinkedWorktreeRepoInput = { project_id: string, base_branch?: string
 export type MultiRepoWorktreeSettings = {
 /**
  * Max number of linked git projects to auto-select when creating a new worktree session.
- * `None` means never auto-select (manual selection only). Default: `Some(8)`.
+ * `None` means never auto-select (manual selection only). Default: `Some(16)`.
  */
 auto_select_linked_repo_limit: number | null,
 /**
- * When false (default), worktree sessions do NOT implicitly grant access to member repos'
- * original primary checkouts.
+ * When true (default), worktree sessions may access member repos' original primary checkouts.
  */
 allow_primary_checkout_access: boolean,
 /**
  * When true (default), deleting a worktree bundle preserves local branches that still have
  * unmerged commits relative to their base branch.
  */
-keep_unmerged_branches_on_cleanup: boolean, };
+keep_unmerged_branches_on_cleanup: boolean,
+/**
+ * When true (default), completed or archived workspaces are automatically cleaned after 1 hour.
+ */
+auto_cleanup_completed_enabled?: boolean,
+/**
+ * When true (default), inactive workspaces are automatically cleaned after `auto_cleanup_inactive_days`.
+ */
+auto_cleanup_inactive_enabled?: boolean,
+/**
+ * Inactivity window in days before an active workspace becomes eligible for auto-cleanup. Default: `3`.
+ */
+auto_cleanup_inactive_days?: number,
+/**
+ * When true (default), automatic cleanup skips workspaces that still have uncommitted changes.
+ */
+protect_uncommitted_changes?: boolean, };
 
 export type WorkspaceRepoMemberStatus = { repo_id: string, source_project_id?: string | null, display_name: string, member_dir_name: string, worktree_path: string, primary_repo_path: string, branch: string, target_branch: string, is_primary: boolean, exists: boolean, changed_files: number, untracked_files: number, conflict_files: number, ahead: number, behind: number, has_uncommitted_changes: boolean, has_unmerged_commits: boolean, };
 

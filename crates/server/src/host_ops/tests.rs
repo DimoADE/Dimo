@@ -14,7 +14,9 @@ use super::{
         CreateProjectRootSessionArgs, CreateProjectSessionPayload, CreateSessionArgs,
         prepared_session_agent_id,
     },
-    terminals::{CreateTerminalArgs, TerminalSessionArgs},
+    terminals::{
+        CreateTerminalArgs, SnapshotTerminalArgs, TerminalSessionArgs, decode_terminal_snapshot,
+    },
 };
 use crate::domains::parse;
 
@@ -458,4 +460,41 @@ fn copy_dir_skips_symlink_and_junction_cycles() {
         !dest.join("nested").join("loop").exists(),
         "symlink/junction cycle entry must not be recursively copied"
     );
+}
+
+#[test]
+fn snapshot_terminal_args_and_decoder_strip_ansi_slice_lines_and_redact_secrets() {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
+    let sid = Uuid::new_v4();
+    let raw_args: SnapshotTerminalArgs = parse(json!({ "sessionId": sid })).expect("raw args");
+    assert_eq!(raw_args.session_id, sid);
+    assert_eq!(raw_args.lines, None);
+    assert_eq!(raw_args.decode, None);
+
+    let cli_args: SnapshotTerminalArgs =
+        parse(json!({ "sessionId": sid, "lines": 2, "decode": true })).expect("cli args");
+    assert_eq!(cli_args.lines, Some(2));
+    assert_eq!(cli_args.decode, Some(true));
+
+    let raw_pty = "\u{1b}[32mline-1\u{1b}[0m\r\nline-2\r\nexport TOKEN=ghp_1234567890abcdefghijklmnop1234567890\r\n\u{1b}]0;title\u{7}line-4\r\n";
+    let snapshot = agents::HostTerminalSnapshot {
+        data: BASE64.encode(raw_pty.as_bytes()),
+        seq: 42,
+        alive: true,
+    };
+
+    let decoded = decode_terminal_snapshot(sid, &snapshot, 2);
+    assert_eq!(decoded["terminalId"], sid.to_string());
+    assert_eq!(decoded["alive"], true);
+    assert_eq!(decoded["seq"], 42);
+    assert_eq!(decoded["totalLines"], 4);
+    assert_eq!(decoded["linesReturned"], 2);
+    assert_eq!(decoded["truncated"], true);
+    let excerpt = decoded["excerpt"].as_str().expect("excerpt string");
+    assert!(!excerpt.contains("line-1"));
+    assert!(!excerpt.contains("line-2"));
+    assert!(!excerpt.contains("\u{1b}"));
+    assert!(!excerpt.contains("ghp_1234567890"));
+    assert!(excerpt.contains("line-4"));
 }

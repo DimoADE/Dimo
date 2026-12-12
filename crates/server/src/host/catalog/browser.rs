@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Single internal caller identity used by native Host commands and built-in
-/// MCP browser tools when dispatching into [`BrowserService`].
+/// agent/CLI browser tools when dispatching into [`BrowserService`].
 pub const BUILTIN_BROWSER_CALLER_ID: &str = "dimo.builtin.browser";
 
 const SETTINGS_FILE_NAME: &str = "browser-settings.json";

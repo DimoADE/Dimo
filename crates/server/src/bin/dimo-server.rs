@@ -452,15 +452,6 @@ fn evaluate_cli_auto_install(status_envelope: &serde_json::Value) -> CliAutoInst
 }
 
 fn resolve_bundled_dimo_cli_binary() -> Option<PathBuf> {
-    if let Some(raw) = std::env::var_os("DIMO_CLI_BIN") {
-        let trimmed = raw.to_string_lossy().trim().to_string();
-        if !trimmed.is_empty() {
-            let path = PathBuf::from(trimmed);
-            if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
-                return Some(path);
-            }
-        }
-    }
     utils::host_bin::locate_runnable_host_family_binary("dimo")
 }
 
@@ -500,7 +491,9 @@ async fn auto_install_bundled_dimo_cli() {
         return;
     }
     if std::env::var("DIMO_SKIP_CLI_AUTO_INSTALL").as_deref() == Ok("1") {
-        tracing::debug!("skipping bundled dimo CLI PATH auto-install (DIMO_SKIP_CLI_AUTO_INSTALL=1)");
+        tracing::debug!(
+            "skipping bundled dimo CLI PATH auto-install (DIMO_SKIP_CLI_AUTO_INSTALL=1)"
+        );
         return;
     }
     let Some(cli_bin) = resolve_bundled_dimo_cli_binary() else {

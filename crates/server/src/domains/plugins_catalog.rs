@@ -613,14 +613,21 @@ impl ServerApplicationDomains {
         } else {
             plugins::PluginSourceKind::Snapshot
         };
-        let incoming =
-            plugins::PluginPackage::inspect(&source, source_kind).map_err(plugin_error)?;
+        self.emit_plugin_install_progress(None, "inspecting", 48, None, None);
+        let source_for_inspect = source.clone();
+        let incoming = tokio::task::spawn_blocking(move || {
+            plugins::PluginPackage::inspect(&source_for_inspect, source_kind)
+        })
+        .await
+        .map_err(|error| ApplicationError::internal(error.to_string()))?
+        .map_err(plugin_error)?;
         if incoming.api_version != "2.0" {
             return Err(ApplicationError::bad_request(format!(
                 "unsupported plugin apiVersion `{}`; Dimo v2 plugin architecture requires apiVersion \"2.0\"",
                 incoming.api_version
             )));
         }
+        let plugin_id_label = incoming.id.as_str().to_owned();
         let existing = self
             .plugin_control_plane
             .plugin(incoming.id.as_str())
@@ -634,19 +641,38 @@ impl ServerApplicationDomains {
                 return Err(ApplicationError::conflict("plugin is already installed"));
             }
         }
+        self.emit_plugin_install_progress(Some(&plugin_id_label), "copying", 60, None, None);
         let mut package = if args.developer_link {
-            plugins::PluginPackage::inspect(&source, source_kind).map_err(plugin_error)?
+            let source_for_link = source.clone();
+            tokio::task::spawn_blocking(move || {
+                plugins::PluginPackage::inspect(&source_for_link, source_kind)
+            })
+            .await
+            .map_err(|error| ApplicationError::internal(error.to_string()))?
+            .map_err(plugin_error)?
         } else if let Some(existing) = &existing {
-            plugins::PluginPackage::materialize_candidate(
-                &source,
-                &self.runtime_root.join("plugins/candidates"),
-                &existing.package,
-            )
+            let source_for_mat = source.clone();
+            let candidates_dir = self.runtime_root.join("plugins/candidates");
+            let existing_package = existing.package.clone();
+            tokio::task::spawn_blocking(move || {
+                plugins::PluginPackage::materialize_candidate(
+                    &source_for_mat,
+                    &candidates_dir,
+                    &existing_package,
+                )
+            })
+            .await
+            .map_err(|error| ApplicationError::internal(error.to_string()))?
             .map_err(plugin_error)?
         } else {
+            let source_for_mat = source.clone();
             let storage = self.runtime_root.join("plugins/snapshots");
-            plugins::PluginPackage::materialize(&source, &storage, source_kind)
-                .map_err(plugin_error)?
+            tokio::task::spawn_blocking(move || {
+                plugins::PluginPackage::materialize(&source_for_mat, &storage, source_kind)
+            })
+            .await
+            .map_err(|error| ApplicationError::internal(error.to_string()))?
+            .map_err(plugin_error)?
         };
         if package.api_version != "2.0" {
             return Err(ApplicationError::bad_request(format!(
@@ -669,6 +695,7 @@ impl ServerApplicationDomains {
             && installed
                 .as_ref()
                 .is_some_and(|plugin| plugin.activation == plugins::PluginActivation::Enabled);
+        self.emit_plugin_install_progress(Some(&plugin_id_label), "registering", 78, None, None);
         if replacing_enabled {
             self.ensure_required_plugin_dependencies(&package).await?;
             let grants =
@@ -678,12 +705,25 @@ impl ServerApplicationDomains {
                 .resolve()
                 .await
                 .map_err(internal_error)?;
-            return self
+            self.emit_plugin_install_progress(Some(&plugin_id_label), "enabling", 88, None, None);
+            let updated = self
                 .plugin_control_plane
                 .update_and_activate(&node, package, &grants, self.capability_broker.clone())
                 .await
-                .map(|plugin| plugin_control_item(&plugin))
-                .map_err(|error| ApplicationError::conflict(format!("{}: {error}", error.code())));
+                .map_err(|error| ApplicationError::conflict(format!("{}: {error}", error.code())))?;
+            if let Some(previous) = installed.as_ref()
+                && let Err(error) = self
+                    .refresh_updated_plugin_projections(previous, &updated)
+                    .await
+            {
+                tracing::warn!(
+                    plugin_id = updated.id(),
+                    %error,
+                    "failed to reconcile plugin projections after replace install"
+                );
+            }
+            self.emit_plugin_install_progress(Some(&plugin_id_label), "enabling", 94, None, None);
+            return Ok(plugin_control_item(&updated));
         }
         let imported = self
             .plugin_control_plane
@@ -697,15 +737,26 @@ impl ServerApplicationDomains {
                 .validate_runtime_readiness(imported.plugin.id())
                 .await
                 .is_ok()
-            && let Ok(enabled_item) = self
+        {
+            self.emit_plugin_install_progress(Some(&plugin_id_label), "enabling", 88, None, None);
+            if let Ok(enabled_item) = self
                 .plugin_control_set_enabled(json!({
                     "pluginId": imported.plugin.id(),
                     "enabled": true,
                 }))
                 .await
-        {
-            return Ok(enabled_item);
+            {
+                self.emit_plugin_install_progress(
+                    Some(&plugin_id_label),
+                    "enabling",
+                    94,
+                    None,
+                    None,
+                );
+                return Ok(enabled_item);
+            }
         }
+        self.emit_plugin_install_progress(Some(&plugin_id_label), "enabling", 94, None, None);
         Ok(plugin_control_item(&imported.plugin))
     }
 
@@ -724,6 +775,68 @@ impl ServerApplicationDomains {
             self.capability_broker
                 .resolve_provider_bind(&args.request_id, args.approved)
         ))
+    }
+
+    pub(super) async fn plugin_resolve_confirm(
+        &self,
+        args: Value,
+    ) -> Result<Value, ApplicationError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ConfirmArgs {
+            request_id: String,
+            approved: bool,
+            #[serde(default)]
+            choice: Option<String>,
+        }
+        let args: ConfirmArgs = parse(args)?;
+        let choice = args
+            .choice
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(snapshot) = self.capability_broker.resolve_user_confirm(
+            &args.request_id,
+            args.approved,
+            choice.clone(),
+        ) {
+            self.events.emit(
+                crate::host::plugin_confirm::PLUGIN_CONFIRM_RESOLVED_CHANNEL,
+                json!({
+                    "requestId": snapshot.request_id,
+                    "pluginId": snapshot.plugin_id,
+                    "conversationId": snapshot.conversation_id,
+                    "approved": args.approved,
+                    "choice": choice,
+                    "timedOut": false,
+                }),
+            );
+            Ok(json!(true))
+        } else {
+            Ok(json!(false))
+        }
+    }
+
+    pub(super) async fn plugin_list_pending_confirms(
+        &self,
+        args: Value,
+    ) -> Result<Value, ApplicationError> {
+        #[derive(Default, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ListArgs {
+            #[serde(default)]
+            conversation_id: Option<String>,
+        }
+        let args: ListArgs = if args.is_null() {
+            ListArgs::default()
+        } else {
+            parse(args)?
+        };
+        let requests = self
+            .capability_broker
+            .list_pending_user_confirms(args.conversation_id.as_deref());
+        Ok(json!({ "requests": requests }))
     }
 
     pub(super) async fn plugin_control_import_cli(

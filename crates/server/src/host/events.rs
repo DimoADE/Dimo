@@ -52,6 +52,8 @@ impl EventLane {
 const CONTROL_BEST_EFFORT_PREFIXES: &[&str] = &[
     "workbench-ui-intent",
     "provider-bind-confirm",
+    "plugin-confirm-request",
+    "plugin-confirm-resolved",
     "desktop-session-attention",
     "workspace-focus-conversation",
     "conversation-after-turn",
@@ -72,6 +74,7 @@ const BACKGROUND_PREFIXES: &[&str] = &[
     "local-history-import-progress",
     "local-history-scan-progress",
     "plugin-updates-available",
+    "plugin-install-progress",
 ];
 
 const PATCH_STREAM_PREFIXES: &[&str] = &[
@@ -116,6 +119,7 @@ pub const COLLABORATION_RECEIPTS_CHANGED_EVENT: &str = "dimo://collaboration-rec
 pub const LOCAL_APP_DATA_CLEARED_EVENT: &str = "dimo://local-app-data-cleared";
 /// Unified `HostEventBus` channel for Bot v2 and Group v2 incremental push updates.
 pub const BOT_V2_HOST_EVENT: &str = "bot-v2-host-event";
+pub const PLUGIN_INSTALL_PROGRESS_EVENT: &str = "plugin-install-progress";
 pub const PROJECT_LINKS_CHANGED_EVENT: &str = "project-links-changed";
 pub const SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT: &str = "session-extra-directories-changed";
 pub const WORKSPACE_REPOS_CHANGED_EVENT: &str = "workspace-repos-changed";
@@ -204,9 +208,12 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
     ch("conversation-runtime-event", EventDurability::BestEffort, "conversation.read"),
     ch("plugin-updates-changed", EventDurability::Invalidation, "plugin.read"),
     ch("plugin-updates-available", EventDurability::BestEffort, "plugin.read"),
+    ch(PLUGIN_INSTALL_PROGRESS_EVENT, EventDurability::BestEffort, "plugin.read"),
     ch("plugin-notify-toast", EventDurability::BestEffort, "plugin.read"),
     ch("provider-bind-confirm", EventDurability::BestEffort, "plugin.write"),
-    ch("plugin:browser", EventDurability::BestEffort, "application.call"),
+    ch("plugin-confirm-request", EventDurability::BestEffort, "plugin.write"),
+    ch("plugin-confirm-resolved", EventDurability::BestEffort, "plugin.write"),
+    ch("browser:event", EventDurability::BestEffort, "application.call"),
     ch("vibex://pulse-deck-changed", EventDurability::Invalidation, "automation.read"),
 ];
 

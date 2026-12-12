@@ -258,7 +258,12 @@ pub const SYSTEM_BUNDLE_PLUGIN_MANIFESTS: &[SystemBundlePluginManifest] = &[
         version: "2.0.0",
         bundle: "system",
         locked: true,
-        commands: &["agent_respond_permission", "plugin_resolve_provider_bind"],
+        commands: &[
+            "agent_respond_permission",
+            "plugin_resolve_provider_bind",
+            "plugin_resolve_confirm",
+            "plugin_list_pending_confirms",
+        ],
     },
     SystemBundlePluginManifest {
         id: "dimo.core.shell",

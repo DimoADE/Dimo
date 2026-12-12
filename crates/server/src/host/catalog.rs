@@ -250,6 +250,7 @@ pub(crate) async fn dispatch(
         DomainCommand::CheckAppRelease => system::check_app_release().await,
         DomainCommand::ApplyHostUpgrade => system::apply_host_upgrade().await,
         DomainCommand::GetWorktreeCleanupStatus => system::worktree_cleanup(domains, args).await,
+        DomainCommand::RunWorktreeCleanup => system::run_worktree_cleanup(domains).await,
         DomainCommand::CrashReportsList => system::crash_reports_list().await,
         DomainCommand::CrashReportRead => system::crash_report_read(args).await,
         DomainCommand::CrashReportDelete => system::crash_report_delete(args).await,

@@ -20,6 +20,11 @@ pub const RETIRED_PLUGIN_IDS: &[&str] = &[
     "dimo.browser",
 ];
 
+/// Delisted marketplace/builtin plugin ids uninstalled during startup cleanup while
+/// still allowing explicit developer-link installs in local checkouts.
+pub const DELISTED_PLUGIN_IDS: &[&str] =
+    &["dimo.kanban-views", "dimo.notes", "dimo.prompt-enhancer"];
+
 /// SDK authoring samples. They stay in-repo for templates and Host tests, but
 /// they are not product marketplace listings and must not ship in a release Host.
 pub const AUTHORING_SAMPLE_PLUGIN_IDS: &[&str] = &[

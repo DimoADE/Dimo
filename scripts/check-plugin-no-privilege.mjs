@@ -31,7 +31,7 @@ export const PUBLIC_SDK_PACKAGE = "@dimoai/plugin-sdk";
 export const HOST_ID_ALLOWLIST = new Map([
   [
     "crates/plugins/src/catalog.rs",
-    "市场目录元数据：替换 ID 迁移表（数据面，非行为特判）",
+    "市场目录元数据：替换/退役/下架 ID 迁移表（数据面，非行为特判）",
   ],
   [
     "crates/plugins/src/official_catalog.rs",
@@ -193,39 +193,47 @@ function* walkFiles(root, extensions) {
   }
 }
 
+const OFFICIAL_PLUGIN_ROOTS = ["plugins", join("assets", "plugins")];
+
 export function collectOfficialPlugins(rootDir, violations = []) {
-  const pluginsRoot = join(rootDir, "assets", "plugins");
-  if (!existsSync(pluginsRoot)) return [];
   const plugins = [];
-  for (const entry of readdirSync(pluginsRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const dir = join(pluginsRoot, entry.name);
-    const manifestPath = join(dir, ".dimo-plugin", "plugin.json");
-    if (!existsSync(manifestPath)) continue;
-    let manifest;
-    try {
-      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    } catch (error) {
-      violations.push({
-        rule: "A",
-        plugin: entry.name,
-        file: manifestPath,
-        reason: `插件 manifest 不是合法 JSON：${error.message}`,
-      });
-      plugins.push({ id: entry.name, dir });
-      continue;
+  const seenDirs = new Set();
+  for (const relRoot of OFFICIAL_PLUGIN_ROOTS) {
+    const pluginsRoot = join(rootDir, relRoot);
+    if (!existsSync(pluginsRoot)) continue;
+    for (const entry of readdirSync(pluginsRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(pluginsRoot, entry.name);
+      const resolvedDir = resolve(dir);
+      if (seenDirs.has(resolvedDir)) continue;
+      const manifestPath = join(dir, ".dimo-plugin", "plugin.json");
+      if (!existsSync(manifestPath)) continue;
+      seenDirs.add(resolvedDir);
+      let manifest;
+      try {
+        manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      } catch (error) {
+        violations.push({
+          rule: "A",
+          plugin: entry.name,
+          file: manifestPath,
+          reason: `插件 manifest 不是合法 JSON：${error.message}`,
+        });
+        plugins.push({ id: entry.name, dir });
+        continue;
+      }
+      if (typeof manifest?.id !== "string" || manifest.id.length === 0) {
+        violations.push({
+          rule: "A",
+          plugin: entry.name,
+          file: manifestPath,
+          reason: `插件 manifest 缺少 id：${manifestPath}`,
+        });
+        plugins.push({ id: entry.name, dir });
+        continue;
+      }
+      plugins.push({ id: manifest.id, dir });
     }
-    if (typeof manifest?.id !== "string" || manifest.id.length === 0) {
-      violations.push({
-        rule: "A",
-        plugin: entry.name,
-        file: manifestPath,
-        reason: `插件 manifest 缺少 id：${manifestPath}`,
-      });
-      plugins.push({ id: entry.name, dir });
-      continue;
-    }
-    plugins.push({ id: manifest.id, dir });
   }
   return plugins;
 }

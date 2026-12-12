@@ -102,6 +102,14 @@ pub(crate) async fn package_content_digest_async(root: PathBuf) -> Result<String
         })?
 }
 
+pub(crate) fn is_ignored_package_entry(name: &std::ffi::OsStr, file_type: &fs::FileType) -> bool {
+    match name.to_str() {
+        Some(".git") => true,
+        Some("node_modules" | "target" | ".vite" | ".turbo") => !file_type.is_file(),
+        _ => false,
+    }
+}
+
 fn collect_digest_files(
     root: &Path,
     directory: &Path,
@@ -116,15 +124,15 @@ fn collect_digest_files(
         let file_type = entry
             .file_type()
             .map_err(|error| PluginError::io("inspect Plugin package entry", error))?;
+        let name = entry.file_name();
+        if is_ignored_package_entry(&name, &file_type) {
+            continue;
+        }
         if file_type.is_symlink() {
             return Err(PluginError::invalid_manifest(format!(
                 "package symlink is not allowed: {}",
                 entry.path().display()
             )));
-        }
-        let name = entry.file_name();
-        if file_type.is_dir() && matches!(name.to_str(), Some(".git" | "node_modules")) {
-            continue;
         }
         if file_type.is_dir() {
             collect_digest_files(root, &entry.path(), files)?;
@@ -194,11 +202,15 @@ pub(crate) fn copy_snapshot_directory(source: &Path, target: &Path) -> Result<()
         .map_err(|error| PluginError::io("read plugin snapshot source", error))?;
     for entry in entries {
         let entry = entry.map_err(|error| PluginError::io("read plugin snapshot entry", error))?;
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
         let file_type = entry
             .file_type()
             .map_err(|error| PluginError::io("inspect plugin snapshot entry", error))?;
+        let name = entry.file_name();
+        if is_ignored_package_entry(&name, &file_type) {
+            continue;
+        }
+        let source_path = entry.path();
+        let target_path = target.join(&name);
         if file_type.is_dir() {
             copy_snapshot_directory(&source_path, &target_path)?;
         } else if file_type.is_file() {
@@ -335,5 +347,94 @@ pub(crate) fn activate_staged_snapshot(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_dir_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).expect("create unix symlink");
+        }
+        #[cfg(windows)]
+        {
+            // Junctions work without elevated privileges and match pnpm's
+            // Windows node_modules layout (e.g. node_modules/@scope/pkg).
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success(), "mklink /J failed");
+        }
+    }
+
+    #[test]
+    fn copy_snapshot_directory_skips_dev_directories_with_nested_links_and_preserves_digest() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let external_pkg = temp.path().join("external-pkg");
+        fs::create_dir_all(&external_pkg).unwrap();
+        fs::write(external_pkg.join("index.js"), "export default 1;\n").unwrap();
+
+        let source = temp.path().join("plugin-src");
+        fs::create_dir_all(source.join(".dimo-plugin")).unwrap();
+        fs::create_dir_all(source.join("dist")).unwrap();
+        fs::create_dir_all(source.join("node_modules").join("@astryxdesign")).unwrap();
+        fs::create_dir_all(source.join("native").join("target").join("release")).unwrap();
+        fs::create_dir_all(source.join(".git")).unwrap();
+
+        fs::write(source.join(".dimo-plugin").join("plugin.json"), "{}\n").unwrap();
+        fs::write(source.join("dist").join("worker.mjs"), "export const ok = true;\n").unwrap();
+        fs::write(
+            source
+                .join("native")
+                .join("target")
+                .join("release")
+                .join("build.bin"),
+            "heavy-artifact",
+        )
+        .unwrap();
+        fs::write(source.join(".git").join("HEAD"), "ref: refs/heads/master\n").unwrap();
+        create_dir_link(
+            &external_pkg,
+            &source.join("node_modules").join("@astryxdesign").join("core"),
+        );
+
+        let snapshot = temp.path().join("snapshot");
+        copy_snapshot_directory(&source, &snapshot).expect("snapshot copy should skip dev dirs");
+
+        assert!(snapshot.join(".dimo-plugin").join("plugin.json").is_file());
+        assert!(snapshot.join("dist").join("worker.mjs").is_file());
+        assert!(!snapshot.join("node_modules").exists());
+        assert!(!snapshot.join("native").join("target").exists());
+        assert!(!snapshot.join(".git").exists());
+
+        let source_digest = package_content_digest(&source).expect("source digest");
+        let snapshot_digest = package_content_digest(&snapshot).expect("snapshot digest");
+        assert_eq!(source_digest, snapshot_digest);
+    }
+
+    #[test]
+    fn copy_snapshot_directory_still_refuses_links_in_package_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let external = temp.path().join("outside");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("secret.txt"), "nope").unwrap();
+
+        let source = temp.path().join("plugin-src");
+        fs::create_dir_all(source.join("dist")).unwrap();
+        create_dir_link(&external, &source.join("dist").join("linked"));
+
+        let snapshot = temp.path().join("snapshot");
+        let err = copy_snapshot_directory(&source, &snapshot)
+            .expect_err("non-ignored directory link must still be rejected");
+        assert!(
+            err.to_string().contains("snapshot import refuses non-file entry"),
+            "unexpected error: {err}"
+        );
     }
 }

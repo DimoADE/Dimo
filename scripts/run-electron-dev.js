@@ -12,6 +12,8 @@ const {
   pruneRustTargetCache,
 } = require('./prune-rust-target-cache');
 const {
+  DIMO_CLI_SOURCE_DIRS,
+  DIMO_MCP_SOURCE_DIRS,
   applySidecarDevEnv,
   freeLockedSidecarOutputs,
   rebuildHostSidecars,
@@ -83,9 +85,14 @@ function ensureWindowsElectronIntegrity(electronBinary) {
   }
 }
 
-function resolveDimoserverBinary() {
-  const exeName = process.platform === 'win32' ? 'dimo-server.exe' : 'dimo-server';
-  return path.join(WORKSPACE_ROOT, 'target', 'debug', exeName);
+function resolveDimoserverBinary(
+  workspaceRoot = WORKSPACE_ROOT,
+  platform = process.platform,
+  env = {}
+) {
+  const targetDir = env.CARGO_TARGET_DIR || path.join(workspaceRoot, 'target');
+  const exeName = platform === 'win32' ? 'dimo-server.exe' : 'dimo-server';
+  return path.join(targetDir, 'debug', exeName);
 }
 
 const RUST_WATCH_EXTENSIONS = new Set(['.rs', '.toml', '.sql', '.json', '.md']);
@@ -127,7 +134,7 @@ function hasNewerSourceFile(dirPath, targetMtimeMs) {
   return false;
 }
 
-function isBinaryStaleAgainst(binPath, sourceDirs) {
+function isBinaryStaleAgainst(binPath, sourceDirs, workspaceRoot = WORKSPACE_ROOT) {
   if (!fs.existsSync(binPath)) {
     return true;
   }
@@ -138,7 +145,7 @@ function isBinaryStaleAgainst(binPath, sourceDirs) {
     return true;
   }
   for (const rootFile of ['Cargo.toml', 'Cargo.lock']) {
-    const candidate = path.join(WORKSPACE_ROOT, rootFile);
+    const candidate = path.join(workspaceRoot, rootFile);
     try {
       if (fs.existsSync(candidate) && fs.statSync(candidate).mtimeMs > binMtimeMs) {
         return true;
@@ -150,15 +157,135 @@ function isBinaryStaleAgainst(binPath, sourceDirs) {
   return sourceDirs.some((dir) => hasNewerSourceFile(dir, binMtimeMs));
 }
 
-function isDimoserverStale(serverBin) {
-  return isBinaryStaleAgainst(serverBin, [path.join(WORKSPACE_ROOT, 'crates')]);
+function isDimoserverStale(serverBin, workspaceRoot = WORKSPACE_ROOT) {
+  return isBinaryStaleAgainst(
+    serverBin,
+    [path.join(workspaceRoot, 'crates')],
+    workspaceRoot
+  );
 }
 
-function isDimoMcpStale(mcpBin) {
-  return isBinaryStaleAgainst(mcpBin, [
-    path.join(WORKSPACE_ROOT, 'crates', 'dimo-mcp'),
-    path.join(WORKSPACE_ROOT, 'crates', 'delegation-proto'),
-  ]);
+function isDimoMcpStale(mcpBin, workspaceRoot = WORKSPACE_ROOT) {
+  return isBinaryStaleAgainst(
+    mcpBin,
+    DIMO_MCP_SOURCE_DIRS.map((dir) => path.join(workspaceRoot, dir)),
+    workspaceRoot
+  );
+}
+
+function isDimoCliStale(cliBin, workspaceRoot = WORKSPACE_ROOT) {
+  return isBinaryStaleAgainst(
+    cliBin,
+    DIMO_CLI_SOURCE_DIRS.map((dir) => path.join(workspaceRoot, dir)),
+    workspaceRoot
+  );
+}
+
+function planDevCargoBuild({
+  workspaceRoot = WORKSPACE_ROOT,
+  env = {},
+  forceRebuildServer = false,
+  skipServerBuild = false,
+  platform = process.platform,
+  existsSync = fs.existsSync,
+  isServerStaleFn = (bin) => isDimoserverStale(bin, workspaceRoot),
+  isMcpStaleFn = (bin) => isDimoMcpStale(bin, workspaceRoot),
+  isCliStaleFn = (bin) => isDimoCliStale(bin, workspaceRoot),
+} = {}) {
+  const defaultServerBin = resolveDimoserverBinary(workspaceRoot, platform, env);
+  const serverBin = env.DIMO_SERVER_BIN || defaultServerBin;
+  const usingDefaultServerBin =
+    !env.DIMO_SERVER_BIN ||
+    path.resolve(serverBin) === path.resolve(defaultServerBin);
+  const serverStale = usingDefaultServerBin && isServerStaleFn(serverBin);
+  const shouldBuildServer =
+    forceRebuildServer ||
+    !existsSync(serverBin) ||
+    (!skipServerBuild && serverStale);
+
+  const defaultMcpBin = sidecarDebugBinary('dimo-mcp', {
+    repo: workspaceRoot,
+    env,
+    platform,
+  });
+  const mcpBin = env.DIMO_MCP_BIN || defaultMcpBin;
+  const usingDefaultMcpBin = path.resolve(mcpBin) === path.resolve(defaultMcpBin);
+  const mcpStale = usingDefaultMcpBin && isMcpStaleFn(mcpBin);
+  const shouldBuildMcp =
+    forceRebuildServer ||
+    !existsSync(mcpBin) ||
+    (!skipServerBuild && mcpStale);
+
+  const defaultCliBin = sidecarDebugBinary('dimo', {
+    repo: workspaceRoot,
+    env,
+    platform,
+  });
+  const cliBin = env.DIMO_CLI_BIN || defaultCliBin;
+  const usingDefaultCliBin = path.resolve(cliBin) === path.resolve(defaultCliBin);
+  const cliStale = usingDefaultCliBin && isCliStaleFn(cliBin);
+  const shouldBuildCli =
+    forceRebuildServer ||
+    !existsSync(cliBin) ||
+    (!skipServerBuild && cliStale);
+
+  const staleTargets = [
+    serverStale ? 'dimo-server' : null,
+    mcpStale ? 'dimo-mcp' : null,
+    cliStale ? 'dimo' : null,
+  ].filter(Boolean);
+
+  const anyNeedsBuild = shouldBuildServer || shouldBuildMcp || shouldBuildCli;
+  // Always compile default-location dimo-server, dimo-mcp, and dimo together
+  // in one Cargo invocation so dev sidecars never drift out of sync.
+  const buildServerTogether = anyNeedsBuild && usingDefaultServerBin;
+  const buildMcpTogether = anyNeedsBuild && usingDefaultMcpBin;
+  const buildCliTogether = anyNeedsBuild && usingDefaultCliBin;
+
+  const sidecarBinsToFree = [
+    buildCliTogether ? 'dimo' : null,
+    buildMcpTogether ? 'dimo-mcp' : null,
+  ].filter(Boolean);
+
+  const cargoArgs = ['build'];
+  if (buildServerTogether) {
+    cargoArgs.push('-p', 'server', '--bin', 'dimo-server');
+  }
+  if (buildMcpTogether) {
+    cargoArgs.push('-p', 'dimo-mcp', '--bin', 'dimo-mcp');
+  }
+  if (buildCliTogether) {
+    cargoArgs.push('-p', 'dimo-cli', '--bin', 'dimo');
+  }
+
+  const targets = [
+    buildServerTogether ? 'dimo-server' : null,
+    buildMcpTogether ? 'dimo-mcp' : null,
+    buildCliTogether ? 'dimo' : null,
+  ].filter(Boolean);
+
+  return {
+    serverBin,
+    mcpBin,
+    cliBin,
+    usingDefaultServerBin,
+    usingDefaultMcpBin,
+    usingDefaultCliBin,
+    serverStale,
+    mcpStale,
+    cliStale,
+    shouldBuildServer,
+    shouldBuildMcp,
+    shouldBuildCli,
+    buildServerTogether,
+    buildMcpTogether,
+    buildCliTogether,
+    staleTargets,
+    sidecarBinsToFree,
+    cargoArgs: targets.length > 0 ? cargoArgs : [],
+    targets,
+    shouldWatchSidecars: usingDefaultMcpBin || usingDefaultCliBin,
+  };
 }
 
 function waitForHttpReady(url, timeoutMs = 60_000) {
@@ -228,58 +355,31 @@ async function main() {
     { repo: WORKSPACE_ROOT }
   );
 
-  const serverBin = env.DIMO_SERVER_BIN || resolveDimoserverBinary();
-  const usingDefaultServerBin = !env.DIMO_SERVER_BIN;
-  const serverStale = usingDefaultServerBin && isDimoserverStale(serverBin);
-  const shouldBuildServer =
-    forceRebuildServer ||
-    !fs.existsSync(serverBin) ||
-    (!skipServerBuild && serverStale);
+  const buildPlan = planDevCargoBuild({
+    workspaceRoot: WORKSPACE_ROOT,
+    env,
+    forceRebuildServer,
+    skipServerBuild,
+  });
 
-  const defaultMcpBin = sidecarDebugBinary('dimo-mcp', { repo: WORKSPACE_ROOT, env });
-  const mcpBin = env.DIMO_MCP_BIN || defaultMcpBin;
-  const usingDefaultMcpBin = path.resolve(mcpBin) === path.resolve(defaultMcpBin);
-  const mcpStale = usingDefaultMcpBin && isDimoMcpStale(mcpBin);
-  const shouldBuildMcp =
-    forceRebuildServer ||
-    !fs.existsSync(mcpBin) ||
-    (!skipServerBuild && mcpStale);
-
-  if (skipServerBuild && (serverStale || mcpStale)) {
-    const staleList = [
-      serverStale ? 'dimo-server' : null,
-      mcpStale ? 'dimo-mcp' : null,
-    ]
-      .filter(Boolean)
-      .join(', ');
+  if (skipServerBuild && buildPlan.staleTargets.length > 0) {
     console.warn(
-      `[electron:dev] WARNING: ${staleList} binary is older than Rust sources (skipped via --skip-server-build / DIMO_SKIP_SERVER_BUILD).`
+      `[electron:dev] WARNING: ${buildPlan.staleTargets.join(', ')} binary is older than Rust sources (skipped via --skip-server-build / DIMO_SKIP_SERVER_BUILD).`
     );
   }
 
-  if (shouldBuildServer || shouldBuildMcp) {
-    // Always compile dimo-server and dimo-mcp together in one Cargo invocation
-    // so dev sidecars never drift out of sync (e.g. CLI flag mismatches).
-    const buildMcpTogether = usingDefaultMcpBin && (shouldBuildMcp || shouldBuildServer);
-    const buildServerTogether = usingDefaultServerBin && (shouldBuildServer || shouldBuildMcp);
-    if (buildMcpTogether) {
-      freeLockedSidecarOutputs({ repo: WORKSPACE_ROOT, env });
+  if (buildPlan.targets.length > 0) {
+    if (buildPlan.sidecarBinsToFree.length > 0) {
+      freeLockedSidecarOutputs({
+        repo: WORKSPACE_ROOT,
+        env,
+        bins: buildPlan.sidecarBinsToFree,
+      });
     }
-    const cargoArgs = ['build'];
-    if (buildServerTogether) {
-      cargoArgs.push('-p', 'server', '--bin', 'dimo-server');
-    }
-    if (buildMcpTogether) {
-      cargoArgs.push('-p', 'dimo-mcp');
-    }
-    const targets = [
-      buildServerTogether ? 'dimo-server' : null,
-      buildMcpTogether ? 'dimo-mcp' : null,
-    ]
-      .filter(Boolean)
-      .join(' & ');
-    console.log(`[electron:dev] Building ${targets} sidecar binary...`);
-    runSyncOrThrow('cargo', cargoArgs, {
+    console.log(
+      `[electron:dev] Building ${buildPlan.targets.join(' & ')} sidecar binary...`
+    );
+    runSyncOrThrow('cargo', buildPlan.cargoArgs, {
       cwd: WORKSPACE_ROOT,
       env,
     });
@@ -324,7 +424,7 @@ async function main() {
 
   let electronProc = null;
   let shuttingDown = false;
-  const sidecarWatcher = usingDefaultMcpBin
+  const sidecarWatcher = buildPlan.shouldWatchSidecars
     ? watchHostSidecars({
         repo: WORKSPACE_ROOT,
         rebuild: () => rebuildHostSidecars({ repo: WORKSPACE_ROOT, env }),
@@ -369,8 +469,9 @@ async function main() {
     ...env,
     DIMO_DEV_URL: devUrl,
     DIMO_DEV_MODE: '1',
-    DIMO_SERVER_BIN: serverBin,
-    DIMO_MCP_BIN: mcpBin,
+    DIMO_SERVER_BIN: buildPlan.serverBin,
+    DIMO_MCP_BIN: buildPlan.mcpBin,
+    DIMO_CLI_BIN: buildPlan.cliBin,
     DIMO_ALLOW_MULTI_INSTANCE: env.DIMO_ALLOW_MULTI_INSTANCE || '1',
   };
   delete electronEnv.ELECTRON_RUN_AS_NODE;
@@ -402,4 +503,6 @@ module.exports = {
   resolveDimoserverBinary,
   isDimoserverStale,
   isDimoMcpStale,
+  isDimoCliStale,
+  planDevCargoBuild,
 };

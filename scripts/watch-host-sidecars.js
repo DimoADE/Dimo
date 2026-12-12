@@ -14,12 +14,18 @@ const HOST_SIDECAR_CARGO_ARGS = [
   '--bin',
   'dimo',
 ];
-const HOST_SIDECAR_WATCH_DIRS = [
+const DIMO_CLI_SOURCE_DIRS = [
   'crates/dimo-cli',
   'crates/dimo-host-client',
+  'crates/delegation-proto',
+];
+const DIMO_MCP_SOURCE_DIRS = [
   'crates/dimo-mcp',
   'crates/delegation-proto',
 ];
+const HOST_SIDECAR_WATCH_DIRS = Array.from(
+  new Set([...DIMO_CLI_SOURCE_DIRS, ...DIMO_MCP_SOURCE_DIRS])
+);
 
 function sidecarFileName(name, platform = process.platform) {
   return platform === 'win32' ? `${name}.exe` : name;
@@ -105,7 +111,12 @@ function freeLockedSidecarOutputs({
   repo,
   env = {},
   platform = process.platform,
+  bins = HOST_SIDECAR_BINS,
 } = {}) {
+  const targetBins = Array.isArray(bins) ? bins.filter(Boolean) : [];
+  if (targetBins.length === 0) {
+    return;
+  }
   const targetDir = env.CARGO_TARGET_DIR || path.join(repo, 'target');
   const debugDir = path.join(targetDir, 'debug');
   const depsDir = path.join(debugDir, 'deps');
@@ -124,7 +135,7 @@ function freeLockedSidecarOutputs({
     }
   }
 
-  for (const name of HOST_SIDECAR_BINS) {
+  for (const name of targetBins) {
     const stem = name.replace(/-/g, '_');
     // Vacate `deps/<stem>.exe` (and hashed `deps/<stem>-<hash>.exe`) BEFORE the
     // outer hardlink `debug/<name>.exe`. On Windows NTFS, unlinking only the
@@ -250,6 +261,8 @@ function watchHostSidecars({
 }
 
 module.exports = {
+  DIMO_CLI_SOURCE_DIRS,
+  DIMO_MCP_SOURCE_DIRS,
   HOST_SIDECAR_BINS,
   HOST_SIDECAR_CARGO_ARGS,
   HOST_SIDECAR_WATCH_DIRS,

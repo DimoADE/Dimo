@@ -617,7 +617,7 @@ impl PluginControlPlane {
                 let _ = self.registry.delete_plugin(retired_id).await;
             }
         }
-        for delisted_id in ["dimo.kanban-views", "dimo.notes", "dimo.prompt-enhancer"] {
+        for delisted_id in crate::catalog::DELISTED_PLUGIN_IDS {
             if let Some(installed) = self.registry.plugin(delisted_id).await?
                 && matches!(
                     installed.source.kind,

@@ -130,6 +130,8 @@ impl ServerApplicationDomains {
                 ))
             });
         let mut tried_monorepo = false;
+        let progress_id = format!("{}/{}", args.owner, args.plugin_name);
+        self.emit_plugin_install_progress(Some(&progress_id), "preparing", 10, None, None);
         if let Some(monorepo_root) = monorepo_root.as_deref()
             && tag_matches_monorepo_official_plugin(args.tag.as_deref(), monorepo_root)
         {
@@ -153,7 +155,19 @@ impl ServerApplicationDomains {
         }
         let github_urls = plugins::official_github_archive_urls(&args.owner, &args.plugin_name);
         for url in &github_urls {
-            match download_marketplace_archive(url).await {
+            self.emit_plugin_install_progress(Some(&progress_id), "downloading", 12, Some(0), None);
+            match download_marketplace_archive(url, |downloaded, total| {
+                let percent = download_progress_percent(downloaded, total);
+                self.emit_plugin_install_progress(
+                    Some(&progress_id),
+                    "downloading",
+                    percent,
+                    Some(downloaded),
+                    total,
+                );
+            })
+            .await
+            {
                 Ok(archive) => {
                     let result = self
                         .plugin_control_import(json!({
@@ -192,7 +206,19 @@ impl ServerApplicationDomains {
             && !url.starts_with("builtin://")
             && !url.starts_with("offline://")
         {
-            match download_marketplace_archive(&url).await {
+            self.emit_plugin_install_progress(Some(&progress_id), "downloading", 12, Some(0), None);
+            match download_marketplace_archive(&url, |downloaded, total| {
+                let percent = download_progress_percent(downloaded, total);
+                self.emit_plugin_install_progress(
+                    Some(&progress_id),
+                    "downloading",
+                    percent,
+                    Some(downloaded),
+                    total,
+                );
+            })
+            .await
+            {
                 Ok(archive) => {
                     let result = self
                         .plugin_control_import(json!({
@@ -547,8 +573,19 @@ impl ServerApplicationDomains {
                 .await;
         }
 
+        let timeout_seconds = args
+            .get("timeoutSeconds")
+            .or_else(|| args.get("timeout_seconds"))
+            .and_then(Value::as_u64)
+            .map(|secs| secs.clamp(5, 300));
+
         control_plane
-            .invoke_plugin_command(&resolved_plugin_id, &resolved_command, input)
+            .invoke_plugin_command_with_timeout(
+                &resolved_plugin_id,
+                &resolved_command,
+                input,
+                std::time::Duration::from_secs(timeout_seconds.unwrap_or(30)),
+            )
             .await
             .map_err(plugin_worker_command_error)
     }
@@ -1001,10 +1038,53 @@ pub(super) fn plugin_control_item_with_quarantine(
     })
 }
 
-pub(super) async fn download_marketplace_archive(
+impl ServerApplicationDomains {
+    pub(super) fn emit_plugin_install_progress(
+        &self,
+        plugin_id: Option<&str>,
+        stage: &str,
+        percent: u8,
+        downloaded_bytes: Option<u64>,
+        total_bytes: Option<u64>,
+    ) {
+        self.events.emit(
+            crate::host::events::PLUGIN_INSTALL_PROGRESS_EVENT,
+            json!({
+                "pluginId": plugin_id,
+                "stage": stage,
+                "percent": percent.min(100),
+                "downloadedBytes": downloaded_bytes,
+                "totalBytes": total_bytes,
+            }),
+        );
+    }
+}
+
+fn download_progress_percent(downloaded: u64, total: Option<u64>) -> u8 {
+    match total {
+        Some(total) if total > 0 => {
+            let ratio = (downloaded.min(total) as f64) / (total as f64);
+            (12.0 + ratio * 33.0).round().clamp(12.0, 45.0) as u8
+        }
+        _ => {
+            // Smooth asymptotic progress (12%..=42%) when Content-Length is absent.
+            let mb = (downloaded as f64) / (1024.0 * 1024.0);
+            let frac = mb / (mb + 2.0);
+            (12.0 + frac * 30.0).round().clamp(12.0, 42.0) as u8
+        }
+    }
+}
+
+pub(super) async fn download_marketplace_archive<F>(
     url: &str,
-) -> Result<std::path::PathBuf, ApplicationError> {
-    let response = crate::http_client::shared_http_client()
+    mut on_progress: F,
+) -> Result<std::path::PathBuf, ApplicationError>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    use tokio::io::AsyncWriteExt;
+
+    let mut response = crate::http_client::shared_http_client()
         .get(url)
         .timeout(std::time::Duration::from_secs(60))
         .header("user-agent", "Dimo")
@@ -1015,17 +1095,49 @@ pub(super) async fn download_marketplace_archive(
         crate::http_client::drain_response_body(response).await;
         return Err(ApplicationError::not_found(url.to_owned()));
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| ApplicationError::internal(error.to_string()))?;
+    let total = response.content_length();
     let suffix = plugins::marketplace_archive_suffix(url);
     let path = utils::path::get_dimo_temp_dir().join(format!(
         "market-{}.{}",
         uuid::Uuid::new_v4(),
         suffix
     ));
-    std::fs::write(&path, bytes).map_err(|error| ApplicationError::internal(error.to_string()))?;
+    let mut file = tokio::fs::File::create(&path)
+        .await
+        .map_err(|error| ApplicationError::internal(error.to_string()))?;
+    let mut downloaded: u64 = 0;
+    let mut last_emitted = std::time::Instant::now();
+    let mut last_percent: u8 = 0;
+    on_progress(0, total);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&path);
+            ApplicationError::internal(error.to_string())
+        })?
+    {
+        if let Err(error) = file.write_all(&chunk).await {
+            let _ = std::fs::remove_file(&path);
+            return Err(ApplicationError::internal(error.to_string()));
+        }
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        let pct = download_progress_percent(downloaded, total);
+        if pct >= last_percent.saturating_add(2)
+            || last_emitted.elapsed() >= std::time::Duration::from_millis(120)
+        {
+            on_progress(downloaded, total);
+            last_emitted = std::time::Instant::now();
+            last_percent = pct;
+        }
+    }
+    file.flush()
+        .await
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&path);
+            ApplicationError::internal(error.to_string())
+        })?;
+    on_progress(downloaded, total);
     Ok(path)
 }
 

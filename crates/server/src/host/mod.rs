@@ -12,6 +12,7 @@ pub mod local_history;
 pub mod management;
 pub mod native;
 pub mod native_commands;
+pub mod plugin_confirm;
 pub mod plugin_conversation;
 pub(crate) mod plugin_native;
 pub(crate) mod plugin_projections;

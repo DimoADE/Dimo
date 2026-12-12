@@ -727,11 +727,15 @@ fn copy_directory(source: &Path, target: &Path) -> Result<(), PluginError> {
         fs::read_dir(source).map_err(|error| PluginError::io("read plugin source", error))?
     {
         let entry = entry.map_err(|error| PluginError::io("read plugin source entry", error))?;
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
         let file_type = entry
             .file_type()
             .map_err(|error| PluginError::io("inspect plugin source entry", error))?;
+        let name = entry.file_name();
+        if crate::digest::is_ignored_package_entry(&name, &file_type) {
+            continue;
+        }
+        let source_path = entry.path();
+        let target_path = target.join(&name);
         if file_type.is_dir() {
             copy_directory(&source_path, &target_path)?;
         } else if file_type.is_file() {

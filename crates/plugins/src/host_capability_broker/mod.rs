@@ -51,6 +51,8 @@ pub struct HostCapabilityBroker {
     provider_presets: Arc<dyn crate::ProviderPresetHost>,
     remote_profiles: Arc<dyn crate::RemoteProfileHost>,
     bind_prompts: Arc<crate::ProviderBindPrompts>,
+    user_confirm: Arc<dyn crate::PluginConfirmHost>,
+    confirm_prompts: Arc<crate::PluginConfirmPrompts>,
     conversations: Arc<dyn crate::PluginConversationHost>,
     collaboration: Arc<dyn crate::CollaborationHost>,
     http_client: reqwest::Client,
@@ -125,6 +127,8 @@ impl HostCapabilityBroker {
             provider_presets,
             remote_profiles,
             bind_prompts,
+            user_confirm: Arc::new(crate::UnavailablePluginConfirmHost),
+            confirm_prompts: Arc::new(crate::PluginConfirmPrompts::default()),
             conversations: Arc::new(crate::UnavailablePluginConversationHost),
             collaboration: Arc::new(crate::UnavailableCollaborationHost),
             http_client,
@@ -186,6 +190,16 @@ impl HostCapabilityBroker {
         self
     }
 
+    pub fn with_user_confirm_host(
+        mut self,
+        user_confirm: Arc<dyn crate::PluginConfirmHost>,
+        confirm_prompts: Arc<crate::PluginConfirmPrompts>,
+    ) -> Self {
+        self.user_confirm = user_confirm;
+        self.confirm_prompts = confirm_prompts;
+        self
+    }
+
     pub fn set_settings_saved_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
         *self
             .settings_saved
@@ -199,6 +213,26 @@ impl HostCapabilityBroker {
 
     pub fn resolve_provider_bind(&self, request_id: &str, approved: bool) -> bool {
         self.bind_prompts.answer(request_id, approved)
+    }
+
+    pub fn confirm_prompts(&self) -> Arc<crate::PluginConfirmPrompts> {
+        Arc::clone(&self.confirm_prompts)
+    }
+
+    pub fn resolve_user_confirm(
+        &self,
+        request_id: &str,
+        approved: bool,
+        choice: Option<String>,
+    ) -> Option<crate::PendingPluginConfirm> {
+        self.confirm_prompts.answer(request_id, approved, choice)
+    }
+
+    pub fn list_pending_user_confirms(
+        &self,
+        conversation_id: Option<&str>,
+    ) -> Vec<crate::PendingPluginConfirm> {
+        self.confirm_prompts.list_pending(conversation_id)
     }
 
     pub(super) async fn audit(&self, plugin_id: &str, event: &str, evidence: Value) {
@@ -267,9 +301,9 @@ impl crate::CapabilityBroker for HostCapabilityBroker {
                 | "conversation"
                 | "collaboration"
                 | "workspace"
-                | "browser"
                 | "blob"
                 | "app"
+                | "ui"
                 | "plugin.self"
                 | "provider.presets"
                 | "remote"
@@ -299,6 +333,7 @@ impl crate::CapabilityBroker for HostCapabilityBroker {
                 self.call_provider_presets(plugin_id, operation, input)
                     .await
             }
+            "ui" => self.call_ui(plugin_id, operation, input).await,
             "remote" => self.call_remote(plugin_id, operation, input).await,
             "conversation" => self.call_conversation(plugin_id, operation, input).await,
             "collaboration" | "workspace" => self

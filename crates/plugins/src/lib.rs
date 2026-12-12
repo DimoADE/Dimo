@@ -41,6 +41,7 @@ mod readiness;
 mod remote_profiles;
 mod runtime;
 mod theme;
+mod user_confirm;
 mod worker_host;
 mod worker_http;
 
@@ -184,6 +185,12 @@ pub use remote_profiles::{
 pub use runtime::{
     ContentAddressedRuntimeHost, GlobalRuntimeHost, GlobalRuntimeInstaller,
     PluginWorkerRuntimeProvider, RuntimeProcess, inherited_runtime_environment,
+};
+pub use user_confirm::{
+    DEFAULT_PLUGIN_CONFIRM_TIMEOUT_SECS, MAX_PLUGIN_CONFIRM_TIMEOUT_SECS,
+    MIN_PLUGIN_CONFIRM_TIMEOUT_SECS, PendingPluginConfirm, PluginConfirmAnswer, PluginConfirmError,
+    PluginConfirmHost, PluginConfirmOption, PluginConfirmOutcome, PluginConfirmPrompts,
+    PluginConfirmRequest, UnavailablePluginConfirmHost,
 };
 pub use worker_host::{
     CapabilityBroker, CapabilityGrant, DenyCapabilityBroker, GrantLimits, HostCapabilityGrant,

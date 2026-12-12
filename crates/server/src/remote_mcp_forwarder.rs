@@ -60,12 +60,10 @@ pub(crate) struct PairedHostMcpForwarder {
 
 impl PairedHostMcpForwarder {
     pub(crate) fn new(data_dir: PathBuf) -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
+        let client = crate::http_client::configured_client_builder()
             .timeout(Duration::from_secs(60))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| crate::http_client::shared_http_client().clone());
         Self { data_dir, client }
     }
 
@@ -156,11 +154,7 @@ impl PairedHostMcpForwarder {
         let Some(store) = self.load_store().await? else {
             return Ok(Vec::new());
         };
-        Ok(store
-            .profiles
-            .iter()
-            .map(Self::summarize_profile)
-            .collect())
+        Ok(store.profiles.iter().map(Self::summarize_profile).collect())
     }
 
     pub(crate) async fn resolve_profile_summary(

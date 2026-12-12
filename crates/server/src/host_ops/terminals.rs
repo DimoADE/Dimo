@@ -89,17 +89,25 @@ impl ServerApplicationDomains {
     }
 
     pub(super) async fn snapshot_terminal(&self, args: Value) -> Result<Value, ApplicationError> {
-        let args: TerminalSessionArgs = parse(args)?;
-        if self.deployment.pty().session_exists(&args.session_id) {
-            return serialize(self.deployment.pty().snapshot(args.session_id));
-        }
-        if let Some(snapshot) = agent_terminal_registry()
+        let args: SnapshotTerminalArgs = parse(args)?;
+        let snapshot = if self.deployment.pty().session_exists(&args.session_id) {
+            self.deployment.pty().snapshot(args.session_id)
+        } else if let Some(snapshot) = agent_terminal_registry()
             .host_snapshot(AgentTerminalId(args.session_id))
             .await
         {
+            snapshot
+        } else {
+            agents::HostTerminalSnapshot::missing()
+        };
+        if args.lines.is_none() && args.decode != Some(true) {
             return serialize(snapshot);
         }
-        serialize(agents::HostTerminalSnapshot::missing())
+        Ok(decode_terminal_snapshot(
+            args.session_id,
+            &snapshot,
+            args.lines.unwrap_or(200),
+        ))
     }
 
     pub(super) async fn write_terminal(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -210,6 +218,51 @@ pub(super) struct CreateTerminalArgs {
     pub(super) session_id: Option<Uuid>,
     pub(super) initial_command: Option<String>,
     pub(super) cwd: Option<String>,
+}
+
+pub(super) fn decode_terminal_snapshot(
+    session_id: Uuid,
+    snapshot: &agents::HostTerminalSnapshot,
+    max_lines: usize,
+) -> Value {
+    let decoded_text = if snapshot.data.is_empty() {
+        String::new()
+    } else {
+        match BASE64.decode(snapshot.data.as_bytes()) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(_) => snapshot.data.clone(),
+        }
+    };
+    let clean = agents::stderr_tail::strip_ansi(&decoded_text).replace("\r\n", "\n");
+    let all_lines: Vec<&str> = clean
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let total_lines = all_lines.len();
+    let keep = max_lines.min(total_lines);
+    let start = total_lines.saturating_sub(keep);
+    let joined = all_lines[start..].join("\n");
+    let excerpt = utils::secret_scanner::SecretScanner::redact_text(&joined, &[]);
+    serde_json::json!({
+        "terminalId": session_id.to_string(),
+        "alive": snapshot.alive,
+        "seq": snapshot.seq,
+        "truncated": total_lines > keep,
+        "linesReturned": keep,
+        "totalLines": total_lines,
+        "excerpt": excerpt,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SnapshotTerminalArgs {
+    #[serde(alias = "session_id", alias = "terminalId", alias = "terminal_id")]
+    pub(super) session_id: Uuid,
+    #[serde(default)]
+    pub(super) lines: Option<usize>,
+    #[serde(default)]
+    pub(super) decode: Option<bool>,
 }
 
 #[derive(Deserialize)]

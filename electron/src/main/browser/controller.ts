@@ -1,14 +1,8 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-
 import {
   BrowserWindow,
   session,
-  shell,
   webContents,
   type App,
-  type DownloadItem,
   type Session,
   type WebContents,
 } from 'electron';
@@ -26,237 +20,58 @@ import {
   injectScript,
   type FrozenFramePayload,
 } from './cdp';
+import {
+  BrowserRpcError,
+  EPHEMERAL_BROWSER_PARTITION,
+  LEGACY_EPHEMERAL_PARTITION_PREFIX,
+  PERSISTENT_PARTITION_PREFIX,
+  isAllowedBrowserUrl,
+  isAllowedWebviewPartition,
+  isIgnoredLoadUrlError,
+  isLoopbackCertificateUrl,
+  isSafeBrowserPermission,
+  isUiOwnedBounds,
+  matchHostBrowserShortcut,
+  normalizeAllowedWebviewPartition,
+  normalizeConsoleLevel,
+  partitionForProfile,
+  resolveUniqueDownloadPath,
+  safeLoadUrl,
+  sanitizePartitionSegment,
+  type BrowserBoundsInput,
+  type BrowserNavigationPolicy,
+  type HostBrowserShortcutAction,
+} from './policy';
+import {
+  executeBrowserCookiesRpc,
+  findInWebContents,
+  installBaseWebContentsNavigationHooks,
+  installSessionSecurityAndDownloadHooks,
+} from './rpcHelpers';
 
-const PERSISTENT_PARTITION_PREFIX = 'persist:dimo-browser-';
-export const EPHEMERAL_BROWSER_PARTITION = 'dimo-browser-ephemeral';
-const LEGACY_EPHEMERAL_PARTITION_PREFIX = 'dimo-browser-ephemeral-';
+export {
+  BrowserRpcError,
+  EPHEMERAL_BROWSER_PARTITION,
+  isAllowedBrowserUrl,
+  isAllowedWebviewPartition,
+  isIgnoredLoadUrlError,
+  isLoopbackCertificateUrl,
+  isSafeBrowserPermission,
+  isUiOwnedBounds,
+  matchHostBrowserShortcut,
+  normalizeAllowedWebviewPartition,
+  normalizeConsoleLevel,
+  partitionForProfile,
+  resolveUniqueDownloadPath,
+  sanitizePartitionSegment,
+  type BrowserBoundsInput,
+  type BrowserNavigationPolicy,
+  type HostBrowserShortcutAction,
+};
+
 const ATTACH_WAIT_TIMEOUT_MS = 350;
 const UI_ATTACH_WAIT_TIMEOUT_MS = 3_000;
 const HEADLESS_LOAD_TIMEOUT_MS = 5_000;
-const DOWNLOAD_PROGRESS_THROTTLE_MS = 200;
-
-const SAFE_BROWSER_PERMISSIONS = new Set<string>([
-  'clipboard-sanitized-write',
-  'fullscreen',
-  'pointerLock',
-  'loopback-network',
-]);
-
-export interface BrowserBoundsInput {
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-  scale?: number;
-  visible?: boolean;
-}
-
-export class BrowserRpcError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-    this.name = 'BrowserRpcError';
-  }
-}
-
-export function isSafeBrowserPermission(
-  permission: string | undefined
-): boolean {
-  return typeof permission === 'string' && SAFE_BROWSER_PERMISSIONS.has(permission);
-}
-
-export function isLoopbackCertificateUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '[::1]' ||
-      host.endsWith('.localhost')
-    );
-  } catch {
-    return false;
-  }
-}
-
-export function isIgnoredLoadUrlError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const err = error as { errno?: unknown; code?: unknown; message?: unknown };
-  if (err.errno === -3 || err.code === 'ERR_ABORTED') {
-    return true;
-  }
-  return (
-    typeof err.message === 'string' && err.message.includes('ERR_ABORTED')
-  );
-}
-
-export function isUiOwnedBounds(bounds: BrowserBoundsInput | undefined): boolean {
-  if (!bounds) {
-    return false;
-  }
-  return (
-    bounds.visible === true &&
-    typeof bounds.width === 'number' &&
-    bounds.width >= 32 &&
-    typeof bounds.height === 'number' &&
-    bounds.height >= 32
-  );
-}
-
-export type HostBrowserShortcutAction =
-  | 'find'
-  | 'focus-address'
-  | 'reload'
-  | 'close-tab'
-  | 'zoom-in'
-  | 'zoom-out'
-  | 'zoom-reset';
-
-export function matchHostBrowserShortcut(input: {
-  type?: string;
-  key?: string;
-  control?: boolean;
-  meta?: boolean;
-  alt?: boolean;
-  shift?: boolean;
-}): HostBrowserShortcutAction | null {
-  if (input.type !== 'keyDown' || input.alt) {
-    return null;
-  }
-  const primary = Boolean(input.control || input.meta);
-  if (!primary) {
-    return null;
-  }
-  const key = (input.key ?? '').toLowerCase();
-  if (key === 'f' && !input.shift) return 'find';
-  if (key === 'l' && !input.shift) return 'focus-address';
-  if (key === 'r' && !input.shift) return 'reload';
-  if (key === 'w' && !input.shift) return 'close-tab';
-  if (key === '=' || key === '+') return 'zoom-in';
-  if (key === '-' || key === '_') return 'zoom-out';
-  if (key === '0' && !input.shift) return 'zoom-reset';
-  return null;
-}
-
-async function safeLoadUrl(wc: WebContents, url: string): Promise<void> {
-  try {
-    await wc.loadURL(url);
-  } catch (error) {
-    if (isIgnoredLoadUrlError(error)) {
-      return;
-    }
-    throw error;
-  }
-}
-
-export function sanitizePartitionSegment(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return cleaned.length > 0 ? cleaned.slice(0, 64) : 'default';
-}
-
-export function partitionForProfile(profileId: string, _tabId?: string): string {
-  const trimmed = profileId.trim();
-  if (trimmed === 'ephemeral') {
-    return EPHEMERAL_BROWSER_PARTITION;
-  }
-  return `${PERSISTENT_PARTITION_PREFIX}${sanitizePartitionSegment(trimmed || 'default')}`;
-}
-
-export function normalizeAllowedWebviewPartition(partition: string): string | null {
-  const trimmed = partition.trim();
-  if (trimmed.startsWith(PERSISTENT_PARTITION_PREFIX)) {
-    return trimmed.length > PERSISTENT_PARTITION_PREFIX.length ? trimmed : null;
-  }
-  if (trimmed === EPHEMERAL_BROWSER_PARTITION) {
-    return EPHEMERAL_BROWSER_PARTITION;
-  }
-  if (
-    trimmed.startsWith(LEGACY_EPHEMERAL_PARTITION_PREFIX) &&
-    trimmed.length > LEGACY_EPHEMERAL_PARTITION_PREFIX.length
-  ) {
-    // Collapse legacy per-tab ephemeral partition names onto the single shared
-    // in-memory ephemeral session so Chromium never accumulates permanent
-    // BrowserContext/Session handles across ephemeral tabs.
-    return EPHEMERAL_BROWSER_PARTITION;
-  }
-  return null;
-}
-
-export function isAllowedWebviewPartition(partition: string): boolean {
-  return normalizeAllowedWebviewPartition(partition) !== null;
-}
-
-export function isAllowedBrowserUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (trimmed === 'about:blank') {
-    return true;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-export function resolveUniqueDownloadPath(
-  downloadsDir: string,
-  rawFilename: string,
-  reserved?: ReadonlySet<string>,
-  existsSync: (filePath: string) => boolean = fs.existsSync
-): { savePath: string; filename: string } {
-  const baseName = path.basename(rawFilename.trim() || 'download');
-  const sanitized = baseName.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'download';
-  const ext = path.extname(sanitized);
-  const stem = ext ? sanitized.slice(0, -ext.length) : sanitized;
-  let filename = sanitized;
-  let savePath = path.join(downloadsDir, filename);
-  let counter = 1;
-  while (existsSync(savePath) || reserved?.has(savePath)) {
-    filename = `${stem} (${counter})${ext}`;
-    savePath = path.join(downloadsDir, filename);
-    counter += 1;
-  }
-  return { savePath, filename };
-}
-
-export function normalizeConsoleLevel(
-  rawLevel: number | string
-): 'debug' | 'log' | 'info' | 'warn' | 'error' {
-  if (typeof rawLevel === 'string') {
-    const lower = rawLevel.trim().toLowerCase();
-    if (lower === 'error') return 'error';
-    if (lower === 'warning' || lower === 'warn') return 'warn';
-    if (lower === 'info') return 'info';
-    if (lower === 'verbose' || lower === 'debug') return 'debug';
-    return 'log';
-  }
-  switch (rawLevel) {
-    case 0:
-      return 'debug';
-    case 1:
-      return 'info';
-    case 2:
-      return 'warn';
-    case 3:
-      return 'error';
-    default:
-      return 'log';
-  }
-}
 
 interface TabState {
   tabId: string;
@@ -274,11 +89,6 @@ interface TabState {
   cleanupListeners: (() => void) | null;
   attachWaiters: Array<(wc: WebContents | null) => void>;
   closeWaiters: Array<() => void>;
-}
-
-export interface BrowserNavigationPolicy {
-  allowed: boolean;
-  preferSystem: boolean;
 }
 
 export interface ElectronBrowserControllerOptions {
@@ -617,149 +427,26 @@ export class ElectronBrowserController {
     }
     this.baseHookedWebContents.add(wc);
 
-    const resolveContext = (): { tabId: string; profileId: string } => {
-      const boundTabId = this.tabIdByWebContentsId.get(wc.id);
-      const entry = boundTabId ? this.tabs.get(boundTabId) : undefined;
-      const tabId =
-        entry?.tabId ??
-        (wc.session ? this.resolveFallbackTabIdForSession(wc.session) : '');
-      const profileId =
-        entry?.profileId ?? this.resolveProfileIdForSession(wc.session);
-      return { tabId, profileId };
-    };
-
-    const enforceNavigationFallback = (event: Electron.Event, url: string) => {
-      const { tabId } = resolveContext();
-      if (!isAllowedBrowserUrl(url)) {
-        event.preventDefault();
-        this.onEvent({
-          kind: 'navigation.blocked',
-          tabId,
-          url,
-        });
-        return;
-      }
-      // When session.webRequest.onBeforeRequest is active, async policy checks
-      // run at the network layer so POST form submissions and 3xx redirects are
-      // never downgraded to GET via loadURL().
-      if (
-        !this.checkNavigation ||
-        url === 'about:blank' ||
-        this.webRequestHookedSessions.has(wc.session)
-      ) {
-        return;
-      }
-      const approvalKey = `${tabId || `wc:${wc.id}`}\0${url}`;
-      if (this.approvedNavigations.delete(approvalKey)) {
-        return;
-      }
-      event.preventDefault();
-      void this.checkNavigation(url)
-        .then((policy) => {
-          if (wc.isDestroyed()) {
-            return;
-          }
-          if (policy.preferSystem) {
-            void shell.openExternal(url).catch(() => undefined);
-            return;
-          }
-          if (!policy.allowed) {
-            this.onEvent({
-              kind: 'navigation.blocked',
-              tabId: resolveContext().tabId,
-              url,
-            });
-            return;
-          }
-          this.addApprovedNavigation(approvalKey);
-          void wc.loadURL(url).catch(() => {
-            this.approvedNavigations.delete(approvalKey);
-          });
-        })
-        .catch(() => {
-          if (!wc.isDestroyed()) {
-            this.addApprovedNavigation(approvalKey);
-            void wc.loadURL(url).catch(() => {
-              this.approvedNavigations.delete(approvalKey);
-            });
-          }
-        });
-    };
-
-    const onWillNavigate = (event: Electron.Event, url: string) => {
-      enforceNavigationFallback(event, url);
-    };
-
-    const onWillRedirect = (event: Electron.Event, url: string) => {
-      enforceNavigationFallback(event, url);
-    };
-
-    wc.setWindowOpenHandler(({ url }) => {
-      const { tabId, profileId } = resolveContext();
-      if (!isAllowedBrowserUrl(url)) {
-        this.onEvent({
-          kind: 'popup.denied',
-          tabId,
-          url,
-        });
-        return { action: 'deny' };
-      }
-      const openInTab = () => {
-        const latest = resolveContext();
-        const newTabId = crypto.randomUUID();
-        this.onEvent({
-          kind: 'tab.open',
-          tabId: newTabId,
-          sourceTabId: latest.tabId || tabId,
-          url,
-          profileId: latest.profileId || profileId,
-        });
-      };
-      if (!this.checkNavigation || url === 'about:blank') {
-        openInTab();
-        return { action: 'deny' };
-      }
-      void this.checkNavigation(url)
-        .then((policy) => {
-          if (policy.preferSystem) {
-            void shell.openExternal(url).catch(() => undefined);
-            return;
-          }
-          if (!policy.allowed) {
-            this.onEvent({
-              kind: 'popup.denied',
-              tabId: resolveContext().tabId || tabId,
-              url,
-            });
-            return;
-          }
-          openInTab();
-        })
-        .catch(() => {
-          openInTab();
-        });
-      return { action: 'deny' };
-    });
-
-    const onBaseDestroyed = () => {
-      this.baseWebContentsCleanups.delete(wc.id);
-      this.baseHookedWebContents.delete(wc);
-      this.clearApprovedNavigationsForPrefix(`wc:${wc.id}\0`);
-    };
-
-    wc.on('will-navigate', onWillNavigate);
-    wc.on('will-redirect', onWillRedirect);
-    wc.once('destroyed', onBaseDestroyed);
-
-    this.baseWebContentsCleanups.set(wc.id, () => {
-      this.baseWebContentsCleanups.delete(wc.id);
-      this.baseHookedWebContents.delete(wc);
-      this.clearApprovedNavigationsForPrefix(`wc:${wc.id}\0`);
-      if (!wc.isDestroyed()) {
-        wc.removeListener('will-navigate', onWillNavigate);
-        wc.removeListener('will-redirect', onWillRedirect);
-        wc.removeListener('destroyed', onBaseDestroyed);
-      }
+    installBaseWebContentsNavigationHooks(wc, {
+      webRequestHookedSessions: this.webRequestHookedSessions,
+      approvedNavigations: this.approvedNavigations,
+      baseHookedWebContents: this.baseHookedWebContents,
+      baseWebContentsCleanups: this.baseWebContentsCleanups,
+      checkNavigation: this.checkNavigation,
+      resolveContext: () => {
+        const boundTabId = this.tabIdByWebContentsId.get(wc.id);
+        const entry = boundTabId ? this.tabs.get(boundTabId) : undefined;
+        const tabId =
+          entry?.tabId ??
+          (wc.session ? this.resolveFallbackTabIdForSession(wc.session) : '');
+        const profileId =
+          entry?.profileId ?? this.resolveProfileIdForSession(wc.session);
+        return { tabId, profileId };
+      },
+      addApprovedNavigation: (key) => this.addApprovedNavigation(key),
+      clearApprovedNavigationsForPrefix: (prefix) =>
+        this.clearApprovedNavigationsForPrefix(prefix),
+      onEvent: this.onEvent,
     });
   }
 
@@ -1112,126 +799,15 @@ export class ElectronBrowserController {
       return;
     }
     this.hookedSessions.add(sess);
-
-    // Allow only low-risk browser permissions; deny sensitive device/OS prompts.
-    sess.setPermissionRequestHandler?.((_wc, permission, callback) => {
-      callback(isSafeBrowserPermission(permission));
-    });
-    sess.setPermissionCheckHandler?.((_wc, permission) =>
-      isSafeBrowserPermission(permission)
-    );
-
-    if (sess.webRequest?.onBeforeRequest) {
-      this.webRequestHookedSessions.add(sess);
-      sess.webRequest.onBeforeRequest(
-        { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] },
-        (details, callback) => {
-          if (!this.checkNavigation) {
-            callback({ cancel: false });
-            return;
-          }
-          const wcId = details.webContentsId;
-          const tabId =
-            (wcId !== undefined ? this.tabIdByWebContentsId.get(wcId) : undefined) ??
-            this.resolveFallbackTabIdForSession(sess);
-          const url = details.url;
-          void this.checkNavigation(url)
-            .then((policy) => {
-              if (policy.preferSystem) {
-                void shell.openExternal(url).catch(() => undefined);
-                callback({ cancel: true });
-                return;
-              }
-              if (!policy.allowed) {
-                this.onEvent({
-                  kind: 'navigation.blocked',
-                  tabId,
-                  url,
-                });
-                callback({ cancel: true });
-                return;
-              }
-              callback({ cancel: false });
-            })
-            .catch(() => {
-              callback({ cancel: false });
-            });
-        }
-      );
-    }
-
-    sess.on('will-download', (_event, item: DownloadItem, wc: WebContents) => {
-      const tabId =
-        this.tabIdByWebContentsId.get(wc.id) ??
-        (this.resolveFallbackTabIdForSession(sess) || undefined);
-      const downloadId = crypto.randomUUID();
-      const rawFilename = item.getFilename();
-      const downloadsDir = this.getDownloadsDir();
-      let filename = rawFilename;
-      let reservedPath: string | null = null;
-      if (downloadsDir) {
-        const resolved = resolveUniqueDownloadPath(
-          downloadsDir,
-          rawFilename,
-          this.reservedDownloadPaths
-        );
-        filename = resolved.filename;
-        reservedPath = resolved.savePath;
-        this.reservedDownloadPaths.add(reservedPath);
-        item.setSavePath(resolved.savePath);
-      }
-      this.onEvent({
-        kind: 'download',
-        tabId,
-        id: downloadId,
-        filename,
-        url: item.getURL(),
-        totalBytes: item.getTotalBytes(),
-        receivedBytes: item.getReceivedBytes(),
-        state: 'progressing',
-      });
-      let lastUpdateAt = Date.now();
-      let lastState: 'progressing' | 'paused' = 'progressing';
-      item.on('updated', () => {
-        const state: 'progressing' | 'paused' = item.isPaused()
-          ? 'paused'
-          : 'progressing';
-        const now = Date.now();
-        if (
-          state === lastState &&
-          now - lastUpdateAt < DOWNLOAD_PROGRESS_THROTTLE_MS
-        ) {
-          return;
-        }
-        lastUpdateAt = now;
-        lastState = state;
-        this.onEvent({
-          kind: 'download',
-          tabId,
-          id: downloadId,
-          filename,
-          url: item.getURL(),
-          totalBytes: item.getTotalBytes(),
-          receivedBytes: item.getReceivedBytes(),
-          state,
-        });
-      });
-      item.once('done', (_doneEvent, state) => {
-        if (reservedPath) {
-          this.reservedDownloadPaths.delete(reservedPath);
-        }
-        this.onEvent({
-          kind: 'download',
-          tabId,
-          id: downloadId,
-          filename,
-          path: item.getSavePath(),
-          url: item.getURL(),
-          totalBytes: item.getTotalBytes(),
-          receivedBytes: item.getReceivedBytes(),
-          state,
-        });
-      });
+    installSessionSecurityAndDownloadHooks(sess, {
+      webRequestHookedSessions: this.webRequestHookedSessions,
+      tabIdByWebContentsId: this.tabIdByWebContentsId,
+      reservedDownloadPaths: this.reservedDownloadPaths,
+      checkNavigation: this.checkNavigation,
+      getDownloadsDir: this.getDownloadsDir,
+      resolveFallbackTabIdForSession: (s) =>
+        this.resolveFallbackTabIdForSession(s),
+      onEvent: this.onEvent,
     });
   }
 
@@ -1660,49 +1236,7 @@ export class ElectronBrowserController {
     if (!wc) {
       return false;
     }
-    if (query.trim().length === 0) {
-      wc.stopFindInPage('clearSelection');
-      return false;
-    }
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const cleanup = () => {
-        clearTimeout(timer);
-        if (!wc.isDestroyed()) {
-          wc.removeListener('found-in-page', onFound);
-          wc.removeListener('destroyed', onDestroyed);
-        }
-      };
-      const settle = (found: boolean) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        resolve(found);
-      };
-      const timer = setTimeout(() => {
-        settle(false);
-      }, 1_500);
-      const onFound = (
-        _event: Electron.Event,
-        result: Electron.Result
-      ) => {
-        if (result.finalUpdate) {
-          settle(result.matches > 0);
-        }
-      };
-      const onDestroyed = () => {
-        settle(false);
-      };
-      wc.on('found-in-page', onFound);
-      wc.once('destroyed', onDestroyed);
-      try {
-        wc.findInPage(query, { forward });
-      } catch {
-        settle(false);
-      }
-    });
+    return findInWebContents(wc, query, forward);
   }
 
   private async rpcSetZoom(
@@ -1792,164 +1326,7 @@ export class ElectronBrowserController {
   ): Promise<Record<string, unknown>> {
     const entry = this.requireEntry(params);
     const wc = await this.waitForOrCreateWebContents(entry);
-    const cookieJar = wc.session?.cookies;
-    if (!cookieJar) {
-      throw new BrowserRpcError(
-        'capability_unimplemented',
-        'session.cookies is not available for this tab'
-      );
-    }
-
-    const request =
-      params.request && typeof params.request === 'object'
-        ? (params.request as Record<string, unknown>)
-        : params;
-    const action =
-      typeof request.action === 'string'
-        ? request.action.trim().toLowerCase()
-        : 'list';
-    const name =
-      typeof request.name === 'string' && request.name.trim().length > 0
-        ? request.name.trim()
-        : undefined;
-    const value = typeof request.value === 'string' ? request.value : undefined;
-    const domain =
-      typeof request.domain === 'string' && request.domain.trim().length > 0
-        ? request.domain.trim()
-        : undefined;
-    const requestedUrl =
-      typeof request.url === 'string' && request.url.trim().length > 0
-        ? request.url.trim()
-        : undefined;
-    const activeUrl = requestedUrl || wc.getURL() || entry.url;
-    const validHttpUrl =
-      activeUrl && /^https?:\/\//i.test(activeUrl) ? activeUrl : undefined;
-
-    const serializeCookie = (c: Electron.Cookie) => ({
-      name: c.name,
-      value: c.value,
-      domain: c.domain ?? null,
-      path: c.path ?? '/',
-      secure: Boolean(c.secure),
-      httpOnly: Boolean(c.httpOnly),
-      session: Boolean(c.session),
-      sameSite: c.sameSite ?? null,
-      expirationDate:
-        typeof c.expirationDate === 'number' ? c.expirationDate : null,
-    });
-
-    if (action === 'list') {
-      const filter: Electron.CookiesGetFilter = {};
-      if (domain) {
-        filter.domain = domain;
-      } else if (validHttpUrl) {
-        filter.url = validHttpUrl;
-      }
-      if (name) {
-        filter.name = name;
-      }
-      const list = await cookieJar.get(filter);
-      return {
-        ok: true,
-        url: activeUrl,
-        cookies: list.map(serializeCookie),
-      };
-    }
-
-    if (action === 'get') {
-      if (!name) {
-        throw new BrowserRpcError(
-          'browser_invalid',
-          'cookie action "get" requires name'
-        );
-      }
-      const filter: Electron.CookiesGetFilter = { name };
-      if (domain) {
-        filter.domain = domain;
-      } else if (validHttpUrl) {
-        filter.url = validHttpUrl;
-      }
-      const matches = await cookieJar.get(filter);
-      const found = matches[0] ?? null;
-      return {
-        ok: true,
-        url: activeUrl,
-        name,
-        found: found !== null,
-        value: found ? found.value : null,
-        cookie: found ? serializeCookie(found) : null,
-      };
-    }
-
-    if (action === 'set') {
-      if (!name || value === undefined) {
-        throw new BrowserRpcError(
-          'browser_invalid',
-          'cookie action "set" requires both name and value'
-        );
-      }
-      const targetUrl =
-        validHttpUrl ?? (domain ? `https://${domain.replace(/^\./, '')}/` : undefined);
-      if (!targetUrl) {
-        throw new BrowserRpcError(
-          'browser_invalid',
-          'cookie action "set" requires an http(s) tab URL or explicit --url/--domain'
-        );
-      }
-      const details: Electron.CookiesSetDetails = {
-        url: targetUrl,
-        name,
-        value,
-        path: '/',
-      };
-      if (domain) {
-        details.domain = domain;
-      }
-      await cookieJar.set(details);
-      return {
-        ok: true,
-        url: targetUrl,
-        name,
-      };
-    }
-
-    if (action === 'clear') {
-      const filter: Electron.CookiesGetFilter = {};
-      if (domain) {
-        filter.domain = domain;
-      } else if (validHttpUrl) {
-        filter.url = validHttpUrl;
-      }
-      if (name) {
-        filter.name = name;
-      }
-      const targets = await cookieJar.get(filter);
-      let cleared = 0;
-      for (const cookie of targets) {
-        const host = (cookie.domain ?? '').replace(/^\./, '');
-        const scheme = cookie.secure ? 'https' : 'http';
-        const cookiePath = cookie.path?.startsWith('/') ? cookie.path : '/';
-        const removalUrl = host
-          ? `${scheme}://${host}${cookiePath}`
-          : validHttpUrl;
-        if (!removalUrl) {
-          continue;
-        }
-        await cookieJar.remove(removalUrl, cookie.name);
-        cleared += 1;
-      }
-      return {
-        ok: true,
-        url: activeUrl,
-        name: name ?? null,
-        cleared,
-      };
-    }
-
-    throw new BrowserRpcError(
-      'browser_invalid',
-      `unsupported cookie action "${action}"`
-    );
+    return executeBrowserCookiesRpc(wc, entry.url, params);
   }
 
   private async rpcClearProfile(
