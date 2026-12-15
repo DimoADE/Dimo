@@ -855,3 +855,12 @@ impl BotRuntime {
     }
 }
 
+pub(super) fn map_application_error_to_bot_error(err: application::ApplicationError) -> BotError {
+    let envelope = err.into_envelope();
+    match envelope.code {
+        remote_protocol::ErrorCode::BadRequest => BotError::InvalidInput(envelope.message),
+        remote_protocol::ErrorCode::NotFound => BotError::NotFound(envelope.message),
+        _ => BotError::Internal(anyhow::anyhow!(envelope.message)),
+    }
+}
+

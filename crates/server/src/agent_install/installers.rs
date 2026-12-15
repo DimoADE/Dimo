@@ -587,15 +587,52 @@ where
                 .unwrap_or(&component.resolved_source)
         ),
     );
-    let (downloaded_url, bytes) =
-        download_archive_from_verified(&urls, MAX_AGENT_BINARY_BYTES, |_, bytes| {
+    let mut last_progress_emit = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(2))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut last_pct: u8 = 0;
+    let (downloaded_url, bytes) = download_archive_from_verified_with_progress(
+        &urls,
+        MAX_AGENT_BINARY_BYTES,
+        |_, bytes| {
             if let agents::ArtifactTrust::ExpectedSha256 { .. } = &component.trust {
                 verify_artifact_bytes(&component.trust, bytes, None)
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
             }
             Ok(())
-        })
-        .await?;
+        },
+        |downloaded, total| {
+            let pct = total
+                .filter(|t| *t > 0)
+                .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8)
+                .unwrap_or(0);
+            if last_progress_emit.elapsed() < std::time::Duration::from_secs(1)
+                && pct < last_pct.saturating_add(5)
+            {
+                return;
+            }
+            last_progress_emit = std::time::Instant::now();
+            last_pct = pct;
+            let mb = downloaded as f64 / (1024.0 * 1024.0);
+            if let Some(total_bytes) = total.filter(|t| *t > 0) {
+                let total_mb = total_bytes as f64 / (1024.0 * 1024.0);
+                let step_percent = 55 + ((downloaded.saturating_mul(9)) / total_bytes).min(9) as u8;
+                on_progress(
+                    step_percent,
+                    &format!(
+                        "[download] {} {mb:.1} / {total_mb:.1} MB ({pct}%)",
+                        component.component_id
+                    ),
+                );
+            } else {
+                on_progress(
+                    58,
+                    &format!("[download] {} {mb:.1} MB", component.component_id),
+                );
+            }
+        },
+    )
+    .await?;
     on_progress(
         65,
         &format!(
@@ -618,7 +655,7 @@ where
     let destination = user_bin_destination(&user_env.user_bin, &component.command, &staged);
     let siblings = BuiltInProfileCatalog::bundled()
         .profile(agent_id)
-        .map(|profile| profile.binary_required_siblings(cfg!(windows)))
+        .map(|profile| profile.binary_required_siblings_for_command(&component.command, cfg!(windows)))
         .unwrap_or(&[]);
     let install_result =
         install_staged_binary_and_siblings(&staged, &destination, &user_env.user_bin, siblings)

@@ -681,4 +681,133 @@ describe('usePatchStream', () => {
       unmountTransport();
     }
   });
+
+  it('deduplicates shared streams per transport and delivers initialized snapshot synchronously to late subscribers', async () => {
+    let returned = false;
+    let resolveTail:
+      | ((value: IteratorResult<RemoteEvent>) => void)
+      | undefined;
+
+    const subscribe = vi.fn(() => {
+      let step = 0;
+      const iterator: AsyncIterator<RemoteEvent> = {
+        next: async (): Promise<IteratorResult<RemoteEvent>> => {
+          step += 1;
+          if (step === 1) {
+            return {
+              done: false,
+              value: {
+                sequence: 1n,
+                kind: 'patch',
+                payload: {
+                  JsonPatch: [
+                    {
+                      op: 'replace',
+                      path: '/workspaces',
+                      value: { 'ws-1': { id: 'ws-1', name: 'Main' } },
+                    },
+                  ],
+                },
+              },
+            };
+          }
+          if (step === 2) {
+            return {
+              done: false,
+              value: {
+                sequence: 2n,
+                kind: 'patch',
+                payload: 'Ready',
+              },
+            };
+          }
+          return new Promise<IteratorResult<RemoteEvent>>((resolve) => {
+            resolveTail = resolve;
+          });
+        },
+        return: async (): Promise<IteratorResult<RemoteEvent>> => {
+          returned = true;
+          resolveTail?.({ done: true, value: undefined });
+          return { done: true, value: undefined };
+        },
+      };
+      return {
+        [Symbol.asyncIterator]: () => iterator,
+      };
+    });
+
+    const transport: BackendTransport = {
+      environment: 'web',
+      call: vi.fn(),
+      subscribe,
+    };
+
+    const unmountTransport = mountBackendTransport(transport);
+    try {
+      const args = { projectId: 'proj-1' };
+      const initialData = () => ({
+        workspaces: {} as Record<string, { id: string; name: string }>,
+      });
+
+      const first = renderHook(() =>
+        usePatchStream({
+          subscribeCommand: 'subscribe_project_workspaces_stream',
+          subscribeArgs: args,
+          eventChannel: 'project-workspaces-stream:proj-1',
+          initialData,
+          enabled: true,
+          shared: true,
+        })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(first.result.current.isInitialized).toBe(true);
+      expect(first.result.current.data).toEqual({
+        workspaces: { 'ws-1': { id: 'ws-1', name: 'Main' } },
+      });
+
+      // Late subscriber (e.g. Infinite Canvas mounting after WorkspaceSessionListPanel)
+      // must immediately see the initialized snapshot without opening a second stream.
+      let firstRenderSnapshot:
+        | ReturnType<typeof usePatchStream<{ workspaces: Record<string, { id: string; name: string }> }>>
+        | undefined;
+      const second = renderHook(() => {
+        const state = usePatchStream({
+          subscribeCommand: 'subscribe_project_workspaces_stream',
+          subscribeArgs: { projectId: 'proj-1' },
+          eventChannel: 'project-workspaces-stream:proj-1',
+          initialData,
+          enabled: true,
+          shared: true,
+        });
+        if (!firstRenderSnapshot) {
+          firstRenderSnapshot = state;
+        }
+        return state;
+      });
+
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(firstRenderSnapshot?.isInitialized).toBe(true);
+      expect(firstRenderSnapshot?.data).toEqual({
+        workspaces: { 'ws-1': { id: 'ws-1', name: 'Main' } },
+      });
+      expect(second.result.current.isInitialized).toBe(true);
+
+      // Unmounting the first subscriber keeps the shared stream alive for the second.
+      first.unmount();
+      expect(returned).toBe(false);
+
+      // Unmounting the final subscriber cleanly cancels the stream.
+      second.unmount();
+      expect(returned).toBe(true);
+    } finally {
+      unmountTransport();
+    }
+  });
 });

@@ -35,6 +35,7 @@ import {
 import {
   SidecarManager,
   resolveDefaultDataDir,
+  resolveElectronUserDataDir,
   resolveEnvDataDir,
 } from './sidecar';
 import { DesktopUpdaterManager } from './updater';
@@ -212,8 +213,15 @@ const APP_USER_MODEL_ID = app.isPackaged
   ? DEFAULT_APP_USER_MODEL_ID
   : `${DEFAULT_APP_USER_MODEL_ID}.dev`;
 
-// Must execute synchronously before `app.whenReady()`.
+// Must execute synchronously before `app.whenReady()` and `requestSingleInstanceLock()`.
 app.setName('Dimo');
+const isolatedUserDataDir = resolveElectronUserDataDir({
+  isPackaged: app.isPackaged,
+  appDataDir: app.getPath('appData'),
+});
+if (isolatedUserDataDir) {
+  app.setPath('userData', isolatedUserDataDir);
+}
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }

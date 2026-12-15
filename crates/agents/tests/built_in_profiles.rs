@@ -265,6 +265,27 @@ fn codeg_pinned_distribution_matrix_is_exact() {
     );
     assert_eq!(entry.windows, "agy_acp_server.exe");
     assert_eq!(entry.unix_siblings, &["localharness_external"]);
+    let antigravity_profile = profile("antigravity");
+    assert_eq!(
+        antigravity_profile.binary_required_siblings_for_command("./agy_acp_server.exe", true),
+        &["localharness_external.exe"]
+    );
+    assert_eq!(
+        antigravity_profile.binary_required_siblings_for_command("./agy_acp_server.par", false),
+        &["localharness_external"]
+    );
+    assert!(
+        antigravity_profile
+            .binary_required_siblings_for_command("./cli_windows_x64.exe", true)
+            .is_empty(),
+        "standalone Antigravity 1.5.29 CLI does not ship localharness_external.exe"
+    );
+    assert!(
+        antigravity_profile
+            .binary_required_siblings_for_command("./antigravity", false)
+            .is_empty(),
+        "standalone Antigravity 1.5.29 Unix CLI does not ship localharness_external"
+    );
     if cfg!(target_os = "linux") {
         assert_eq!(*args, ["--uid="]);
     } else {

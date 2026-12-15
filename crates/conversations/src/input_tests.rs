@@ -1346,3 +1346,145 @@ async fn cancel_scheduled_delayed_cancels_only_target_conversation_delayed_input
             .unwrap();
     assert_eq!(space_status, "scheduled");
 }
+
+#[tokio::test]
+async fn submit_owner_guard_allows_bot_v2_migrated_and_unpinned_legacy_conversations() {
+    let pool = setup_pool().await;
+    let control = ConversationInputControl::new(pool.clone());
+
+    let create_conv = |agent: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let cid = Uuid::new_v4();
+            ConversationRecord::create(
+                &pool,
+                cid,
+                CreateConversationRecord {
+                    workspace_id: Uuid::new_v4(),
+                    task_id: None,
+                    title: None,
+                    initial_prompt: None,
+                    status: None,
+                    executor: Some(agent),
+                },
+            )
+            .await
+            .expect("create conversation");
+            sqlx::query("UPDATE sessions SET agent_id = ? WHERE id = ?")
+                .bind(agent)
+                .bind(cid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            cid
+        }
+    };
+
+    let submit_with_agent = |conversation_id: Uuid, agent: &str| {
+        let control = control.clone();
+        let agent = agent.to_string();
+        async move {
+            let mut input_payload = payload("hello");
+            input_payload.agent_id = AgentId::parse(&agent).expect("agent");
+            control
+                .submit(SubmitConversationInput {
+                    conversation_id,
+                    operation_id: Uuid::new_v4(),
+                    payload: input_payload,
+                    principal: serde_json::json!({ "kind": "test" }),
+                })
+                .await
+        }
+    };
+
+    // 1. Unmigrated legacy collaboration member with explicit pinned agent blocks switching.
+    let legacy_conv = create_conv("claude_code").await;
+    sqlx::query(
+        "INSERT INTO collaboration_members (id, name, agent, created_at) VALUES ('m-pinned', 'BotA', 'claude_code', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collaboration_thread_members (thread_id, member_id, conversation_id, status, joined_at) VALUES ('direct:m-pinned', 'm-pinned', ?, 'active', '2026-01-01T00:00:00Z')",
+    )
+    .bind(legacy_conv.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let blocked = submit_with_agent(legacy_conv, "codex").await;
+    assert!(matches!(
+        blocked,
+        Err(ConversationInputControlError::ContinuationNotAllowed)
+    ));
+
+    // 2. Equivalent agent ID formatting (hyphen vs underscore) is not treated as an agent switch.
+    sqlx::query("UPDATE sessions SET agent_id = 'claude-code' WHERE id = ?")
+        .bind(legacy_conv)
+        .execute(&pool)
+        .await
+        .unwrap();
+    submit_with_agent(legacy_conv, "claude_code")
+        .await
+        .expect("equivalent hyphen/underscore agent id must succeed");
+
+    // 3. Legacy member with NULL/empty agent does not pin or restrict continuation.
+    let unpinned_conv = create_conv("claude_code").await;
+    sqlx::query(
+        "INSERT INTO collaboration_members (id, name, agent, created_at) VALUES ('m-null', 'BotNull', NULL, '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collaboration_thread_members (thread_id, member_id, conversation_id, status, joined_at) VALUES ('direct:m-null', 'm-null', ?, 'active', '2026-01-01T00:00:00Z')",
+    )
+    .bind(unpinned_conv.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    submit_with_agent(unpinned_conv, "codex")
+        .await
+        .expect("legacy member without pinned agent must allow switching");
+
+    // 4. Once migrated into Bot v2, stale legacy collaboration_members rows no longer block switching.
+    db::bot_v2_migration::ensure_migration_state_table(&pool)
+        .await
+        .unwrap();
+    db::bot_v2_migration::upsert_migration_mapping(
+        &pool,
+        db::bot_v2_migration::MigrationEntityKind::Bot,
+        "m-pinned",
+        "bot-v2-master",
+        Some(&legacy_conv.to_string()),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET agent_id = 'claude_code' WHERE id = ?")
+        .bind(legacy_conv)
+        .execute(&pool)
+        .await
+        .unwrap();
+    submit_with_agent(legacy_conv, "codex")
+        .await
+        .expect("migrated bot v2 conversation must allow switching agents");
+
+    // 5. Workflow/delegation child conversations remain strictly blocked even when bot_v2_migration_state exists.
+    let wf_conv = create_conv("claude_code").await;
+    let parent_conv = create_conv("claude_code").await;
+    sqlx::query(
+        "INSERT INTO conversation_relations (id, parent_conversation_id, child_conversation_id, kind, visibility, metadata_json) VALUES (?, ?, ?, 'workflow_step', 'visible', '{}')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(parent_conv)
+    .bind(wf_conv)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let wf_blocked = submit_with_agent(wf_conv, "codex").await;
+    assert!(matches!(
+        wf_blocked,
+        Err(ConversationInputControlError::ContinuationNotAllowed)
+    ));
+}

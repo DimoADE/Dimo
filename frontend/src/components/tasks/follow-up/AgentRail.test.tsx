@@ -93,7 +93,7 @@ describe('AgentRail', () => {
     expect(buttons).toHaveLength(3);
   });
 
-  it('marks the active agent with aria-checked=true, displays its name, and styles it as a raised popover pill', () => {
+  it('marks the active agent with aria-checked=true, renders icon only without white pill background, and shows a right vertical indicator', () => {
     renderRail(
       <AgentRail
         profiles={{}}
@@ -104,13 +104,20 @@ describe('AgentRail', () => {
     );
     const claudeButton = screen.getByRole('radio', { name: 'Claude Code' });
     expect(claudeButton).toHaveAttribute('aria-checked', 'true');
-    expect(claudeButton).toHaveTextContent('Claude Code');
-    expect(claudeButton).toHaveClass('bg-popover', 'text-foreground');
+    expect(claudeButton).toHaveTextContent('');
+    expect(claudeButton).toHaveClass('bg-transparent', 'text-foreground');
+    expect(claudeButton).not.toHaveClass('bg-popover');
+    expect(
+      claudeButton.querySelector('[data-testid="agent-rail-active-indicator"]')
+    ).toBeInTheDocument();
 
     const codexButton = screen.getByRole('radio', { name: 'Codex' });
     expect(codexButton).toHaveAttribute('aria-checked', 'false');
-    expect(codexButton).toHaveTextContent('Codex');
+    expect(codexButton).toHaveTextContent('');
     expect(codexButton).toHaveClass('bg-transparent', 'text-muted-foreground');
+    expect(
+      codexButton.querySelector('[data-testid="agent-rail-active-indicator"]')
+    ).not.toBeInTheDocument();
   });
 
   it('calls onChangeExecutorProfile when an inactive agent is clicked', () => {

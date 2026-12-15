@@ -59,6 +59,7 @@ export const useScratch = (
       eventChannel: `scratch-stream:${id}`,
       initialData,
       enabled,
+      shared: true,
     });
 
   // Treat deleted scratches as null

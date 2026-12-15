@@ -272,6 +272,22 @@ export function resolveDefaultDataDir(options?: {
   return path.join(xdgData, 'dimo');
 }
 
+export function resolveElectronUserDataDir(options: {
+  isPackaged: boolean;
+  appDataDir: string;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = options.env ?? process.env;
+  const explicit = env.DIMO_ELECTRON_USER_DATA_DIR?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  if (options.isPackaged) {
+    return undefined;
+  }
+  return path.join(options.appDataDir, 'Dimo-Dev');
+}
+
 export function resolveSidecarBinaryPath(options: {
   explicitPath?: string;
   env?: NodeJS.ProcessEnv;

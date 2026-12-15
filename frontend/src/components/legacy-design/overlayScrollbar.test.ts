@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EDGE_INSET,
   THUMB_PX,
@@ -6,6 +6,11 @@ import {
   findScroller,
   thumbGeometry,
 } from './scrollbarOverlay';
+
+const flushFrame = () =>
+  new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
 
 describe('thumbGeometry', () => {
   it('returns null when the content fits', () => {
@@ -99,7 +104,7 @@ describe('overlay scrollbar host', () => {
     scroller.remove();
   });
 
-  it('hides the thumb immediately when the pointer moves to another panel', () => {
+  it('hides the thumb immediately when the pointer moves to another panel', async () => {
     const vertical = document.createElement('div');
     const horizontal = document.createElement('div');
     document.body.append(vertical, horizontal);
@@ -138,6 +143,7 @@ describe('overlay scrollbar host', () => {
     const otherPanel = document.createElement('button');
     document.body.append(otherPanel);
     otherPanel.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    await flushFrame();
 
     expect(vertical.classList.contains('is-visible')).toBe(false);
     detach();
@@ -226,7 +232,7 @@ describe('overlay scrollbar host', () => {
     ancestor.remove();
   });
 
-  it('tracks a nested horizontal scroller independently from its outer vertical scroller', () => {
+  it('tracks a nested horizontal scroller independently from its outer vertical scroller', async () => {
     const vertical = document.createElement('div');
     const horizontal = document.createElement('div');
     document.body.append(vertical, horizontal);
@@ -293,6 +299,7 @@ describe('overlay scrollbar host', () => {
     document.body.append(outer);
 
     inner.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    await flushFrame();
 
     expect(vertical.classList.contains('is-visible')).toBe(true);
     expect(horizontal.classList.contains('is-visible')).toBe(true);
@@ -397,7 +404,7 @@ describe('overlay scrollbar host', () => {
     navList.remove();
   });
 
-  it('does not attach a vertical thumb when a nested-scroll container scrolls, while keeping outer/child thumbs accurate', () => {
+  it('does not attach a vertical thumb when a nested-scroll container scrolls, while keeping outer/child thumbs accurate', async () => {
     const vertical = document.createElement('div');
     const horizontal = document.createElement('div');
     document.body.append(vertical, horizontal);
@@ -490,11 +497,13 @@ describe('overlay scrollbar host', () => {
 
     // 2. Hovering inside nested container binds vertical thumb to outer conversation pane, not nested.
     nestedContent.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    await flushFrame();
     expect(vertical.classList.contains('is-visible')).toBe(true);
     expect(vertical.style.left).toBe(`${600 - THUMB_PX - EDGE_INSET}px`);
 
     // 3. Subsequent nested scroll must keep vertical thumb on outer pane and update any active child scroller.
     codeBlock.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    await flushFrame();
     expect(horizontal.classList.contains('is-visible')).toBe(true);
     expect(parseFloat(horizontal.style.top)).toBe(200 - THUMB_PX - EDGE_INSET);
 
@@ -507,5 +516,102 @@ describe('overlay scrollbar host', () => {
     vertical.remove();
     horizontal.remove();
     outer.remove();
+  });
+
+  it('coalesces pointerover bursts via rAF, short-circuits same-container hover, and caches ancestor styles on scroll', async () => {
+    const vertical = document.createElement('div');
+    const horizontal = document.createElement('div');
+    document.body.append(vertical, horizontal);
+    const detach = attachOverlayScrollbars(document, {
+      vertical,
+      horizontal,
+    });
+
+    const ancestor = document.createElement('div');
+    ancestor.style.overflowY = 'hidden';
+    ancestor.getBoundingClientRect = () =>
+      ({
+        top: 0,
+        left: 0,
+        right: 400,
+        bottom: 300,
+        width: 400,
+        height: 300,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    scroller.style.overflowX = 'hidden';
+    Object.defineProperty(scroller, 'clientWidth', { value: 400 });
+    Object.defineProperty(scroller, 'clientHeight', { value: 300 });
+    Object.defineProperty(scroller, 'scrollWidth', { value: 400 });
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1200 });
+    Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true });
+
+    const rectSpy = vi.fn(
+      () =>
+        ({
+          top: 0,
+          left: 0,
+          right: 400,
+          bottom: 300,
+          width: 400,
+          height: 300,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+    scroller.getBoundingClientRect = rectSpy;
+    scroller.getClientRects = () =>
+      ({
+        length: 1,
+        0: rectSpy(),
+        item: () => rectSpy(),
+      }) as unknown as DOMRectList;
+
+    const children = Array.from({ length: 10 }, () => {
+      const span = document.createElement('span');
+      scroller.append(span);
+      return span;
+    });
+    ancestor.append(scroller);
+    document.body.append(ancestor);
+
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+
+    // Burst 10 pointerover events in the same frame: zero synchronous layout queries.
+    for (const span of children) {
+      span.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    }
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(styleSpy).not.toHaveBeenCalled();
+
+    // Flushing one rAF binds the scroller once.
+    await flushFrame();
+    expect(vertical.classList.contains('is-visible')).toBe(true);
+    const rectCallsAfterBind = rectSpy.mock.calls.length;
+
+    // Hovering another child inside the same already-visible scroller skips place().
+    children[0].dispatchEvent(new Event('pointerover', { bubbles: true }));
+    await flushFrame();
+    expect(rectSpy.mock.calls.length).toBe(rectCallsAfterBind);
+
+    // Repeated scrolls reuse cached ancestor styles without re-invoking getComputedStyle.
+    styleSpy.mockClear();
+    scroller.scrollTop = 100;
+    scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+    expect(styleSpy).not.toHaveBeenCalled();
+
+    styleSpy.mockRestore();
+    detach();
+    vertical.remove();
+    horizontal.remove();
+    ancestor.remove();
   });
 });

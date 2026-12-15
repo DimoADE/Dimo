@@ -1,7 +1,7 @@
 use remote_protocol::{ErrorCode, ErrorEnvelope, OperationId};
 
 #[derive(Debug, thiserror::Error)]
-#[error("{envelope:?}")]
+#[error("{}", envelope.message)]
 pub struct ApplicationError {
     envelope: ErrorEnvelope,
 }
@@ -70,5 +70,16 @@ impl ApplicationError {
 
     pub fn into_envelope(self) -> ErrorEnvelope {
         self.envelope
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApplicationError;
+
+    #[test]
+    fn display_returns_envelope_message_without_debug_wrapper() {
+        let err = ApplicationError::bad_request("agent switch blocked");
+        assert_eq!(err.to_string(), "agent switch blocked");
     }
 }

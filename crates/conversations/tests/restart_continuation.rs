@@ -1044,3 +1044,186 @@ async fn dispatches_multiple_interrupted_conversations_in_one_startup_pass() {
         fixture.wait_for_turn_status(turns[1].id, "running").await;
     }
 }
+
+#[tokio::test]
+async fn startup_recovery_settles_legacy_imported_history_turns_to_completed_without_interrupting()
+{
+    let fixture = RestartFixture::new().await;
+    let cid = fixture
+        .create_conversation(Some("legacy-imported-session"))
+        .await;
+
+    // Simulate a legacy imported session whose turns were created `pending`
+    // with `source = 'import'` events and no `TurnCompleted` event.
+    let mut imported_turn_ids = Vec::new();
+    for (idx, prompt) in ["first prompt", "second prompt"].iter().enumerate() {
+        let turn = ConversationTurnRecord::create_pending(
+            fixture.pool(),
+            Uuid::new_v4(),
+            CreateConversationTurn {
+                conversation_id: cid,
+                prompt_id: None,
+                text_preview: Some(prompt),
+                input_blocks_json: "[]",
+            },
+        )
+        .await
+        .expect("create pending import turn");
+        let user_json = serde_json::to_string(&ConversationEvent::UserTurnCreated {
+            blocks: vec![ConversationInputBlock::Text {
+                text: (*prompt).to_string(),
+            }],
+            workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
+        })
+        .unwrap();
+        ConversationEventAppender::append(
+            fixture.pool(),
+            AppendConversationEvent {
+                id: Uuid::new_v4(),
+                conversation_id: cid,
+                turn_id: Some(turn.id),
+                binding_id: None,
+                connection_id: None,
+                prompt_id: None,
+                source: "import",
+                event_kind: "user_turn_created",
+                normalized_json: &user_json,
+                raw_json: None,
+                idempotency_key: Some(&format!("legacy-import-user-{idx}")),
+            },
+        )
+        .await
+        .expect("append imported user event");
+        let assistant_json = serde_json::to_string(&ConversationEvent::AssistantTextDelta {
+            text: format!("answer {idx}"),
+            message_id: Some(format!("msg-{idx}")),
+        })
+        .unwrap();
+        ConversationEventAppender::append(
+            fixture.pool(),
+            AppendConversationEvent {
+                id: Uuid::new_v4(),
+                conversation_id: cid,
+                turn_id: Some(turn.id),
+                binding_id: None,
+                connection_id: None,
+                prompt_id: None,
+                source: "import",
+                event_kind: "assistant_text_delta",
+                normalized_json: &assistant_json,
+                raw_json: None,
+                idempotency_key: Some(&format!("legacy-import-assistant-{idx}")),
+            },
+        )
+        .await
+        .expect("append imported assistant event");
+        imported_turn_ids.push(turn.id);
+    }
+
+    let recovered_interrupted = fixture
+        .service
+        .recover_interrupted_turns()
+        .await
+        .expect("startup recovery");
+    assert_eq!(
+        recovered_interrupted, 0,
+        "legacy imported turns must be settled as completed, not interrupted"
+    );
+
+    let turns = ConversationTurnRecord::list_for_conversation(fixture.pool(), cid)
+        .await
+        .expect("list turns");
+    assert_eq!(turns.len(), 2);
+    for turn in &turns {
+        assert_eq!(turn.status, "completed");
+        assert!(turn.completed_at.is_some());
+    }
+
+    let projection = conversations::ConversationProjector::project(fixture.pool(), cid)
+        .await
+        .expect("project timeline");
+    assert!(
+        !projection.rows.is_empty(),
+        "imported timeline rows must exist"
+    );
+    for row in &projection.rows {
+        let value = serde_json::to_value(row).expect("serialize row");
+        assert_ne!(
+            value.get("phase").and_then(|v| v.as_str()),
+            Some("streaming"),
+            "no imported row may remain streaming after startup recovery: {value}"
+        );
+    }
+
+    conversations::workbench_status::reconcile(fixture.pool(), cid)
+        .await
+        .expect("reconcile status");
+    let session = db::models::session::Session::find_by_id(fixture.pool(), cid)
+        .await
+        .expect("find session")
+        .expect("session exists");
+    assert_eq!(session.status, db::models::session::SessionStatus::Done);
+    let _ = imported_turn_ids;
+}
+
+#[tokio::test]
+async fn cancel_turn_settles_orphaned_in_flight_turn_without_active_turn_pointer() {
+    let fixture = RestartFixture::new().await;
+    let cid = fixture
+        .create_conversation(Some("orphaned-pending-cancel"))
+        .await;
+    let turn = ConversationTurnRecord::create_pending(
+        fixture.pool(),
+        Uuid::new_v4(),
+        CreateConversationTurn {
+            conversation_id: cid,
+            prompt_id: None,
+            text_preview: Some("stuck prompt"),
+            input_blocks_json: "[]",
+        },
+    )
+    .await
+    .expect("create pending turn");
+    let user_json = serde_json::to_string(&ConversationEvent::UserTurnCreated {
+        blocks: vec![ConversationInputBlock::Text {
+            text: "stuck prompt".to_string(),
+        }],
+        workflow_refs: Vec::new(),
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
+    })
+    .unwrap();
+    ConversationEventAppender::append(
+        fixture.pool(),
+        AppendConversationEvent {
+            id: Uuid::new_v4(),
+            conversation_id: cid,
+            turn_id: Some(turn.id),
+            binding_id: None,
+            connection_id: None,
+            prompt_id: None,
+            source: "runtime",
+            event_kind: "user_turn_created",
+            normalized_json: &user_json,
+            raw_json: None,
+            idempotency_key: Some("orphan-cancel-user"),
+        },
+    )
+    .await
+    .expect("append user event");
+
+    // Deliberately leave `sessions.active_turn_id = NULL` and call `cancel_turn`.
+    fixture
+        .service
+        .cancel_turn(cid, Some("user_stopped".to_string()))
+        .await
+        .expect("cancel orphaned pending turn");
+
+    let settled = ConversationTurnRecord::find_by_id(fixture.pool(), turn.id)
+        .await
+        .expect("find turn")
+        .expect("turn exists");
+    assert_eq!(settled.status, "cancelled");
+}

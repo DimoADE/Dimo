@@ -298,6 +298,49 @@ impl BuiltInProfile {
             .unwrap_or(&[])
     }
 
+    /// Returns required archive siblings only when `command` matches the
+    /// profile's legacy `ProfileBinaryEntry` executable (e.g. `agy_acp_server`),
+    /// so newer single-file registry releases (such as `cli_windows_x64.exe` or
+    /// `antigravity`) do not fail looking for obsolete companion binaries.
+    pub fn binary_required_siblings_for_command(
+        &self,
+        command: &str,
+        windows: bool,
+    ) -> &'static [&'static str] {
+        let requested_name = std::path::Path::new(command)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(command)
+            .trim();
+        if requested_name.is_empty() {
+            return &[];
+        }
+        self.install_sources
+            .iter()
+            .find_map(|source| match source {
+                ProfileInstallSource::Binary {
+                    command: fallback_command,
+                    entry: Some(entry),
+                    ..
+                } => {
+                    let expected_entry = if windows { entry.windows } else { entry.unix };
+                    let expected_entry_name = std::path::Path::new(expected_entry)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(expected_entry);
+                    let matches_entry = requested_name.eq_ignore_ascii_case(expected_entry_name)
+                        || requested_name.eq_ignore_ascii_case(fallback_command);
+                    matches_entry.then_some(if windows {
+                        entry.windows_siblings
+                    } else {
+                        entry.unix_siblings
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or(&[])
+    }
+
     /// Whether Host may put `mcpServers` on `session/new`, `session/load`, and
     /// `session/resume`. OpenClaw rejects a non-empty list. Cline, Pi, and
     /// DeepSeek Harness accept the field but load their companion MCP servers

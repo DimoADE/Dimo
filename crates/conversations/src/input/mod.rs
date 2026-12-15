@@ -206,26 +206,21 @@ impl ConversationInputControl {
                 if input.payload.expected_binding_revision.is_some_and(|expected| expected != revision as u64) {
                     return Err(ConversationInputControlError::BindingRevisionConflict);
                 }
-                if current_agent.as_deref().is_some_and(|agent| agent != input.payload.agent_id.as_str()) || input.payload.continuation_policy == Some(agents::conversation::ContinuationPolicy::Fresh) {
-                    let owned: bool = sqlx::query_scalar(
-                        r#"SELECT EXISTS(
-                               SELECT 1 FROM conversation_relations
-                               WHERE child_conversation_id = ?
-                                 AND kind IN ('workflow_step', 'delegation')
-                           )
-                           OR EXISTS(
-                               SELECT 1 FROM collaboration_thread_members tm
-                               LEFT JOIN collaboration_members m ON m.id = tm.member_id
-                               WHERE tm.conversation_id = ?
-                                 AND lower(replace(COALESCE(m.agent, ''), '-', '_')) != lower(replace(?, '-', '_'))
-                           )"#,
+                let agent_switched = current_agent.as_deref().is_some_and(|agent| {
+                    !crate::continuation::agent_ids_equivalent(agent, input.payload.agent_id.as_str())
+                });
+                let requires_owner_check = agent_switched
+                    || input.payload.continuation_policy
+                        == Some(agents::conversation::ContinuationPolicy::Fresh);
+                if requires_owner_check
+                    && crate::continuation::is_continuation_owner_restricted(
+                        &mut tx,
+                        input.conversation_id,
+                        input.payload.agent_id.as_str(),
                     )
-                    .bind(input.conversation_id)
-                    .bind(input.conversation_id.to_string())
-                    .bind(input.payload.agent_id.as_str())
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    if owned { return Err(ConversationInputControlError::ContinuationNotAllowed); }
+                    .await?
+                {
+                    return Err(ConversationInputControlError::ContinuationNotAllowed);
                 }
             }
             let sort_key = if at_front {

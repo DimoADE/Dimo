@@ -269,15 +269,19 @@ impl ServerApplicationDomains {
     }
 }
 
-async fn append_imported_history_events(
+pub(super) async fn append_imported_history_events(
     store: &SurfaceHostStore,
     conversation_id: Uuid,
     session: &agents::ImportedAgentSession,
 ) -> Result<(), ApplicationError> {
-    let mut current_turn_id = None;
+    let mut current_turn_id: Option<Uuid> = None;
+    let mut imported_any_turn = false;
     for (index, message) in session.messages.iter().enumerate() {
         match message.role {
             ImportedAgentMessageRole::User => {
+                if let Some(prev_turn_id) = current_turn_id.take() {
+                    complete_imported_history_turn(store, conversation_id, prev_turn_id).await?;
+                }
                 let blocks = vec![ConversationInputBlock::Text {
                     text: message.content.clone(),
                 }];
@@ -308,6 +312,7 @@ async fn append_imported_history_events(
                 )
                 .await?;
                 current_turn_id = Some(turn.id);
+                imported_any_turn = true;
             }
             ImportedAgentMessageRole::Assistant => {
                 let turn_id = match current_turn_id {
@@ -329,7 +334,32 @@ async fn append_imported_history_events(
             _ => {}
         }
     }
+    if let Some(last_turn_id) = current_turn_id.take() {
+        complete_imported_history_turn(store, conversation_id, last_turn_id).await?;
+    }
+    if imported_any_turn {
+        conversations::workbench_status::mark_latest_turn_viewed(store.pool(), conversation_id)
+            .await
+            .map_err(internal_error)?;
+    }
     Ok(())
+}
+
+async fn complete_imported_history_turn(
+    store: &SurfaceHostStore,
+    conversation_id: Uuid,
+    turn_id: Uuid,
+) -> Result<(), ApplicationError> {
+    append_history_event(
+        store,
+        conversation_id,
+        Some(turn_id),
+        ConversationEvent::TurnCompleted {
+            stop_reason: Some("end_turn".to_string()),
+        },
+        &format!("import-turn-completed-{turn_id}"),
+    )
+    .await
 }
 
 async fn append_history_event(

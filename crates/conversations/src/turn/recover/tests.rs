@@ -48,22 +48,14 @@ async fn resolve_checkpoint_worktrees_resolves_disambiguated_bundle_members() {
     )
     .await
     .expect("project");
-    let repo_a = ProjectRepo::add_repo_to_project(
-        &pool,
-        project.id,
-        &primary_a.to_string_lossy(),
-        "api",
-    )
-    .await
-    .expect("repo_a");
-    let repo_b = ProjectRepo::add_repo_to_project(
-        &pool,
-        project.id,
-        &primary_b.to_string_lossy(),
-        "api-b",
-    )
-    .await
-    .expect("repo_b");
+    let repo_a =
+        ProjectRepo::add_repo_to_project(&pool, project.id, &primary_a.to_string_lossy(), "api")
+            .await
+            .expect("repo_a");
+    let repo_b =
+        ProjectRepo::add_repo_to_project(&pool, project.id, &primary_b.to_string_lossy(), "api-b")
+            .await
+            .expect("repo_b");
     let task = Task::create(
         &pool,
         &CreateTask {
@@ -258,10 +250,9 @@ async fn scoped_truncate_checkpoint_lookup_and_deletion_preserve_sibling_repos()
     .expect("cp sec 2");
 
     // Unscoped lookup deterministically selects the primary repo's commit.
-    let unscoped =
-        resolve_truncate_checkpoint_commit(&pool, workspace_id, session_id, 1, None)
-            .await
-            .expect("unscoped");
+    let unscoped = resolve_truncate_checkpoint_commit(&pool, workspace_id, session_id, 1, None)
+        .await
+        .expect("unscoped");
     assert_eq!(unscoped.as_deref(), Some("pri-commit-1"));
 
     // Scoped lookup selects only the requested repo's commit.

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { ViewportPortal } from '@xyflow/react';
 import { Map as MapIcon, Wand2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -97,7 +97,7 @@ export interface CanvasDockControlsProps {
   onDeleteSelection: () => void;
 }
 
-export function CanvasDockControls({
+export const CanvasDockControls = memo(function CanvasDockControls({
   orientation,
   menuSide,
   canUndo,
@@ -159,7 +159,7 @@ export function CanvasDockControls({
       />
     </>
   );
-}
+});
 
 interface CanvasSideDockOverlayProps
   extends Omit<CanvasDockControlsProps, 'orientation' | 'menuSide'> {
@@ -169,7 +169,7 @@ interface CanvasSideDockOverlayProps
   listWidth: number;
 }
 
-export function CanvasSideDockOverlay({
+export const CanvasSideDockOverlay = memo(function CanvasSideDockOverlay({
   dockPosition,
   hideSessionList,
   listVisible,
@@ -205,7 +205,7 @@ export function CanvasSideDockOverlay({
       </div>
     </div>
   );
-}
+});
 
 interface CanvasCreationPanelHostProps {
   setCreationHost: (element: HTMLDivElement | null) => void;

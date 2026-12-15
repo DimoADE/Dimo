@@ -40,11 +40,14 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(45);
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CLIENT_FRAME_BYTES: usize = 1024 * 1024;
 /// Bounded per-WebSocket outbound queue capacity for streaming data frames.
-pub(crate) const WS_WRITER_QUEUE_CAPACITY: usize = 256;
+/// Sized to absorb initial attach/reconnect snapshot bursts across multi-tab
+/// desktop sessions (while staying below the 1024-event topic broadcast window)
+/// and still evict genuinely stalled sinks promptly.
+pub(crate) const WS_WRITER_QUEUE_CAPACITY: usize = 768;
 /// Bounded per-WebSocket prioritized control queue capacity.
-const WS_CONTROL_QUEUE_CAPACITY: usize = 64;
+const WS_CONTROL_QUEUE_CAPACITY: usize = 512;
 /// Bounded per-WebSocket topic multiplexer queue capacity.
-const WS_TOPIC_MUX_CAPACITY: usize = 512;
+const WS_TOPIC_MUX_CAPACITY: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriterSendError {

@@ -356,7 +356,7 @@ impl BotRuntime {
                 conversation_id: conv_uuid,
                 operation_id: Uuid::new_v4(),
                 payload: ConversationInputPayload {
-                    continuation_policy: None,
+                    continuation_policy: Some(agents::conversation::ContinuationPolicy::Portable),
                     expected_binding_revision: None,
                     agent_id,
                     workspace_id: session.workspace_id,
@@ -382,7 +382,7 @@ impl BotRuntime {
             }),
         )
         .await
-        .map_err(|err| BotError::Internal(anyhow::anyhow!(err.to_string())))?;
+        .map_err(map_application_error_to_bot_error)?;
 
         let exact_turn_id = submission.turn.as_ref().map(|turn| turn.turn_id);
         let queued_input_id = if exact_turn_id.is_none() {

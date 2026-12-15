@@ -127,24 +127,28 @@ export function AgentRail({
                       onChangeExecutorProfile(nextProfile);
                     }}
                     className={cn(
-                      'relative flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      'relative flex h-8 w-full items-center justify-center rounded-sm bg-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                       isActive
-                        ? 'bg-popover text-foreground shadow-[var(--shadow-card)] ring-1 ring-border/70'
-                        : 'bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+                        ? 'text-foreground'
+                        : 'text-muted-foreground opacity-75 hover:bg-accent/70 hover:text-foreground hover:opacity-100',
                       !clickable &&
-                        'cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground'
+                        'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground hover:opacity-40'
                     )}
                   >
                     <AgentIcon
                       agent={agent.agentId}
-                      className="h-4 w-4 shrink-0"
+                      className="h-[18px] w-[18px] shrink-0"
                       iconLight={agent.iconLight}
                       iconDark={agent.iconDark}
                       iconSvg={agent.iconSvg}
                     />
-                    <span className="min-w-0 flex-1 truncate">
-                      {agent.displayName}
-                    </span>
+                    {isActive ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid="agent-rail-active-indicator"
+                        className="pointer-events-none absolute right-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-foreground"
+                      />
+                    ) : null}
                   </button>
                 </span>
               </TooltipTrigger>

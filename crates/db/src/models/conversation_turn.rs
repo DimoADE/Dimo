@@ -218,6 +218,43 @@ impl ConversationTurnRecord {
         .await
     }
 
+    /// Pending turns created exclusively by local-history imports that were
+    /// never closed with a terminal `TurnCompleted` event. Startup recovery
+    /// settles these to `completed` before running crash-interruption recovery
+    /// so historical imports are never stuck in progress or marked interrupted.
+    pub async fn list_unsettled_imported_turns(
+        pool: &SqlitePool,
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        sqlx::query_as::<_, Self>(&format!(
+            r#"SELECT {TURN_COLUMNS}
+               FROM conversation_turns
+               WHERE status = 'pending'
+                 AND EXISTS (
+                     SELECT 1
+                     FROM sessions s
+                     WHERE s.id = conversation_turns.conversation_id
+                       AND (s.active_turn_id IS NULL OR s.active_turn_id != conversation_turns.id)
+                 )
+                 AND EXISTS (
+                     SELECT 1
+                     FROM conversation_events e
+                     WHERE e.conversation_id = conversation_turns.conversation_id
+                       AND e.turn_id = conversation_turns.id
+                       AND e.source = 'import'
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM conversation_events e
+                     WHERE e.conversation_id = conversation_turns.conversation_id
+                       AND e.turn_id = conversation_turns.id
+                       AND e.source != 'import'
+                 )
+               ORDER BY conversation_id ASC, ordinal ASC"#
+        ))
+        .fetch_all(pool)
+        .await
+    }
+
     /// Conversation ids in a workspace that currently have a non-terminal turn.
     pub async fn in_flight_conversation_ids_for_workspace(
         pool: &SqlitePool,
@@ -928,5 +965,87 @@ mod tests {
             .expect("find")
             .expect("turn");
         assert_eq!(found.status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn list_unsettled_imported_turns_only_returns_pending_import_only_turns() {
+        let pool = setup_pool().await;
+        let conversation_id = Uuid::new_v4();
+        ConversationRecord::create(
+            &pool,
+            conversation_id,
+            CreateConversationRecord {
+                workspace_id: Uuid::new_v4(),
+                task_id: None,
+                title: None,
+                initial_prompt: None,
+                status: None,
+                executor: Some("codex"),
+            },
+        )
+        .await
+        .expect("create conversation");
+
+        let unsettled_import = Uuid::new_v4();
+        let completed_import = Uuid::new_v4();
+        let live_pending = Uuid::new_v4();
+        for (turn_id, source) in [
+            (unsettled_import, "import"),
+            (completed_import, "import"),
+            (live_pending, "runtime"),
+        ] {
+            ConversationTurnRecord::create_pending(
+                &pool,
+                turn_id,
+                CreateConversationTurn {
+                    conversation_id,
+                    prompt_id: None,
+                    text_preview: Some("hi"),
+                    input_blocks_json: "[]",
+                },
+            )
+            .await
+            .expect("create turn");
+            sqlx::query(
+                r#"INSERT INTO conversation_events (
+                       id, conversation_id, sequence, turn_id, source, event_kind, normalized_json
+                   ) VALUES (?, ?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM conversation_events WHERE conversation_id = ?), ?, ?, 'user_turn_created', '{}')"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(conversation_id)
+            .bind(conversation_id)
+            .bind(turn_id)
+            .bind(source)
+            .execute(&pool)
+            .await
+            .expect("insert event");
+        }
+
+        ConversationTurnRecord::mark_completed(
+            &pool,
+            completed_import,
+            Some("end_turn"),
+            None,
+            None,
+        )
+        .await
+        .expect("complete import");
+
+        let found = ConversationTurnRecord::list_unsettled_imported_turns(&pool)
+            .await
+            .expect("list unsettled imported turns");
+        let ids: Vec<Uuid> = found.into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![unsettled_import]);
+
+        // If `active_turn_id` points at the turn, it is excluded even if import-only.
+        ConversationRecord::update_active_turn(&pool, conversation_id, Some(unsettled_import))
+            .await
+            .expect("set active_turn_id");
+        assert!(
+            ConversationTurnRecord::list_unsettled_imported_turns(&pool)
+                .await
+                .expect("list unsettled imported turns")
+                .is_empty()
+        );
     }
 }

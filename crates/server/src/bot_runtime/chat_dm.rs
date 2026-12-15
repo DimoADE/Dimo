@@ -514,6 +514,7 @@ impl BotRuntime {
         .await
         .ok()
         .flatten()
+        .filter(|binding| binding.agent_id == agent_id)
         .and_then(|binding| binding.current_mode)
         .is_some_and(|mode| !mode.trim().is_empty());
         let mode_override = if has_pinned_mode {
@@ -529,7 +530,7 @@ impl BotRuntime {
                 conversation_id: conv_uuid,
                 operation_id: Uuid::new_v4(),
                 payload: ConversationInputPayload {
-                    continuation_policy: None,
+                    continuation_policy: Some(agents::conversation::ContinuationPolicy::Portable),
                     expected_binding_revision: None,
                     agent_id,
                     workspace_id: session.workspace_id,
@@ -554,7 +555,7 @@ impl BotRuntime {
             }),
         )
         .await
-        .map_err(|err| BotError::Internal(anyhow::anyhow!(err.to_string())))?;
+        .map_err(map_application_error_to_bot_error)?;
 
         let turn_id = submission
             .turn

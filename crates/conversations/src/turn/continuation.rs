@@ -765,26 +765,14 @@ impl ConversationSessionService {
         conversation_id: Uuid,
         requested_agent_id: &str,
     ) -> Result<(), ConversationServiceError> {
-        let pool = &self.ctx.deployment.db().pool;
-        let owned: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM conversation_relations
-                   WHERE child_conversation_id = ?
-                     AND kind IN ('workflow_step', 'delegation')
-               )
-               OR EXISTS(
-                   SELECT 1 FROM collaboration_thread_members tm
-                   LEFT JOIN collaboration_members m ON m.id = tm.member_id
-                   WHERE tm.conversation_id = ?
-                     AND lower(replace(COALESCE(m.agent, ''), '-', '_')) != lower(replace(?, '-', '_'))
-               )"#,
+        let mut conn = self.ctx.deployment.db().pool.acquire().await?;
+        if crate::continuation::is_continuation_owner_restricted(
+            &mut conn,
+            conversation_id,
+            requested_agent_id,
         )
-        .bind(conversation_id)
-        .bind(conversation_id.to_string())
-        .bind(requested_agent_id)
-        .fetch_one(pool)
-        .await?;
-        if owned {
+        .await?
+        {
             return Err(ConversationServiceError::SessionUnavailable {
                 code: "continuation_not_allowed",
                 message: "This conversation's Agent is controlled by its workflow or bot".into(),

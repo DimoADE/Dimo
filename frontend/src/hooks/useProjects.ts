@@ -29,6 +29,7 @@ export function useProjects(): UseProjectsResult {
       eventChannel: 'projects-stream',
       initialData,
       enabled: !remote,
+      shared: true,
     });
   const remoteProjects = useQuery({
     queryKey: ['projects', transport.environment],

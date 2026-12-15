@@ -32,6 +32,7 @@ export function useProjectWorkspacesStream(
       eventChannel: `project-workspaces-stream:${projectId}`,
       initialData,
       enabled: !!projectId,
+      shared: true,
     });
 
   const workspacesWithStatus = useMemo(

@@ -71,12 +71,17 @@ impl ConversationSessionService {
             let persisted_turn_id = ConversationRecord::find_by_id(pool, conversation_id)
                 .await?
                 .and_then(|conversation| conversation.active_turn_id);
-            let turn_id = persisted_turn_id.or(snapshot.active_turn_id);
-            let turn_id = match turn_id {
+            let turn_id = match persisted_turn_id.or(snapshot.active_turn_id) {
                 Some(turn_id) => ConversationTurnRecord::find_by_id(pool, turn_id)
                     .await?
                     .filter(|turn| is_in_flight_turn_status(&turn.status))
                     .map(|turn| turn.id),
+                None if expected_turn_id.is_none() => {
+                    ConversationTurnRecord::latest_for_conversation(pool, conversation_id)
+                        .await?
+                        .filter(|turn| is_in_flight_turn_status(&turn.status))
+                        .map(|turn| turn.id)
+                }
                 None => None,
             };
             if let Some(expected) = expected_turn_id
@@ -307,9 +312,7 @@ impl ConversationSessionService {
                     ))
                 }
                 agents::checkpoint_ref::CheckpointRefError::CheckpointNotFound(name) => {
-                    ConversationServiceError::NotFound(format!(
-                        "Checkpoint `{name}` was not found"
-                    ))
+                    ConversationServiceError::NotFound(format!("Checkpoint `{name}` was not found"))
                 }
                 other => ConversationServiceError::Internal(other.to_string()),
             };
@@ -432,9 +435,7 @@ impl ConversationSessionService {
                 if let Some(ids) = inferred_scoped_repos.as_deref() {
                     all_worktrees
                         .into_iter()
-                        .filter(|(repo_id, _)| {
-                            repo_id.is_some_and(|id| ids.contains(&id))
-                        })
+                        .filter(|(repo_id, _)| repo_id.is_some_and(|id| ids.contains(&id)))
                         .collect()
                 } else {
                     all_worktrees
@@ -471,7 +472,8 @@ impl ConversationSessionService {
                         "Checkpoint ordinal {user_ordinal} out of range"
                     ))
                 })?;
-                let allow_unscoped_fallback = worktrees.len() == 1 && inferred_scoped_repos.is_none();
+                let allow_unscoped_fallback =
+                    worktrees.len() == 1 && inferred_scoped_repos.is_none();
                 let mut combined = agents::checkpoint_ref::GitDiffSummary::default();
                 let mut restored_any = false;
                 for (repo_id, worktree) in &worktrees {
@@ -995,7 +997,6 @@ impl ConversationSessionService {
         self.forget_conversation_runtime(conversation_id).await;
         Ok(())
     }
-
 }
 
 mod rebind_and_helpers;

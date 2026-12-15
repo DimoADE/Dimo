@@ -31,6 +31,7 @@ const screenToFlowPosition = vi.fn(() => ({ x: 40, y: 40 }));
 
 let latestFlowNodes: Node[] = [];
 let latestOnlyRenderVisibleElements: boolean | undefined;
+let latestOnMove: ((event: unknown, viewport: Viewport) => void) | undefined;
 let latestOnMoveEnd: ((event: unknown, viewport: Viewport) => void) | undefined;
 
 vi.mock('@xyflow/react', () => ({
@@ -39,15 +40,18 @@ vi.mock('@xyflow/react', () => ({
     children,
     nodes,
     onlyRenderVisibleElements,
+    onMove,
     onMoveEnd,
   }: {
     children: ReactNode;
     nodes?: Node[];
     onlyRenderVisibleElements?: boolean;
+    onMove?: (event: unknown, viewport: Viewport) => void;
     onMoveEnd?: (event: unknown, viewport: Viewport) => void;
   }) => {
     latestFlowNodes = nodes ?? [];
     latestOnlyRenderVisibleElements = onlyRenderVisibleElements;
+    latestOnMove = onMove;
     latestOnMoveEnd = onMoveEnd;
     return <div data-testid="react-flow">{children}</div>;
   },
@@ -120,6 +124,7 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     window.localStorage.clear();
     latestFlowNodes = [];
     latestOnlyRenderVisibleElements = undefined;
+    latestOnMove = undefined;
     latestOnMoveEnd = undefined;
     getViewport.mockReturnValue({ x: 0, y: 0, zoom: 1 });
     Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
@@ -350,7 +355,22 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
       'session-n-term-far': false,
     });
 
-    // Panning viewport over to x=3500 wakes `session-n-idle-far` and marks `session-n-vis` offscreen while retaining all 4 nodes.
+    // Active onMove frames must NOT re-cull/remount nodes mid-pan or churn handler identity.
+    const moveBefore = latestOnMove;
+    const moveEndBefore = latestOnMoveEnd;
+    act(() => {
+      latestOnMove?.({}, { x: -3200, y: 0, zoom: 1 });
+    });
+    expect(latestOnMove).toBe(moveBefore);
+    expect(latestOnMoveEnd).toBe(moveEndBefore);
+    expect(offscreenMap()).toEqual({
+      'session-n-vis': false,
+      'session-n-idle-far': true,
+      'session-n-run-far': false,
+      'session-n-term-far': false,
+    });
+
+    // Panning viewport over to x=3500 wakes `session-n-idle-far` and marks `session-n-vis` offscreen on moveEnd while retaining all 4 nodes.
     act(() => {
       latestOnMoveEnd?.({}, { x: -3200, y: 0, zoom: 1 });
     });
@@ -362,5 +382,45 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
       'session-n-run-far': false,
       'session-n-term-far': false,
     });
+  });
+
+  it('preserves offscreen placeholders and node references during dragActive instead of mass-mounting offscreen cards', () => {
+    const onScreenIdle = createCanvasNode('s-vis', { x: 100, y: 100 }, 'vis');
+    const offScreenIdle = createCanvasNode(
+      's-off-idle',
+      { x: 4000, y: 100 },
+      'off-idle'
+    );
+    const layoutNodes: SessionCanvasNode[] = [onScreenIdle, offScreenIdle];
+    const flowNodes: Node[] = layoutNodes.map((n) => ({
+      id: `session-${n.id}`,
+      position: { x: n.x, y: n.y },
+      data: {},
+    }));
+
+    const initial = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(),
+      selectedIds: new Set(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      surfaceSize: { width: 1000, height: 800 },
+    });
+    const prevMap = new Map(initial.map((n) => [n.id, n]));
+
+    const duringDrag = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(),
+      selectedIds: new Set(['vis']),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      surfaceSize: { width: 1000, height: 800 },
+      dragActive: true,
+      previousMarkedById: prevMap,
+    });
+
+    expect(duringDrag[0].data?.offscreen).toBeFalsy();
+    expect(duringDrag[1].data?.offscreen).toBe(true);
+    expect(duringDrag[1]).toBe(initial[1]);
   });
 });

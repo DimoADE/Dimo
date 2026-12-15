@@ -11,6 +11,89 @@ use uuid::Uuid;
 type PreparationLocks = Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>;
 static PREPARATION_LOCKS: OnceLock<PreparationLocks> = OnceLock::new();
 
+pub(crate) fn agent_ids_equivalent(left: &str, right: &str) -> bool {
+    let normalize = |value: &str| value.trim().to_ascii_lowercase().replace('-', "_");
+    normalize(left) == normalize(right)
+}
+
+/// Returns `true` when the conversation's Agent is locked by a parent workflow/delegation
+/// or by an unmigrated legacy collaboration member with a different pinned Agent.
+///
+/// Bot v2 conversations (including legacy Bots migrated into Bot v2 via
+/// `bot_v2_migration_state`) are governed by Bot v2's own `default_agent_id` / global
+/// default rather than stale rows left in legacy `collaboration_members`.
+pub(crate) async fn is_continuation_owner_restricted(
+    conn: &mut sqlx::SqliteConnection,
+    conversation_id: Uuid,
+    requested_agent_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let restricted_relation: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM conversation_relations
+               WHERE child_conversation_id = ?
+                 AND kind IN ('workflow_step', 'delegation')
+           )"#,
+    )
+    .bind(conversation_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if restricted_relation {
+        return Ok(true);
+    }
+
+    let conv_id_str = conversation_id.to_string();
+    let has_bot_v2_state: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_v2_migration_state')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if has_bot_v2_state {
+        let owned_by_bot_v2: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM bot_v2_migration_state WHERE primary_conversation_id = ?)",
+        )
+        .bind(&conv_id_str)
+        .fetch_one(&mut *conn)
+        .await?;
+        if owned_by_bot_v2 {
+            return Ok(false);
+        }
+
+        let restricted_legacy_member: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM collaboration_thread_members tm
+                   JOIN collaboration_members m ON m.id = tm.member_id
+                   WHERE tm.conversation_id = ?
+                     AND trim(COALESCE(m.agent, '')) != ''
+                     AND lower(replace(trim(m.agent), '-', '_')) != lower(replace(trim(?), '-', '_'))
+                     AND NOT EXISTS(
+                         SELECT 1 FROM bot_v2_migration_state ms
+                         WHERE ms.entity_kind = 'bot' AND ms.legacy_id = tm.member_id
+                     )
+               )"#,
+        )
+        .bind(&conv_id_str)
+        .bind(requested_agent_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        return Ok(restricted_legacy_member);
+    }
+
+    let restricted_legacy_member: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM collaboration_thread_members tm
+               JOIN collaboration_members m ON m.id = tm.member_id
+               WHERE tm.conversation_id = ?
+                 AND trim(COALESCE(m.agent, '')) != ''
+                 AND lower(replace(trim(m.agent), '-', '_')) != lower(replace(trim(?), '-', '_'))
+           )"#,
+    )
+    .bind(&conv_id_str)
+    .bind(requested_agent_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(restricted_legacy_member)
+}
+
 pub(crate) fn preparing(id: Uuid) -> bool {
     PREPARATION_LOCKS
         .get_or_init(Mutex::default)

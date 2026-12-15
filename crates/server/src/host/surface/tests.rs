@@ -327,3 +327,169 @@ async fn history_import_guard_resets_running_flag_and_emits_on_task_panic() {
     let second = rx.try_recv().expect("guard failure progress event");
     assert_eq!(second.channel, "local-history-import-progress");
 }
+
+#[tokio::test]
+async fn imported_local_history_events_settle_all_turns_timeline_rows_and_session_status() {
+    let store = migrated_agent_store().await;
+    let project_id = Uuid::new_v4();
+    let project = db::models::project::Project::create(
+        store.pool(),
+        &db::models::project::CreateProject {
+            name: "Imported Project".to_string(),
+            root_path: "/tmp/imported-project".to_string(),
+            parent_project_id: None,
+            repositories: Vec::new(),
+        },
+        project_id,
+    )
+    .await
+    .expect("create project");
+    let task_id = Uuid::new_v4();
+    db::models::task::Task::create(
+        store.pool(),
+        &db::models::task::CreateTask::from_title_description(
+            project.id,
+            "Imported Task".to_string(),
+            None,
+        ),
+        task_id,
+    )
+    .await
+    .expect("create task");
+    let workspace_id = Uuid::new_v4();
+    db::models::workspace::Workspace::create(
+        store.pool(),
+        &db::models::workspace::CreateWorkspace {
+            project_id: project.id,
+            parent_workspace_id: None,
+            branch: "main".to_string(),
+            container_ref: None,
+            use_worktree: false,
+            agent_working_dir: None,
+        },
+        workspace_id,
+        task_id,
+    )
+    .await
+    .expect("create workspace");
+    let session = store
+        .create_session(
+            &db::models::session::CreateSession {
+                executor: Some("codex".to_string()),
+                agent_id: Some(AgentId::parse("codex").unwrap()),
+                provider_instance_id: None,
+                task_id: Some(task_id),
+                name: Some("Historical session".to_string()),
+                initial_prompt: None,
+                status: Some(db::models::session::SessionStatus::Done),
+            },
+            Uuid::new_v4(),
+            workspace_id,
+        )
+        .await
+        .expect("create session");
+
+    let imported = agents::ImportedAgentSession {
+        source_agent: agents::AgentKind::Codex,
+        external_session_id: "ext-hist-1".to_string(),
+        title: Some("Historical session".to_string()),
+        workspace_path: None,
+        raw_source_path: None,
+        messages: vec![
+            agents::ImportedAgentMessage {
+                role: agents::ImportedAgentMessageRole::User,
+                content: "first question".to_string(),
+                created_at: None,
+                metadata: Default::default(),
+            },
+            agents::ImportedAgentMessage {
+                role: agents::ImportedAgentMessageRole::Assistant,
+                content: "first answer".to_string(),
+                created_at: None,
+                metadata: Default::default(),
+            },
+            // Consecutive user turn without an assistant reply followed by a final exchange.
+            agents::ImportedAgentMessage {
+                role: agents::ImportedAgentMessageRole::User,
+                content: "second question without reply".to_string(),
+                created_at: None,
+                metadata: Default::default(),
+            },
+            agents::ImportedAgentMessage {
+                role: agents::ImportedAgentMessageRole::User,
+                content: "third question".to_string(),
+                created_at: None,
+                metadata: Default::default(),
+            },
+            agents::ImportedAgentMessage {
+                role: agents::ImportedAgentMessageRole::Assistant,
+                content: "third answer".to_string(),
+                created_at: None,
+                metadata: Default::default(),
+            },
+        ],
+    };
+
+    super::local_history::append_imported_history_events(&store, session.id, &imported)
+        .await
+        .expect("append imported history events");
+
+    let turns = db::models::conversation_turn::ConversationTurnRecord::list_for_conversation(
+        store.pool(),
+        session.id,
+    )
+    .await
+    .expect("list turns");
+    assert_eq!(turns.len(), 3);
+    for turn in &turns {
+        assert_eq!(
+            turn.status, "completed",
+            "every imported turn must be settled to completed"
+        );
+        assert!(turn.completed_at.is_some());
+    }
+
+    let in_flight =
+        db::models::conversation_turn::ConversationTurnRecord::in_flight_conversation_ids_for_workspace(
+            store.pool(),
+            workspace_id,
+        )
+        .await
+        .expect("in-flight workspace sessions");
+    assert!(
+        !in_flight.contains(&session.id),
+        "imported historical session must never report as in-flight"
+    );
+
+    let projection = conversations::ConversationProjector::project(store.pool(), session.id)
+        .await
+        .expect("project timeline");
+    assert!(!projection.rows.is_empty());
+    for row in &projection.rows {
+        let value = serde_json::to_value(row).expect("serialize timeline row");
+        assert_ne!(
+            value.get("phase").and_then(|v| v.as_str()),
+            Some("streaming"),
+            "imported timeline rows must not remain in streaming phase: {value}"
+        );
+    }
+
+    // Reconciling directly (without opening) and after opening must both keep it Done.
+    conversations::workbench_status::reconcile(store.pool(), session.id)
+        .await
+        .expect("reconcile imported session status");
+    let before_open = db::models::session::Session::find_by_id(store.pool(), session.id)
+        .await
+        .expect("find session")
+        .expect("session exists");
+    assert_eq!(before_open.status, db::models::session::SessionStatus::Done);
+
+    conversations::workbench_status::mark_latest_turn_viewed(store.pool(), session.id)
+        .await
+        .expect("mark latest turn viewed");
+    let reloaded = db::models::session::Session::find_by_id(store.pool(), session.id)
+        .await
+        .expect("find session")
+        .expect("session exists");
+    assert_eq!(reloaded.status, db::models::session::SessionStatus::Done);
+}

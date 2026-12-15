@@ -18,6 +18,7 @@ where
         if let Some(existing) = existing_component(
             &plan.agent_id,
             component,
+            user_env,
             version_args,
             managed_node_bin_dir,
         )
@@ -220,20 +221,53 @@ pub(super) fn component_version_args(
 pub(super) async fn existing_component(
     agent_id: &AgentId,
     component: &PlannedInstallComponent,
+    user_env: &UserEnvironmentLayout,
     version_args: &[&str],
     extra_node_bin_dir: Option<&Path>,
 ) -> Option<(PathBuf, String)> {
-    if version_args.is_empty() {
-        return None;
-    }
     let command = component.command.trim();
     if command.is_empty() || command == "npm" || command == "uv" {
         return None;
     }
-    let path = resolve_local_candidate_executable(agent_id, command, None).await?;
+    let lookup_name = Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(command);
+    let user_bin_candidate = user_bin_destination(&user_env.user_bin, command, Path::new(command));
+    let path = if user_bin_candidate.is_file() {
+        user_bin_candidate
+    } else {
+        resolve_local_candidate_executable(agent_id, lookup_name, None).await?
+    };
     let path =
         utils::process::prefer_direct_spawn_executable(tokio::fs::canonicalize(path).await.ok()?);
     if agents::launch_program_is_legacy_acp_shim(agent_id, &path) {
+        return None;
+    }
+    if component.distribution_kind == PlannedDistributionKind::Binary
+        && let agents::ArtifactTrust::ExpectedSha256 { sha256 } = &component.trust
+        && file_sha256(&path)
+            .await
+            .is_ok_and(|actual| actual.eq_ignore_ascii_case(sha256))
+    {
+        let siblings_present = BuiltInProfileCatalog::bundled()
+            .profile(agent_id)
+            .map(|profile| profile.binary_required_siblings_for_command(command, cfg!(windows)))
+            .unwrap_or(&[])
+            .iter()
+            .all(|sibling| {
+                let name = Path::new(sibling)
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or(sibling);
+                path.parent().is_some_and(|dir| dir.join(name).is_file())
+            });
+        if siblings_present {
+            return Some((path, component.version.clone()));
+        }
+    }
+    if version_args.is_empty() {
         return None;
     }
     let version = probe_version_with_path(&path, version_args, extra_node_bin_dir).await?;
@@ -671,57 +705,416 @@ pub(super) fn html_response_content_type(response: &reqwest::Response) -> Option
         .then(|| raw.trim().to_string())
 }
 
-pub(super) async fn download_archive(url: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
-    let response = crate::http_client::shared_http_client()
-        .get(url)
-        .timeout(std::time::Duration::from_secs(120))
-        .send()
-        .await?
-        .error_for_status()?;
-    if let Some(content_type) = html_response_content_type(&response) {
-        crate::http_client::drain_response_body(response).await;
-        anyhow::bail!("unexpected HTML response (Content-Type: {content_type})");
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DownloadArchiveConfig {
+    pub(super) headers_timeout: std::time::Duration,
+    pub(super) chunk_timeout: std::time::Duration,
+    pub(super) max_total_timeout: std::time::Duration,
+    pub(super) max_zero_progress_retries: usize,
+    pub(super) max_total_attempts: usize,
+    pub(super) retry_backoff_base: std::time::Duration,
+    pub(super) resume_delay: std::time::Duration,
+}
+
+impl Default for DownloadArchiveConfig {
+    fn default() -> Self {
+        Self {
+            headers_timeout: std::time::Duration::from_secs(30),
+            chunk_timeout: std::time::Duration::from_secs(30),
+            max_total_timeout: std::time::Duration::from_secs(30 * 60),
+            max_zero_progress_retries: 4,
+            max_total_attempts: 20,
+            retry_backoff_base: std::time::Duration::from_secs(1),
+            resume_delay: std::time::Duration::from_millis(500),
+        }
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
+}
+
+pub(super) fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
+    let trimmed = header.trim();
+    let rest = trimmed
+        .strip_prefix("bytes")
+        .or_else(|| trimmed.strip_prefix("BYTES"))
+        .or_else(|| {
+            trimmed
+                .get(..5)
+                .filter(|prefix| prefix.eq_ignore_ascii_case("bytes"))
+                .and_then(|_| trimmed.get(5..))
+        })?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let (range_part, total_part) = rest.trim().split_once('/')?;
+    let (start_str, end_str) = range_part.trim().split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    if start > end {
+        return None;
+    }
+    let total_trimmed = total_part.trim();
+    let total = if total_trimmed == "*" {
+        None
+    } else {
+        let total_val = total_trimmed.parse::<u64>().ok()?;
+        if end >= total_val {
+            return None;
+        }
+        Some(total_val)
+    };
+    Some((start, end, total))
+}
+
+fn extract_if_range_validator(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    // RFC 9110 §13.1.5: If-Range requires a strong ETag (not W/) or Last-Modified date.
+    if let Some(etag) = headers
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.starts_with("W/") && !value.starts_with("w/"))
     {
-        crate::http_client::drain_response_body(response).await;
-        anyhow::bail!("download exceeds the {limit} byte size limit");
+        return Some(etag.to_string());
     }
-    let bytes = response.bytes().await?;
-    if bytes.len() > limit {
-        anyhow::bail!("download exceeds the {limit} byte size limit");
+    headers
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn format_bytes_total_suffix(expected_total: Option<u64>) -> String {
+    expected_total
+        .map(|total| format!(" of {total}"))
+        .unwrap_or_default()
+}
+
+fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+pub(super) async fn download_archive_with_config<P>(
+    url: &str,
+    limit: usize,
+    config: DownloadArchiveConfig,
+    mut on_progress: P,
+) -> anyhow::Result<Vec<u8>>
+where
+    P: FnMut(u64, Option<u64>),
+{
+    let client = crate::http_client::shared_download_http_client();
+    let started = std::time::Instant::now();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut expected_total: Option<u64> = None;
+    let mut validator: Option<String> = None;
+    let mut supports_range = true;
+    let mut high_water_mark: usize = 0;
+    let mut zero_progress_failures: usize = 0;
+    let mut total_attempts: usize = 0;
+
+    loop {
+        let elapsed = started.elapsed();
+        if elapsed >= config.max_total_timeout {
+            anyhow::bail!(
+                "download timed out after {}s (downloaded {} bytes{})",
+                elapsed.as_secs(),
+                buffer.len(),
+                format_bytes_total_suffix(expected_total)
+            );
+        }
+        total_attempts += 1;
+
+        let resume_offset = if supports_range && !buffer.is_empty() {
+            buffer.len() as u64
+        } else {
+            0
+        };
+        let mut request = client.get(url);
+        if resume_offset > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={resume_offset}-"));
+            if let Some(if_range) = validator.as_deref() {
+                request = request.header(reqwest::header::IF_RANGE, if_range);
+            }
+        }
+
+        let headers_budget = config
+            .headers_timeout
+            .min(config.max_total_timeout.saturating_sub(started.elapsed()));
+        let error_message: String = match tokio::time::timeout(headers_budget, request.send()).await
+        {
+            Err(_) => format!(
+                "timed out waiting for response headers after {}s",
+                headers_budget.as_secs()
+            ),
+            Ok(Err(error)) => format!("{:#}", anyhow::Error::new(error)),
+            Ok(Ok(response)) => {
+                let status = response.status();
+                if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_offset > 0 {
+                    crate::http_client::drain_response_body(response).await;
+                    if expected_total == Some(resume_offset) {
+                        return Ok(buffer);
+                    }
+                    buffer.clear();
+                    expected_total = None;
+                    validator = None;
+                    supports_range = false;
+                    format!(
+                        "server rejected byte range resume at offset {resume_offset} (HTTP 416)"
+                    )
+                } else if !status.is_success() {
+                    crate::http_client::drain_response_body(response).await;
+                    let message = format!("HTTP status error ({status})");
+                    if !is_retryable_http_status(status) {
+                        anyhow::bail!("{message}");
+                    }
+                    message
+                } else if let Some(content_type) = html_response_content_type(&response) {
+                    crate::http_client::drain_response_body(response).await;
+                    anyhow::bail!("unexpected HTML response (Content-Type: {content_type})");
+                } else {
+                    let ready_response: Result<reqwest::Response, String> = if resume_offset > 0
+                        && status == reqwest::StatusCode::PARTIAL_CONTENT
+                    {
+                        let parsed = response
+                            .headers()
+                            .get(reqwest::header::CONTENT_RANGE)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(parse_content_range);
+                        match parsed {
+                            Some((start, _end, range_total)) if start == resume_offset => {
+                                if let Some(total) = range_total {
+                                    if total > limit as u64 {
+                                        crate::http_client::drain_response_body(response).await;
+                                        anyhow::bail!(
+                                            "download exceeds the {limit} byte size limit"
+                                        );
+                                    }
+                                    if let Some(prev_total) = expected_total
+                                        && prev_total != total
+                                    {
+                                        crate::http_client::drain_response_body(response).await;
+                                        buffer.clear();
+                                        expected_total = None;
+                                        validator = None;
+                                        Err(format!(
+                                            "remote artifact size changed during resume ({prev_total} -> {total} bytes)"
+                                        ))
+                                    } else {
+                                        expected_total = Some(total);
+                                        if response.content_length().is_some_and(|len| {
+                                            resume_offset.saturating_add(len) > limit as u64
+                                        }) {
+                                            crate::http_client::drain_response_body(response).await;
+                                            anyhow::bail!(
+                                                "download exceeds the {limit} byte size limit"
+                                            );
+                                        }
+                                        Ok(response)
+                                    }
+                                } else if response.content_length().is_some_and(|len| {
+                                    resume_offset.saturating_add(len) > limit as u64
+                                }) {
+                                    crate::http_client::drain_response_body(response).await;
+                                    anyhow::bail!("download exceeds the {limit} byte size limit");
+                                } else {
+                                    Ok(response)
+                                }
+                            }
+                            _ => {
+                                crate::http_client::drain_response_body(response).await;
+                                buffer.clear();
+                                expected_total = None;
+                                validator = None;
+                                supports_range = false;
+                                Err(format!(
+                                    "server returned invalid Content-Range for resume offset {resume_offset}"
+                                ))
+                            }
+                        }
+                    } else {
+                        if resume_offset > 0 {
+                            buffer.clear();
+                        }
+                        if response
+                            .headers()
+                            .get(reqwest::header::ACCEPT_RANGES)
+                            .and_then(|value| value.to_str().ok())
+                            .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"))
+                        {
+                            supports_range = false;
+                        }
+                        expected_total = response.content_length();
+                        if expected_total.is_some_and(|length| length > limit as u64) {
+                            crate::http_client::drain_response_body(response).await;
+                            anyhow::bail!("download exceeds the {limit} byte size limit");
+                        }
+                        validator = extract_if_range_validator(response.headers());
+                        if let Some(total) = expected_total {
+                            let target = usize::try_from(total)
+                                .unwrap_or(limit)
+                                .min(limit)
+                                .min(16 * 1024 * 1024);
+                            if target > buffer.len() {
+                                buffer.reserve(target - buffer.len());
+                            }
+                        }
+                        Ok(response)
+                    };
+
+                    match ready_response {
+                        Err(message) => message,
+                        Ok(mut response) => loop {
+                            let remaining =
+                                config.max_total_timeout.saturating_sub(started.elapsed());
+                            if remaining.is_zero() {
+                                break format!(
+                                    "download timed out after {}s (downloaded {} bytes{})",
+                                    started.elapsed().as_secs(),
+                                    buffer.len(),
+                                    format_bytes_total_suffix(expected_total)
+                                );
+                            }
+                            let step_timeout = config.chunk_timeout.min(remaining);
+                            match tokio::time::timeout(step_timeout, response.chunk()).await {
+                                Ok(Ok(Some(chunk))) => {
+                                    if buffer.len().saturating_add(chunk.len()) > limit {
+                                        anyhow::bail!(
+                                            "download exceeds the {limit} byte size limit"
+                                        );
+                                    }
+                                    buffer.extend_from_slice(&chunk);
+                                    on_progress(buffer.len() as u64, expected_total);
+                                }
+                                Ok(Ok(None)) => {
+                                    if let Some(total) = expected_total
+                                        && (buffer.len() as u64) < total
+                                    {
+                                        break format!(
+                                            "incomplete response body: received {} of {total} bytes",
+                                            buffer.len()
+                                        );
+                                    }
+                                    return Ok(buffer);
+                                }
+                                Ok(Err(error)) => {
+                                    break format!(
+                                        "error reading response body after {} bytes{}: {:#}",
+                                        buffer.len(),
+                                        format_bytes_total_suffix(expected_total),
+                                        anyhow::Error::new(error)
+                                    );
+                                }
+                                Err(_) => {
+                                    break format!(
+                                        "timed out waiting for response data after {}s (downloaded {} bytes{})",
+                                        step_timeout.as_secs(),
+                                        buffer.len(),
+                                        format_bytes_total_suffix(expected_total)
+                                    );
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        };
+
+        let made_progress = buffer.len() > high_water_mark;
+        if made_progress {
+            high_water_mark = buffer.len();
+            zero_progress_failures = 0;
+        } else {
+            zero_progress_failures += 1;
+        }
+
+        if zero_progress_failures > config.max_zero_progress_retries
+            || total_attempts >= config.max_total_attempts
+            || started.elapsed() >= config.max_total_timeout
+        {
+            anyhow::bail!("{error_message}");
+        }
+
+        let backoff = if made_progress {
+            config.resume_delay
+        } else {
+            let shift = u32::try_from(zero_progress_failures.saturating_sub(1))
+                .unwrap_or(3)
+                .min(3);
+            config
+                .retry_backoff_base
+                .saturating_mul(1u32 << shift)
+                .min(std::time::Duration::from_secs(8))
+        };
+        let remaining = config.max_total_timeout.saturating_sub(started.elapsed());
+        let sleep_for = backoff.min(remaining);
+        tracing::warn!(
+            url,
+            attempt = total_attempts,
+            downloaded_bytes = buffer.len(),
+            expected_total,
+            resume_supported = supports_range,
+            retry_in_ms = sleep_for.as_millis() as u64,
+            error = %error_message,
+            "archive download interrupted; retrying"
+        );
+        if !sleep_for.is_zero() {
+            tokio::time::sleep(sleep_for).await;
+        }
     }
-    Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+pub(super) async fn download_archive(url: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
+    download_archive_with_config(url, limit, DownloadArchiveConfig::default(), |_, _| {}).await
+}
+
+pub(super) async fn download_archive_from_verified_with_progress<F, P>(
+    urls: &[String],
+    limit: usize,
+    mut validate: F,
+    mut on_progress: P,
+) -> anyhow::Result<(String, Vec<u8>)>
+where
+    F: FnMut(&str, &[u8]) -> anyhow::Result<()>,
+    P: FnMut(u64, Option<u64>),
+{
+    let mut errors = Vec::new();
+    for url in urls {
+        tracing::info!("GET {url}");
+        match download_archive_with_config(
+            url,
+            limit,
+            DownloadArchiveConfig::default(),
+            &mut on_progress,
+        )
+        .await
+        {
+            Ok(bytes) => match validate(url, &bytes) {
+                Ok(()) => return Ok((url.clone(), bytes)),
+                Err(error) => {
+                    tracing::warn!("download verification failed: {url}: {error:#}");
+                    errors.push(format!("{url}: {error:#}"));
+                }
+            },
+            Err(error) => {
+                tracing::warn!("download failed: {url}: {error:#}");
+                errors.push(format!("{url}: {error:#}"));
+            }
+        }
+    }
+    anyhow::bail!("{}", errors.join("; "))
 }
 
 pub(super) async fn download_archive_from_verified<F>(
     urls: &[String],
     limit: usize,
-    mut validate: F,
+    validate: F,
 ) -> anyhow::Result<(String, Vec<u8>)>
 where
     F: FnMut(&str, &[u8]) -> anyhow::Result<()>,
 {
-    let mut errors = Vec::new();
-    for url in urls {
-        tracing::info!("GET {url}");
-        match download_archive(url, limit).await {
-            Ok(bytes) => match validate(url, &bytes) {
-                Ok(()) => return Ok((url.clone(), bytes)),
-                Err(error) => {
-                    tracing::warn!("download verification failed: {url}: {error}");
-                    errors.push(format!("{url}: {error}"));
-                }
-            },
-            Err(error) => {
-                tracing::warn!("download failed: {url}: {error}");
-                errors.push(format!("{url}: {error}"));
-            }
-        }
-    }
-    anyhow::bail!("{}", errors.join("; "))
+    download_archive_from_verified_with_progress(urls, limit, validate, |_, _| {}).await
 }
 
 pub(super) async fn download_archive_from(urls: &[String], limit: usize) -> anyhow::Result<(String, Vec<u8>)> {

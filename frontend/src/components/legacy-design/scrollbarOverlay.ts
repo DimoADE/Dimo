@@ -2,6 +2,7 @@ export const THUMB_PX = 6;
 export const EDGE_INSET = 0;
 const MIN_THUMB = 24;
 const HIDE_DELAY_MS = 700;
+const STYLE_CACHE_TTL_MS = 250;
 
 const SKIP =
   '.monaco-editor, .monaco-scrollable-element, .dv-tabs-and-actions-container, .dv-scrollable, .composer-at-reference-tabs, [data-overlay-scrollbar="off"]';
@@ -12,6 +13,37 @@ const SKIP =
 const SKIP_SELF =
   '[data-overlay-scrollbar="skip"], [data-nested-scroll], .conv-nested-scroll, .conv-thinking-content, .astryx-chat-tool-calls [role="button"][aria-expanded="true"] + div, .conv-message-nav-list';
 const SKIP_X = '[data-overlay-scrollbar-x="off"]';
+
+const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'overlay']);
+const CLIPPING_OVERFLOW = new Set([
+  'hidden',
+  'clip',
+  'auto',
+  'scroll',
+  'overlay',
+]);
+
+type CachedElementStyle = {
+  epoch: number;
+  time: number;
+  scrollableY: boolean;
+  scrollableX: boolean;
+  clipX: boolean;
+  clipY: boolean;
+  visible: boolean;
+};
+
+type ClippingAncestor = {
+  el: Element;
+  clipX: boolean;
+  clipY: boolean;
+};
+
+type CachedClippingChain = {
+  epoch: number;
+  time: number;
+  ancestors: ClippingAncestor[];
+};
 
 export function thumbGeometry(input: {
   clientSize: number;
@@ -37,16 +69,23 @@ export function thumbGeometry(input: {
   return { size, offset };
 }
 
-function isShownScroller(el: HTMLElement): boolean {
-  if (!el.isConnected || el.getClientRects().length === 0) return false;
+function readStyleSnapshot(
+  el: Element
+): Omit<CachedElementStyle, 'epoch' | 'time'> {
   const style = getComputedStyle(el);
-  return style.visibility !== 'hidden' && style.visibility !== 'collapse';
+  return {
+    scrollableY: SCROLLABLE_OVERFLOW.has(style.overflowY),
+    scrollableX: SCROLLABLE_OVERFLOW.has(style.overflowX),
+    clipX: CLIPPING_OVERFLOW.has(style.overflowX),
+    clipY: CLIPPING_OVERFLOW.has(style.overflowY),
+    visible: style.visibility !== 'hidden' && style.visibility !== 'collapse',
+  };
 }
 
-function canScroll(el: HTMLElement, axis: 'x' | 'y'): boolean {
+function canScrollStateless(el: HTMLElement, axis: 'x' | 'y'): boolean {
   const style = getComputedStyle(el);
   const overflow = axis === 'y' ? style.overflowY : style.overflowX;
-  if (overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') {
+  if (!SCROLLABLE_OVERFLOW.has(overflow)) {
     return false;
   }
   if (axis === 'y') return el.scrollHeight - el.clientHeight > 1;
@@ -64,7 +103,7 @@ export function findScroller(
     if (
       node instanceof HTMLElement &&
       !node.matches(SKIP_SELF) &&
-      canScroll(node, axis)
+      canScrollStateless(node, axis)
     ) {
       return node;
     }
@@ -73,49 +112,12 @@ export function findScroller(
   return null;
 }
 
-const CLIPPING_OVERFLOW = new Set([
-  'hidden',
-  'clip',
-  'auto',
-  'scroll',
-  'overlay',
-]);
-
 type RectBounds = {
   left: number;
   top: number;
   right: number;
   bottom: number;
 };
-
-function clippedBounds(scroller: HTMLElement): RectBounds {
-  const rect = scroller.getBoundingClientRect();
-  let left = Math.max(rect.left, 0);
-  let top = Math.max(rect.top, 0);
-  let right = Math.min(rect.right, window.innerWidth);
-  let bottom = Math.min(rect.bottom, window.innerHeight);
-
-  let parent: Element | null = scroller.parentElement;
-  while (parent && parent !== document.documentElement) {
-    const style = getComputedStyle(parent);
-    const clipX = CLIPPING_OVERFLOW.has(style.overflowX);
-    const clipY = CLIPPING_OVERFLOW.has(style.overflowY);
-    if (clipX || clipY) {
-      const pRect = parent.getBoundingClientRect();
-      if (clipX) {
-        left = Math.max(left, pRect.left);
-        right = Math.min(right, pRect.right);
-      }
-      if (clipY) {
-        top = Math.max(top, pRect.top);
-        bottom = Math.min(bottom, pRect.bottom);
-      }
-    }
-    parent = parent.parentElement;
-  }
-
-  return { left, top, right, bottom };
-}
 
 type ThumbPlacement = {
   visible: boolean;
@@ -235,6 +237,15 @@ export function attachOverlayScrollbars(
   let dragging: 'x' | 'y' | null = null;
   let hideTimer = 0;
   let frame = 0;
+  let pointerFrame = 0;
+  let pendingPointerTarget: EventTarget | null = null;
+  let hasPendingPointer = false;
+  let lastPointerTarget: EventTarget | null = null;
+  let styleEpoch = 1;
+
+  const styleCache = new WeakMap<Element, CachedElementStyle>();
+  const clippingCache = new WeakMap<HTMLElement, CachedClippingChain>();
+
   const verticalCache: CachedThumbStyle = {
     visible: thumbs.vertical.classList.contains('is-visible'),
     top: '',
@@ -248,6 +259,138 @@ export function attachOverlayScrollbars(
     left: '',
     width: '',
     height: '',
+  };
+
+  const invalidateCaches = () => {
+    styleEpoch += 1;
+  };
+
+  const getCachedStyle = (el: Element, now: number): CachedElementStyle => {
+    const cached = styleCache.get(el);
+    if (
+      cached &&
+      cached.epoch === styleEpoch &&
+      now - cached.time < STYLE_CACHE_TTL_MS
+    ) {
+      return cached;
+    }
+    const next: CachedElementStyle = {
+      epoch: styleEpoch,
+      time: now,
+      ...readStyleSnapshot(el),
+    };
+    styleCache.set(el, next);
+    return next;
+  };
+
+  const isShownScroller = (el: HTMLElement, now: number): boolean => {
+    if (!el.isConnected || el.getClientRects().length === 0) return false;
+    return getCachedStyle(el, now).visible;
+  };
+
+  const canScrollCached = (
+    el: HTMLElement,
+    axis: 'x' | 'y',
+    now: number
+  ): boolean => {
+    const meta = getCachedStyle(el, now);
+    if (axis === 'y') {
+      return meta.scrollableY && el.scrollHeight - el.clientHeight > 1;
+    }
+    return meta.scrollableX && el.scrollWidth - el.clientWidth > 1;
+  };
+
+  const findScrollersSinglePass = (
+    target: EventTarget | null
+  ): { vertical: HTMLElement | null; horizontal: HTMLElement | null } => {
+    if (!(target instanceof Element) || target.closest(SKIP)) {
+      return { vertical: null, horizontal: null };
+    }
+    const skipX = Boolean(target.closest(SKIP_X));
+    const now = performance.now();
+    let vertical: HTMLElement | null = null;
+    let horizontal: HTMLElement | null = null;
+
+    let node: Element | null = target;
+    while (node && (vertical === null || (!skipX && horizontal === null))) {
+      if (node instanceof HTMLElement && !node.matches(SKIP_SELF)) {
+        const meta = getCachedStyle(node, now);
+        if (
+          vertical === null &&
+          meta.scrollableY &&
+          node.scrollHeight - node.clientHeight > 1
+        ) {
+          vertical = node;
+        }
+        if (
+          !skipX &&
+          horizontal === null &&
+          meta.scrollableX &&
+          node.scrollWidth - node.clientWidth > 1
+        ) {
+          horizontal = node;
+        }
+      }
+      node = node.parentElement;
+    }
+
+    return { vertical, horizontal };
+  };
+
+  const getClippingAncestors = (
+    scroller: HTMLElement,
+    now: number
+  ): ClippingAncestor[] => {
+    const cached = clippingCache.get(scroller);
+    if (
+      cached &&
+      cached.epoch === styleEpoch &&
+      now - cached.time < STYLE_CACHE_TTL_MS
+    ) {
+      return cached.ancestors;
+    }
+    const ancestors: ClippingAncestor[] = [];
+    let parent: Element | null = scroller.parentElement;
+    while (parent && parent !== document.documentElement) {
+      const meta = getCachedStyle(parent, now);
+      if (meta.clipX || meta.clipY) {
+        ancestors.push({ el: parent, clipX: meta.clipX, clipY: meta.clipY });
+      }
+      parent = parent.parentElement;
+    }
+    clippingCache.set(scroller, {
+      epoch: styleEpoch,
+      time: now,
+      ancestors,
+    });
+    return ancestors;
+  };
+
+  const clippedBounds = (
+    scroller: HTMLElement,
+    rect: DOMRect,
+    now: number
+  ): RectBounds => {
+    let left = Math.max(rect.left, 0);
+    let top = Math.max(rect.top, 0);
+    let right = Math.min(rect.right, window.innerWidth);
+    let bottom = Math.min(rect.bottom, window.innerHeight);
+
+    const ancestors = getClippingAncestors(scroller, now);
+    for (let i = 0; i < ancestors.length; i += 1) {
+      const { el, clipX, clipY } = ancestors[i];
+      const pRect = el.getBoundingClientRect();
+      if (clipX) {
+        left = Math.max(left, pRect.left);
+        right = Math.min(right, pRect.right);
+      }
+      if (clipY) {
+        top = Math.max(top, pRect.top);
+        bottom = Math.min(bottom, pRect.bottom);
+      }
+    }
+
+    return { left, top, right, bottom };
   };
 
   const hideAxis = (axis: 'x' | 'y') => {
@@ -302,10 +445,11 @@ export function attachOverlayScrollbars(
   };
 
   const place = () => {
-    if (activeVertical && !isShownScroller(activeVertical)) {
+    const now = performance.now();
+    if (activeVertical && !isShownScroller(activeVertical, now)) {
       releaseAxis('y');
     }
-    if (activeHorizontal && !isShownScroller(activeHorizontal)) {
+    if (activeHorizontal && !isShownScroller(activeHorizontal, now)) {
       releaseAxis('x');
     }
 
@@ -315,25 +459,36 @@ export function attachOverlayScrollbars(
     const sharedRect = sameScroller
       ? activeVertical!.getBoundingClientRect()
       : null;
-    const sharedClip = sameScroller ? clippedBounds(activeVertical!) : null;
+    const sharedClip =
+      sameScroller && sharedRect
+        ? clippedBounds(activeVertical!, sharedRect, now)
+        : null;
 
-    const verticalPlacement: ThumbPlacement = activeVertical
-      ? computeThumbPlacement(
-          activeVertical,
-          sharedRect ?? activeVertical.getBoundingClientRect(),
-          sharedClip ?? clippedBounds(activeVertical),
-          'y'
-        )
-      : { visible: false };
+    const verticalRect =
+      sharedRect ??
+      (activeVertical ? activeVertical.getBoundingClientRect() : null);
+    const verticalPlacement: ThumbPlacement =
+      activeVertical && verticalRect
+        ? computeThumbPlacement(
+            activeVertical,
+            verticalRect,
+            sharedClip ?? clippedBounds(activeVertical, verticalRect, now),
+            'y'
+          )
+        : { visible: false };
 
-    const horizontalPlacement: ThumbPlacement = activeHorizontal
-      ? computeThumbPlacement(
-          activeHorizontal,
-          sharedRect ?? activeHorizontal.getBoundingClientRect(),
-          sharedClip ?? clippedBounds(activeHorizontal),
-          'x'
-        )
-      : { visible: false };
+    const horizontalRect =
+      sharedRect ??
+      (activeHorizontal ? activeHorizontal.getBoundingClientRect() : null);
+    const horizontalPlacement: ThumbPlacement =
+      activeHorizontal && horizontalRect
+        ? computeThumbPlacement(
+            activeHorizontal,
+            horizontalRect,
+            sharedClip ?? clippedBounds(activeHorizontal, horizontalRect, now),
+            'x'
+          )
+        : { visible: false };
 
     const vertical = applyThumbPlacement(
       thumbs.vertical,
@@ -357,16 +512,24 @@ export function attachOverlayScrollbars(
   };
 
   const observer = new MutationObserver(() => {
-    if (activeVertical || activeHorizontal) schedulePlace();
+    invalidateCaches();
+    if (
+      (activeVertical || activeHorizontal) &&
+      (dragging !== null || verticalCache.visible || horizontalCache.visible)
+    ) {
+      schedulePlace();
+    }
   });
   const resizeObserver = new ResizeObserver(() => {
+    invalidateCaches();
     if (!activeVertical && !activeHorizontal) return;
     schedulePlace();
   });
 
   const watch = (
     nextVertical: HTMLElement | null,
-    nextHorizontal: HTMLElement | null
+    nextHorizontal: HTMLElement | null,
+    options?: { skipPlaceIfUnchanged?: boolean }
   ) => {
     const changed =
       nextVertical !== activeVertical || nextHorizontal !== activeHorizontal;
@@ -379,6 +542,15 @@ export function attachOverlayScrollbars(
       hideNow();
       return;
     }
+    if (
+      options?.skipPlaceIfUnchanged &&
+      !changed &&
+      (!activeVertical || verticalCache.visible) &&
+      (!activeHorizontal || horizontalCache.visible)
+    ) {
+      window.clearTimeout(hideTimer);
+      return;
+    }
     place();
   };
 
@@ -389,15 +561,36 @@ export function attachOverlayScrollbars(
     ) {
       return;
     }
-    const nextVertical = findScroller(target, 'y');
-    const nextHorizontal = findScroller(target, 'x');
+    const { vertical: nextVertical, horizontal: nextHorizontal } =
+      findScrollersSinglePass(target);
     pointerInside =
       inside && (nextVertical !== null || nextHorizontal !== null);
-    watch(nextVertical, nextHorizontal);
+    watch(nextVertical, nextHorizontal, { skipPlaceIfUnchanged: true });
   };
 
   const onPointer = (event: Event) => {
-    syncFrom(event.target, true);
+    const target = event.target;
+    if (target === lastPointerTarget) return;
+    lastPointerTarget = target;
+    pendingPointerTarget = target;
+    hasPendingPointer = true;
+
+    if (pointerFrame !== 0) return;
+    if (typeof window.requestAnimationFrame !== 'function') {
+      const nextTarget = pendingPointerTarget;
+      pendingPointerTarget = null;
+      hasPendingPointer = false;
+      syncFrom(nextTarget, true);
+      return;
+    }
+    pointerFrame = window.requestAnimationFrame(() => {
+      pointerFrame = 0;
+      if (!hasPendingPointer) return;
+      const nextTarget = pendingPointerTarget;
+      pendingPointerTarget = null;
+      hasPendingPointer = false;
+      syncFrom(nextTarget, true);
+    });
   };
 
   const onScroll = (event: Event) => {
@@ -417,8 +610,10 @@ export function attachOverlayScrollbars(
       return;
     }
 
-    const scrollableY = canScroll(target, 'y');
-    const scrollableX = !target.closest(SKIP_X) && canScroll(target, 'x');
+    const now = performance.now();
+    const scrollableY = canScrollCached(target, 'y', now);
+    const scrollableX =
+      !target.closest(SKIP_X) && canScrollCached(target, 'x', now);
     if (!scrollableY && !scrollableX) {
       if (
         (activeVertical && target.contains(activeVertical)) ||
@@ -436,6 +631,7 @@ export function attachOverlayScrollbars(
   };
 
   const onWindowResize = () => {
+    invalidateCaches();
     if (activeVertical || activeHorizontal) schedulePlace();
   };
 
@@ -456,7 +652,12 @@ export function attachOverlayScrollbars(
         axis === 'y' ? scroller.clientHeight : scroller.clientWidth;
       const scroll =
         axis === 'y' ? scroller.scrollHeight : scroller.scrollWidth;
-      const clip = clippedBounds(scroller);
+      const now = performance.now();
+      const clip = clippedBounds(
+        scroller,
+        scroller.getBoundingClientRect(),
+        now
+      );
       const visibleTrack = Math.max(
         1,
         axis === 'y' ? clip.bottom - clip.top : clip.right - clip.left
@@ -499,10 +700,11 @@ export function attachOverlayScrollbars(
   const unbindHorizontal = bindDrag(thumbs.horizontal, 'x');
   const onPointerDown = () => {
     window.requestAnimationFrame(() => {
-      if (activeVertical && !isShownScroller(activeVertical)) {
+      const now = performance.now();
+      if (activeVertical && !isShownScroller(activeVertical, now)) {
         releaseAxis('y');
       }
-      if (activeHorizontal && !isShownScroller(activeHorizontal)) {
+      if (activeHorizontal && !isShownScroller(activeHorizontal, now)) {
         releaseAxis('x');
       }
     });
@@ -521,6 +723,10 @@ export function attachOverlayScrollbars(
   return () => {
     window.clearTimeout(hideTimer);
     window.cancelAnimationFrame(frame);
+    window.cancelAnimationFrame(pointerFrame);
+    pendingPointerTarget = null;
+    hasPendingPointer = false;
+    lastPointerTarget = null;
     observer.disconnect();
     resizeObserver.disconnect();
     root.removeEventListener('pointerover', onPointer, true);

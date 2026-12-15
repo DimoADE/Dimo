@@ -606,7 +606,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
             principal: json!({ "source": "bot_v2_worker_steer" }),
         })
         .await
-        .map_err(|err| BotError::Internal(anyhow::anyhow!(err.to_string())))?;
+        .map_err(map_application_error_to_bot_error)?;
         Ok(())
     }
 
@@ -769,7 +769,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                 response: answer,
             })
             .await
-            .map_err(|err| BotError::Internal(anyhow::anyhow!(err.to_string())))?;
+            .map_err(map_application_error_to_bot_error)?;
             return Ok(WorkerRespondOutcome::Resolved);
         }
 
@@ -790,7 +790,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                 response: answer,
             })
             .await
-            .map_err(|err| BotError::Internal(anyhow::anyhow!(err.to_string())))?;
+            .map_err(map_application_error_to_bot_error)?;
             return Ok(WorkerRespondOutcome::Resolved);
         }
 

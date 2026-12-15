@@ -141,6 +141,79 @@ export function useCanvasDragAndFlowNodes({
     width: number;
     height: number;
   } | null>(null);
+  const dragFrameRef = useRef<number | null>(null);
+  const pendingDragHintRef = useRef<{
+    instanceId: string;
+    position: { x: number; y: number };
+  } | null>(null);
+  const pendingPublishOverlayRef = useRef(false);
+  const pendingAlignPositionRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cancelPendingDragFrame = useCallback(() => {
+    if (dragFrameRef.current !== null) {
+      window.cancelAnimationFrame(dragFrameRef.current);
+      dragFrameRef.current = null;
+    }
+    pendingDragHintRef.current = null;
+    pendingPublishOverlayRef.current = false;
+    pendingAlignPositionRef.current = null;
+  }, []);
+
+  const flushDragFrame = useCallback(() => {
+    dragFrameRef.current = null;
+
+    if (pendingPublishOverlayRef.current) {
+      pendingPublishOverlayRef.current = false;
+      publishCanvasDragPositions(flowStore, dragOverlayRef.current);
+    }
+
+    const alignPos = pendingAlignPositionRef.current;
+    pendingAlignPositionRef.current = null;
+    const primary = alignPrimaryRef.current;
+    if (primary && !altHeldRef.current && alignPos) {
+      const alignment = computeAlignment(
+        {
+          id: primary.id,
+          x: alignPos.x,
+          y: alignPos.y,
+          width: primary.width,
+          height: primary.height,
+        },
+        alignCandidatesRef.current,
+        ALIGN_TOLERANCE_PX / Math.max(zoomRef.current, 0.01)
+      );
+      setAlignGuides((current) =>
+        alignGuidesEqual(current, alignment.guides)
+          ? current
+          : alignment.guides
+      );
+    } else if (primary && altHeldRef.current) {
+      setAlignGuides((current) => (current.length === 0 ? current : []));
+    }
+
+    const pendingHint = pendingDragHintRef.current;
+    pendingDragHintRef.current = null;
+    if (pendingHint) {
+      const items = documentRef.current.nodes;
+      const model = nodeById(items, pendingHint.instanceId);
+      if (model) {
+        const world = flowPositionToWorld(items, model, pendingHint.position);
+        const hint = visualDropHint(
+          computeDropHint(items, pendingHint.instanceId, world)
+        );
+        setDropHint((current) =>
+          dropHintsEqual(current, hint) ? current : hint
+        );
+      }
+    }
+  }, [documentRef, flowStore, zoomRef]);
+
+  const scheduleDragFrame = useCallback(() => {
+    if (dragFrameRef.current !== null) return;
+    dragFrameRef.current = window.requestAnimationFrame(flushDragFrame);
+  }, [flushDragFrame]);
+
+  useEffect(() => cancelPendingDragFrame, [cancelPendingDragFrame]);
 
   useEffect(() => {
     const sync = (event: KeyboardEvent) => {
@@ -167,6 +240,7 @@ export function useCanvasDragAndFlowNodes({
   );
 
   const resetDragState = useCallback(() => {
+    cancelPendingDragFrame();
     setDropHint(null);
     setDraggedId(null);
     updateDragOverlay(new Map());
@@ -175,7 +249,7 @@ export function useCanvasDragAndFlowNodes({
     stableFlowNodesRef.current = null;
     surfaceRef.current?.removeAttribute('data-canvas-dragging');
     setAlignGuides([]);
-  }, [surfaceRef, updateDragOverlay]);
+  }, [cancelPendingDragFrame, surfaceRef, updateDragOverlay]);
 
   const layoutNodes = useMemo(
     () => previewCanvasDrop(nodes, draggedId, dropHint),
@@ -288,25 +362,12 @@ export function useCanvasDragAndFlowNodes({
             change.dragging === true
         );
         if (lead?.position) {
-          const alignment = computeAlignment(
-            {
-              id: primary.id,
-              x: lead.position.x,
-              y: lead.position.y,
-              width: primary.width,
-              height: primary.height,
-            },
-            alignCandidatesRef.current,
-            ALIGN_TOLERANCE_PX / Math.max(zoomRef.current, 0.01)
-          );
-          setAlignGuides((current) =>
-            alignGuidesEqual(current, alignment.guides)
-              ? current
-              : alignment.guides
-          );
+          pendingAlignPositionRef.current = lead.position;
+          scheduleDragFrame();
         }
       } else if (primary && altHeldRef.current) {
-        setAlignGuides((current) => (current.length === 0 ? current : []));
+        pendingAlignPositionRef.current = null;
+        scheduleDragFrame();
       }
       const nextOverlay = dragOverlayFromPositionChanges(
         documentRef.current.nodes,
@@ -315,7 +376,8 @@ export function useCanvasDragAndFlowNodes({
       );
       if (nextOverlay !== dragOverlayRef.current) {
         updateDragOverlay(nextOverlay);
-        publishCanvasDragPositions(flowStore, nextOverlay);
+        pendingPublishOverlayRef.current = true;
+        scheduleDragFrame();
       }
       setSelectedIds((current) => {
         let changed = false;
@@ -348,11 +410,10 @@ export function useCanvasDragAndFlowNodes({
     },
     [
       documentRef,
-      flowStore,
       marqueeSelectingRef,
+      scheduleDragFrame,
       setSelectedIds,
       updateDragOverlay,
-      zoomRef,
     ]
   );
 
@@ -416,21 +477,20 @@ export function useCanvasDragAndFlowNodes({
 
   const handleNodeDrag = useCallback(
     (_event: unknown, dragged: Node) => {
-      notifyCanvasBrowserViewportChange(zoomRef.current);
       const instanceId = parseCanvasNodeId(dragged.id);
       if (!instanceId) return;
-      const items = documentRef.current.nodes;
-      const model = nodeById(items, instanceId);
-      if (!model) return;
-      const world = flowPositionToWorld(items, model, dragged.position);
-      const hint = visualDropHint(computeDropHint(items, instanceId, world));
-      setDropHint((current) => (dropHintsEqual(current, hint) ? current : hint));
+      pendingDragHintRef.current = {
+        instanceId,
+        position: dragged.position,
+      };
+      scheduleDragFrame();
     },
-    [documentRef, zoomRef]
+    [scheduleDragFrame]
   );
 
   const handleNodeDragStop = useCallback(
     (_event: unknown, dragged: Node) => {
+      cancelPendingDragFrame();
       const instanceId = parseCanvasNodeId(dragged.id);
       const overlay = dragOverlayRef.current;
       const primary = alignPrimaryRef.current;
@@ -485,7 +545,14 @@ export function useCanvasDragAndFlowNodes({
         );
       });
     },
-    [documentRef, surfaceRef, updateDragOverlay, updateNodes, zoomRef]
+    [
+      cancelPendingDragFrame,
+      documentRef,
+      surfaceRef,
+      updateDragOverlay,
+      updateNodes,
+      zoomRef,
+    ]
   );
 
   const handleNodeDoubleClick = useCallback(

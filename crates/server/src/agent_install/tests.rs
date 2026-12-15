@@ -1050,3 +1050,417 @@ async fn download_archive_from_verified_falls_back_past_sha256_mismatch() {
     assert_eq!(chosen_url, format!("{base}/official"));
     assert_eq!(bytes, valid_payload);
 }
+
+#[tokio::test]
+async fn download_archive_resumes_with_range_after_mid_stream_disconnect() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let full_payload: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+    let total_len = full_payload.len();
+    let cut_at = 20 * 1024;
+    let payload_for_server = full_payload.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_server = attempts.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind range test server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let n = socket.read(&mut req_buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let req_text = String::from_utf8_lossy(&req_buf[..n]);
+            let attempt = attempts_for_server.fetch_add(1, Ordering::SeqCst);
+            let range_start = req_text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("range").then(|| value.trim())
+                })
+                .and_then(|val| val.strip_prefix("bytes="))
+                .and_then(|val| val.strip_suffix('-'))
+                .and_then(|val| val.parse::<usize>().ok());
+
+            if attempt == 0 {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nAccept-Ranges: bytes\r\nETag: \"antigravity-v1\"\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&payload_for_server[..cut_at]).await;
+                let _ = socket.shutdown().await;
+            } else if let Some(start) = range_start {
+                assert_eq!(start, cut_at, "resume request must start at cut offset");
+                assert!(
+                    req_text
+                        .lines()
+                        .any(|l| l.eq_ignore_ascii_case("if-range: \"antigravity-v1\"")),
+                    "resume request should send If-Range ETag: {req_text}"
+                );
+                let remaining = &payload_for_server[start..];
+                let end = total_len - 1;
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {}\r\nETag: \"antigravity-v1\"\r\nConnection: close\r\n\r\n",
+                    remaining.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(remaining).await;
+                let _ = socket.shutdown().await;
+            } else {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&payload_for_server).await;
+                let _ = socket.shutdown().await;
+            }
+        }
+    });
+
+    let url = format!("http://{addr}/cli_windows_x64.exe");
+    let downloaded = download_archive(&url, MAX_MANAGED_TOOL_BYTES)
+        .await
+        .expect("download_archive must resume via Range after mid-stream disconnect");
+    server.abort();
+    assert_eq!(downloaded, full_payload);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn download_archive_succeeds_for_slow_steady_stream_exceeding_chunk_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let chunks = [b"part-1-".as_slice(), b"part-2-", b"part-3-", b"part-4"];
+    let total_len: usize = chunks.iter().map(|c| c.len()).sum();
+    let expected: Vec<u8> = chunks.iter().copied().flatten().copied().collect();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow stream test server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 2048];
+            let _ = socket.read(&mut req_buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            for chunk in chunks {
+                tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                let _ = socket.write_all(chunk).await;
+            }
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    // Total transfer takes ~360ms (> chunk_timeout of 220ms), but every individual
+    // chunk arrives well within chunk_timeout so the download must succeed.
+    let config = DownloadArchiveConfig {
+        headers_timeout: std::time::Duration::from_secs(2),
+        chunk_timeout: std::time::Duration::from_millis(220),
+        max_total_timeout: std::time::Duration::from_secs(5),
+        max_zero_progress_retries: 2,
+        max_total_attempts: 5,
+        retry_backoff_base: std::time::Duration::from_millis(20),
+        resume_delay: std::time::Duration::from_millis(10),
+    };
+    let mut progress_updates = 0usize;
+    let downloaded = download_archive_with_config(
+        &format!("http://{addr}/slow.exe"),
+        MAX_MANAGED_TOOL_BYTES,
+        config,
+        |_downloaded, _total| {
+            progress_updates += 1;
+        },
+    )
+    .await
+    .expect("slow steady stream must not be killed by a fixed total timeout");
+    server.abort();
+    assert_eq!(downloaded, expected);
+    assert!(progress_updates > 0);
+}
+
+#[tokio::test]
+async fn download_archive_recovers_from_chunk_stall_via_range_resume() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let full_payload: Vec<u8> = (0..16 * 1024).map(|i| (i % 199) as u8).collect();
+    let total_len = full_payload.len();
+    let cut_at = 4096;
+    let payload_for_server = full_payload.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_server = attempts.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stall test server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let payload_for_conn = payload_for_server.clone();
+            let attempts_for_conn = attempts_for_server.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                let attempt = attempts_for_conn.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&payload_for_conn[..cut_at]).await;
+                    // Stall silently longer than chunk_timeout.
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                } else {
+                    let start = req_text
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("range").then(|| value.trim())
+                        })
+                        .and_then(|val| val.strip_prefix("bytes="))
+                        .and_then(|val| val.strip_suffix('-'))
+                        .and_then(|val| val.parse::<usize>().ok())
+                        .expect("expected Range resume header");
+                    let remaining = &payload_for_conn[start..];
+                    let end = total_len - 1;
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        remaining.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(remaining).await;
+                    let _ = socket.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let config = DownloadArchiveConfig {
+        headers_timeout: std::time::Duration::from_secs(2),
+        chunk_timeout: std::time::Duration::from_millis(180),
+        max_total_timeout: std::time::Duration::from_secs(5),
+        max_zero_progress_retries: 2,
+        max_total_attempts: 5,
+        retry_backoff_base: std::time::Duration::from_millis(20),
+        resume_delay: std::time::Duration::from_millis(10),
+    };
+    let downloaded = download_archive_with_config(
+        &format!("http://{addr}/stalled.exe"),
+        MAX_MANAGED_TOOL_BYTES,
+        config,
+        |_, _| {},
+    )
+    .await
+    .expect("must recover from mid-stream stall via Range resume");
+    server.abort();
+    assert_eq!(downloaded, full_payload);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn download_archive_resets_buffer_when_server_returns_full_200_on_resume() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let full_payload = b"MZ\x90\x00complete-replacement-payload-bytes".to_vec();
+    let total_len = full_payload.len();
+    let payload_for_server = full_payload.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_server = attempts.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind 200 fallback server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 2048];
+            let n = socket.read(&mut req_buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let attempt = attempts_for_server.fetch_add(1, Ordering::SeqCst);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            if attempt == 0 {
+                let _ = socket.write_all(&payload_for_server[..10]).await;
+            } else {
+                let _ = socket.write_all(&payload_for_server).await;
+            }
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let config = DownloadArchiveConfig {
+        resume_delay: std::time::Duration::from_millis(10),
+        retry_backoff_base: std::time::Duration::from_millis(10),
+        ..DownloadArchiveConfig::default()
+    };
+    let downloaded = download_archive_with_config(
+        &format!("http://{addr}/no-range.exe"),
+        MAX_MANAGED_TOOL_BYTES,
+        config,
+        |_, _| {},
+    )
+    .await
+    .expect("must replace buffer cleanly on full 200 OK retry");
+    server.abort();
+    assert_eq!(downloaded, full_payload);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn download_archive_fails_fast_on_404_and_enforces_streaming_size_limit() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let not_found_attempts = Arc::new(AtomicUsize::new(0));
+    let not_found_for_server = not_found_attempts.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind status/limit server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 2048];
+            let n = socket.read(&mut req_buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let req_text = String::from_utf8_lossy(&req_buf[..n]);
+            let path = req_text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            if path == "/missing" {
+                not_found_for_server.fetch_add(1, Ordering::SeqCst);
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            } else {
+                // Chunked response without Content-Length exceeding a 32-byte limit.
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n28\r\n0123456789012345678901234567890123456789\r\n0\r\n\r\n",
+                    )
+                    .await;
+            }
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let err_404 = download_archive(&format!("http://{addr}/missing"), 1024)
+        .await
+        .expect_err("404 must fail");
+    assert!(err_404.to_string().contains("404"), "got: {err_404}");
+    assert_eq!(
+        not_found_attempts.load(Ordering::SeqCst),
+        1,
+        "non-retryable 404 must fail fast without retrying"
+    );
+
+    let err_limit = download_archive(&format!("http://{addr}/oversize"), 32)
+        .await
+        .expect_err("oversize chunked response must fail");
+    assert!(
+        err_limit.to_string().contains("32 byte size limit"),
+        "got: {err_limit}"
+    );
+    server.abort();
+}
+
+#[test]
+fn parse_content_range_validates_rfc9110_values() {
+    assert_eq!(
+        parse_content_range("bytes 100-199/200"),
+        Some((100, 199, Some(200)))
+    );
+    assert_eq!(parse_content_range("BYTES 0-0/*"), Some((0, 0, None)));
+    assert_eq!(parse_content_range("bytes 200-100/300"), None);
+    assert_eq!(parse_content_range("bytes 0-200/200"), None);
+    assert_eq!(parse_content_range("items 0-10/20"), None);
+    assert_eq!(parse_content_range("bytes */200"), None);
+}
+
+#[tokio::test]
+async fn existing_component_reuses_sha256_verified_antigravity_standalone_binary() {
+    let temp = tempfile::tempdir().unwrap();
+    let user_env = UserEnvironmentLayout::for_home(temp.path());
+    tokio::fs::create_dir_all(&user_env.user_bin).await.unwrap();
+    let payload = b"MZ\x90\x00antigravity-1.5.29-binary";
+    let expected_sha = format!("{:x}", Sha256::digest(payload));
+    let exe_name = if cfg!(windows) {
+        "cli_windows_x64.exe"
+    } else {
+        "antigravity"
+    };
+    let installed_path = user_env.user_bin.join(exe_name);
+    tokio::fs::write(&installed_path, payload).await.unwrap();
+
+    let antigravity = AgentId::parse("antigravity").unwrap();
+    let component = PlannedInstallComponent {
+        component_id: "combined_runtime".to_string(),
+        distribution_kind: PlannedDistributionKind::Binary,
+        version: "1.5.29".to_string(),
+        resolved_source: format!("https://storage.googleapis.com/antigravity-public/{exe_name}"),
+        command: format!("./{exe_name}"),
+        args: vec!["acp".to_string(), "--process-per-session".to_string()],
+        env: BTreeMap::new(),
+        trust: agents::ArtifactTrust::ExpectedSha256 {
+            sha256: expected_sha,
+        },
+    };
+
+    let reused = existing_component(&antigravity, &component, &user_env, &[], None)
+        .await
+        .expect("matching SHA-256 binary must be reused without --version probe");
+    assert_eq!(reused.1, "1.5.29");
+    assert_eq!(
+        reused.0.file_name().and_then(|name| name.to_str()),
+        Some(exe_name)
+    );
+
+    let mut mismatched = component.clone();
+    mismatched.trust = agents::ArtifactTrust::ExpectedSha256 {
+        sha256: "0".repeat(64),
+    };
+    assert!(
+        existing_component(&antigravity, &mismatched, &user_env, &[], None)
+            .await
+            .is_none(),
+        "mismatched SHA-256 binary must not be reused"
+    );
+}

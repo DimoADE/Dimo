@@ -27,6 +27,21 @@ impl ConversationSessionService {
                 "startup recovery: failed to reconcile orphaned connecting conversations"
             );
         }
+        match self.settle_unsettled_imported_turns().await {
+            Ok(settled) if settled > 0 => {
+                tracing::info!(
+                    settled,
+                    "startup recovery: settled legacy imported history turns to completed"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "startup recovery: failed to settle legacy imported history turns"
+                );
+            }
+        }
         let in_flight = ConversationTurnRecord::list_in_flight(pool).await?;
         if in_flight.is_empty() {
             return Ok(0);
@@ -71,10 +86,12 @@ impl ConversationSessionService {
             {
                 Ok(()) => {
                     recovered += 1;
-                    settled_turns.push(super::super::restart_continuation::SettledInterruptedTurn {
-                        turn,
-                        had_pending_user_interaction,
-                    });
+                    settled_turns.push(
+                        super::super::restart_continuation::SettledInterruptedTurn {
+                            turn,
+                            had_pending_user_interaction,
+                        },
+                    );
                 }
                 Err(error) => {
                     failed += 1;
@@ -99,6 +116,81 @@ impl ConversationSessionService {
         }
 
         Ok(recovered)
+    }
+
+    async fn settle_unsettled_imported_turns(&self) -> Result<usize, ConversationServiceError> {
+        let pool = &self.ctx.deployment.db().pool;
+        let unsettled = ConversationTurnRecord::list_unsettled_imported_turns(pool).await?;
+        if unsettled.is_empty() {
+            return Ok(0);
+        }
+
+        let mut settled = 0usize;
+        let mut affected_conversations: std::collections::HashMap<
+            Uuid,
+            std::collections::HashSet<Uuid>,
+        > = std::collections::HashMap::new();
+        for turn in unsettled {
+            let turn_lock = self.turn_lock(turn.conversation_id).await;
+            let _turn_guard = turn_lock.lock().await;
+            let still_pending = ConversationTurnRecord::find_by_id(pool, turn.id)
+                .await?
+                .is_some_and(|current| current.status == "pending");
+            if !still_pending {
+                continue;
+            }
+            if let Err(error) = self
+                .append_event(
+                    turn.conversation_id,
+                    Some(turn.id),
+                    "import",
+                    ConversationEvent::TurnCompleted {
+                        stop_reason: Some("end_turn".to_string()),
+                    },
+                    Some(format!("import-turn-completed-{}", turn.id)),
+                )
+                .await
+            {
+                tracing::warn!(
+                    conversation_id = %turn.conversation_id,
+                    turn_id = %turn.id,
+                    %error,
+                    "startup recovery: failed to settle legacy imported turn"
+                );
+                continue;
+            }
+            settled += 1;
+            affected_conversations
+                .entry(turn.conversation_id)
+                .or_default()
+                .insert(turn.id);
+        }
+
+        for (conversation_id, settled_turn_ids) in affected_conversations {
+            let has_active_turn = ConversationRecord::find_by_id(pool, conversation_id)
+                .await?
+                .and_then(|conv| conv.active_turn_id)
+                .is_some();
+            if has_active_turn {
+                continue;
+            }
+            let latest_was_imported =
+                ConversationTurnRecord::latest_for_conversation(pool, conversation_id)
+                    .await?
+                    .is_some_and(|latest| settled_turn_ids.contains(&latest.id));
+            if latest_was_imported
+                && let Err(error) =
+                    crate::workbench_status::mark_latest_turn_viewed(pool, conversation_id).await
+            {
+                tracing::warn!(
+                    %conversation_id,
+                    %error,
+                    "startup recovery: failed to reconcile settled imported conversation status"
+                );
+            }
+        }
+
+        Ok(settled)
     }
 
     pub(super) async fn conversation_has_live_host_activity(&self, conversation_id: Uuid) -> bool {
@@ -194,7 +286,9 @@ impl ConversationSessionService {
     pub(in crate::service) async fn forget_conversation_runtime(&self, conversation_id: Uuid) {
         super::super::clear_pending_workspace_switch(conversation_id);
         crate::linked_directories::clear_linked_projects_fingerprint(conversation_id);
-        self.ctx.input_edit_locks.clear_conversation(conversation_id);
+        self.ctx
+            .input_edit_locks
+            .clear_conversation(conversation_id);
         self.prune_turn_lock(conversation_id).await;
         self.ctx
             .runtime_states
@@ -442,7 +536,6 @@ impl ConversationSessionService {
         Ok(())
     }
 }
-
 
 /// Handshake has a live process and no ACP mapping yet. A leftover running
 /// Turn with neither mapping nor process can never complete — follow-up must
@@ -838,4 +931,3 @@ pub(super) async fn delete_checkpoints_from_ordinal(
     }
     Ok(())
 }
-

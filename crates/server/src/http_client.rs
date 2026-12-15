@@ -75,6 +75,13 @@ static SHARED_PREVIEW_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| 
     )
 });
 
+static SHARED_DOWNLOAD_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    build_or_fallback(
+        configured_streaming_client_builder(),
+        "shared_download_http_client",
+    )
+});
+
 /// General-purpose outbound HTTP client singleton with bounded pool hygiene.
 pub fn shared_http_client() -> &'static reqwest::Client {
     &SHARED_HTTP_CLIENT
@@ -94,6 +101,12 @@ pub fn shared_loopback_http_client() -> &'static reqwest::Client {
 /// preview proxy responses while maintaining pool hygiene and TCP keepalive.
 pub fn shared_preview_http_client() -> &'static reqwest::Client {
     &SHARED_PREVIEW_HTTP_CLIENT
+}
+
+/// Outbound HTTP client singleton without a fixed total request timeout, for
+/// large streamed artifact downloads that enforce per-chunk idle timeouts.
+pub fn shared_download_http_client() -> &'static reqwest::Client {
+    &SHARED_DOWNLOAD_HTTP_CLIENT
 }
 
 /// Consumes up to [`MAX_DRAIN_BODY_BYTES`] of an ignored response body within a
@@ -137,6 +150,10 @@ mod tests {
         assert!(std::ptr::eq(
             shared_preview_http_client(),
             shared_preview_http_client()
+        ));
+        assert!(std::ptr::eq(
+            shared_download_http_client(),
+            shared_download_http_client()
         ));
     }
 

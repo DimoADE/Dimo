@@ -224,7 +224,7 @@ describe('SessionSettingsSummary', () => {
     ).not.toHaveTextContent('Fast');
   });
 
-  it('opens option rows into secondary lists and toggles Fast in place', async () => {
+  it('opens option rows into hover flyout lists on hover and toggles Fast in place', async () => {
     const user = userEvent.setup();
     const onSelectConfigOption = vi.fn();
     render(
@@ -236,11 +236,11 @@ describe('SessionSettingsSummary', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /本次会话/ }));
-    await user.click(screen.getByText('Model'));
+    await user.hover(screen.getByText('Model'));
     await user.click(await screen.findByRole('menuitem', { name: '5.6 Sol' }));
     expect(onSelectConfigOption).toHaveBeenCalledWith('model', 'sol');
 
-    await user.click(screen.getByText('推理强度'));
+    await user.hover(screen.getByText('推理强度'));
     await user.click(await screen.findByRole('menuitem', { name: '中' }));
     expect(onSelectConfigOption).toHaveBeenCalledWith(
       'reasoning_effort',
@@ -378,7 +378,7 @@ describe('SessionSettingsSummary', () => {
     expect(onSelectMode).toHaveBeenCalledWith('bypassPermissions');
   });
 
-  it('renders the labeled left AgentRail with a right detail card and resets drill-down when switching agents', async () => {
+  it('renders the icon-only left AgentRail with a right detail card and closes hover flyouts when switching agents', async () => {
     const user = userEvent.setup();
     const onChangeExecutorProfile = vi.fn();
     render(
@@ -439,12 +439,14 @@ describe('SessionSettingsSummary', () => {
     expect(outerPopover).not.toHaveClass('border-2');
     expect(layeredShell).toHaveClass('flex', 'min-h-[9.5rem]', 'items-stretch');
     expect(railContainer).toHaveClass(
+      'max-h-[min(214px,var(--radix-popover-content-available-height,214px))]',
       'overflow-y-auto',
       '[scrollbar-width:none]',
       '[&::-webkit-scrollbar]:hidden'
     );
     expect(railContainer).toHaveAttribute('data-overlay-scrollbar', 'off');
     expect(railContainer.parentElement).toHaveClass(
+      'w-11',
       'border-r',
       'border-border/70',
       'bg-muted'
@@ -453,16 +455,30 @@ describe('SessionSettingsSummary', () => {
     expect(within(detailCard).getByText('Claude Code')).toBeInTheDocument();
     expect(within(detailCard).getByText('Model')).toBeInTheDocument();
 
-    await user.click(within(detailCard).getByText('Model'));
+    await user.hover(within(detailCard).getByText('Model'));
+    const solItem = await screen.findByRole('menuitem', { name: '5.6 Sol' });
+    expect(solItem).toBeInTheDocument();
     expect(
-      within(detailCard).getByRole('menuitem', { name: '5.6 Sol' })
-    ).toBeInTheDocument();
+      solItem.closest('[data-session-settings-submenu="true"]')
+    ).toHaveClass('z-[10001]');
+
+    // Dragging vertically inside the Agent rail scrolls it without accidentally switching Agents.
+    railContainer.scrollTop = 20;
+    fireEvent.pointerDown(railContainer, { button: 0, clientY: 100 });
+    fireEvent.pointerMove(window, { clientY: 60 });
+    expect(railContainer.scrollTop).toBe(60);
+    fireEvent.pointerUp(window, { clientY: 60 });
+    fireEvent.click(screen.getByRole('radio', { name: 'Codex' }));
+    expect(onChangeExecutorProfile).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('radio', { name: 'Codex' }));
     expect(onChangeExecutorProfile).toHaveBeenCalledWith({
       executor: 'codex',
       variant: null,
     });
+    expect(
+      screen.queryByRole('menuitem', { name: '5.6 Sol' })
+    ).not.toBeInTheDocument();
     expect(within(detailCard).getByText('Model')).toBeInTheDocument();
     expect(
       screen.getByRole('radiogroup', { name: '切换 Agent' })
@@ -684,7 +700,7 @@ describe('SessionSettingsSummary', () => {
     expect(onSelectInstance).toHaveBeenCalledWith('claude-work');
   });
 
-  it('opens provider/model catalogs as a provider list, then that provider’s models', async () => {
+  it('opens provider/model catalogs as a hover provider list, then that provider’s models on hover', async () => {
     const user = userEvent.setup();
     const onSelectConfigOption = vi.fn();
     render(
@@ -718,9 +734,11 @@ describe('SessionSettingsSummary', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /本次会话/ }));
-    await user.click(screen.getByText('Model'));
+    await user.hover(screen.getByText('Model'));
 
-    expect(screen.getByTestId('model-provider-google')).toBeInTheDocument();
+    expect(
+      await screen.findByTestId('model-provider-google')
+    ).toBeInTheDocument();
     expect(screen.getByTestId('model-provider-opencode')).toBeInTheDocument();
     expect(
       screen.getByTestId('model-provider-dimo-modelrouter')
@@ -732,7 +750,7 @@ describe('SessionSettingsSummary', () => {
       screen.queryByRole('menuitem', { name: 'google/Gemini 2.5 Flash' })
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('model-provider-google'));
+    await user.hover(screen.getByTestId('model-provider-google'));
 
     const flash = await screen.findByRole('menuitem', {
       name: 'Gemini 2.5 Flash',

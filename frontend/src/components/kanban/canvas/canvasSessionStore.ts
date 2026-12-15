@@ -32,9 +32,17 @@ function sessionRevision(
   ].join('\0');
 }
 
-export function createCanvasSessionStore(): CanvasSessionStore {
+export function createCanvasSessionStore(
+  initialSessions?: ReadonlyMap<string, KanbanProjectSessionRecord>,
+  initialReady = true
+): CanvasSessionStore {
   let sessions = new Map<string, KanbanProjectRecordSnapshot>();
-  let sessionsReady = true;
+  if (initialSessions) {
+    for (const [id, session] of initialSessions) {
+      sessions.set(id, { session, revision: sessionRevision(session) });
+    }
+  }
+  let sessionsReady = initialReady;
   const listeners = new Map<string, Set<() => void>>();
 
   const notify = (sessionId: string) => {

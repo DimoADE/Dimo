@@ -1,5 +1,14 @@
-import { Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { Check, ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentSessionConfigOption } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
@@ -10,6 +19,7 @@ import {
 } from '@/features/conversation/conversationStore';
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
@@ -48,12 +58,11 @@ type SummaryItem = {
   isModel: boolean;
 };
 
-type DrillView =
-  | { kind: 'mode' }
-  | { kind: 'option'; optionKey: string }
-  | { kind: 'provider'; optionKey: string; provider: string }
-  | { kind: 'instance' }
-  | { kind: 'persona-config' };
+const HOVER_CLOSE_DELAY_MS = 180;
+const AGENT_RAIL_DRAG_THRESHOLD_PX = 4;
+
+const SUBMENU_CONTENT_CLASS =
+  'z-[10001] max-h-[min(18rem,var(--radix-popover-content-available-height,18rem))] w-auto min-w-[11rem] max-w-[17rem] overflow-y-auto overscroll-contain rounded-lg border border-border/80 bg-popover p-1.5 text-popover-foreground';
 
 export type SessionPersona = {
   name: string;
@@ -191,8 +200,8 @@ const OPTION_ROW_CLASS =
 /**
  * Compact master-detail entry point for composer session settings.
  * The closed pill surfaces Agent icon, active model/agent name (with Fast flow
- * when active), and reasoning effort; the open popover pairs a labeled left
- * Agent rail with an in-place drill-down detail pane for Session Mode, Model,
+ * when active), and reasoning effort; the open popover pairs an icon-only left
+ * Agent rail with hover-triggered option flyout menus for Session Mode, Model,
  * Thinking Level, provider instances, and boolean toggles.
  */
 export function SessionSettingsSummary({
@@ -236,7 +245,86 @@ export function SessionSettingsSummary({
 }) {
   const { t } = useTranslation(['tasks', 'common', 'settings']);
   const [open, setOpen] = useState(false);
-  const [drillStack, setDrillStack] = useState<DrillView[]>([]);
+  const [activeSubmenu, setActiveSubmenu] = useState<string | null>(null);
+  const [activeProvider, setActiveProvider] = useState<string | null>(null);
+  const [personaConfigOpen, setPersonaConfigOpen] = useState(false);
+
+  const closeTimerRef = useRef<number | null>(null);
+  const providerCloseTimerRef = useRef<number | null>(null);
+  const personaCloseTimerRef = useRef<number | null>(null);
+
+  const clearTimer = (ref: { current: number | null }) => {
+    if (ref.current !== null) {
+      window.clearTimeout(ref.current);
+      ref.current = null;
+    }
+  };
+
+  const clearAllTimers = useCallback(() => {
+    clearTimer(closeTimerRef);
+    clearTimer(providerCloseTimerRef);
+    clearTimer(personaCloseTimerRef);
+  }, []);
+
+  useEffect(() => clearAllTimers, [clearAllTimers]);
+
+  const closeAllSubmenus = useCallback(() => {
+    clearAllTimers();
+    setActiveProvider(null);
+    setActiveSubmenu(null);
+    setPersonaConfigOpen(false);
+  }, [clearAllTimers]);
+
+  const openSubmenu = useCallback((id: string) => {
+    clearTimer(closeTimerRef);
+    clearTimer(providerCloseTimerRef);
+    clearTimer(personaCloseTimerRef);
+    setActiveSubmenu((current) => {
+      if (current !== id) {
+        setActiveProvider(null);
+      }
+      return id;
+    });
+  }, []);
+
+  const scheduleCloseSubmenu = useCallback(() => {
+    clearTimer(closeTimerRef);
+    closeTimerRef.current = window.setTimeout(() => {
+      setActiveProvider(null);
+      setActiveSubmenu(null);
+      closeTimerRef.current = null;
+    }, HOVER_CLOSE_DELAY_MS);
+  }, []);
+
+  const openProviderSubmenu = useCallback((provider: string) => {
+    clearTimer(closeTimerRef);
+    clearTimer(providerCloseTimerRef);
+    clearTimer(personaCloseTimerRef);
+    setActiveProvider(provider);
+  }, []);
+
+  const scheduleCloseProvider = useCallback(() => {
+    clearTimer(providerCloseTimerRef);
+    providerCloseTimerRef.current = window.setTimeout(() => {
+      setActiveProvider(null);
+      providerCloseTimerRef.current = null;
+    }, HOVER_CLOSE_DELAY_MS);
+  }, []);
+
+  const openPersonaConfigSubmenu = useCallback(() => {
+    clearTimer(personaCloseTimerRef);
+    setPersonaConfigOpen(true);
+  }, []);
+
+  const scheduleClosePersonaConfig = useCallback(() => {
+    clearTimer(personaCloseTimerRef);
+    personaCloseTimerRef.current = window.setTimeout(() => {
+      setPersonaConfigOpen(false);
+      setActiveSubmenu(null);
+      setActiveProvider(null);
+      personaCloseTimerRef.current = null;
+    }, HOVER_CLOSE_DELAY_MS);
+  }, []);
 
   const activeModeId = selectedMode ?? sessionModes?.current ?? null;
   const visibleOptions = useMemo(
@@ -480,285 +568,165 @@ export function SessionSettingsSummary({
         ? `${t('sessionSettings.title')}: ${summaryText}`
         : t('sessionSettings.title');
 
-  const pushView = (view: DrillView) => {
-    setDrillStack((prev) => [...prev, view]);
-  };
-  const popView = () => {
-    setDrillStack((prev) => prev.slice(0, -1));
-  };
-  const resetToParentAfterPick = () => {
-    setDrillStack((prev) => {
-      if (prev.length === 0) return prev;
-      const top = prev[prev.length - 1];
-      if (top.kind === 'provider') {
-        return prev.slice(0, -2);
-      }
-      return prev.slice(0, -1);
-    });
-  };
-
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (!nextOpen) {
-      setDrillStack([]);
+      closeAllSubmenus();
     }
   };
 
-  const activeView = drillStack[drillStack.length - 1] ?? null;
+  const closeActiveFlyout = () => {
+    clearTimer(closeTimerRef);
+    clearTimer(providerCloseTimerRef);
+    setActiveProvider(null);
+    setActiveSubmenu(null);
+  };
 
-  const renderSessionControlRows = () => (
-    <div className="space-y-0.5 p-1.5">
-      {onSelectMode && presentableModes.length > 0 ? (
-        <DetailDrillRow
-          label={t('sessionModeSelector.title')}
-          value={activeMode?.label ?? t('sessionModeSelector.fallbackLabel')}
-          highlightWarning={Boolean(
-            activeMode && isUnrestrictedMode(activeMode)
-          )}
+  const renderInstanceChoices = () => {
+    if (!showInstanceRow || !providerInstanceConfig || !activeInstanceOption) {
+      return null;
+    }
+    return providerInstanceConfig.options.map((option) => {
+      const active = option.instanceId === activeInstanceOption.instanceId;
+      return (
+        <button
+          key={option.instanceId}
+          type="button"
+          role="menuitem"
+          data-testid={`session-settings-instance-option-${option.instanceId}`}
+          disabled={disabled || providerInstanceConfig.disabled}
+          onClick={() => {
+            providerInstanceConfig.onSelectInstance(option.instanceId);
+            closeActiveFlyout();
+          }}
+          className={cn(OPTION_ROW_CLASS, active && 'bg-accent/55')}
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span
+              className={cn(
+                'truncate text-[13px] text-foreground',
+                active && 'font-medium'
+              )}
+            >
+              {option.displayName}
+            </span>
+            {option.isDefault ? (
+              <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {t('settings:providerInstances.defaultBadge', {
+                  defaultValue: '默认',
+                })}
+              </span>
+            ) : null}
+          </span>
+          {active ? (
+            <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
+          ) : null}
+        </button>
+      );
+    });
+  };
+
+  const renderOptionChoices = (targetRow: ConfigRow): ReactNode => {
+    if (!onSelectConfigOption) return null;
+    const rawChoices = resolvedConfigOptionChoices(
+      targetRow.option,
+      visibleOptions,
+      pending
+    );
+    const { displayChoices, presentedActiveValue } = configOptionDisplayState(
+      targetRow.option,
+      pending[targetRow.option.key] ?? null,
+      rawChoices
+    );
+
+    if (isEffortOption(targetRow.option)) {
+      const orderedEffortChoices = orderChoicesByEffort(
+        displayChoices.map((choice) => ({
+          value: choice.value,
+          label: effortLabel(choice.value, choice.name),
+          description: choice.description,
+        }))
+      );
+      return orderedEffortChoices.map((choice) => (
+        <FlyoutOptionItem
+          key={choice.value}
+          label={choice.label}
+          description={choice.description}
+          active={choice.value === presentedActiveValue}
           disabled={disabled}
-          onClick={() => pushView({ kind: 'mode' })}
+          onClick={() => {
+            onSelectConfigOption(targetRow.option.key, choice.value);
+            closeActiveFlyout();
+          }}
         />
-      ) : null}
-      {configRows.map((row) =>
-        row.toggleValues ? (
-          <ToggleRow
-            key={row.option.key}
-            row={row}
-            disabled={disabled}
-            onSelect={onSelectConfigOption!}
-          />
-        ) : (
-          <DetailDrillRow
-            key={row.option.key}
-            label={row.option.label}
-            value={row.activeLabel}
-            disabled={disabled}
-            onClick={() =>
-              pushView({ kind: 'option', optionKey: row.option.key })
-            }
-          />
-        )
-      )}
-    </div>
-  );
-
-  const renderDrillContent = (): ReactNode => {
-    if (
-      activeView?.kind === 'mode' &&
-      onSelectMode &&
-      presentableModes.length > 0
-    ) {
-      return (
-        <SecondaryListView
-          title={t('sessionModeSelector.title')}
-          backLabel={t('readyContent.back', { defaultValue: '返回' })}
-          onBack={popView}
-        >
-          {presentableModes.map((mode) => {
-            const active = mode.id === activeModeId;
-            const unrestricted = isUnrestrictedMode(mode);
-            return (
-              <SecondaryListItem
-                key={mode.id}
-                label={mode.label}
-                description={mode.description}
-                active={active}
-                highlightWarning={unrestricted}
-                disabled={disabled}
-                onClick={() => {
-                  onSelectMode(mode.id);
-                  resetToParentAfterPick();
-                }}
-              />
-            );
-          })}
-        </SecondaryListView>
-      );
+      ));
     }
 
-    if (
-      activeView?.kind === 'instance' &&
-      showInstanceRow &&
-      providerInstanceConfig &&
-      activeInstanceOption
-    ) {
+    const grouped = isModelOption(targetRow.option)
+      ? groupProviderModelChoices(displayChoices)
+      : null;
+
+    if (grouped) {
       return (
-        <SecondaryListView
-          title={t('sessionCreation.instanceLabel', { defaultValue: '实例' })}
-          backLabel={t('readyContent.back', { defaultValue: '返回' })}
-          onBack={popView}
-        >
-          {providerInstanceConfig.options.map((option) => {
-            const active =
-              option.instanceId === activeInstanceOption.instanceId;
+        <>
+          {grouped.plain.map((choice) => (
+            <FlyoutOptionItem
+              key={choice.value}
+              label={choice.name}
+              description={choice.description}
+              active={choice.value === presentedActiveValue}
+              disabled={disabled}
+              onMouseEnter={() => {
+                clearTimer(providerCloseTimerRef);
+                setActiveProvider(null);
+              }}
+              onClick={() => {
+                onSelectConfigOption(targetRow.option.key, choice.value);
+                closeActiveFlyout();
+              }}
+            />
+          ))}
+          {grouped.providers.map((group) => {
+            const groupActive = group.models.some(
+              (model) => model.value === presentedActiveValue
+            );
+            const providerOpen = activeProvider === group.provider;
             return (
-              <button
-                key={option.instanceId}
-                type="button"
-                role="menuitem"
-                data-testid={`session-settings-instance-option-${option.instanceId}`}
-                disabled={disabled || providerInstanceConfig.disabled}
-                onClick={() => {
-                  providerInstanceConfig.onSelectInstance(option.instanceId);
-                  resetToParentAfterPick();
+              <HoverSubmenu
+                key={group.provider}
+                open={providerOpen}
+                ariaLabel={group.provider}
+                onContentMouseEnter={() => openProviderSubmenu(group.provider)}
+                onContentMouseLeave={() => {
+                  scheduleCloseProvider();
+                  scheduleCloseSubmenu();
                 }}
-                className={cn(OPTION_ROW_CLASS, active && 'bg-accent/55')}
-              >
-                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <span
-                    className={cn(
-                      'truncate text-[13px] text-foreground',
-                      active && 'font-medium'
-                    )}
-                  >
-                    {option.displayName}
-                  </span>
-                  {option.isDefault ? (
-                    <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                      {t('settings:providerInstances.defaultBadge', {
-                        defaultValue: '默认',
-                      })}
-                    </span>
-                  ) : null}
-                </span>
-                {active ? (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
-                ) : null}
-              </button>
-            );
-          })}
-        </SecondaryListView>
-      );
-    }
-
-    if (
-      (activeView?.kind === 'option' || activeView?.kind === 'provider') &&
-      onSelectConfigOption
-    ) {
-      const targetRow = configRows.find(
-        (candidate) =>
-          candidate.option.key === activeView.optionKey &&
-          !candidate.toggleValues
-      );
-      if (targetRow) {
-        const rawChoices = resolvedConfigOptionChoices(
-          targetRow.option,
-          visibleOptions,
-          pending
-        );
-        const { displayChoices, presentedActiveValue } =
-          configOptionDisplayState(
-            targetRow.option,
-            pending[targetRow.option.key] ?? null,
-            rawChoices
-          );
-
-        if (isEffortOption(targetRow.option)) {
-          const orderedEffortChoices = orderChoicesByEffort(
-            displayChoices.map((choice) => ({
-              value: choice.value,
-              label: effortLabel(choice.value, choice.name),
-              description: choice.description,
-            }))
-          );
-          return (
-            <SecondaryListView
-              title={targetRow.option.label}
-              backLabel={t('readyContent.back', { defaultValue: '返回' })}
-              onBack={popView}
-            >
-              {orderedEffortChoices.map((choice) => (
-                <SecondaryListItem
-                  key={choice.value}
-                  label={choice.label}
-                  description={choice.description}
-                  active={choice.value === presentedActiveValue}
-                  disabled={disabled}
-                  onClick={() => {
-                    onSelectConfigOption(targetRow.option.key, choice.value);
-                    resetToParentAfterPick();
-                  }}
-                />
-              ))}
-            </SecondaryListView>
-          );
-        }
-
-        const grouped = isModelOption(targetRow.option)
-          ? groupProviderModelChoices(displayChoices)
-          : null;
-
-        if (activeView.kind === 'provider' && grouped) {
-          const group = grouped.providers.find(
-            (candidate) => candidate.provider === activeView.provider
-          );
-          if (group) {
-            return (
-              <SecondaryListView
-                title={group.provider}
-                backLabel={t('readyContent.back', { defaultValue: '返回' })}
-                onBack={popView}
-              >
-                {group.models.map((choice, index) => (
-                  <SecondaryListItem
-                    key={`${choice.value}:${index}`}
-                    label={choice.name}
-                    description={choice.description}
-                    active={choice.value === presentedActiveValue}
-                    disabled={disabled}
-                    onClick={() => {
-                      onSelectConfigOption(targetRow.option.key, choice.value);
-                      resetToParentAfterPick();
-                    }}
-                  />
-                ))}
-              </SecondaryListView>
-            );
-          }
-        }
-
-        if (grouped) {
-          return (
-            <SecondaryListView
-              title={targetRow.option.label}
-              backLabel={t('readyContent.back', { defaultValue: '返回' })}
-              onBack={popView}
-            >
-              {grouped.plain.map((choice) => (
-                <SecondaryListItem
-                  key={choice.value}
-                  label={choice.name}
-                  description={choice.description}
-                  active={choice.value === presentedActiveValue}
-                  disabled={disabled}
-                  onClick={() => {
-                    onSelectConfigOption(targetRow.option.key, choice.value);
-                    resetToParentAfterPick();
-                  }}
-                />
-              ))}
-              {grouped.providers.map((group) => {
-                const groupActive = group.models.some(
-                  (model) => model.value === presentedActiveValue
-                );
-                return (
+                trigger={
                   <button
-                    key={group.provider}
                     type="button"
                     role="menuitem"
+                    aria-haspopup="menu"
+                    aria-expanded={providerOpen}
                     data-testid={`model-provider-${group.provider}`}
                     title={group.provider}
                     disabled={disabled}
-                    onClick={() =>
-                      pushView({
-                        kind: 'provider',
-                        optionKey: targetRow.option.key,
-                        provider: group.provider,
-                      })
-                    }
+                    onMouseEnter={() => {
+                      if (!disabled) openProviderSubmenu(group.provider);
+                    }}
+                    onMouseLeave={scheduleCloseProvider}
+                    onClick={() => {
+                      if (!disabled) openProviderSubmenu(group.provider);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowRight' && !disabled) {
+                        event.preventDefault();
+                        openProviderSubmenu(group.provider);
+                      }
+                    }}
                     className={cn(
                       OPTION_ROW_CLASS,
-                      groupActive && 'bg-accent/55'
+                      (groupActive || providerOpen) && 'bg-accent/55',
+                      providerOpen && 'bg-accent'
                     )}
                   >
                     <span
@@ -776,56 +744,130 @@ export function SessionSettingsSummary({
                       <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                     </span>
                   </button>
-                );
-              })}
-            </SecondaryListView>
-          );
-        }
-
-        return (
-          <SecondaryListView
-            title={targetRow.option.label}
-            backLabel={t('readyContent.back', { defaultValue: '返回' })}
-            onBack={popView}
-          >
-            {displayChoices.map((choice: DisplayChoice) => (
-              <SecondaryListItem
-                key={choice.value}
-                label={choice.name}
-                description={choice.description}
-                active={choice.value === presentedActiveValue}
-                disabled={disabled}
-                onClick={() => {
-                  onSelectConfigOption(targetRow.option.key, choice.value);
-                  resetToParentAfterPick();
-                }}
-              />
-            ))}
-          </SecondaryListView>
-        );
-      }
-    }
-
-    if (
-      activeView?.kind === 'persona-config' &&
-      showPersonaOnly &&
-      hasSessionControls
-    ) {
-      return (
-        <SecondaryListView
-          title={t('sessionSettings.sessionConfig')}
-          backLabel={t('readyContent.back', { defaultValue: '返回' })}
-          onBack={popView}
-        >
-          {renderSessionControlRows()}
-        </SecondaryListView>
+                }
+              >
+                {group.models.map((choice, index) => (
+                  <FlyoutOptionItem
+                    key={`${choice.value}:${index}`}
+                    label={choice.name}
+                    description={choice.description}
+                    active={choice.value === presentedActiveValue}
+                    disabled={disabled}
+                    onClick={() => {
+                      onSelectConfigOption(targetRow.option.key, choice.value);
+                      closeActiveFlyout();
+                    }}
+                  />
+                ))}
+              </HoverSubmenu>
+            );
+          })}
+        </>
       );
     }
 
-    return null;
+    return displayChoices.map((choice: DisplayChoice) => (
+      <FlyoutOptionItem
+        key={choice.value}
+        label={choice.name}
+        description={choice.description}
+        active={choice.value === presentedActiveValue}
+        disabled={disabled}
+        onClick={() => {
+          onSelectConfigOption(targetRow.option.key, choice.value);
+          closeActiveFlyout();
+        }}
+      />
+    ));
   };
 
-  const secondaryContent = renderDrillContent();
+  const renderSessionControlRows = () => (
+    <div className="space-y-0.5 p-1.5">
+      {onSelectMode && presentableModes.length > 0 ? (
+        <HoverSubmenu
+          open={activeSubmenu === 'mode'}
+          ariaLabel={t('sessionModeSelector.title')}
+          onContentMouseEnter={() => openSubmenu('mode')}
+          onContentMouseLeave={scheduleCloseSubmenu}
+          trigger={
+            <DetailHoverRow
+              label={t('sessionModeSelector.title')}
+              value={activeMode?.label ?? t('sessionModeSelector.fallbackLabel')}
+              highlightWarning={Boolean(
+                activeMode && isUnrestrictedMode(activeMode)
+              )}
+              active={activeSubmenu === 'mode'}
+              disabled={disabled}
+              onOpen={() => openSubmenu('mode')}
+              onScheduleClose={scheduleCloseSubmenu}
+            />
+          }
+        >
+          {presentableModes.map((mode) => {
+            const active = mode.id === activeModeId;
+            const unrestricted = isUnrestrictedMode(mode);
+            return (
+              <FlyoutOptionItem
+                key={mode.id}
+                label={mode.label}
+                description={mode.description}
+                active={active}
+                highlightWarning={unrestricted}
+                disabled={disabled}
+                onClick={() => {
+                  onSelectMode(mode.id);
+                  closeActiveFlyout();
+                }}
+              />
+            );
+          })}
+        </HoverSubmenu>
+      ) : null}
+      {configRows.map((row) =>
+        row.toggleValues ? (
+          <ToggleRow
+            key={row.option.key}
+            row={row}
+            disabled={disabled}
+            onHover={closeActiveFlyout}
+            onSelect={onSelectConfigOption!}
+          />
+        ) : (
+          <HoverSubmenu
+            key={row.option.key}
+            open={activeSubmenu === `option:${row.option.key}`}
+            ariaLabel={row.option.label}
+            onContentMouseEnter={() => openSubmenu(`option:${row.option.key}`)}
+            onContentMouseLeave={scheduleCloseSubmenu}
+            trigger={
+              <DetailHoverRow
+                label={row.option.label}
+                value={row.activeLabel}
+                active={activeSubmenu === `option:${row.option.key}`}
+                disabled={disabled}
+                onOpen={() => openSubmenu(`option:${row.option.key}`)}
+                onScheduleClose={scheduleCloseSubmenu}
+              />
+            }
+          >
+            {renderOptionChoices(row)}
+          </HoverSubmenu>
+        )
+      )}
+    </div>
+  );
+
+  const preventDismissFromSubmenu = (event: {
+    target: EventTarget | null;
+    preventDefault: () => void;
+  }) => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-session-settings-submenu]')
+    ) {
+      event.preventDefault();
+    }
+  };
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -878,162 +920,351 @@ export function SessionSettingsSummary({
         side={dropdownSide}
         align={dropdownAlign}
         sideOffset={8}
+        onPointerDownOutside={preventDismissFromSubmenu}
+        onInteractOutside={preventDismissFromSubmenu}
         onEscapeKeyDown={(event) => {
-          if (drillStack.length > 0) {
+          if (activeProvider) {
             event.preventDefault();
-            popView();
+            clearTimer(providerCloseTimerRef);
+            setActiveProvider(null);
+            return;
+          }
+          if (activeSubmenu) {
+            event.preventDefault();
+            closeActiveFlyout();
+            return;
+          }
+          if (personaConfigOpen) {
+            event.preventDefault();
+            clearTimer(personaCloseTimerRef);
+            setPersonaConfigOpen(false);
           }
         }}
         className={cn(
           'overflow-hidden rounded-lg border border-border/80 bg-popover p-0 text-popover-foreground',
           showAgentRail
-            ? 'w-[min(26rem,calc(100vw-2rem))]'
+            ? 'w-[min(20.5rem,calc(100vw-2rem))]'
             : 'w-[min(18.5rem,calc(100vw-2rem))]'
         )}
       >
         {showPersonaOnly && persona ? (
           <div className="flex max-h-[min(20rem,var(--radix-popover-content-available-height,20rem))] flex-col overflow-hidden bg-popover">
-            {secondaryContent ?? (
-              <div className="space-y-0.5 overflow-y-auto p-1.5">
-                <PersonaFact
-                  label={t('sessionSettings.personaName')}
-                  value={persona.name}
-                />
-                <PersonaFact
-                  label={t('sessionSettings.personaAgent')}
-                  value={
-                    <>
-                      <AgentIcon
-                        agent={persona.agentName}
-                        className="h-4 w-4 shrink-0"
-                      />
-                      <span className="truncate">
-                        {getAgentName(persona.agentName)}
-                      </span>
-                    </>
-                  }
-                />
-                {showInstanceRow && activeInstanceOption ? (
-                  <DetailDrillRow
-                    testId="session-settings-instance-trigger"
-                    label={t('sessionCreation.instanceLabel', {
-                      defaultValue: '实例',
-                    })}
-                    value={activeInstanceOption.displayName}
-                    disabled={
-                      disabled || Boolean(providerInstanceConfig?.disabled)
-                    }
-                    onClick={() => pushView({ kind: 'instance' })}
-                  />
-                ) : null}
-                {hasSessionControls ? (
+            <div className="space-y-0.5 overflow-y-auto p-1.5">
+              <PersonaFact
+                label={t('sessionSettings.personaName')}
+                value={persona.name}
+              />
+              <PersonaFact
+                label={t('sessionSettings.personaAgent')}
+                value={
                   <>
-                    <div className="mx-2 my-1 h-px bg-border/70" />
-                    <DetailDrillRow
-                      label={t('sessionSettings.sessionConfig')}
-                      value=""
-                      disabled={disabled}
-                      onClick={() => pushView({ kind: 'persona-config' })}
+                    <AgentIcon
+                      agent={persona.agentName}
+                      className="h-4 w-4 shrink-0"
                     />
+                    <span className="truncate">
+                      {getAgentName(persona.agentName)}
+                    </span>
                   </>
-                ) : null}
-              </div>
-            )}
+                }
+              />
+              {showInstanceRow && activeInstanceOption ? (
+                <HoverSubmenu
+                  open={activeSubmenu === 'instance'}
+                  ariaLabel={t('sessionCreation.instanceLabel', {
+                    defaultValue: '实例',
+                  })}
+                  onContentMouseEnter={() => openSubmenu('instance')}
+                  onContentMouseLeave={scheduleCloseSubmenu}
+                  trigger={
+                    <DetailHoverRow
+                      testId="session-settings-instance-trigger"
+                      label={t('sessionCreation.instanceLabel', {
+                        defaultValue: '实例',
+                      })}
+                      value={activeInstanceOption.displayName}
+                      active={activeSubmenu === 'instance'}
+                      disabled={
+                        disabled || Boolean(providerInstanceConfig?.disabled)
+                      }
+                      onOpen={() => openSubmenu('instance')}
+                      onScheduleClose={scheduleCloseSubmenu}
+                    />
+                  }
+                >
+                  {renderInstanceChoices()}
+                </HoverSubmenu>
+              ) : null}
+              {hasSessionControls ? (
+                <>
+                  <div className="mx-2 my-1 h-px bg-border/70" />
+                  <HoverSubmenu
+                    open={personaConfigOpen}
+                    ariaLabel={t('sessionSettings.sessionConfig')}
+                    contentClassName="w-[min(17rem,calc(100vw-2rem))] p-0"
+                    onContentMouseEnter={openPersonaConfigSubmenu}
+                    onContentMouseLeave={scheduleClosePersonaConfig}
+                    trigger={
+                      <DetailHoverRow
+                        label={t('sessionSettings.sessionConfig')}
+                        value=""
+                        active={personaConfigOpen}
+                        disabled={disabled}
+                        onOpen={openPersonaConfigSubmenu}
+                        onScheduleClose={scheduleClosePersonaConfig}
+                      />
+                    }
+                  >
+                    {renderSessionControlRows()}
+                  </HoverSubmenu>
+                </>
+              ) : null}
+            </div>
           </div>
         ) : showAgentRail && agentRail ? (
           <div
             data-testid="session-settings-layered-shell"
             className="flex min-h-[9.5rem] items-stretch bg-popover"
           >
-            <div className="w-[8.5rem] shrink-0 border-r border-border/70 bg-muted">
-              <div
-                data-testid="session-settings-agent-rail"
-                data-overlay-scrollbar="off"
-                className="max-h-[min(20rem,var(--radix-popover-content-available-height,20rem))] overflow-y-auto overflow-x-hidden overscroll-contain p-1.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:h-0 [&::-webkit-scrollbar]:w-0"
-              >
+            <div className="w-11 shrink-0 border-r border-border/70 bg-muted">
+              <DragScrollAgentRailContainer>
                 <AgentRail
                   profiles={agentRail.profiles}
                   effectiveExecutorProfile={agentRail.effectiveExecutorProfile}
                   onChangeExecutorProfile={(profile) => {
-                    setDrillStack([]);
+                    closeAllSubmenus();
                     agentRail.onChangeExecutorProfile(profile);
                   }}
                   disabled={disabled}
                   selectableAgents={agentRail.selectableAgents}
                 />
-              </div>
+              </DragScrollAgentRailContainer>
             </div>
             <div
               data-testid="session-settings-detail-card"
               className="flex max-h-[min(20rem,var(--radix-popover-content-available-height,20rem))] min-w-0 flex-1 flex-col overflow-hidden bg-popover"
             >
-              {secondaryContent ?? (
-                <>
-                  <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
-                    <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-                      {selectedAgentLabel}
-                    </span>
-                    {showInstanceRow && activeInstanceOption ? (
+              <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
+                <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+                  {selectedAgentLabel}
+                </span>
+                {showInstanceRow && activeInstanceOption ? (
+                  <HoverSubmenu
+                    open={activeSubmenu === 'instance'}
+                    ariaLabel={t('sessionCreation.instanceLabel', {
+                      defaultValue: '实例',
+                    })}
+                    anchorClassName="inline-flex w-auto max-w-[7.5rem] shrink-0"
+                    onContentMouseEnter={() => openSubmenu('instance')}
+                    onContentMouseLeave={scheduleCloseSubmenu}
+                    trigger={
                       <button
                         type="button"
+                        aria-haspopup="menu"
+                        aria-expanded={activeSubmenu === 'instance'}
                         data-testid="session-settings-instance-trigger"
                         disabled={
                           disabled || Boolean(providerInstanceConfig?.disabled)
                         }
-                        onClick={() => pushView({ kind: 'instance' })}
-                        className="inline-flex max-w-[7.5rem] shrink-0 items-center gap-0.5 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50"
+                        onMouseEnter={() => {
+                          if (!disabled && !providerInstanceConfig?.disabled) {
+                            openSubmenu('instance');
+                          }
+                        }}
+                        onMouseLeave={scheduleCloseSubmenu}
+                        onClick={() => {
+                          if (!disabled && !providerInstanceConfig?.disabled) {
+                            openSubmenu('instance');
+                          }
+                        }}
+                        className={cn(
+                          'inline-flex max-w-[7.5rem] shrink-0 items-center gap-0.5 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50',
+                          activeSubmenu === 'instance' && 'bg-accent'
+                        )}
                       >
                         <span className="truncate">
                           {activeInstanceOption.displayName}
                         </span>
                         <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
                       </button>
-                    ) : null}
+                    }
+                  >
+                    {renderInstanceChoices()}
+                  </HoverSubmenu>
+                ) : null}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {hasSessionControls ? (
+                  renderSessionControlRows()
+                ) : (
+                  <div className="px-3 py-2.5 text-xs text-muted-foreground">
+                    {controlsLoading
+                      ? t('sessionCreation.controlsLoading')
+                      : t('sessionSettings.defaultConfig')}
                   </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto">
-                    {hasSessionControls ? (
-                      renderSessionControlRows()
-                    ) : (
-                      <div className="px-3 py-2.5 text-xs text-muted-foreground">
-                        {controlsLoading
-                          ? t('sessionCreation.controlsLoading')
-                          : t('sessionSettings.defaultConfig')}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
+                )}
+              </div>
             </div>
           </div>
         ) : (
           <div className="flex max-h-[min(20rem,var(--radix-popover-content-available-height,20rem))] flex-col overflow-hidden bg-popover">
-            {secondaryContent ?? (
-              <>
-                <div className="border-b border-border/70 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-                  {t('sessionSettings.title')}
-                </div>
-                <div className="min-h-0 flex-1 overflow-y-auto">
-                  {showInstanceRow && activeInstanceOption ? (
-                    <div className="border-b border-border/70 p-1.5">
-                      <DetailDrillRow
+            <div className="border-b border-border/70 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+              {t('sessionSettings.title')}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {showInstanceRow && activeInstanceOption ? (
+                <div className="border-b border-border/70 p-1.5">
+                  <HoverSubmenu
+                    open={activeSubmenu === 'instance'}
+                    ariaLabel={t('sessionCreation.instanceLabel', {
+                      defaultValue: '实例',
+                    })}
+                    onContentMouseEnter={() => openSubmenu('instance')}
+                    onContentMouseLeave={scheduleCloseSubmenu}
+                    trigger={
+                      <DetailHoverRow
                         testId="session-settings-instance-trigger"
                         label={t('sessionCreation.instanceLabel', {
                           defaultValue: '实例',
                         })}
                         value={activeInstanceOption.displayName}
+                        active={activeSubmenu === 'instance'}
                         disabled={
                           disabled || Boolean(providerInstanceConfig?.disabled)
                         }
-                        onClick={() => pushView({ kind: 'instance' })}
+                        onOpen={() => openSubmenu('instance')}
+                        onScheduleClose={scheduleCloseSubmenu}
                       />
-                    </div>
-                  ) : null}
-                  {hasSessionControls ? renderSessionControlRows() : null}
+                    }
+                  >
+                    {renderInstanceChoices()}
+                  </HoverSubmenu>
                 </div>
-              </>
-            )}
+              ) : null}
+              {hasSessionControls ? renderSessionControlRows() : null}
+            </div>
           </div>
         )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function DragScrollAgentRailContainer({ children }: { children: ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    startY: number;
+    startScrollTop: number;
+    dragged: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  useEffect(() => {
+    const handlePointerMove = (event: PointerEvent) => {
+      const drag = dragStateRef.current;
+      const el = scrollRef.current;
+      if (!drag || !el) return;
+      const deltaY = event.clientY - drag.startY;
+      if (!drag.dragged && Math.abs(deltaY) > AGENT_RAIL_DRAG_THRESHOLD_PX) {
+        drag.dragged = true;
+      }
+      if (drag.dragged) {
+        el.scrollTop = drag.startScrollTop - deltaY;
+      }
+    };
+
+    const handlePointerEnd = () => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      if (drag.dragged) {
+        suppressClickRef.current = true;
+      }
+      dragStateRef.current = null;
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+    };
+  }, []);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    suppressClickRef.current = false;
+    dragStateRef.current = {
+      startY: event.clientY,
+      startScrollTop: el.scrollTop,
+      dragged: false,
+    };
+  };
+
+  const handleClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  return (
+    <div
+      ref={scrollRef}
+      data-testid="session-settings-agent-rail"
+      data-overlay-scrollbar="off"
+      onPointerDown={handlePointerDown}
+      onClickCapture={handleClickCapture}
+      className="max-h-[min(214px,var(--radix-popover-content-available-height,214px))] select-none overflow-y-auto overflow-x-hidden overscroll-contain px-1 py-1.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:h-0 [&::-webkit-scrollbar]:w-0"
+    >
+      {children}
+    </div>
+  );
+}
+
+function HoverSubmenu({
+  open,
+  ariaLabel,
+  trigger,
+  anchorClassName,
+  contentClassName,
+  onContentMouseEnter,
+  onContentMouseLeave,
+  children,
+}: {
+  open: boolean;
+  ariaLabel: string;
+  trigger: ReactNode;
+  anchorClassName?: string;
+  contentClassName?: string;
+  onContentMouseEnter: () => void;
+  onContentMouseLeave: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Popover open={open}>
+      <PopoverAnchor className={cn('block w-full', anchorClassName)}>
+        {trigger}
+      </PopoverAnchor>
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={8}
+        collisionPadding={8}
+        data-session-settings-submenu="true"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => event.preventDefault()}
+        onMouseEnter={onContentMouseEnter}
+        onMouseLeave={onContentMouseLeave}
+        className={cn(SUBMENU_CONTENT_CLASS, contentClassName)}
+      >
+        <div role="menu" aria-label={ariaLabel} className="space-y-0.5">
+          {children}
+        </div>
       </PopoverContent>
     </Popover>
   );
@@ -1050,28 +1281,46 @@ function PersonaFact({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function DetailDrillRow({
+function DetailHoverRow({
   label,
   value,
   highlightWarning = false,
+  active = false,
   disabled,
   testId,
-  onClick,
+  onOpen,
+  onScheduleClose,
 }: {
   label: string;
   value: string;
   highlightWarning?: boolean;
+  active?: boolean;
   disabled: boolean;
   testId?: string;
-  onClick: () => void;
+  onOpen: () => void;
+  onScheduleClose: () => void;
 }) {
   return (
     <button
       type="button"
+      aria-haspopup="menu"
+      aria-expanded={active}
       data-testid={testId}
       disabled={disabled}
-      onClick={onClick}
-      className={OPTION_ROW_CLASS}
+      onMouseEnter={() => {
+        if (!disabled) onOpen();
+      }}
+      onMouseLeave={onScheduleClose}
+      onClick={() => {
+        if (!disabled) onOpen();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowRight' && !disabled) {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
+      className={cn(OPTION_ROW_CLASS, active && 'bg-accent')}
     >
       <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
       <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -1092,49 +1341,13 @@ function DetailDrillRow({
   );
 }
 
-function SecondaryListView({
-  title,
-  backLabel,
-  onBack,
-  children,
-}: {
-  title: string;
-  backLabel: string;
-  onBack: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex items-center gap-1 border-b border-border/70 px-2 py-1.5">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label={backLabel}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-        </button>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
-          {title}
-        </span>
-      </div>
-      <div
-        role="menu"
-        aria-label={title}
-        className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5"
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function SecondaryListItem({
+function FlyoutOptionItem({
   label,
   description,
   active,
   highlightWarning = false,
   disabled,
+  onMouseEnter,
   onClick,
 }: {
   label: string;
@@ -1142,6 +1355,7 @@ function SecondaryListItem({
   active: boolean;
   highlightWarning?: boolean;
   disabled: boolean;
+  onMouseEnter?: () => void;
   onClick: () => void;
 }) {
   return (
@@ -1150,6 +1364,7 @@ function SecondaryListItem({
       role="menuitem"
       disabled={disabled}
       title={description ?? undefined}
+      onMouseEnter={onMouseEnter}
       onClick={onClick}
       className={cn(OPTION_ROW_CLASS, active && 'bg-accent/55')}
     >
@@ -1185,10 +1400,12 @@ function SecondaryListItem({
 
 function ToggleRow({
   row,
+  onHover,
   onSelect,
   disabled,
 }: {
   row: ConfigRow;
+  onHover?: () => void;
   onSelect: (key: string, value: string) => void;
   disabled: boolean;
 }) {
@@ -1201,6 +1418,7 @@ function ToggleRow({
       role="switch"
       aria-checked={checked}
       disabled={disabled}
+      onMouseEnter={onHover}
       onClick={() =>
         onSelect(row.option.key, checked ? toggleValues.off : toggleValues.on)
       }

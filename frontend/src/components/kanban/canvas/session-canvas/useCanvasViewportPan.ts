@@ -60,6 +60,7 @@ interface UseCanvasViewportPanOptions {
     y: number;
   };
   scheduleViewportSave: () => void;
+  onViewportSettled?: (viewport: Viewport) => void;
 }
 
 export function useCanvasViewportPan({
@@ -77,6 +78,7 @@ export function useCanvasViewportPan({
   setCenter,
   screenToFlowPosition,
   scheduleViewportSave,
+  onViewportSettled,
 }: UseCanvasViewportPanOptions) {
   const onMiddleClickRef = useRef<(event: MouseEvent) => void>(() => {});
   const onMiddleClick = useCallback((event: MouseEvent) => {
@@ -158,7 +160,6 @@ export function useCanvasViewportPan({
           session.selectionEl.style.transform = transformCss;
         }
         dotBackgroundRef.current?.applyTransform(nextX, nextY, session.zoom);
-        notifyCanvasBrowserViewportChange(session.zoom);
         return;
       }
 
@@ -209,6 +210,7 @@ export function useCanvasViewportPan({
     pendingViewportDirtyRef.current = true;
     zoomRef.current = viewport.zoom;
     notifyCanvasBrowserViewportChange(viewport.zoom);
+    onViewportSettled?.(viewport);
     scheduleViewportSave();
   };
 
@@ -244,6 +246,7 @@ export function useCanvasViewportPan({
 
   const handleMove = useCallback(
     (event: unknown, viewport: Viewport) => {
+      const zoomChanged = Math.abs(zoomRef.current - viewport.zoom) > 0.001;
       zoomRef.current = viewport.zoom;
       if (!isPanningRef.current) {
         isPanningRef.current = true;
@@ -260,7 +263,9 @@ export function useCanvasViewportPan({
           setMinimapSuspended(true);
         }
       }
-      notifyCanvasBrowserViewportChange(viewport.zoom);
+      if (zoomChanged) {
+        notifyCanvasBrowserViewportChange(viewport.zoom);
+      }
     },
     [setMinimapSuspended, surfaceRef, zoomRef]
   );
@@ -270,7 +275,6 @@ export function useCanvasViewportPan({
       pendingViewport.current = viewport;
       pendingViewportDirtyRef.current = true;
       zoomRef.current = viewport.zoom;
-      notifyCanvasBrowserViewportChange(viewport.zoom);
       if (isRightPanningRef.current) {
         return;
       }
@@ -278,6 +282,7 @@ export function useCanvasViewportPan({
       surfaceRef.current?.removeAttribute('data-canvas-panning');
       setCanvasBrowserInteracting(false);
       setMinimapSuspended(false);
+      notifyCanvasBrowserViewportChange(viewport.zoom);
       scheduleViewportSave();
     },
     [

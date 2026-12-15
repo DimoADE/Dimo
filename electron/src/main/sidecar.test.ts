@@ -16,6 +16,7 @@ import {
   parseReadyLine,
   resolveClaudeDriverScript,
   resolveDefaultDataDir,
+  resolveElectronUserDataDir,
   resolveSidecarBinaryPath,
   resolveSidecarStdio,
   sanitizeSidecarEnv,
@@ -58,6 +59,31 @@ describe('sidecar helpers', () => {
   it('generates 32-byte hex desktop tokens', () => {
     const token = generateDesktopToken();
     expect(token).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('isolates dev Electron userData into Dimo-Dev while keeping packaged builds on default path', () => {
+    const appDataDir = path.join('C:', 'Users', 'tester', 'AppData', 'Roaming');
+    expect(
+      resolveElectronUserDataDir({
+        isPackaged: true,
+        appDataDir,
+        env: {},
+      })
+    ).toBeUndefined();
+    expect(
+      resolveElectronUserDataDir({
+        isPackaged: false,
+        appDataDir,
+        env: {},
+      })
+    ).toBe(path.join(appDataDir, 'Dimo-Dev'));
+    expect(
+      resolveElectronUserDataDir({
+        isPackaged: true,
+        appDataDir,
+        env: { DIMO_ELECTRON_USER_DATA_DIR: '  /custom/user-data  ' },
+      })
+    ).toBe('/custom/user-data');
   });
 
   it('parses dimo-server-ready handshake lines including dualMode, tlsFingerprint, and incarnation', () => {

@@ -836,9 +836,7 @@ impl Workspace {
             if ws.workspace.name.is_none()
                 && let Some(prompt) = Self::get_first_user_message(pool, ws.workspace.id).await?
             {
-                let name = Self::truncate_to_name(&prompt, WORKSPACE_NAME_MAX_LEN);
-                Self::update(pool, ws.workspace.id, None, None, Some(&name)).await?;
-                ws.workspace.name = Some(name);
+                ws.workspace.name = Some(Self::truncate_to_name(&prompt, WORKSPACE_NAME_MAX_LEN));
             }
         }
 
@@ -944,8 +942,9 @@ impl Workspace {
         Ok(Some(Self::status_row_into_with_status(pool, rec).await?))
     }
 
-    /// Map a status row to `WorkspaceWithStatus`, backfilling a display name
-    /// from the first user message when the workspace has none yet.
+    /// Map a status row to `WorkspaceWithStatus`, deriving a display name
+    /// from the first user message in memory when the workspace has none yet.
+    /// Must remain purely read-only so callers can execute on `ReadPool`.
     async fn status_row_into_with_status(
         pool: &SqlitePool,
         rec: WorkspaceStatusRow,
@@ -975,9 +974,7 @@ impl Workspace {
         if ws.workspace.name.is_none()
             && let Some(prompt) = Self::get_first_user_message(pool, ws.workspace.id).await?
         {
-            let name = Self::truncate_to_name(&prompt, WORKSPACE_NAME_MAX_LEN);
-            Self::update(pool, ws.workspace.id, None, None, Some(&name)).await?;
-            ws.workspace.name = Some(name);
+            ws.workspace.name = Some(Self::truncate_to_name(&prompt, WORKSPACE_NAME_MAX_LEN));
         }
 
         Ok(ws)
@@ -1189,5 +1186,79 @@ mod tests {
                 Some(PathBuf::from("/repos/app/"))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn with_status_queries_succeed_on_readonly_pool_when_workspace_name_is_null() {
+        let db = crate::DBService::new_in_memory_for_tests()
+            .await
+            .expect("in-memory dual-pool db");
+        let writer = db.writer().as_pool();
+        let reader = db.reader().as_pool();
+
+        let project_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let workspace_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let prompt = "Investigate why empty session list appears on project stream";
+
+        sqlx::query("INSERT INTO projects (id, name) VALUES (?1, ?2)")
+            .bind(project_id)
+            .bind("Test Project")
+            .execute(writer)
+            .await
+            .expect("insert project");
+        sqlx::query("INSERT INTO tasks (id, project_id, title) VALUES (?1, ?2, ?3)")
+            .bind(task_id)
+            .bind(project_id)
+            .bind("Task 1")
+            .execute(writer)
+            .await
+            .expect("insert task");
+        sqlx::query(
+            "INSERT INTO workspaces (id, project_id, task_id, branch, name)
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+        )
+        .bind(workspace_id)
+        .bind(project_id)
+        .bind(task_id)
+        .bind("feat/nameless")
+        .execute(writer)
+        .await
+        .expect("insert nameless workspace");
+        sqlx::query(
+            "INSERT INTO sessions (id, workspace_id, task_id, executor, initial_prompt)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(session_id)
+        .bind(workspace_id)
+        .bind(task_id)
+        .bind("antigravity")
+        .bind(prompt)
+        .execute(writer)
+        .await
+        .expect("insert session");
+
+        let expected_name = Some(Workspace::truncate_to_name(prompt, WORKSPACE_NAME_MAX_LEN));
+
+        let by_project = Workspace::find_by_project_id_with_status(reader, project_id)
+            .await
+            .expect("find_by_project_id_with_status must succeed on ReadPool");
+        assert_eq!(by_project.len(), 1);
+        assert_eq!(by_project[0].workspace.name, expected_name);
+
+        let by_id = Workspace::find_by_id_with_status(reader, workspace_id)
+            .await
+            .expect("find_by_id_with_status must succeed on ReadPool")
+            .expect("workspace found");
+        assert_eq!(by_id.workspace.name, expected_name);
+
+        let all = Workspace::find_all_with_status(reader, None, None)
+            .await
+            .expect("find_all_with_status must succeed on ReadPool");
+        assert!(
+            all.iter()
+                .any(|w| w.workspace.id == workspace_id && w.workspace.name == expected_name)
+        );
     }
 }

@@ -11294,6 +11294,22 @@ html[data-gpu-mode='software'] :where(.legacy-design) .vu-toast-surface {
   -webkit-backdrop-filter: none !important;
 }
 
+/* Global safety net: disable backdrop-filter blur everywhere on Windows, Linux,
+   and software-composited Electron sessions (including Dockview, collaboration
+   overlays, markdown/file-tree bars, and Tailwind backdrop-blur-* utilities). */
+html:root.host-windows *,
+html:root.host-windows *::before,
+html:root.host-windows *::after,
+html:root.host-linux *,
+html:root.host-linux *::before,
+html:root.host-linux *::after,
+html:root[data-gpu-mode='software'] *,
+html:root[data-gpu-mode='software'] *::before,
+html:root[data-gpu-mode='software'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 html.host-windows :where(.legacy-design) .branch-info-liquid-glass .glass__warp,
 html.host-windows
   :where(.legacy-design)
@@ -18631,7 +18647,8 @@ html[data-gpu-mode='software']
   will-change: transform;
 }
 
-.canvas-surface[data-canvas-drag-panning] .react-flow__viewport {
+.canvas-surface[data-canvas-drag-panning] .react-flow__viewport,
+.canvas-surface[data-canvas-panning] .react-flow__node {
   pointer-events: none !important;
 }
 
@@ -18649,6 +18666,7 @@ html[data-gpu-mode='software']
 .canvas-surface[data-canvas-panning] .canvas-session-group::after,
 .canvas-surface[data-canvas-panning] .canvas-session-window,
 .canvas-surface[data-canvas-panning] .canvas-session-window::after {
+  transition: none !important;
   animation: none !important;
 }
 
@@ -18767,6 +18785,7 @@ html[data-gpu-mode='software']
 }
 
 .canvas-surface .canvas-session-window {
+  contain: layout paint style;
   border-width: 1.5px;
   border-color: color-mix(
     in oklab,

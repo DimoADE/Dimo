@@ -348,6 +348,11 @@ export function ElectronBrowserWebview({
     if (!el) return undefined;
 
     const checkViewport = () => {
+      // Skip forced layout reads while the canvas is actively panning/dragging;
+      // pan-end / drag-end fires notifyCanvasBrowserViewportChange again once idle.
+      if (useElectronBrowserSurfaceStore.getState().canvasInteracting) {
+        return;
+      }
       const target = slotRef.current;
       if (!target) return;
       const domRect = target.getBoundingClientRect();

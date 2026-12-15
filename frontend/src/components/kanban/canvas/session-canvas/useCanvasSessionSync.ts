@@ -99,7 +99,9 @@ export function useCanvasSessionSync({
   const presentIdsKeyRef = useRef('');
   const windowIdsKeyRef = useRef('');
 
-  const sessionStoreRef = useRef(createCanvasSessionStore());
+  const sessionStoreRef = useRef<ReturnType<typeof createCanvasSessionStore> | null>(
+    null
+  );
   const previousLiveSessionsRef =
     useRef<readonly KanbanProjectSessionRecord[]>(sessions);
   const displaySessions = preferLiveKanbanSessions(
@@ -139,6 +141,13 @@ export function useCanvasSessionSync({
     () => new Map(displaySessions.map((session) => [session.id, session])),
     [displaySessions]
   );
+
+  if (sessionStoreRef.current === null) {
+    sessionStoreRef.current = createCanvasSessionStore(
+      sessionsById,
+      sessionsReady
+    );
+  }
 
   const nodes = useMemo(() => {
     const displayed = displayedCanvasNodes(
@@ -181,7 +190,7 @@ export function useCanvasSessionSync({
   reviewIdsRef.current = reviewSessionIds;
 
   useLayoutEffect(() => {
-    sessionStoreRef.current.replace(sessionsById, sessionsReady);
+    sessionStoreRef.current?.replace(sessionsById, sessionsReady);
   }, [sessionsById, sessionsReady]);
 
   const sessionsByIdRef = useRef(sessionsById);
