@@ -32,6 +32,7 @@ import {
   registerProtocolHandlers,
   registerProtocolHandlersForSession,
 } from './protocol';
+import { RemoteHostEventBridge } from './remoteHostEventBridge';
 import {
   SidecarManager,
   resolveDefaultDataDir,
@@ -306,6 +307,12 @@ if (!gotLock) {
   let toast: DesktopToastManager | null = null;
   let chrome: DesktopChromeManager | null = null;
   let powerBridge: PowerResumeBridge | null = null;
+  const remoteHostEvents = new RemoteHostEventBridge({
+    getConnection: () => sidecar.getInternalHttpConnection(),
+    dispatchToLabels: (labels, event, payload) => {
+      windows?.sendEventToLabels(labels, event, payload);
+    },
+  });
   let isQuitting = false;
   let installingUpdate = false;
   let exitPrepPromise: Promise<void> | null = null;
@@ -378,6 +385,7 @@ if (!gotLock) {
       try {
         uninstallCrashHandlers();
         powerBridge?.dispose();
+        remoteHostEvents.stop();
         browserRpc?.stop();
         browser.destroy();
         windows?.setQuitting(true);
@@ -493,6 +501,7 @@ if (!gotLock) {
           const summary = `dimo-server exited unexpectedly (code=${info.code ?? 'null'}, signal=${info.signal ?? 'null'}, willRestart=${info.willRestart})`;
           recordCrash('electron-sidecar:unexpected-exit', summary);
           if (!info.willRestart) {
+            remoteHostEvents.stop();
             browserRpc?.stop();
             browser.reconcileAfterSidecarRestart();
           }
@@ -503,6 +512,7 @@ if (!gotLock) {
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
           clearDbRecoveryMarker(activeDataDir);
           chrome?.setDataDir(activeDataDir);
+          remoteHostEvents.stop();
           browserRpc?.stop();
           const reconciledTabs = browser.reconcileAfterSidecarRestart();
           if (reconciledTabs > 0) {
@@ -510,6 +520,7 @@ if (!gotLock) {
               `[electron:main] reconciled ${reconciledTabs} orphaned browser tab(s) after sidecar restart`
             );
           }
+          remoteHostEvents.start();
           browserRpc?.start();
           void sidecar
             .fetchCapabilities({ forceRefresh: true, timeoutMs: 2_000 })
@@ -532,6 +543,7 @@ if (!gotLock) {
             error.stack
           );
           if (exhausted) {
+            remoteHostEvents.stop();
             browserRpc?.stop();
             windows?.broadcastEvent(SIDECAR_EXITED_EVENT, {
               code: null,
@@ -676,6 +688,7 @@ if (!gotLock) {
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
           clearDbRecoveryMarker(activeDataDir);
           chrome?.setDataDir(activeDataDir);
+          remoteHostEvents.start();
           browserRpc?.start();
           const capabilities = await sidecar
             .fetchCapabilities({ forceRefresh: true, timeoutMs: 2_000 })
@@ -716,6 +729,7 @@ if (!gotLock) {
             exhausted: true,
           });
           powerBridge?.dispose();
+          remoteHostEvents.stop();
           browserRpc?.stop();
           browser.destroy();
           toast?.destroy();

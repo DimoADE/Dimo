@@ -1,12 +1,19 @@
-import { useEffect, type MutableRefObject, type RefObject } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  type MutableRefObject,
+  type RefObject,
+} from 'react';
 import { isGoalToolUse } from '@/components/NormalizedConversation/tools/GoalToolCall';
 import type { ConversationTimelineItem } from '@/features/conversation/conversationStore';
 import {
+  CONVERSATION_PORTAL_REATTACHED_EVENT,
   CONVERSATION_SCROLL_TO_GOAL_EVENT,
   CONVERSATION_SCROLL_TO_QUOTE_EVENT,
   CONVERSATION_SCROLL_TO_TURN_EVENT,
   consumePendingConversationJump,
   pulseQuoteTargetElement,
+  type ConversationPortalReattachedDetail,
   type ConversationScrollToGoalDetail,
   type ConversationScrollToQuoteDetail,
   type ConversationScrollToTurnDetail,
@@ -200,8 +207,63 @@ export function useTimelineExternalScrollEvents({
         onJumpToQuote
       );
     };
-  }, [scrollToTimelineIndexWithAlign, sessionId, timelineItems]);
+  }, [containerRef, scrollToTimelineIndexWithAlign, sessionId, timelineItems]);
+}
 
+export interface TimelinePortalReattachParams {
+  sessionId: string | null;
+  containerRef: RefObject<HTMLDivElement | null>;
+  hiddenScrollSnapshotRef: MutableRefObject<HiddenScrollSnapshot | null>;
+  followTailRef: MutableRefObject<boolean>;
+  restoreScrollPositionAfterReveal: () => boolean;
+}
+
+export function useTimelinePortalReattach({
+  sessionId,
+  containerRef,
+  hiddenScrollSnapshotRef,
+  followTailRef,
+  restoreScrollPositionAfterReveal,
+}: TimelinePortalReattachParams): void {
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onReattached = (event: Event) => {
+      event.preventDefault();
+      const detail = (
+        event as CustomEvent<ConversationPortalReattachedDetail | undefined>
+      ).detail;
+      const savedScrollTop = detail?.savedScrollTop;
+      if (
+        typeof savedScrollTop === 'number' &&
+        savedScrollTop > 1 &&
+        hiddenScrollSnapshotRef.current?.sessionId !== sessionId
+      ) {
+        hiddenScrollSnapshotRef.current = {
+          sessionId,
+          followTail: followTailRef.current,
+          scrollTop: savedScrollTop,
+        };
+      }
+      restoreScrollPositionAfterReveal();
+    };
+    container.addEventListener(
+      CONVERSATION_PORTAL_REATTACHED_EVENT,
+      onReattached
+    );
+    return () => {
+      container.removeEventListener(
+        CONVERSATION_PORTAL_REATTACHED_EVENT,
+        onReattached
+      );
+    };
+  }, [
+    containerRef,
+    followTailRef,
+    hiddenScrollSnapshotRef,
+    restoreScrollPositionAfterReveal,
+    sessionId,
+  ]);
 }
 
 export interface HiddenScrollSnapshot {
@@ -263,101 +325,101 @@ export function restoreTimelineScrollPositionAfterReveal(
     resizeItem,
   } = params;
   const rowVirtualizer = { resizeItem };
-      const container = containerRef.current;
-    const list = virtualListRef.current;
-    if (!container || container.clientHeight <= 0) return false;
+  const container = containerRef.current;
+  const list = virtualListRef.current;
+  if (!container || container.clientHeight <= 0) return false;
 
-    const snapshot =
-      hiddenScrollSnapshotRef.current?.sessionId === sessionId
-        ? hiddenScrollSnapshotRef.current
-        : null;
-    const shouldFollowTail = snapshot
-      ? snapshot.followTail
-      : followTailRef.current;
-    const savedScrollTop = snapshot
-      ? snapshot.scrollTop
-      : lastScrollTopRef.current;
-    hiddenScrollSnapshotRef.current = null;
-    revealScrollRef.current = null;
-    updateScrollMargin();
+  const snapshot =
+    hiddenScrollSnapshotRef.current?.sessionId === sessionId
+      ? hiddenScrollSnapshotRef.current
+      : null;
+  const shouldFollowTail = snapshot
+    ? snapshot.followTail
+    : followTailRef.current;
+  const savedScrollTop = snapshot
+    ? snapshot.scrollTop
+    : lastScrollTopRef.current;
+  hiddenScrollSnapshotRef.current = null;
+  revealScrollRef.current = null;
+  updateScrollMargin();
 
-    if (shouldFollowTail) {
-      followTailRef.current = true;
-      setIsFollowingTail(true);
-      isAtBottomRef.current = true;
-      onAtBottomChange?.(true);
-      if (virtualEntriesLengthRef.current > 0) {
-        pinnedSessionReadyRef.current = sessionId;
-      }
-      tailRescuePassesRef.current = 0;
-      tailRescueBudgetRef.current = 0;
-      if (list) {
-        remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
-      }
-      pinToBottom('auto');
-      if (typeof requestAnimationFrame === 'function') {
-        cancelRevealRestoreRaf();
-        revealRestoreRafRef.current = requestAnimationFrame(() => {
-          revealRestoreRafRef.current = null;
-          const current = containerRef.current;
-          const currentList = virtualListRef.current;
-          if (
-            !current ||
-            !currentList ||
-            !surfaceActiveRef.current ||
-            current.clientHeight <= 0 ||
-            !followTailRef.current
-          ) {
-            return;
-          }
-          remeasureMountedVirtualRows(currentList, rowVirtualizer.resizeItem);
-          pinToBottom('auto');
-        });
-      }
-      return true;
+  if (shouldFollowTail) {
+    followTailRef.current = true;
+    setIsFollowingTail(true);
+    isAtBottomRef.current = true;
+    onAtBottomChange?.(true);
+    if (virtualEntriesLengthRef.current > 0) {
+      pinnedSessionReadyRef.current = sessionId;
     }
-
-    // Chromium resets scrollTop to 0 when a kept-alive panel is detached from
-    // the document (`removeChild` in Dockview `onlyWhenVisible`) or hidden via
-    // `display: none`. Restore the reader's saved offset when revealed again.
-    if (
-      savedScrollTop > 1 &&
-      Math.abs(container.scrollTop - savedScrollTop) > 1
-    ) {
-      const applySavedTop = (targetContainer: HTMLDivElement) => {
-        const maxScroll = Math.max(
-          0,
-          targetContainer.scrollHeight - targetContainer.clientHeight
-        );
-        const targetTop = Math.min(savedScrollTop, maxScroll);
-        if (Math.abs(targetContainer.scrollTop - targetTop) > 1) {
-          runProgrammaticScroll(() => {
-            targetContainer.scrollTop = targetTop;
-          });
+    tailRescuePassesRef.current = 0;
+    tailRescueBudgetRef.current = 0;
+    if (list) {
+      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+    }
+    pinToBottom('auto');
+    if (typeof requestAnimationFrame === 'function') {
+      cancelRevealRestoreRaf();
+      revealRestoreRafRef.current = requestAnimationFrame(() => {
+        revealRestoreRafRef.current = null;
+        const current = containerRef.current;
+        const currentList = virtualListRef.current;
+        if (
+          !current ||
+          !currentList ||
+          !surfaceActiveRef.current ||
+          current.clientHeight <= 0 ||
+          !followTailRef.current
+        ) {
+          return;
         }
-        lastScrollTopRef.current = targetContainer.scrollTop;
-        lastScrollHeightRef.current = targetContainer.scrollHeight;
-      };
-      if (list) {
-        remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
-      }
-      applySavedTop(container);
-      if (typeof requestAnimationFrame === 'function') {
-        cancelRevealRestoreRaf();
-        revealRestoreRafRef.current = requestAnimationFrame(() => {
-          revealRestoreRafRef.current = null;
-          const current = containerRef.current;
-          if (
-            !current ||
-            !surfaceActiveRef.current ||
-            current.clientHeight <= 0 ||
-            followTailRef.current
-          ) {
-            return;
-          }
-          applySavedTop(current);
-        });
-      }
+        remeasureMountedVirtualRows(currentList, rowVirtualizer.resizeItem);
+        pinToBottom('auto');
+      });
     }
     return true;
+  }
+
+  // Chromium resets scrollTop to 0 when a kept-alive panel is detached from
+  // the document (`removeChild` in Dockview `onlyWhenVisible`) or hidden via
+  // `display: none`. Restore the reader's saved offset when revealed again.
+  if (
+    savedScrollTop > 1 &&
+    Math.abs(container.scrollTop - savedScrollTop) > 1
+  ) {
+    const applySavedTop = (targetContainer: HTMLDivElement) => {
+      const maxScroll = Math.max(
+        0,
+        targetContainer.scrollHeight - targetContainer.clientHeight
+      );
+      const targetTop = Math.min(savedScrollTop, maxScroll);
+      if (Math.abs(targetContainer.scrollTop - targetTop) > 1) {
+        runProgrammaticScroll(() => {
+          targetContainer.scrollTop = targetTop;
+        });
+      }
+      lastScrollTopRef.current = targetContainer.scrollTop;
+      lastScrollHeightRef.current = targetContainer.scrollHeight;
+    };
+    if (list) {
+      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+    }
+    applySavedTop(container);
+    if (typeof requestAnimationFrame === 'function') {
+      cancelRevealRestoreRaf();
+      revealRestoreRafRef.current = requestAnimationFrame(() => {
+        revealRestoreRafRef.current = null;
+        const current = containerRef.current;
+        if (
+          !current ||
+          !surfaceActiveRef.current ||
+          current.clientHeight <= 0 ||
+          followTailRef.current
+        ) {
+          return;
+        }
+        applySavedTop(current);
+      });
+    }
+  }
+  return true;
 }

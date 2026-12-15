@@ -228,6 +228,7 @@ pub(super) fn wait_for_parent_exit(parent_pid: u32) -> bool {
 pub(super) fn wait_for_parent_exit_windows(parent_pid: u32) -> bool {
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
     const ERROR_ACCESS_DENIED: i32 = 5;
 
     #[link(name = "kernel32")]
@@ -247,9 +248,9 @@ pub(super) fn wait_for_parent_exit_windows(parent_pid: u32) -> bool {
         if handle.is_null() {
             return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_ACCESS_DENIED);
         }
-        let _ = WaitForSingleObject(handle, INFINITE);
+        let wait_result = WaitForSingleObject(handle, INFINITE);
         let _ = CloseHandle(handle);
-        true
+        wait_result == WAIT_OBJECT_0
     }
 }
 

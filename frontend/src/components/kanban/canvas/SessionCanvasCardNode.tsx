@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { Folder, Maximize2, SquareTerminal, Unlink, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -24,6 +24,8 @@ import { CanvasNodeHandles } from './CanvasNodeHandles';
 import { useCanvasSession, useSessionCanvasView } from './CanvasViewContext';
 import { setPendingCanvasParentNode } from './canvasWorkspaceBridge';
 import { useCanvasNodeContextMenu } from './useCanvasNodeContextMenu';
+
+const NOOP = () => undefined;
 
 export interface SessionCanvasCardData {
   sessionId: string;
@@ -233,6 +235,32 @@ function SessionCanvasCardNodeContent({
     panelTitle: data.panelTitle ?? null,
     panelParams: data.panelParams,
   });
+  const slotIndex = typeof data.slotIndex === 'number' ? data.slotIndex : null;
+  const marker = useMemo(
+    () =>
+      slotIndex == null
+        ? null
+        : {
+            bar: sessionSlotClasses(slotIndex).bar,
+            hue: sessionSlotHue(slotIndex),
+          },
+    [slotIndex]
+  );
+  const handleRenameSession = useCallback(
+    (name: string | null) => {
+      if (!session || !onRenameSession) return;
+      return onRenameSession(session, name);
+    },
+    [onRenameSession, session]
+  );
+  const handleArchiveSession = useCallback(() => {
+    if (!session || !onArchiveSession) return;
+    return onArchiveSession(session);
+  }, [onArchiveSession, session]);
+  const handleDeleteSession = useCallback(() => {
+    if (!session || !onDeleteSession) return;
+    return onDeleteSession(session);
+  }, [onDeleteSession, session]);
 
   if (data.panelComponent) {
     const resolvedTitle = resolveBuiltinPanelTitle(
@@ -405,7 +433,6 @@ function SessionCanvasCardNodeContent({
     );
   }
 
-  const slotIndex = typeof data.slotIndex === 'number' ? data.slotIndex : null;
   const attention = sessionAttentionKind(session);
 
   return (
@@ -425,31 +452,16 @@ function SessionCanvasCardNodeContent({
       >
         <SessionHubListItem
           session={session}
-          marker={
-            slotIndex == null
-              ? null
-              : {
-                  bar: sessionSlotClasses(slotIndex).bar,
-                  hue: sessionSlotHue(slotIndex),
-                }
-          }
+          marker={marker}
           isDeleteMode={false}
           isSelected={selected}
           displayMode="canvas"
-          onClick={() => undefined}
-          onToggleSelect={() => undefined}
+          onClick={NOOP}
+          onToggleSelect={NOOP}
           onContextMenuOverride={openContextMenu}
-          onRenameSession={
-            onRenameSession
-              ? (name) => onRenameSession(session, name)
-              : undefined
-          }
-          onArchiveSession={
-            onArchiveSession ? () => onArchiveSession(session) : undefined
-          }
-          onDeleteSession={
-            onDeleteSession ? () => onDeleteSession(session) : undefined
-          }
+          onRenameSession={onRenameSession ? handleRenameSession : undefined}
+          onArchiveSession={onArchiveSession ? handleArchiveSession : undefined}
+          onDeleteSession={onDeleteSession ? handleDeleteSession : undefined}
         />
       </div>
       {contextMenuElement}
@@ -457,22 +469,33 @@ function SessionCanvasCardNodeContent({
   );
 }
 
-export const SessionCanvasCardNode = memo(function SessionCanvasCardNode(
-  props: NodeProps<SessionCanvasCardFlowNode>
-) {
-  if (props.data.offscreen && !props.selected) {
-    const instanceId =
-      props.data.instanceId ??
-      props.data.sessionId ??
-      props.data.panelId ??
-      'card';
-    return (
-      <div
-        className="canvas-board-units canvas-session-card h-full w-full rounded-lg border border-border/50 bg-[var(--surface-card)]"
-        data-canvas-node-id={instanceId}
-        data-canvas-offscreen="true"
-      />
-    );
-  }
-  return <SessionCanvasCardNodeContent {...props} />;
-});
+export const SessionCanvasCardNode = memo(
+  function SessionCanvasCardNode(props: NodeProps<SessionCanvasCardFlowNode>) {
+    if (props.data.offscreen && !props.selected) {
+      const instanceId =
+        props.data.instanceId ??
+        props.data.sessionId ??
+        props.data.panelId ??
+        'card';
+      return (
+        <div
+          className="canvas-board-units canvas-session-card h-full w-full rounded-lg border border-border/50 bg-[var(--surface-card)]"
+          data-canvas-node-id={instanceId}
+          data-canvas-offscreen="true"
+        />
+      );
+    }
+    return <SessionCanvasCardNodeContent {...props} />;
+  },
+  (previous, next) =>
+    previous.data.sessionId === next.data.sessionId &&
+    previous.data.instanceId === next.data.instanceId &&
+    previous.data.offscreen === next.data.offscreen &&
+    previous.data.slotIndex === next.data.slotIndex &&
+    previous.data.unresolved === next.data.unresolved &&
+    previous.data.panelId === next.data.panelId &&
+    previous.data.panelComponent === next.data.panelComponent &&
+    previous.data.panelTitle === next.data.panelTitle &&
+    previous.data.panelParams === next.data.panelParams &&
+    previous.selected === next.selected
+);

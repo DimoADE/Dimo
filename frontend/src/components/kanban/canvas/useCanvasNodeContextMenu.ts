@@ -20,7 +20,6 @@ import {
   type WorkspaceTabMenuLabels,
 } from '@/components/layout/panels/workspaceTabContextMenu';
 import { toast } from '@/components/ui/toast';
-import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
 import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
@@ -80,7 +79,14 @@ export function resolveCanvasNodeTabKind(
   return 'default';
 }
 
-export function useCanvasNodeContextMenu({
+interface CanvasNodeContextMenuPopoverProps
+  extends UseCanvasNodeContextMenuOptions {
+  x: number;
+  y: number;
+  onClose: () => void;
+}
+
+function CanvasNodeContextMenuPopover({
   instanceId,
   sessionId,
   workspaceId,
@@ -88,10 +94,12 @@ export function useCanvasNodeContextMenu({
   panelComponent,
   panelTitle,
   panelParams,
-}: UseCanvasNodeContextMenuOptions) {
+  x,
+  y,
+  onClose,
+}: CanvasNodeContextMenuPopoverProps) {
   const { t } = useTranslation('panels');
   const queryClient = useContext(QueryClientContext);
-  const panelActions = useOptionalPanelActionsContext();
   const worktree = useOptionalWorktree();
   const activeWorktreeId = worktree?.activeWorktreeId ?? null;
   const system = useOptionalUserSystem();
@@ -106,11 +114,6 @@ export function useCanvasNodeContextMenu({
     onCreateSessionWithExecutor,
     onNewSession,
   } = useSessionCanvasView();
-
-  const [menuPosition, setMenuPosition] = useState<{
-    x: number;
-    y: number;
-  } | null>(null);
 
   const enabledAgents = useMemo<WorkspaceTabMenuAgentOption[]>(() => {
     const installedEnabled = selectableAgents.filter(isEnabledInstalledAgent);
@@ -465,25 +468,43 @@ export function useCanvasNodeContextMenu({
     workspaceId,
   ]);
 
+  return createElement(ProductContextMenu, {
+    x,
+    y,
+    items: menuItems,
+    onClose,
+  });
+}
+
+export function useCanvasNodeContextMenu(
+  options: UseCanvasNodeContextMenuOptions
+) {
+  const [menuPosition, setMenuPosition] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+
   const openContextMenu = useCallback((event: MouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
     setMenuPosition({ x: event.clientX, y: event.clientY });
   }, []);
 
+  const closeContextMenu = useCallback(() => {
+    setMenuPosition(null);
+  }, []);
+
   const contextMenuElement = menuPosition
-    ? createElement(ProductContextMenu, {
+    ? createElement(CanvasNodeContextMenuPopover, {
+        ...options,
         x: menuPosition.x,
         y: menuPosition.y,
-        items: menuItems,
-        onClose: () => setMenuPosition(null),
+        onClose: closeContextMenu,
       })
     : null;
 
   return {
     openContextMenu,
     contextMenuElement,
-    menuItems,
-    panelActions,
   };
 }

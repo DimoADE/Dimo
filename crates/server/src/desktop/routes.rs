@@ -820,10 +820,14 @@ async fn invoke_desktop_command(
                 .unwrap_or_else(uuid::Uuid::new_v4);
             let events = state.events.clone();
             let sub_id_str = subscription_id.to_string();
+            let caller_label = caller.clone();
+            let targets = super::host_windows::host_family_event_labels(&caller_label);
             let sink: RemoteEventSink = Arc::new(move |event| {
                 events.emit(
                     REMOTE_SUBSCRIPTION_EVENT_CHANNEL,
                     json!({
+                        "windowLabel": caller_label,
+                        "targets": targets,
                         "subscriptionId": sub_id_str,
                         "event": event,
                     }),

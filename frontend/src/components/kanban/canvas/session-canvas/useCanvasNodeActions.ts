@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { registerCanvasWorkspaceController } from '../canvasWorkspaceBridge';
 import type { SessionCanvasApi } from './types';
 import {
@@ -89,8 +89,19 @@ export function useCanvasNodeActions({
     removeSession,
   } = mutations;
 
+  const onApiReadyRef = useRef(onApiReady);
+  onApiReadyRef.current = onApiReady;
+  const hasApiReady = Boolean(onApiReady);
+
+  const onCreateSessionRef = useRef(onCreateSession);
+  onCreateSessionRef.current = onCreateSession;
+  const hasCreateSession = Boolean(onCreateSession);
+
   useEffect(() => {
-    onApiReady?.({
+    if (!hasApiReady) {
+      return;
+    }
+    onApiReadyRef.current?.({
       addOrFocus,
       addSession,
       openOrFocusPanel: openOrFocusPanelNode,
@@ -103,7 +114,7 @@ export function useCanvasNodeActions({
     addOrFocus,
     addSession,
     dropSessionAt,
-    onApiReady,
+    hasApiReady,
     openOrFocusPanelNode,
     openOrFocusSessionNode,
     presentSessionIds,
@@ -115,7 +126,11 @@ export function useCanvasNodeActions({
       return undefined;
     }
     return registerCanvasWorkspaceController({
-      createSession: onCreateSession,
+      createSession: hasCreateSession
+        ? () => {
+            onCreateSessionRef.current?.();
+          }
+        : undefined,
       openOrFocusPanel: (request) => openOrFocusPanelNode(request),
       openOrFocusSession: (request) => openOrFocusSessionNode(request),
       dropSessionAt: (sessionId, client, cardWidth) =>
@@ -137,7 +152,7 @@ export function useCanvasNodeActions({
     dropSessionAt,
     duplicateCanvasNode,
     focusNodeById,
-    onCreateSession,
+    hasCreateSession,
     openOrFocusPanelNode,
     openOrFocusSessionNode,
     registerWorkspaceController,

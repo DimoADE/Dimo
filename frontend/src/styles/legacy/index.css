@@ -18640,6 +18640,7 @@ html[data-gpu-mode='software']
 
 .canvas-surface[data-canvas-panning] .canvas-minimap {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
@@ -18647,53 +18648,23 @@ html[data-gpu-mode='software']
   will-change: transform;
 }
 
-.canvas-surface[data-canvas-drag-panning] .react-flow__viewport,
-.canvas-surface[data-canvas-panning] .react-flow__node {
-  pointer-events: none !important;
+.canvas-surface > .canvas-pan-shield {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  cursor: grabbing;
 }
 
-.canvas-surface[data-canvas-panning]
-  :is(
-    .canvas-session-card .session-hub-card,
-    .canvas-session-card.session-hub-card
-  ),
-.canvas-surface[data-canvas-panning]
-  :is(
-    .canvas-session-card .session-hub-card,
-    .canvas-session-card.session-hub-card
-  )::after,
-.canvas-surface[data-canvas-panning] .canvas-session-group,
-.canvas-surface[data-canvas-panning] .canvas-session-group::after,
-.canvas-surface[data-canvas-panning] .canvas-session-window,
-.canvas-surface[data-canvas-panning] .canvas-session-window::after {
-  transition: none !important;
-  animation: none !important;
-}
-
-.canvas-surface[data-canvas-dragging] .react-flow__node {
-  transition: none !important;
+.canvas-surface[data-canvas-panning] > .canvas-pan-shield,
+.canvas-surface[data-canvas-drag-panning] > .canvas-pan-shield {
+  display: block;
+  pointer-events: auto;
 }
 
 .canvas-surface[data-canvas-dragging] .react-flow__node.dragging {
   will-change: transform;
-}
-
-.canvas-surface[data-canvas-dragging]
-  :is(
-    .canvas-session-card .session-hub-card,
-    .canvas-session-card.session-hub-card
-  ),
-.canvas-surface[data-canvas-dragging]
-  :is(
-    .canvas-session-card .session-hub-card,
-    .canvas-session-card.session-hub-card
-  )::after,
-.canvas-surface[data-canvas-dragging] .canvas-session-group,
-.canvas-surface[data-canvas-dragging] .canvas-session-group::after,
-.canvas-surface[data-canvas-dragging] .canvas-session-window,
-.canvas-surface[data-canvas-dragging] .canvas-session-window::after {
-  transition: none !important;
-  animation: none !important;
 }
 
 .canvas-surface .react-flow__node {
@@ -18860,7 +18831,9 @@ html[data-gpu-mode='software']
     border-radius: inherit;
     pointer-events: none;
     z-index: 2;
-    box-shadow: inset 0 0 0 1.5px var(--session-status-inprogress);
+    border: 1.5px solid var(--session-status-inprogress);
+    box-sizing: border-box;
+    will-change: opacity;
     animation: canvas-breathe-opacity 1.5s ease-in-out infinite;
   }
 
@@ -18897,12 +18870,22 @@ html[data-gpu-mode='software']
 }
 
 .canvas-surface .canvas-session-group.is-selected,
-.canvas-surface .react-flow__node.selected .canvas-session-group,
-.canvas-surface .canvas-session-window.is-selected {
+.canvas-surface .react-flow__node.selected .canvas-session-group {
   border-width: 2px;
   border-color: var(--text-strong);
   animation: none;
   box-shadow: none;
+}
+
+/* Keep .canvas-session-window border-width constant (1.5px) across selected
+   and unselected states so switching focus between two canvas windows never
+   changes their inner clientWidth/clientHeight or triggers simultaneous
+   ResizeObserver reflows and message-stream flicker. */
+.canvas-surface .canvas-session-window.is-selected {
+  border-width: 1.5px;
+  border-color: var(--text-strong);
+  animation: none;
+  box-shadow: inset 0 0 0 0.5px var(--text-strong);
 }
 
 .canvas-surface
@@ -19140,6 +19123,39 @@ html[data-gpu-mode='software']
 .canvas-surface[data-canvas-panning],
 .canvas-surface[data-canvas-panning] .react-flow__pane {
   cursor: grabbing !important;
+}
+
+.canvas-surface [data-canvas-content-hidden='true'] {
+  content-visibility: hidden;
+  contain-intrinsic-size: 960px 720px;
+}
+
+.canvas-surface [data-canvas-content-hidden='true'] .is-running::after,
+.canvas-surface
+  [data-canvas-content-hidden='true']
+  .is-running
+  .session-hub-card::after {
+  animation-play-state: paused;
+}
+
+.canvas-surface[data-canvas-lod='low'] .session-hub-card,
+.canvas-surface[data-canvas-lod='low'] .canvas-session-group.is-collapsed {
+  box-shadow: none;
+}
+
+.canvas-surface[data-canvas-lod='low'] .canvas-node-connector-handle {
+  display: none;
+}
+
+.canvas-surface[data-canvas-connecting] .canvas-node-connector-handle {
+  opacity: 1;
+  --tw-scale-x: 1.1;
+  --tw-scale-y: 1.1;
+}
+
+.canvas-surface[data-canvas-connecting] .canvas-node-connector-handle:hover {
+  --tw-scale-x: 1.25;
+  --tw-scale-y: 1.25;
 }
 
 .session-canvas-floating-panel,

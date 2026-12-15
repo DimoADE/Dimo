@@ -1,4 +1,14 @@
-import type { ReactNode } from 'react';
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExecutorProfileId } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
@@ -141,6 +151,120 @@ export function SessionCardHoverInfo({
 
 export const SESSION_CARD_HOVER_DELAY_MS = 1000;
 
+type HoverTriggerChildProps = {
+  onPointerEnter?: (event: PointerEvent<HTMLElement>) => void;
+  onPointerLeave?: (event: PointerEvent<HTMLElement>) => void;
+  onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
+  onFocus?: (event: FocusEvent<HTMLElement>) => void;
+  onBlur?: (event: FocusEvent<HTMLElement>) => void;
+};
+
+function LazySessionCardHoverCard({
+  children,
+  details,
+}: {
+  children: ReactNode;
+  details: SessionCardHoverDetails;
+}) {
+  const [open, setOpen] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  const scheduleOpen = useCallback(() => {
+    clearTimer();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      setOpen(true);
+    }, SESSION_CARD_HOVER_DELAY_MS);
+  }, [clearTimer]);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        clearTimer();
+      }
+      setOpen(nextOpen);
+    },
+    [clearTimer]
+  );
+
+  if (open) {
+    return (
+      <TooltipProvider delayDuration={0} skipDelayDuration={0}>
+        <Tooltip
+          open={open}
+          onOpenChange={handleOpenChange}
+          delayDuration={0}
+        >
+          <TooltipTrigger asChild>{children}</TooltipTrigger>
+          <TooltipContent
+            side="right"
+            align="start"
+            sideOffset={8}
+            className="session-card-hover-info"
+            onClick={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <SessionCardHoverInfo {...details} />
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    );
+  }
+
+  if (isValidElement<HoverTriggerChildProps>(children)) {
+    const childProps = children.props;
+    return cloneElement(children, {
+      onPointerEnter: (event) => {
+        childProps.onPointerEnter?.(event);
+        if (event.pointerType !== 'touch') {
+          scheduleOpen();
+        }
+      },
+      onPointerLeave: (event) => {
+        childProps.onPointerLeave?.(event);
+        clearTimer();
+      },
+      onPointerDown: (event) => {
+        childProps.onPointerDown?.(event);
+        clearTimer();
+      },
+      onFocus: (event) => {
+        childProps.onFocus?.(event);
+        scheduleOpen();
+      },
+      onBlur: (event) => {
+        childProps.onBlur?.(event);
+        clearTimer();
+      },
+    });
+  }
+
+  return (
+    <span
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'touch') {
+          scheduleOpen();
+        }
+      }}
+      onPointerLeave={clearTimer}
+      onPointerDown={clearTimer}
+      onFocus={scheduleOpen}
+      onBlur={clearTimer}
+    >
+      {children}
+    </span>
+  );
+}
+
 export function SessionCardHoverCard({
   children,
   details,
@@ -155,24 +279,9 @@ export function SessionCardHoverCard({
   }
 
   return (
-    <TooltipProvider
-      delayDuration={SESSION_CARD_HOVER_DELAY_MS}
-      skipDelayDuration={0}
-    >
-      <Tooltip delayDuration={SESSION_CARD_HOVER_DELAY_MS}>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
-        <TooltipContent
-          side="right"
-          align="start"
-          sideOffset={8}
-          className="session-card-hover-info"
-          onClick={(event) => event.stopPropagation()}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <SessionCardHoverInfo {...details} />
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <LazySessionCardHoverCard details={details}>
+      {children}
+    </LazySessionCardHoverCard>
   );
 }
 

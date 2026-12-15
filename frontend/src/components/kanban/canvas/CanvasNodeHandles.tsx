@@ -39,11 +39,22 @@ export const CanvasNodeHandles = memo(function CanvasNodeHandles({
     beginHandleConnect?.(instanceId, side, event.clientX, event.clientY);
   };
 
+  const isCurrentlyConnecting = (element: HTMLButtonElement): boolean => {
+    if (isConnectingLink !== undefined) {
+      return isConnectingLink;
+    }
+    return (
+      element
+        .closest('.canvas-surface')
+        ?.hasAttribute('data-canvas-connecting') ?? false
+    );
+  };
+
   const handleEnd = (
     side: CanvasHandleSide,
     event: PointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>
   ) => {
-    if (!isConnectingLink) return;
+    if (!isCurrentlyConnecting(event.currentTarget)) return;
     event.stopPropagation();
     event.preventDefault();
     completeHandleConnect?.(instanceId, side);
@@ -63,23 +74,23 @@ export const CanvasNodeHandles = memo(function CanvasNodeHandles({
           onMouseDown={(event) => handleStart(side, event)}
           onPointerUp={(event) => handleEnd(side, event)}
           onMouseUp={(event) => handleEnd(side, event)}
-          onPointerEnter={() => {
-            if (isConnectingLink) {
+          onPointerEnter={(event) => {
+            if (isCurrentlyConnecting(event.currentTarget)) {
               hoverHandleTarget?.(instanceId, side);
             }
           }}
-          onMouseEnter={() => {
-            if (isConnectingLink) {
+          onMouseEnter={(event) => {
+            if (isCurrentlyConnecting(event.currentTarget)) {
               hoverHandleTarget?.(instanceId, side);
             }
           }}
-          onPointerLeave={() => {
-            if (isConnectingLink) {
+          onPointerLeave={(event) => {
+            if (isCurrentlyConnecting(event.currentTarget)) {
               hoverHandleTarget?.(null, null);
             }
           }}
-          onMouseLeave={() => {
-            if (isConnectingLink) {
+          onMouseLeave={(event) => {
+            if (isCurrentlyConnecting(event.currentTarget)) {
               hoverHandleTarget?.(null, null);
             }
           }}
@@ -92,7 +103,7 @@ export const CanvasNodeHandles = memo(function CanvasNodeHandles({
           className={cn(
             'canvas-node-connector-handle nodrag nopan absolute z-30 flex h-3 w-3 items-center justify-center rounded-full border border-primary/80 bg-background shadow-sm transition-all duration-150',
             'opacity-0 group-hover/canvas-node:opacity-100 hover:scale-125 hover:bg-primary hover:opacity-100 focus:opacity-100',
-            isConnectingLink && 'opacity-100 scale-110',
+            isConnectingLink === true && 'opacity-100 scale-110',
             HANDLE_POSITION_CLASSES[side]
           )}
         >

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   type Dispatch,
   type MutableRefObject,
@@ -95,6 +96,52 @@ export function useCanvasNodeMutations({
   const groupResizeOriginRef = useRef<
     (GroupResizeOrigin & { id: string }) | null
   >(null);
+  const resizePreviewRafRef = useRef<number | null>(null);
+  const pendingResizePreviewRef = useRef<{
+    kind: 'card' | 'group';
+    id: string;
+    geometry: CanvasNodeGeometry;
+    origin?: GroupResizeOrigin;
+  } | null>(null);
+
+  const cancelPendingResizePreview = useCallback(() => {
+    if (resizePreviewRafRef.current !== null) {
+      window.cancelAnimationFrame(resizePreviewRafRef.current);
+      resizePreviewRafRef.current = null;
+    }
+    pendingResizePreviewRef.current = null;
+  }, []);
+
+  const flushResizePreview = useCallback(() => {
+    resizePreviewRafRef.current = null;
+    const pending = pendingResizePreviewRef.current;
+    pendingResizePreviewRef.current = null;
+    if (!pending) return;
+    if (pending.kind === 'card') {
+      const { id, geometry } = pending;
+      updateNodes(
+        (items) =>
+          items.map((node) =>
+            node.id === id ? resizeNode(node, geometry) : node
+          ),
+        false
+      );
+      return;
+    }
+    const { id, geometry, origin } = pending;
+    updateNodes(
+      (items) => previewGroupFrame(items, id, geometry, origin),
+      false
+    );
+  }, [updateNodes]);
+
+  const scheduleResizePreview = useCallback(() => {
+    if (resizePreviewRafRef.current !== null) return;
+    resizePreviewRafRef.current =
+      window.requestAnimationFrame(flushResizePreview);
+  }, [flushResizePreview]);
+
+  useEffect(() => cancelPendingResizePreview, [cancelPendingResizePreview]);
 
   const expandCard = useCallback(
     (instanceId: string) => {
@@ -252,26 +299,26 @@ export function useCanvasNodeMutations({
 
   const previewResize = useCallback(
     (instanceId: string, geometry: CanvasNodeGeometry) => {
-      updateNodes(
-        (items) =>
-          items.map((node) =>
-            node.id === instanceId ? resizeNode(node, geometry) : node
-          ),
-        false
-      );
+      pendingResizePreviewRef.current = {
+        kind: 'card',
+        id: instanceId,
+        geometry,
+      };
+      scheduleResizePreview();
     },
-    [updateNodes]
+    [scheduleResizePreview]
   );
 
   const resizeCard = useCallback(
     (instanceId: string, geometry: CanvasNodeGeometry) => {
+      cancelPendingResizePreview();
       updateNodes((items) =>
         items.map((node) =>
           node.id === instanceId ? resizeNode(node, geometry) : node
         )
       );
     },
-    [updateNodes]
+    [cancelPendingResizePreview, updateNodes]
   );
 
   const resetCardSize = useCallback(
@@ -352,23 +399,27 @@ export function useCanvasNodeMutations({
   const previewGroupResize = useCallback(
     (groupId: string, geometry: CanvasNodeGeometry) => {
       const origin = originForGroupResize(groupId, geometry);
-      updateNodes(
-        (items) => previewGroupFrame(items, groupId, geometry, origin),
-        false
-      );
+      pendingResizePreviewRef.current = {
+        kind: 'group',
+        id: groupId,
+        geometry,
+        origin,
+      };
+      scheduleResizePreview();
     },
-    [originForGroupResize, updateNodes]
+    [originForGroupResize, scheduleResizePreview]
   );
 
   const resizeGroup = useCallback(
     (groupId: string, geometry: CanvasNodeGeometry) => {
+      cancelPendingResizePreview();
       const origin = originForGroupResize(groupId, geometry);
       groupResizeOriginRef.current = null;
       updateNodes((items) =>
         resizeGroupFrame(items, groupId, geometry, origin)
       );
     },
-    [originForGroupResize, updateNodes]
+    [cancelPendingResizePreview, originForGroupResize, updateNodes]
   );
 
   const collapseGroup = useCallback(

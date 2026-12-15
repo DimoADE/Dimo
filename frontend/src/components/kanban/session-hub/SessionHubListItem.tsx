@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useRef, useState } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -76,7 +76,7 @@ interface SessionHubListItemProps {
   onContextMenuOverride?: (event: React.MouseEvent<HTMLDivElement>) => void;
 }
 
-export function SessionHubListItem({
+export const SessionHubListItem = memo(function SessionHubListItem({
   session,
   marker,
   isDeleteMode,
@@ -131,26 +131,31 @@ export function SessionHubListItem({
   const isHoverActionsVisible = isHovered || Boolean(contextMenu);
   const showListAgent =
     !isCanvasMode && !isKanbanBoardMode && !isHoverActionsVisible && !isEditing;
-  const agentBadge = (
+  const agentDisplayName = getExecutorDisplayName(agentKey);
+  const agentBadgeContent = (
+    <div
+      className={cn(
+        'session-hub-card-agent pointer-events-none flex shrink-0 items-center text-muted-foreground',
+        showListAgent && 'absolute right-3 top-1/2 z-[1] -translate-y-1/2'
+      )}
+      title={isCanvasMode ? agentDisplayName : undefined}
+    >
+      {agentKey ? (
+        <AgentIcon
+          agent={agentKey as ExecutorProfileId['executor']}
+          className="h-4 w-4"
+        />
+      ) : (
+        <Bot className="h-4 w-4" />
+      )}
+    </div>
+  );
+  const agentBadge = isCanvasMode ? (
+    agentBadgeContent
+  ) : (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <div
-          className={cn(
-            'session-hub-card-agent pointer-events-none flex shrink-0 items-center text-muted-foreground',
-            showListAgent && 'absolute right-3 top-1/2 z-[1] -translate-y-1/2'
-          )}
-        >
-          {agentKey ? (
-            <AgentIcon
-              agent={agentKey as ExecutorProfileId['executor']}
-              className="h-4 w-4"
-            />
-          ) : (
-            <Bot className="h-4 w-4" />
-          )}
-        </div>
-      </TooltipTrigger>
-      <TooltipContent>{getExecutorDisplayName(agentKey)}</TooltipContent>
+      <TooltipTrigger asChild>{agentBadgeContent}</TooltipTrigger>
+      <TooltipContent>{agentDisplayName}</TooltipContent>
     </Tooltip>
   );
 
@@ -264,28 +269,24 @@ export function SessionHubListItem({
   const canvasActionButtons = showCanvasActions ? (
     <div className="nodrag z-[1] flex shrink-0 items-center gap-0.5">
       {onArchiveSession ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t('hubListItem.archiveSession')}
-              className="session-hub-card-action"
-              onPointerDown={(event) => {
-                event.stopPropagation();
-              }}
-              onMouseDown={(event) => {
-                event.preventDefault();
-              }}
-              onClick={(event) => {
-                event.stopPropagation();
-                void onArchiveSession();
-              }}
-            >
-              <Archive className="h-3.5 w-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{t('hubListItem.archiveSession')}</TooltipContent>
-        </Tooltip>
+        <button
+          type="button"
+          aria-label={t('hubListItem.archiveSession')}
+          title={t('hubListItem.archiveSession')}
+          className="session-hub-card-action"
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            void onArchiveSession();
+          }}
+        >
+          <Archive className="h-3.5 w-3.5" />
+        </button>
       ) : null}
 
       {showRenameControls ? (
@@ -429,8 +430,14 @@ export function SessionHubListItem({
         event.stopPropagation();
         setContextMenu({ x: event.clientX, y: event.clientY });
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseEnter={
+        showDefaultHoverActions ? () => setIsHovered(true) : undefined
+      }
+      onMouseLeave={
+        showDefaultHoverActions || isHovered
+          ? () => setIsHovered(false)
+          : undefined
+      }
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
@@ -684,4 +691,4 @@ export function SessionHubListItem({
       ) : null}
     </div>
   );
-}
+});

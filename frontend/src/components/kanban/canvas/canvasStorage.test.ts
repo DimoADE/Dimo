@@ -376,4 +376,153 @@ describe('canvasStorage', () => {
       window.removeEventListener(CANVAS_WORKSPACE_UPDATED_EVENT, listener);
     }
   });
+
+  it('reuses the cached bundle across repeated saveCanvasWorkspace calls without re-parsing localStorage', () => {
+    const baseWs = loadCanvasWorkspace(projectId);
+    localStorage.setItem(
+      CANVAS_BUNDLE_KEY,
+      JSON.stringify({
+        'project-other': {
+          nodes: [],
+          viewport: { x: 5, y: 6, zoom: 1 },
+        },
+      })
+    );
+    const makeWorkspace = (x: number) => ({
+      ...baseWs,
+      canvases: baseWs.canvases.map((entry) => ({
+        ...entry,
+        document: {
+          ...entry.document,
+          viewport: { x, y: x * 2, zoom: 1 },
+        },
+      })),
+    });
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      // First save cold-reads and caches CANVAS_BUNDLE_KEY once.
+      saveCanvasWorkspace(projectId, makeWorkspace(10));
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      parseSpy.mockClear();
+
+      // Subsequent saves while idle write is pending reuse in-memory bundle without JSON.parse.
+      saveCanvasWorkspace(projectId, makeWorkspace(20));
+      saveCanvasWorkspace(projectId, makeWorkspace(30));
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // After flushing to localStorage, raw string matches cachedBundleRaw -> still no JSON.parse.
+      flushCanvasDocumentPersist();
+      saveCanvasWorkspace(projectId, makeWorkspace(40));
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    flushCanvasDocumentPersist();
+    const written = JSON.parse(
+      localStorage.getItem(CANVAS_BUNDLE_KEY) ?? '{}'
+    ) as Record<string, { viewport?: { x: number; y: number; zoom: number } }>;
+    expect(written['project-other']?.viewport).toEqual({ x: 5, y: 6, zoom: 1 });
+    expect(written[projectId]?.viewport).toEqual({ x: 40, y: 80, zoom: 1 });
+  });
+
+  it('defers steady-state CANVAS_BUNDLE_KEY localStorage writes and flushes them synchronously on flushCanvasDocumentPersist', () => {
+    const ws = loadCanvasWorkspace(projectId);
+    const withViewport = (x: number, y: number, zoom: number) => ({
+      ...ws,
+      canvases: ws.canvases.map((entry) => ({
+        ...entry,
+        document: {
+          ...entry.document,
+          viewport: { x, y, zoom },
+        },
+      })),
+    });
+
+    // Initial save seeds CANVAS_BUNDLE_KEY so subsequent deferred writes have a non-null CAS base.
+    saveCanvasWorkspace(projectId, withViewport(10, 20, 1));
+    // Steady-state save updates per-project key synchronously and defers multi-project bundle write.
+    saveCanvasWorkspace(projectId, withViewport(77, 88, 1.5));
+
+    // Per-project key is persisted synchronously for immediate safety.
+    const perProject = JSON.parse(
+      localStorage.getItem(canvasDocumentStorageKey(projectId)) ?? '{}'
+    ) as { viewport?: unknown };
+    expect(perProject.viewport).toEqual({ x: 77, y: 88, zoom: 1.5 });
+
+    // Multi-project bundle in localStorage still reflects the seeded snapshot until idle/flush.
+    const beforeFlush = JSON.parse(
+      localStorage.getItem(CANVAS_BUNDLE_KEY) ?? '{}'
+    ) as Record<string, { viewport?: unknown }>;
+    expect(beforeFlush[projectId]?.viewport).toEqual({ x: 10, y: 20, zoom: 1 });
+
+    flushCanvasDocumentPersist();
+
+    const bundle = JSON.parse(
+      localStorage.getItem(CANVAS_BUNDLE_KEY) ?? '{}'
+    ) as Record<string, { viewport?: unknown }>;
+    expect(bundle[projectId]?.viewport).toEqual({ x: 77, y: 88, zoom: 1.5 });
+    expect(persistFrontendPreference).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards pending deferred bundle writes when localStorage is cleared externally', () => {
+    saveCanvasDocument(projectId, {
+      nodes: [],
+      viewport: { x: 1, y: 2, zoom: 1 },
+      listCollapsed: false,
+      minimapVisible: true,
+    });
+    saveCanvasDocument(projectId, {
+      nodes: [],
+      viewport: { x: 50, y: 60, zoom: 1.2 },
+      listCollapsed: false,
+      minimapVisible: true,
+    });
+
+    localStorage.clear();
+    expect(loadCanvasDocument(projectId).viewport).toBeNull();
+
+    // Flushing after an external clear must not resurrect deleted storage.
+    flushCanvasDocumentPersist();
+    expect(localStorage.getItem(CANVAS_BUNDLE_KEY)).toBeNull();
+  });
+
+  it('invalidates the cached bundle when CANVAS_BUNDLE_KEY changes externally in localStorage', () => {
+    saveCanvasDocument(projectId, {
+      nodes: [],
+      viewport: { x: 10, y: 20, zoom: 1 },
+      listCollapsed: false,
+      minimapVisible: true,
+    });
+    flushCanvasDocumentPersist();
+    localStorage.removeItem(canvasDocumentStorageKey(projectId));
+
+    expect(loadCanvasDocument(projectId).viewport).toEqual({
+      x: 10,
+      y: 20,
+      zoom: 1,
+    });
+
+    // External update to CANVAS_BUNDLE_KEY (e.g. another tab or settings sync) must invalidate cache.
+    localStorage.setItem(
+      CANVAS_BUNDLE_KEY,
+      JSON.stringify({
+        [projectId]: {
+          nodes: [],
+          viewport: { x: 99, y: 120, zoom: 0.75 },
+        },
+      })
+    );
+    expect(loadCanvasDocument(projectId).viewport).toEqual({
+      x: 99,
+      y: 120,
+      zoom: 0.75,
+    });
+
+    // Clearing the bundle key must also invalidate cache.
+    localStorage.removeItem(CANVAS_BUNDLE_KEY);
+    expect(loadCanvasDocument(projectId).viewport).toBeNull();
+  });
 });

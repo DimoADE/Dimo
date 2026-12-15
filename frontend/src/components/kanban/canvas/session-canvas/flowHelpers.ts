@@ -4,7 +4,6 @@ import { cn } from '@/lib/utils';
 import {
   findEmptyCanvasPlacement,
   isGroupNode,
-  isOverflowHidden,
   isSessionNode,
   nextOpenCardSlot,
   nodeById,
@@ -63,7 +62,7 @@ export function toFlowNode(
   lookups: CanvasFlowLookups,
   selectedIds: ReadonlySet<string>,
   dropHint: CanvasDropHint | null,
-  windowSessionIds: readonly string[],
+  windowSessionIds: readonly string[] | ReadonlyMap<string, number>,
   runningSessionIds: ReadonlySet<string>
 ): Node {
   const size = sizeForNode(node);
@@ -119,7 +118,7 @@ export function toFlowNode(
     ...flowNodeBox(size),
     selected: selectedIds.has(node.id),
     parentId: parent ? canvasNodeId(parent.id) : undefined,
-    hidden: isOverflowHidden(nodes, node),
+    hidden: lookups.isOverflowHidden(node.id),
     dragHandle: node.expanded ? DRAG_HANDLE_SELECTOR : undefined,
     className: isDropTarget ? 'canvas-drop-target' : undefined,
     zIndex,

@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -56,6 +57,10 @@ import {
 } from '@/lib/sessionQueryCache';
 import { getKanbanSessionDetailQueryState } from './kanbanSessionConversationQuery';
 import { conversationApi } from '@/features/conversation/conversationApi';
+import {
+  CONVERSATION_PORTAL_REATTACHED_EVENT,
+  type ConversationPortalReattachedDetail,
+} from '@/lib/conversationScroll';
 
 type SessionRecord = Session & {
   task_id?: string | null;
@@ -96,7 +101,69 @@ type ConversationPlacementRecord = {
   slotProps: Map<string, KanbanSessionConversationSurfaceProps>;
   slots: Map<string, HTMLElement>;
   activeSlotId: string | null;
+  savedScrollTops: WeakMap<HTMLElement, number>;
 };
+
+const CONVERSATION_LOGS_SELECTOR = '[data-panel="conversation-logs"]';
+
+function captureContainerScrollPositions(
+  container: HTMLElement,
+  savedScrollTops: WeakMap<HTMLElement, number>
+): void {
+  const scrollers = container.querySelectorAll<HTMLElement>(
+    CONVERSATION_LOGS_SELECTOR
+  );
+  for (const scroller of scrollers) {
+    if (
+      scroller.isConnected &&
+      scroller.clientHeight > 0 &&
+      scroller.scrollTop > 0
+    ) {
+      savedScrollTops.set(scroller, scroller.scrollTop);
+    }
+  }
+}
+
+function attachPlacementContainer(
+  record: ConversationPlacementRecord,
+  target: HTMLElement
+): boolean {
+  if (record.container.parentElement === target) {
+    return false;
+  }
+  if (record.container.parentElement) {
+    captureContainerScrollPositions(record.container, record.savedScrollTops);
+  }
+  target.appendChild(record.container);
+  const scrollers = record.container.querySelectorAll<HTMLElement>(
+    CONVERSATION_LOGS_SELECTOR
+  );
+  for (const scroller of scrollers) {
+    const savedScrollTop = record.savedScrollTops.get(scroller);
+    const event = new CustomEvent<ConversationPortalReattachedDetail>(
+      CONVERSATION_PORTAL_REATTACHED_EVENT,
+      {
+        cancelable: true,
+        detail: { savedScrollTop },
+      }
+    );
+    const handled = !scroller.dispatchEvent(event);
+    if (
+      !handled &&
+      typeof savedScrollTop === 'number' &&
+      savedScrollTop > 1 &&
+      scroller.scrollTop <= 1
+    ) {
+      const maxScroll = Math.max(
+        0,
+        scroller.scrollHeight - scroller.clientHeight
+      );
+      scroller.scrollTop =
+        maxScroll > 0 ? Math.min(savedScrollTop, maxScroll) : savedScrollTop;
+    }
+  }
+  return true;
+}
 
 type ConversationPlacementContextValue = {
   mountSlot: (
@@ -203,7 +270,8 @@ export function isConversationSlotVisible(target: HTMLElement): boolean {
       if (
         computed.display === 'none' ||
         computed.visibility === 'hidden' ||
-        computed.visibility === 'collapse'
+        computed.visibility === 'collapse' ||
+        computed.contentVisibility === 'hidden'
       ) {
         return false;
       }
@@ -304,12 +372,14 @@ export function KanbanSessionConversationPlacementProvider({
           slotProps: new Map(),
           slots: new Map(),
           activeSlotId: null,
+          savedScrollTops: new WeakMap(),
         };
         recordsRef.current.set(key, record);
       }
 
       const isNewSlot = !record.slots.has(slotId);
       const slotTargetChanged = record.slots.get(slotId) !== target;
+      const prevActiveSlotId = record.activeSlotId;
       record.slotProps.set(slotId, props);
       record.slots.set(slotId, target);
       // Visible new views (canvas window, workspace execution) take the
@@ -328,6 +398,7 @@ export function KanbanSessionConversationPlacementProvider({
       ) {
         record.activeSlotId = slotId;
       }
+      const activated = record.activeSlotId !== prevActiveSlotId;
       const nextProps = record.activeSlotId
         ? (record.slotProps.get(record.activeSlotId) ?? props)
         : props;
@@ -336,16 +407,19 @@ export function KanbanSessionConversationPlacementProvider({
         nextProps
       );
       record.props = nextProps;
-      if (
+      const containerAttached =
         record.activeSlotId === slotId &&
-        record.container.parentElement !== target
+        attachPlacementContainer(record, target);
+      // Only bump when a new record appears or the active slot's props/target
+      // changed. Registering an inactive hidden slot (e.g. background right
+      // panel) must not re-render sibling conversation portals.
+      if (
+        recordCreated ||
+        activated ||
+        propsChanged ||
+        containerAttached ||
+        (record.activeSlotId === slotId && slotTargetChanged)
       ) {
-        target.appendChild(record.container);
-      }
-      // The portal needs a render for new records, changed props, or a slot
-      // relocation. Avoiding redundant bumps keeps layout-effect registration
-      // idempotent when an ancestor re-renders with equivalent values.
-      if (recordCreated || propsChanged || isNewSlot || slotTargetChanged) {
         bumpVersion();
       }
 
@@ -357,7 +431,8 @@ export function KanbanSessionConversationPlacementProvider({
 
         currentRecord.slots.delete(slotId);
         currentRecord.slotProps.delete(slotId);
-        if (currentRecord.activeSlotId === slotId) {
+        const wasActiveSlot = currentRecord.activeSlotId === slotId;
+        if (wasActiveSlot) {
           const nextSlot = nextConversationSlot(currentRecord.slots);
           currentRecord.activeSlotId = nextSlot?.[0] ?? null;
           if (nextSlot) {
@@ -365,12 +440,14 @@ export function KanbanSessionConversationPlacementProvider({
             if (nextSlotProps) {
               currentRecord.props = nextSlotProps;
             }
-            nextSlot[1].appendChild(currentRecord.container);
+            attachPlacementContainer(currentRecord, nextSlot[1]);
           }
         }
 
         if (currentRecord.slots.size > 0) {
-          bumpVersion();
+          if (wasActiveSlot) {
+            bumpVersion();
+          }
           return;
         }
 
@@ -379,6 +456,10 @@ export function KanbanSessionConversationPlacementProvider({
         // Keep the record briefly so a same-key slot (canvas / monitor) can
         // still adopt the tree.
         if (currentRecord.container.parentElement) {
+          captureContainerScrollPositions(
+            currentRecord.container,
+            currentRecord.savedScrollTops
+          );
           currentRecord.container.remove();
         }
 
@@ -408,8 +489,7 @@ export function KanbanSessionConversationPlacementProvider({
         return;
       }
       if (record.activeSlotId === slotId) {
-        if (record.container.parentElement !== target) {
-          target.appendChild(record.container);
+        if (attachPlacementContainer(record, target)) {
           bumpVersion();
         }
         return;
@@ -425,9 +505,7 @@ export function KanbanSessionConversationPlacementProvider({
       if (nextSlotProps) {
         record.props = nextSlotProps;
       }
-      if (record.container.parentElement !== target) {
-        target.appendChild(record.container);
-      }
+      attachPlacementContainer(record, target);
       bumpVersion();
     },
     [bumpVersion]
@@ -495,229 +573,235 @@ export function KanbanSessionConversationPlacementProvider({
   );
 }
 
-function KanbanSessionConversationContent({
-  attempt,
-  taskId,
-  interactive,
-  embedded = false,
-  requestedSessionLoading = false,
-  sessionState,
-  showSessionSelector,
-  onSessionCreated,
-  onSessionSelected,
-  onCreateSessionRequested,
-  conversationWidthMode,
-}: {
-  attempt: WorkspaceWithSession;
-  taskId: string | null;
-  interactive: boolean;
-  embedded?: boolean;
-  requestedSessionLoading?: boolean;
-  sessionState: UseWorkspaceSessionsResult;
-  showSessionSelector: boolean;
-  onSessionCreated?: (session: {
-    sessionId: string;
-    workspaceId: string;
-  }) => void;
-  onSessionSelected?: (session: {
-    sessionId: string;
-    workspaceId: string;
-  }) => void;
-  onCreateSessionRequested?: () => void;
-  conversationWidthMode?: 'bounded' | 'workspace';
-}) {
-  const { t } = useTranslation(['tasks', 'common']);
-  const logsRef = useRef<VirtualizedListRef | null>(null);
-  const [isAtConversationBottom, setIsAtConversationBottom] = useState(true);
-  const [searchParams, setSearchParams] = useSearchParams();
-  const handledNewSessionRequestRef = useRef<string | null>(null);
-  const searchParamsKey = searchParams.toString();
-
-  useEffect(() => {
-    if (!interactive || embedded || searchParams.get('newSession') !== '1') {
-      handledNewSessionRequestRef.current = null;
-      return;
-    }
-    if (handledNewSessionRequestRef.current === searchParamsKey) {
-      return;
-    }
-
-    handledNewSessionRequestRef.current = searchParamsKey;
-
-    onCreateSessionRequested?.();
-    const nextSearchParams = new URLSearchParams(searchParams);
-    nextSearchParams.delete('newSession');
-    setSearchParams(nextSearchParams, { replace: true });
-  }, [
-    embedded,
+const KanbanSessionConversationContent = memo(
+  function KanbanSessionConversationContent({
+    attempt,
+    taskId,
     interactive,
+    embedded = false,
+    requestedSessionLoading = false,
+    sessionState,
+    showSessionSelector,
+    onSessionCreated,
+    onSessionSelected,
     onCreateSessionRequested,
-    searchParams,
-    searchParamsKey,
-    setSearchParams,
-  ]);
+    conversationWidthMode,
+  }: {
+    attempt: WorkspaceWithSession;
+    taskId: string | null;
+    interactive: boolean;
+    embedded?: boolean;
+    requestedSessionLoading?: boolean;
+    sessionState: UseWorkspaceSessionsResult;
+    showSessionSelector: boolean;
+    onSessionCreated?: (session: {
+      sessionId: string;
+      workspaceId: string;
+    }) => void;
+    onSessionSelected?: (session: {
+      sessionId: string;
+      workspaceId: string;
+    }) => void;
+    onCreateSessionRequested?: () => void;
+    conversationWidthMode?: 'bounded' | 'workspace';
+  }) {
+    const { t } = useTranslation(['tasks', 'common']);
+    const logsRef = useRef<VirtualizedListRef | null>(null);
+    const [isAtConversationBottom, setIsAtConversationBottom] = useState(true);
+    const [searchParams, setSearchParams] = useSearchParams();
+    const handledNewSessionRequestRef = useRef<string | null>(null);
+    const searchParamsKey = searchParams.toString();
 
-  const resolvedActiveSession =
-    !showSessionSelector && attempt.session
-      ? attempt.session
-      : interactive
-        ? resolveActiveSession(attempt.session, sessionState)
-        : attempt.session;
-  const activeSession =
-    resolvedActiveSession ??
-    (sessionState.isNewSessionMode ? undefined : attempt.session);
+    useEffect(() => {
+      if (!interactive || embedded || searchParams.get('newSession') !== '1') {
+        handledNewSessionRequestRef.current = null;
+        return;
+      }
+      if (handledNewSessionRequestRef.current === searchParamsKey) {
+        return;
+      }
 
-  const activeAttempt = useMemo(
-    () => createWorkspaceWithSession(attempt, activeSession),
-    [activeSession, attempt]
-  );
-  const shouldShowNewSessionPrompt =
-    interactive &&
-    !requestedSessionLoading &&
-    !sessionState.isLoading &&
-    !activeSession &&
-    sessionState.sessions.length === 0 &&
-    !sessionState.isNewSessionMode;
-  const requestedEmptyCreateRef = useRef(false);
+      handledNewSessionRequestRef.current = searchParamsKey;
 
-  useEffect(() => {
-    if (!shouldShowNewSessionPrompt) {
-      requestedEmptyCreateRef.current = false;
-      return;
-    }
-    if (requestedEmptyCreateRef.current) {
-      return;
-    }
-    requestedEmptyCreateRef.current = true;
-    onCreateSessionRequested?.();
-  }, [onCreateSessionRequested, shouldShowNewSessionPrompt]);
+      onCreateSessionRequested?.();
+      const nextSearchParams = new URLSearchParams(searchParams);
+      nextSearchParams.delete('newSession');
+      setSearchParams(nextSearchParams, { replace: true });
+    }, [
+      embedded,
+      interactive,
+      onCreateSessionRequested,
+      searchParams,
+      searchParamsKey,
+      setSearchParams,
+    ]);
 
-  const { activeMode } = useActivePluginConversationMode();
-  const isPluginModeTakeover = Boolean(
-    interactive &&
-      activeMode &&
-      activeMode.takeover !== false &&
-      (activeMode.component || activeMode.render)
-  );
-  const conversationKey = buildSessionConversationKey(
-    attempt.id,
-    activeSession?.id ?? attempt.session?.id
-  );
-  const isAtConversationBottomRef = useRef(isAtConversationBottom);
-  isAtConversationBottomRef.current = isAtConversationBottom;
-  useEffect(() => {
-    isAtConversationBottomRef.current = true;
-    setIsAtConversationBottom(true);
-  }, [conversationKey]);
-  const hasFloatingComposer = Boolean(
-    interactive && !shouldShowNewSessionPrompt && !isPluginModeTakeover
-  );
-  const handleFloatingComposerInsetChange = useCallback(() => {
-    if (isAtConversationBottomRef.current) {
-      logsRef.current?.scrollToBottom('auto');
-    }
-  }, []);
-  const { dockRef: composerDockRef, height: floatingComposerHeight } =
-    useFloatingComposerInset({
-      enabled: hasFloatingComposer,
-      onInsetChange: handleFloatingComposerInsetChange,
-    });
+    const resolvedActiveSession =
+      !showSessionSelector && attempt.session
+        ? attempt.session
+        : interactive
+          ? resolveActiveSession(attempt.session, sessionState)
+          : attempt.session;
+    const activeSession =
+      resolvedActiveSession ??
+      (sessionState.isNewSessionMode ? undefined : attempt.session);
 
-  return (
-    <EntriesProvider runtimeKey={conversationKey}>
-      <ConversationStatusProvider key={conversationKey} enabled={interactive}>
-        <ExecutionProcessesProvider
-          attemptId={attempt.id}
-          sessionId={activeSession?.id ?? attempt.session?.id}
-        >
-          <RetryUiProvider attemptId={attempt.id}>
-            <ActiveExecutorProfileProvider>
-              <div className="flex h-full min-h-0 flex-col">
-                {interactive && !shouldShowNewSessionPrompt ? (
-                  <PluginConversationModeSwitcher />
-                ) : null}
-                {shouldShowNewSessionPrompt ? (
-                  <RightPanelNewSessionPrompt
-                    className="flex-1"
-                    onCreateSession={() => {
-                      onCreateSessionRequested?.();
-                    }}
-                  />
-                ) : isPluginModeTakeover && activeMode ? (
-                  <PluginConversationModeTakeover
-                    mode={activeMode}
-                    workspaceId={attempt.id}
-                    sessionId={activeSession?.id ?? attempt.session?.id}
-                    taskId={taskId}
-                  />
-                ) : (
-                  <div
-                    className="conversation-floating-stage relative flex min-h-0 flex-1 flex-col"
-                    data-floating-composer={
-                      hasFloatingComposer ? 'true' : undefined
-                    }
-                    style={
-                      hasFloatingComposer
-                        ? ({
-                            '--conv-floating-composer-height': `${floatingComposerHeight}px`,
-                          } as CSSProperties)
-                        : undefined
-                    }
-                  >
-                    <div className="min-h-0 flex-1 overflow-hidden">
-                      <VirtualizedList
-                        ref={logsRef}
-                        attempt={activeAttempt}
-                        task={null}
-                        onAtBottomChange={setIsAtConversationBottom}
-                        widthMode={conversationWidthMode}
-                      />
-                    </div>
-                    {hasFloatingComposer ? (
-                      <div
-                        ref={composerDockRef}
-                        className="conversation-floating-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col"
-                        data-testid="conversation-floating-composer-dock"
-                      >
-                        {!isAtConversationBottom ? (
-                          <div className="pointer-events-none relative z-20 h-0">
-                            <button
-                              type="button"
-                              className="tahoe-popover pointer-events-auto absolute left-1/2 top-0 inline-flex h-9 w-9 -translate-x-1/2 -translate-y-[calc(100%+8px)] items-center justify-center rounded-full text-foreground/80 transition-colors hover:text-foreground"
-                              aria-label={t(
-                                'sessionConversationView.backToBottom'
-                              )}
-                              title={t('sessionConversationView.backToBottom')}
-                              onClick={() => logsRef.current?.scrollToBottom()}
-                            >
-                              <ChevronDown className="h-4 w-4" />
-                            </button>
-                          </div>
-                        ) : null}
-                        <div className="shrink-0">
-                          <TaskFollowUpSection
-                            taskId={taskId}
-                            session={activeSession}
-                            workspace={activeAttempt}
-                            workspaceId={attempt.id}
-                            widthMode={conversationWidthMode}
-                            sessionState={sessionState}
-                            onSessionCreated={onSessionCreated}
-                            onSessionSelected={onSessionSelected}
-                          />
-                        </div>
+    const activeAttempt = useMemo(
+      () => createWorkspaceWithSession(attempt, activeSession),
+      [activeSession, attempt]
+    );
+    const shouldShowNewSessionPrompt =
+      interactive &&
+      !requestedSessionLoading &&
+      !sessionState.isLoading &&
+      !activeSession &&
+      sessionState.sessions.length === 0 &&
+      !sessionState.isNewSessionMode;
+    const requestedEmptyCreateRef = useRef(false);
+
+    useEffect(() => {
+      if (!shouldShowNewSessionPrompt) {
+        requestedEmptyCreateRef.current = false;
+        return;
+      }
+      if (requestedEmptyCreateRef.current) {
+        return;
+      }
+      requestedEmptyCreateRef.current = true;
+      onCreateSessionRequested?.();
+    }, [onCreateSessionRequested, shouldShowNewSessionPrompt]);
+
+    const { activeMode } = useActivePluginConversationMode();
+    const isPluginModeTakeover = Boolean(
+      interactive &&
+        activeMode &&
+        activeMode.takeover !== false &&
+        (activeMode.component || activeMode.render)
+    );
+    const conversationKey = buildSessionConversationKey(
+      attempt.id,
+      activeSession?.id ?? attempt.session?.id
+    );
+    const isAtConversationBottomRef = useRef(isAtConversationBottom);
+    isAtConversationBottomRef.current = isAtConversationBottom;
+    useEffect(() => {
+      isAtConversationBottomRef.current = true;
+      setIsAtConversationBottom(true);
+    }, [conversationKey]);
+    const hasFloatingComposer = Boolean(
+      interactive && !shouldShowNewSessionPrompt && !isPluginModeTakeover
+    );
+    const handleFloatingComposerInsetChange = useCallback(() => {
+      if (isAtConversationBottomRef.current) {
+        logsRef.current?.scrollToBottom('auto');
+      }
+    }, []);
+    const { dockRef: composerDockRef, height: floatingComposerHeight } =
+      useFloatingComposerInset({
+        enabled: hasFloatingComposer,
+        onInsetChange: handleFloatingComposerInsetChange,
+      });
+
+    return (
+      <EntriesProvider runtimeKey={conversationKey}>
+        <ConversationStatusProvider key={conversationKey} enabled={interactive}>
+          <ExecutionProcessesProvider
+            attemptId={attempt.id}
+            sessionId={activeSession?.id ?? attempt.session?.id}
+          >
+            <RetryUiProvider attemptId={attempt.id}>
+              <ActiveExecutorProfileProvider>
+                <div className="flex h-full min-h-0 flex-col">
+                  {interactive && !shouldShowNewSessionPrompt ? (
+                    <PluginConversationModeSwitcher />
+                  ) : null}
+                  {shouldShowNewSessionPrompt ? (
+                    <RightPanelNewSessionPrompt
+                      className="flex-1"
+                      onCreateSession={() => {
+                        onCreateSessionRequested?.();
+                      }}
+                    />
+                  ) : isPluginModeTakeover && activeMode ? (
+                    <PluginConversationModeTakeover
+                      mode={activeMode}
+                      workspaceId={attempt.id}
+                      sessionId={activeSession?.id ?? attempt.session?.id}
+                      taskId={taskId}
+                    />
+                  ) : (
+                    <div
+                      className="conversation-floating-stage relative flex min-h-0 flex-1 flex-col"
+                      data-floating-composer={
+                        hasFloatingComposer ? 'true' : undefined
+                      }
+                      style={
+                        hasFloatingComposer
+                          ? ({
+                              '--conv-floating-composer-height': `${floatingComposerHeight}px`,
+                            } as CSSProperties)
+                          : undefined
+                      }
+                    >
+                      <div className="min-h-0 flex-1 overflow-hidden">
+                        <VirtualizedList
+                          ref={logsRef}
+                          attempt={activeAttempt}
+                          task={null}
+                          onAtBottomChange={setIsAtConversationBottom}
+                          widthMode={conversationWidthMode}
+                        />
                       </div>
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            </ActiveExecutorProfileProvider>
-          </RetryUiProvider>
-        </ExecutionProcessesProvider>
-      </ConversationStatusProvider>
-    </EntriesProvider>
-  );
-}
+                      {hasFloatingComposer ? (
+                        <div
+                          ref={composerDockRef}
+                          className="conversation-floating-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col"
+                          data-testid="conversation-floating-composer-dock"
+                        >
+                          {!isAtConversationBottom ? (
+                            <div className="pointer-events-none relative z-20 h-0">
+                              <button
+                                type="button"
+                                className="tahoe-popover pointer-events-auto absolute left-1/2 top-0 inline-flex h-9 w-9 -translate-x-1/2 -translate-y-[calc(100%+8px)] items-center justify-center rounded-full text-foreground/80 transition-colors hover:text-foreground"
+                                aria-label={t(
+                                  'sessionConversationView.backToBottom'
+                                )}
+                                title={t(
+                                  'sessionConversationView.backToBottom'
+                                )}
+                                onClick={() =>
+                                  logsRef.current?.scrollToBottom()
+                                }
+                              >
+                                <ChevronDown className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ) : null}
+                          <div className="shrink-0">
+                            <TaskFollowUpSection
+                              taskId={taskId}
+                              session={activeSession}
+                              workspace={activeAttempt}
+                              workspaceId={attempt.id}
+                              widthMode={conversationWidthMode}
+                              sessionState={sessionState}
+                              onSessionCreated={onSessionCreated}
+                              onSessionSelected={onSessionSelected}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </ActiveExecutorProfileProvider>
+            </RetryUiProvider>
+          </ExecutionProcessesProvider>
+        </ConversationStatusProvider>
+      </EntriesProvider>
+    );
+  }
+);
 
 function useMarkSessionViewed(options: {
   sessionId: string | undefined;
@@ -749,180 +833,190 @@ function useMarkSessionViewed(options: {
   ]);
 }
 
-function KanbanSessionConversationSurface({
-  workspaceId,
-  sessionId,
-  interactive = false,
-  sessionState,
-  showSessionSelector = false,
-  onSessionCreated,
-  onSessionSelected,
-  onCreateSessionRequested,
-  className,
-  imagePreviewPresentation = 'dialog',
-  conversationWidthMode,
-  markViewed = true,
-  embedded = false,
-}: KanbanSessionConversationSurfaceProps) {
-  const { t } = useTranslation(['tasks', 'common']);
-  const queryClient = useQueryClient();
-  const previousSessionIdRef = useRef<string | undefined>(sessionId);
-  const isSameSession = previousSessionIdRef.current === sessionId;
-  useEffect(() => {
-    previousSessionIdRef.current = sessionId;
-  }, [sessionId]);
-  useEffect(() => {
-    if (!sessionId) return;
-    conversationApi.prefetchDetail(sessionId);
-  }, [sessionId]);
-  const listSession = sessionId
-    ? sessionState.sessions.find((item) => item.id === sessionId)
-    : undefined;
-  const sessionDetailQuery = getKanbanSessionDetailQueryState(sessionId);
-  const {
-    data: session,
-    isError: isSessionError,
-    isPending: isSessionPending,
-  } = useQuery<SessionRecord>({
-    queryKey: sessionDetailQuery.queryKey,
-    queryFn: () => {
-      if (!sessionDetailQuery.fetchSessionId) {
-        throw new Error('Session id is required to fetch session details');
-      }
-      return sessionsApi.getById(
-        sessionDetailQuery.fetchSessionId
-      ) as Promise<SessionRecord>;
-    },
-    enabled: sessionDetailQuery.enabled,
-    meta: { suppressGlobalError: true },
-    placeholderData: (previousData) =>
-      previousData?.id === sessionId ? previousData : undefined,
-  });
-
-  const effectiveWorkspaceId =
-    sessionId && session?.workspace_id ? session.workspace_id : workspaceId;
-  const {
-    data: workspace,
-    isLoading: isWorkspaceLoading,
-    isError: isWorkspaceError,
-  } = useQuery<Workspace>({
-    queryKey: ['taskAttempt', effectiveWorkspaceId],
-    queryFn: () => attemptsApi.get(effectiveWorkspaceId),
-    enabled: !!effectiveWorkspaceId,
-    placeholderData: (previousData) =>
-      previousData?.id === effectiveWorkspaceId ||
-      (Boolean(sessionId) && isSameSession && previousData)
-        ? previousData
-        : undefined,
-  });
-
-  const cachedReviewState =
-    !listSession && sessionId
-      ? findCachedSessionReviewState(queryClient, sessionId)
-      : null;
-  const isRunning =
-    listSession?.isRunning ?? cachedReviewState?.isRunning ?? false;
-  const reviewStatus =
-    listSession?.status ?? cachedReviewState?.status ?? session?.status;
-  useMarkSessionViewed({
+const KanbanSessionConversationSurface = memo(
+  function KanbanSessionConversationSurface({
+    workspaceId,
     sessionId,
-    workspaceId: effectiveWorkspaceId,
-    status: reviewStatus,
-    isRunning,
-    enabled: markViewed,
-  });
+    interactive = false,
+    sessionState,
+    showSessionSelector = false,
+    onSessionCreated,
+    onSessionSelected,
+    onCreateSessionRequested,
+    className,
+    imagePreviewPresentation = 'dialog',
+    conversationWidthMode,
+    markViewed = true,
+    embedded = false,
+  }: KanbanSessionConversationSurfaceProps) {
+    const { t } = useTranslation(['tasks', 'common']);
+    const queryClient = useQueryClient();
+    const previousSessionIdRef = useRef<string | undefined>(sessionId);
+    const isSameSession = previousSessionIdRef.current === sessionId;
+    useEffect(() => {
+      previousSessionIdRef.current = sessionId;
+    }, [sessionId]);
+    useEffect(() => {
+      if (!sessionId) return;
+      conversationApi.prefetchDetail(sessionId);
+    }, [sessionId]);
+    const listSession = sessionId
+      ? sessionState.sessions.find((item) => item.id === sessionId)
+      : undefined;
+    const sessionDetailQuery = getKanbanSessionDetailQueryState(sessionId);
+    const {
+      data: session,
+      isError: isSessionError,
+      isPending: isSessionPending,
+    } = useQuery<SessionRecord>({
+      queryKey: sessionDetailQuery.queryKey,
+      queryFn: () => {
+        if (!sessionDetailQuery.fetchSessionId) {
+          throw new Error('Session id is required to fetch session details');
+        }
+        return sessionsApi.getById(
+          sessionDetailQuery.fetchSessionId
+        ) as Promise<SessionRecord>;
+      },
+      enabled: sessionDetailQuery.enabled,
+      meta: { suppressGlobalError: true },
+      placeholderData: (previousData) =>
+        previousData?.id === sessionId ? previousData : undefined,
+    });
 
-  const optimisticSession = useMemo<SessionRecord | undefined>(() => {
-    if (!sessionId || isSessionError || !workspace) return undefined;
-    return {
-      id: sessionId,
-      workspace_id: workspace.id,
-      task_id: workspace.task_id ?? null,
-      name: null,
-      initial_prompt: null,
-      status: 'todo',
-      executor: null,
-      external_session_id: null,
-      agent_id: null,
-      provider_instance_id: null,
-      parent_session_id: null,
-      parent_tool_use_id: null,
-      delegation_call_id: null,
-      created_at: workspace.created_at,
-      updated_at: workspace.updated_at,
-    };
-  }, [isSessionError, sessionId, workspace]);
+    const effectiveWorkspaceId =
+      sessionId && session?.workspace_id ? session.workspace_id : workspaceId;
+    const {
+      data: workspace,
+      isLoading: isWorkspaceLoading,
+      isError: isWorkspaceError,
+    } = useQuery<Workspace>({
+      queryKey: ['taskAttempt', effectiveWorkspaceId],
+      queryFn: () => attemptsApi.get(effectiveWorkspaceId),
+      enabled: !!effectiveWorkspaceId,
+      placeholderData: (previousData) =>
+        previousData?.id === effectiveWorkspaceId ||
+        (Boolean(sessionId) && isSameSession && previousData)
+          ? previousData
+          : undefined,
+    });
 
-  const resolvedSession = session ?? listSession ?? optimisticSession;
-  const isBootstrappingWorkspace = !workspace && isWorkspaceLoading;
+    const cachedReviewState =
+      !listSession && sessionId
+        ? findCachedSessionReviewState(queryClient, sessionId)
+        : null;
+    const isRunning =
+      listSession?.isRunning ?? cachedReviewState?.isRunning ?? false;
+    const reviewStatus =
+      listSession?.status ?? cachedReviewState?.status ?? session?.status;
+    useMarkSessionViewed({
+      sessionId,
+      workspaceId: effectiveWorkspaceId,
+      status: reviewStatus,
+      isRunning,
+      enabled: markViewed,
+    });
 
-  if (isBootstrappingWorkspace) {
-    return (
-      <div
-        className={`flex h-full min-h-0 items-center justify-center ${className ?? ''}`}
-      >
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          <span>{t('sessionConversationView.loadingSession')}</span>
-        </div>
-      </div>
+    const optimisticSession = useMemo<SessionRecord | undefined>(() => {
+      if (!sessionId || isSessionError || !workspace) return undefined;
+      return {
+        id: sessionId,
+        workspace_id: workspace.id,
+        task_id: workspace.task_id ?? null,
+        name: null,
+        initial_prompt: null,
+        status: 'todo',
+        executor: null,
+        external_session_id: null,
+        agent_id: null,
+        provider_instance_id: null,
+        parent_session_id: null,
+        parent_tool_use_id: null,
+        delegation_call_id: null,
+        created_at: workspace.created_at,
+        updated_at: workspace.updated_at,
+      };
+    }, [isSessionError, sessionId, workspace]);
+
+    const resolvedSession = session ?? listSession ?? optimisticSession;
+    const surfaceAttempt = useMemo(
+      () =>
+        workspace
+          ? createWorkspaceWithSession(workspace, resolvedSession)
+          : null,
+      [resolvedSession, workspace]
     );
-  }
+    const isBootstrappingWorkspace = !workspace && isWorkspaceLoading;
 
-  if (!workspace) {
-    return (
-      <div
-        className={`flex h-full min-h-0 items-center justify-center px-6 text-center text-sm text-muted-foreground ${className ?? ''}`}
-      >
-        {isWorkspaceError
-          ? t('sessionConversationView.workspaceLoadFailed', {
-              defaultValue: '无法加载工作区，请再选一次会话。',
-            })
-          : t('sessionConversationView.workspaceMissing', {
-              defaultValue: '没有可显示的会话内容。',
-            })}
-      </div>
-    );
-  }
-
-  const taskId = resolvedSession?.task_id ?? workspace.task_id;
-  const canInteractWithoutResolvedSession = interactive && !sessionId;
-  const requestedSessionMissing = !!sessionId && isSessionError;
-  const requestedSessionLoading =
-    !!sessionId && isSessionPending && !isSessionError;
-  const shouldRenderInteractiveShell =
-    interactive &&
-    (canInteractWithoutResolvedSession ||
-      !!resolvedSession ||
-      requestedSessionMissing ||
-      requestedSessionLoading);
-
-  return (
-    <ImagePreviewPresentationProvider value={imagePreviewPresentation}>
-      <AttachmentPreviewProvider>
+    if (isBootstrappingWorkspace) {
+      return (
         <div
-          className={`relative flex h-full min-h-0 flex-col ${className ?? ''}`}
-          data-conversation-preview-host
-          data-testid="conversation-preview-host"
+          className={`flex h-full min-h-0 items-center justify-center ${className ?? ''}`}
         >
-          <KanbanSessionConversationContent
-            attempt={createWorkspaceWithSession(workspace, resolvedSession)}
-            taskId={taskId}
-            interactive={shouldRenderInteractiveShell}
-            embedded={embedded}
-            requestedSessionLoading={requestedSessionLoading}
-            sessionState={sessionState}
-            showSessionSelector={showSessionSelector}
-            onSessionCreated={onSessionCreated}
-            onSessionSelected={onSessionSelected}
-            onCreateSessionRequested={onCreateSessionRequested}
-            conversationWidthMode={conversationWidthMode}
-          />
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>{t('sessionConversationView.loadingSession')}</span>
+          </div>
         </div>
-      </AttachmentPreviewProvider>
-    </ImagePreviewPresentationProvider>
-  );
-}
+      );
+    }
+
+    if (!workspace) {
+      return (
+        <div
+          className={`flex h-full min-h-0 items-center justify-center px-6 text-center text-sm text-muted-foreground ${className ?? ''}`}
+        >
+          {isWorkspaceError
+            ? t('sessionConversationView.workspaceLoadFailed', {
+                defaultValue: '无法加载工作区，请再选一次会话。',
+              })
+            : t('sessionConversationView.workspaceMissing', {
+                defaultValue: '没有可显示的会话内容。',
+              })}
+        </div>
+      );
+    }
+
+    const taskId = resolvedSession?.task_id ?? workspace.task_id;
+    const canInteractWithoutResolvedSession = interactive && !sessionId;
+    const requestedSessionMissing = !!sessionId && isSessionError;
+    const requestedSessionLoading =
+      !!sessionId && isSessionPending && !isSessionError;
+    const shouldRenderInteractiveShell =
+      interactive &&
+      (canInteractWithoutResolvedSession ||
+        !!resolvedSession ||
+        requestedSessionMissing ||
+        requestedSessionLoading);
+
+    return (
+      <ImagePreviewPresentationProvider value={imagePreviewPresentation}>
+        <AttachmentPreviewProvider>
+          <div
+            className={`relative flex h-full min-h-0 flex-col ${className ?? ''}`}
+            data-conversation-preview-host
+            data-testid="conversation-preview-host"
+          >
+            <KanbanSessionConversationContent
+              attempt={surfaceAttempt!}
+              taskId={taskId}
+              interactive={shouldRenderInteractiveShell}
+              embedded={embedded}
+              requestedSessionLoading={requestedSessionLoading}
+              sessionState={sessionState}
+              showSessionSelector={showSessionSelector}
+              onSessionCreated={onSessionCreated}
+              onSessionSelected={onSessionSelected}
+              onCreateSessionRequested={onCreateSessionRequested}
+              conversationWidthMode={conversationWidthMode}
+            />
+          </div>
+        </AttachmentPreviewProvider>
+      </ImagePreviewPresentationProvider>
+    );
+  },
+  areConversationSurfacePropsEqual
+);
 
 export function KanbanSessionConversationView(
   props: KanbanSessionConversationViewProps

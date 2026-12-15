@@ -6,6 +6,62 @@ import {
   nextCanvasModifierZoom,
 } from './canvasModifierZoom';
 
+type CanvasDirectPanFlushHandler = () => Viewport | null;
+
+const directPanFlushRegistry = new WeakMap<
+  HTMLElement,
+  CanvasDirectPanFlushHandler
+>();
+
+const modifierZoomFlushEntries = new Set<{
+  domNode: HTMLElement;
+  flush: () => void;
+}>();
+
+/**
+ * Registers a synchronous flush callback for direct-DOM pan gestures (e.g.
+ * direct-DOM wheel pan) on a canvas surface so modifier-wheel zoom commits any
+ * pending pan offset before reading the base viewport.
+ */
+export function registerCanvasDirectPanFlush(
+  surface: HTMLElement,
+  flush: CanvasDirectPanFlushHandler
+): () => void {
+  directPanFlushRegistry.set(surface, flush);
+  return () => {
+    if (directPanFlushRegistry.get(surface) === flush) {
+      directPanFlushRegistry.delete(surface);
+    }
+  };
+}
+
+/**
+ * Flushes any queued rAF modifier-zoom frame and clears cached zoom state on
+ * the canvas surface before a direct-DOM pan gesture begins.
+ */
+export function flushPendingCanvasModifierZoom(
+  surface: HTMLElement | null
+): void {
+  if (!surface) return;
+  for (const entry of modifierZoomFlushEntries) {
+    if (surface.contains(entry.domNode)) {
+      entry.flush();
+    }
+  }
+}
+
+function flushPendingCanvasDirectPan(domNode: HTMLElement): Viewport | null {
+  let current: HTMLElement | null = domNode;
+  while (current) {
+    const flush = directPanFlushRegistry.get(current);
+    if (flush) {
+      return flush();
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
 /**
  * React Flow refuses wheel gestures whose target sits inside `.nowheel`.
  * Expanded canvas nodes use that class so a plain scroll moves the thread
@@ -59,10 +115,33 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
       rafId = window.requestAnimationFrame(flushZoomFrame);
     };
 
+    const flushPendingZoom = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (pendingViewport) {
+        const next = pendingViewport;
+        pendingViewport = null;
+        void setViewportRef.current(next);
+      }
+      lastAppliedViewport = null;
+      cachedBounds = null;
+    };
+
+    const zoomFlushEntry = { domNode, flush: flushPendingZoom };
+    modifierZoomFlushEntries.add(zoomFlushEntry);
+
     const onWheel = (event: WheelEvent) => {
       if (!isCanvasModifierZoomWheel(event)) return;
       event.preventDefault();
       event.stopPropagation();
+
+      const flushedPanViewport = flushPendingCanvasDirectPan(domNode);
+      if (flushedPanViewport) {
+        pendingViewport = null;
+        lastAppliedViewport = flushedPanViewport;
+      }
 
       if (!cachedBounds) {
         cachedBounds = domNode.getBoundingClientRect();
@@ -95,6 +174,7 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
       passive: false,
     });
     return () => {
+      modifierZoomFlushEntries.delete(zoomFlushEntry);
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
       }

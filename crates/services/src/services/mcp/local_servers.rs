@@ -124,15 +124,30 @@ pub(super) fn set_targets(
         }
         hostable
     };
+    let mut first_error: Option<McpError> = None;
     for app in ALL_APPS {
         if !ASSIGNABLE_APPS.contains(&app) {
             continue;
         }
-        if want.contains(&app) {
-            upsert_server_for_app(app, id, spec)?;
+        let result = if want.contains(&app) {
+            upsert_server_for_app(app, id, spec)
         } else {
-            remove_server_for_app(app, id)?;
+            remove_server_for_app(app, id).map(|_| ())
+        };
+        if let Err(err) = result {
+            tracing::warn!(
+                app = ?app,
+                server_id = id,
+                error = %err,
+                "failed to sync MCP server config for agent; continuing with remaining agents"
+            );
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
         }
+    }
+    if let Some(err) = first_error {
+        return Err(err);
     }
     Ok(())
 }

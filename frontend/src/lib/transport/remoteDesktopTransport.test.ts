@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  resetElectronBackendTransportForTests,
-  setElectronBackendTransportForTests,
-  type ElectronTransport,
-} from './electronTransport';
-import {
   electronRemoteDesktopBridge,
   RemoteDesktopTransport,
   resetRemoteDesktopMultiplexersForTests,
@@ -25,7 +20,6 @@ function deferred<T>() {
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).dimoDesktop;
   resetRemoteDesktopMultiplexersForTests();
-  resetElectronBackendTransportForTests();
 });
 
 describe('RemoteDesktopTransport', () => {
@@ -106,9 +100,9 @@ describe('RemoteDesktopTransport', () => {
       platform: 'win32',
       getWindowLabel: () => 'host-race-1',
       getAppVersion: async () => '0.5.2',
-      backend: { baseUrl: 'http://127.0.0.1:43210', token: 't'.repeat(64) },
+      sidecarStatus: 'running',
       invoke: shellInvoke,
-      events: { listen: vi.fn(async () => () => undefined), emit: vi.fn() },
+      events: { listen: vi.fn(async () => muxUnlisten), emit: vi.fn() },
       window: {},
       dialog: {},
       fs: {},
@@ -117,11 +111,6 @@ describe('RemoteDesktopTransport', () => {
       assets: { convertFileSrc: (p: string) => p },
       updater: {},
     };
-
-    const mockElectronTransport = {
-      listen: vi.fn(async () => muxUnlisten),
-    } as unknown as ElectronTransport;
-    setElectronBackendTransportForTests(mockElectronTransport);
 
     const stream = electronRemoteDesktopBridge.subscribe('profile-1', {
       subscription_id: 'sub-race-1',
@@ -178,9 +167,9 @@ describe('RemoteDesktopTransport', () => {
       platform: 'win32',
       getWindowLabel: () => 'host-race-2',
       getAppVersion: async () => '0.5.2',
-      backend: { baseUrl: 'http://127.0.0.1:43210', token: 't'.repeat(64) },
+      sidecarStatus: 'running',
       invoke: shellInvoke,
-      events: { listen: vi.fn(async () => () => undefined), emit: vi.fn() },
+      events: { listen: vi.fn(() => listenDeferred.promise), emit: vi.fn() },
       window: {},
       dialog: {},
       fs: {},
@@ -189,11 +178,6 @@ describe('RemoteDesktopTransport', () => {
       assets: { convertFileSrc: (p: string) => p },
       updater: {},
     };
-
-    const mockElectronTransport = {
-      listen: vi.fn(() => listenDeferred.promise),
-    } as unknown as ElectronTransport;
-    setElectronBackendTransportForTests(mockElectronTransport);
 
     const stream = electronRemoteDesktopBridge.subscribe('profile-1', {
       subscription_id: 'sub-race-2',
@@ -225,5 +209,72 @@ describe('RemoteDesktopTransport', () => {
       'remote_desktop_cancel_subscription',
       expect.anything()
     );
+  });
+
+  it('receives remote host events and reconnect signals in host-* windows without window.dimoDesktop.backend', async () => {
+    const channelHandlers = new Map<string, (payload: unknown) => void>();
+    const shellInvoke = vi.fn(async () => 'sub-1');
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'host-remote-1',
+      getAppVersion: async () => '0.5.2',
+      sidecarStatus: 'running',
+      invoke: shellInvoke,
+      events: {
+        listen: vi.fn(async (event: string, handler: (payload: unknown) => void) => {
+          channelHandlers.set(event, handler);
+          return () => {
+            channelHandlers.delete(event);
+          };
+        }),
+        emit: vi.fn(),
+      },
+      window: {},
+      dialog: {},
+      fs: {},
+      path: {},
+      shell: {},
+      assets: { convertFileSrc: (p: string) => p },
+      updater: {},
+    };
+
+    const transport = RemoteDesktopTransport.attach({
+      profileId: 'active-host-client',
+      baseUrl: 'https://remote.example',
+    });
+
+    const received: unknown[] = [];
+    const unlisten = await transport.listen('conversation-events:c1', (payload) => {
+      received.push(payload);
+    });
+    const reconnected: number[] = [];
+    const unsubReconnect = transport.onReconnected((gen) => {
+      reconnected.push(gen);
+    });
+
+    await vi.waitFor(() => {
+      expect(channelHandlers.has('dimo://remote-host-event')).toBe(true);
+    });
+
+    channelHandlers.get('dimo://remote-host-event')?.({
+      windowLabel: 'host-remote-1',
+      targets: ['host-remote-1', 'settings-host-remote-1'],
+      channel: 'remote-desktop:active-host-client:conversation-events:c1',
+      payload: { kind: 'turn_completed' },
+    });
+    channelHandlers.get('dimo://remote-host-event')?.({
+      windowLabel: 'host-remote-1',
+      targets: ['host-remote-1'],
+      channel: 'remote-desktop:active-host-client:__reconnected__',
+      payload: { epoch: 2 },
+    });
+
+    expect(received).toEqual([{ kind: 'turn_completed' }]);
+    expect(reconnected).toEqual([1]);
+
+    unlisten();
+    unsubReconnect();
+    transport.detach();
   });
 });

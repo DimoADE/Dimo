@@ -24,6 +24,7 @@ const {
   useWorkspaceSessionsMock,
   virtualizedListScrollToBottomMock,
   virtualizedListAtBottomHandlers,
+  virtualizedListRenderCounts,
 } = vi.hoisted(() => ({
   attemptsGetMock: vi.fn(() => new Promise<Workspace>(() => {})),
   sessionsGetByIdMock: vi.fn(() => new Promise<Session>(() => {})),
@@ -32,6 +33,7 @@ const {
   virtualizedListAtBottomHandlers: {
     latest: null as ((atBottom: boolean) => void) | null,
   },
+  virtualizedListRenderCounts: new Map<string, number>(),
   useWorkspaceSessionsMock: vi.fn(() => ({
     sessions: [] as Array<Record<string, unknown>>,
     selectedSession: undefined as Session | undefined,
@@ -96,6 +98,11 @@ vi.mock('@/components/logs/VirtualizedList', () => ({
     ref
   ) {
     virtualizedListAtBottomHandlers.latest = onAtBottomChange ?? null;
+    const renderKey = `${attempt.id}:${attempt.session?.id ?? 'none'}`;
+    virtualizedListRenderCounts.set(
+      renderKey,
+      (virtualizedListRenderCounts.get(renderKey) ?? 0) + 1
+    );
     useImperativeHandle(
       ref,
       () => ({
@@ -2019,5 +2026,187 @@ describe('KanbanSessionConversationView', () => {
         `${targetWorkspace.id}:${session.id}`
       );
     });
+  });
+
+  it('does not re-render sibling canvas conversation streams when another node updates markViewed or a hidden execution slot switches', () => {
+    virtualizedListRenderCounts.clear();
+    const workspace = createWorkspace('workspace-multi');
+    const sessionA = createSession('session-a', workspace.id);
+    const sessionB = createSession('session-b', workspace.id);
+    const sessionC = createSession('session-c', workspace.id);
+
+    const sharedSessionState = {
+      sessions: [sessionA, sessionB, sessionC],
+      selectedSession: sessionA,
+      selectedSessionId: sessionA.id,
+      selectSession: vi.fn(),
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: false,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    };
+    useWorkspaceSessionsMock.mockReturnValue(sharedSessionState);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+    queryClient.setQueryData(['session', sessionA.id], sessionA);
+    queryClient.setQueryData(['session', sessionB.id], sessionB);
+    queryClient.setQueryData(['session', sessionC.id], sessionC);
+
+    function MultiCanvasHarness({ selected }: { selected: 'a' | 'b' }) {
+      const rightSessionId = selected === 'a' ? sessionA.id : sessionB.id;
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <KanbanSessionConversationPlacementProvider>
+              <div data-testid="canvas-a">
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={sessionA.id}
+                  interactive={true}
+                  markViewed={selected === 'a'}
+                />
+              </div>
+              <div data-testid="canvas-b">
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={sessionB.id}
+                  interactive={true}
+                  markViewed={selected === 'b'}
+                />
+              </div>
+              <div data-testid="canvas-c">
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={sessionC.id}
+                  interactive={true}
+                  markViewed={false}
+                />
+              </div>
+              <div data-testid="hidden-right" style={{ display: 'none' }}>
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={rightSessionId}
+                  interactive={true}
+                  showSessionSelector={true}
+                />
+              </div>
+            </KanbanSessionConversationPlacementProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+    }
+
+    const { rerender } = render(<MultiCanvasHarness selected="a" />);
+    const countABefore =
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionA.id}`) ?? 0;
+    const countBBefore =
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionB.id}`) ?? 0;
+    const countCBefore =
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionC.id}`) ?? 0;
+
+    expect(countABefore).toBeGreaterThan(0);
+    expect(countBBefore).toBeGreaterThan(0);
+    expect(countCBefore).toBeGreaterThan(0);
+
+    // Switch selection from A to B (toggles markViewed on A & B and switches hidden right slot).
+    rerender(<MultiCanvasHarness selected="b" />);
+
+    expect(
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionA.id}`)
+    ).toBe(countABefore);
+    expect(
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionB.id}`)
+    ).toBe(countBBefore);
+    expect(
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionC.id}`)
+    ).toBe(countCBefore);
+  });
+
+  it('preserves conversation-logs scrollTop when a portal container detaches and reattaches within the grace window', () => {
+    const workspace = createWorkspace('workspace-reattach');
+    const session = createSession('session-reattach', workspace.id);
+    useWorkspaceSessionsMock.mockReturnValue({
+      sessions: [session],
+      selectedSession: session,
+      selectedSessionId: session.id,
+      selectSession: vi.fn(),
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: false,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+    queryClient.setQueryData(['session', session.id], session);
+
+    function ReattachHarness({ mounted }: { mounted: boolean }) {
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <KanbanSessionConversationPlacementProvider>
+              {mounted ? (
+                <div data-testid="canvas-slot-reattach">
+                  <KanbanSessionConversationView
+                    workspaceId={workspace.id}
+                    sessionId={session.id}
+                    interactive={true}
+                  />
+                </div>
+              ) : null}
+            </KanbanSessionConversationPlacementProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+    }
+
+    const { rerender } = render(<ReattachHarness mounted={true} />);
+    const list = screen.getByTestId('virtualized-list');
+    const logs = document.createElement('div');
+    logs.setAttribute('data-panel', 'conversation-logs');
+    Object.defineProperty(logs, 'clientHeight', {
+      configurable: true,
+      get: () => 400,
+    });
+    Object.defineProperty(logs, 'scrollHeight', {
+      configurable: true,
+      get: () => 2400,
+    });
+    list.appendChild(logs);
+    logs.scrollTop = 1400;
+
+    // Simulate Chromium resetting scrollTop to 0 when the container is detached.
+    const originalRemove = Element.prototype.remove;
+    const removeSpy = vi
+      .spyOn(Element.prototype, 'remove')
+      .mockImplementation(function (this: Element) {
+        if (this.contains(logs)) {
+          logs.scrollTop = 0;
+        }
+        originalRemove.call(this);
+      });
+
+    try {
+      rerender(<ReattachHarness mounted={false} />);
+      expect(logs.scrollTop).toBe(0);
+
+      rerender(<ReattachHarness mounted={true} />);
+      expect(logs.scrollTop).toBe(1400);
+    } finally {
+      removeSpy.mockRestore();
+    }
   });
 });

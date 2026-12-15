@@ -390,15 +390,16 @@ pub(super) async fn run_multiplexed_ws_loop(
             }
         }
 
-        let (mut stream, e2ee) = match connect_remote_socket(&http_client, &profile).await {
-            Ok(pair) => {
-                {
+        let (mut stream, e2ee, connection_epoch) = match connect_remote_socket(&http_client, &profile).await {
+            Ok((stream, e2ee)) => {
+                let epoch = {
                     let mut state = profile.state.write().await;
                     state.connection_epoch = state.connection_epoch.saturating_add(1);
                     state.consecutive_ws_failures = 0;
-                }
+                    state.connection_epoch
+                };
                 backoff_ms = WS_INITIAL_BACKOFF_MS;
-                pair
+                (stream, e2ee, epoch)
             }
             Err(WsConnectError::Unauthorized(reason)) => {
                 tracing::warn!(%reason, "remote desktop multiplexed WS unauthorized");
@@ -469,6 +470,10 @@ pub(super) async fn run_multiplexed_ws_loop(
             }
             backoff_ms = (backoff_ms * 2).min(WS_MAX_BACKOFF_MS);
             continue;
+        }
+
+        if connection_epoch > 1 || !attached_ids.is_empty() {
+            emit_remote_reconnected(&events, &profile, connection_epoch);
         }
 
         let mut keepalive = websocket_keepalive_ticker();
@@ -610,6 +615,25 @@ pub(super) async fn run_multiplexed_ws_loop(
             return;
         }
         backoff_ms = (backoff_ms * 2).min(WS_MAX_BACKOFF_MS);
+    }
+}
+
+fn emit_remote_reconnected(
+    events: &Arc<StdRwLock<Option<Arc<crate::HostEventBus>>>>,
+    profile: &RemoteProfile,
+    epoch: u64,
+) {
+    let bus = events.read().ok().and_then(|guard| guard.clone());
+    if let Some(bus) = bus {
+        bus.emit(
+            "dimo://remote-host-event",
+            serde_json::json!({
+                "windowLabel": profile.window_label,
+                "targets": crate::desktop::host_windows::host_family_event_labels(&profile.window_label),
+                "channel": format!("remote-desktop:{}:__reconnected__", profile.profile_id),
+                "payload": { "epoch": epoch },
+            }),
+        );
     }
 }
 

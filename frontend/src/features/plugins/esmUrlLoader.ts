@@ -124,8 +124,19 @@ export async function loadEsmUrlModule(
   // held exclusively inside the isolated Preload closure. Fetch via
   // `hostRpc.fetchPluginArtifact` directly so modules load without 401s or
   // exposing `DIMO_DESKTOP_TOKEN` to `window`.
+  const windowLabel =
+    typeof window !== 'undefined' &&
+    typeof window.dimoDesktop?.getWindowLabel === 'function'
+      ? window.dimoDesktop.getWindowLabel()
+      : undefined;
+  const isRemoteHostWindow = Boolean(
+    windowLabel &&
+      (windowLabel.startsWith('host-') ||
+        windowLabel.startsWith('settings-host-'))
+  );
   const fetchPluginArtifact =
     !options.fetchImpl &&
+    !isRemoteHostWindow &&
     typeof window !== 'undefined' &&
     typeof window.dimoDesktop?.hostRpc?.fetchPluginArtifact === 'function'
       ? window.dimoDesktop.hostRpc.fetchPluginArtifact

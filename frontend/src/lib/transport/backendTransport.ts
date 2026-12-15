@@ -391,6 +391,7 @@ export interface BackendTransport {
     request: CreateDevicePairingRequest
   ): Promise<DevicePairingChallenge>;
   listen?<T>(event: string, handler: (payload: T) => void): Promise<() => void>;
+  onReconnected?(listener: () => void): () => void;
   emit?(event: string, payload?: unknown): Promise<void>;
   requestJson?<T>(
     path: string,

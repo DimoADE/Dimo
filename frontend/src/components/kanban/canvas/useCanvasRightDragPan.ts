@@ -6,7 +6,7 @@ const MIDDLE_BUTTON = 1;
 const RIGHT_BUTTON = 2;
 const RIGHT_BUTTON_MASK = 2;
 const MIDDLE_CLICK_SLOP_PX = 6;
-const RIGHT_PAN_SLOP_PX = 6;
+const RIGHT_PAN_SLOP_PX = 3;
 const NODE_MENU_SELECTOR = `${DRAG_HANDLE_SELECTOR}, .canvas-node-context-menu, [data-message-context-menu="true"]`;
 
 export type CanvasRightPanDelta = { x: number; y: number; gestureId: number };
@@ -96,8 +96,6 @@ export function useCanvasRightDragPan(
       panning: boolean;
       lastEmittedX: number;
       lastEmittedY: number;
-      pendingDelta: { x: number; y: number } | null;
-      rafId: number | null;
     } | null = null;
 
     const onContextMenu = (event: MouseEvent) => {
@@ -187,28 +185,9 @@ export function useCanvasRightDragPan(
       });
     };
 
-    const flushRightPanFrame = () => {
-      const session = rightSession;
-      if (!session) return;
-      session.rafId = null;
-      const pending = session.pendingDelta;
-      session.pendingDelta = null;
-      if (!pending || !session.panning) return;
-      emitPanDelta(session, pending.x, pending.y);
-    };
-
     const endRight = () => {
       const session = rightSession;
       if (!session) return;
-      if (session.rafId != null) {
-        window.cancelAnimationFrame(session.rafId);
-        session.rafId = null;
-      }
-      if (session.panning && session.pendingDelta) {
-        const pending = session.pendingDelta;
-        session.pendingDelta = null;
-        emitPanDelta(session, pending.x, pending.y);
-      }
       const wasPanning = session.panning;
       releaseRightPointer();
       rightSession = null;
@@ -236,8 +215,6 @@ export function useCanvasRightDragPan(
         panning: false,
         lastEmittedX: Number.NaN,
         lastEmittedY: Number.NaN,
-        pendingDelta: null,
-        rafId: null,
       };
       captureRightPointer(event);
     };
@@ -271,10 +248,7 @@ export function useCanvasRightDragPan(
         onRightPanStateChangeRef.current?.(true);
       }
       event.preventDefault();
-      session.pendingDelta = { x: dx, y: dy };
-      if (session.rafId === null) {
-        session.rafId = window.requestAnimationFrame(flushRightPanFrame);
-      }
+      emitPanDelta(session, dx, dy);
     };
 
     const finishRight = (event: PointerEvent | MouseEvent) => {

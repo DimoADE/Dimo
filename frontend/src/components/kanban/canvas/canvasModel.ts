@@ -414,10 +414,26 @@ export function placedCanvasSessionIds(
   return ids;
 }
 
+export function buildCanvasWindowSlotMap(
+  windowSessionIds: readonly string[]
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (let index = 0; index < windowSessionIds.length; index += 1) {
+    const sessionId = windowSessionIds[index];
+    if (sessionId != null && !map.has(sessionId)) {
+      map.set(sessionId, index % CANVAS_WINDOW_SLOT_COUNT);
+    }
+  }
+  return map;
+}
+
 export function canvasWindowSlotIndex(
   sessionId: string,
-  windowSessionIds: readonly string[]
+  windowSessionIds: readonly string[] | ReadonlyMap<string, number>
 ): number | null {
+  if ('get' in windowSessionIds) {
+    return windowSessionIds.get(sessionId) ?? null;
+  }
   const index = windowSessionIds.indexOf(sessionId);
   if (index < 0) return null;
   return index % CANVAS_WINDOW_SLOT_COUNT;

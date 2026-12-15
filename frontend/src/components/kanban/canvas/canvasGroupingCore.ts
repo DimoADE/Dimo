@@ -131,6 +131,7 @@ export type CanvasNodeIndex = {
   byId: Map<string, SessionCanvasNode>;
   children: Map<string, SessionCanvasNode[]>;
   roots: string[];
+  rootIndexOf: Map<string, number>;
   rootOf: Map<string, string>;
   depthOf: Map<string, number>;
   groupNumberOf: Map<string, number>;
@@ -176,11 +177,11 @@ function buildCanvasNodeIndex(
   };
 
   const roots: string[] = [];
-  const seenRoots = new Set<string>();
+  const rootIndexOf = new Map<string, number>();
   for (const node of nodes) {
     const { rootId } = ancestorRoot(node.id);
-    if (seenRoots.has(rootId)) continue;
-    seenRoots.add(rootId);
+    if (rootIndexOf.has(rootId)) continue;
+    rootIndexOf.set(rootId, roots.length);
     roots.push(rootId);
   }
 
@@ -195,7 +196,15 @@ function buildCanvasNodeIndex(
     groupNumberOf.set(group.id, index + 1);
   });
 
-  return { byId, children, roots, rootOf, depthOf, groupNumberOf };
+  return {
+    byId,
+    children,
+    roots,
+    rootIndexOf,
+    rootOf,
+    depthOf,
+    groupNumberOf,
+  };
 }
 
 export function canvasNodeIndex(
@@ -218,7 +227,7 @@ export function canvasNodeZIndex(
 ): number {
   const index = canvasNodeIndex(nodes);
   const rootId = index.rootOf.get(node.id) ?? node.id;
-  const rootIndex = Math.max(0, index.roots.indexOf(rootId));
+  const rootIndex = index.rootIndexOf.get(rootId) ?? 0;
   const depth = index.depthOf.get(node.id) ?? 0;
   const local = isGroupNode(node)
     ? depth * 2

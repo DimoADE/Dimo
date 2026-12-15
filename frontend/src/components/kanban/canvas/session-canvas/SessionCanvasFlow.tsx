@@ -80,6 +80,7 @@ import { useCanvasViewportPan } from './useCanvasViewportPan';
 import { useCanvasWorkspaceState } from './useCanvasWorkspaceState';
 
 export const CANVAS_OFFSCREEN_CULL_MARGIN_PX = 480;
+export const CANVAS_OFFSCREEN_LEAVE_MARGIN_PX = 840;
 
 export function isLiveCanvasNode(
   node: SessionCanvasNode,
@@ -105,6 +106,7 @@ export interface MarkOffscreenNodesInput {
   viewport: Viewport | null;
   surfaceSize: { width: number; height: number };
   marginPx?: number;
+  leaveMarginPx?: number;
   dragActive?: boolean;
   previousMarkedById?: ReadonlyMap<string, Node>;
 }
@@ -114,11 +116,16 @@ export interface MarkOffscreenNodesInput {
  * while keeping EVERY node in the ReactFlow `nodes` array so `<MiniMap />`,
  * `fitView()`, `zoomToCard()`, and `autoArrange()` retain complete board geometry.
  * Live/running sessions, selected nodes, groups, and expanded interactive panels
- * stay mounted without off-screen placeholders.
+ * stay mounted without off-screen placeholders; far off-screen live expanded
+ * detail nodes receive `data.contentHidden = true` so the browser can skip paint
+ * while preserving live React/terminal/webview state.
  *
- * When `dragActive` is true, existing off-screen state is preserved instead of
- * mass-mounting every off-screen card on drag start (selected/dragged cards are
- * already kept live via `selectedIds`).
+ * Uses enter/leave hysteresis (`marginPx` vs `leaveMarginPx`) so cards near the
+ * viewport boundary do not thrash mount/unmount during small pans.
+ *
+ * When `dragActive` is true, existing off-screen and content-hidden state is
+ * preserved instead of mass-mounting every off-screen card on drag start
+ * (selected/dragged cards are already kept live via `selectedIds`).
  */
 export function markOffscreenNonLiveFlowNodes({
   flowNodes,
@@ -128,6 +135,7 @@ export function markOffscreenNonLiveFlowNodes({
   viewport,
   surfaceSize,
   marginPx = CANVAS_OFFSCREEN_CULL_MARGIN_PX,
+  leaveMarginPx = Math.max(marginPx, CANVAS_OFFSCREEN_LEAVE_MARGIN_PX),
   dragActive = false,
   previousMarkedById,
 }: MarkOffscreenNodesInput): Node[] {
@@ -140,7 +148,7 @@ export function markOffscreenNonLiveFlowNodes({
   ) {
     let anyChanged = false;
     const cleared = flowNodes.map((node) => {
-      if (!node.data?.offscreen) {
+      if (!node.data?.offscreen && !node.data?.contentHidden) {
         return node;
       }
       anyChanged = true;
@@ -149,6 +157,7 @@ export function markOffscreenNonLiveFlowNodes({
         data: {
           ...node.data,
           offscreen: false,
+          contentHidden: false,
         },
       };
     });
@@ -156,49 +165,101 @@ export function markOffscreenNonLiveFlowNodes({
   }
 
   const offscreenIds = new Set<string>();
+  const contentHiddenIds = new Set<string>();
 
   if (dragActive && previousMarkedById) {
     for (const model of layoutNodes) {
       if (isGroupNode(model)) {
         continue;
       }
-      if (
-        isLiveCanvasNode(model, runningSessionIds) ||
-        selectedIds.has(model.id)
-      ) {
+      if (selectedIds.has(model.id)) {
         continue;
       }
       const prevNode = previousMarkedById.get(`session-${model.id}`);
-      if (prevNode?.data?.offscreen) {
+      if (!prevNode) {
+        continue;
+      }
+      if (isLiveCanvasNode(model, runningSessionIds)) {
+        if (model.expanded && prevNode.data?.contentHidden) {
+          contentHiddenIds.add(model.id);
+        }
+        continue;
+      }
+      if (prevNode.data?.offscreen) {
         offscreenIds.add(model.id);
       }
     }
   } else {
-    const minX = (-viewport.x - marginPx) / viewport.zoom;
-    const minY = (-viewport.y - marginPx) / viewport.zoom;
-    const maxX = (surfaceSize.width - viewport.x + marginPx) / viewport.zoom;
-    const maxY = (surfaceSize.height - viewport.y + marginPx) / viewport.zoom;
+    const resolvedLeaveMarginPx = Math.max(marginPx, leaveMarginPx);
 
-    const intersects = (rect: {
+    const enterMinX = (-viewport.x - marginPx) / viewport.zoom;
+    const enterMinY = (-viewport.y - marginPx) / viewport.zoom;
+    const enterMaxX =
+      (surfaceSize.width - viewport.x + marginPx) / viewport.zoom;
+    const enterMaxY =
+      (surfaceSize.height - viewport.y + marginPx) / viewport.zoom;
+
+    const leaveMinX = (-viewport.x - resolvedLeaveMarginPx) / viewport.zoom;
+    const leaveMinY = (-viewport.y - resolvedLeaveMarginPx) / viewport.zoom;
+    const leaveMaxX =
+      (surfaceSize.width - viewport.x + resolvedLeaveMarginPx) / viewport.zoom;
+    const leaveMaxY =
+      (surfaceSize.height - viewport.y + resolvedLeaveMarginPx) / viewport.zoom;
+
+    const intersectsEnter = (rect: {
       x: number;
       y: number;
       width: number;
       height: number;
     }) =>
-      rect.x + rect.width >= minX &&
-      rect.x <= maxX &&
-      rect.y + rect.height >= minY &&
-      rect.y <= maxY;
+      rect.x + rect.width >= enterMinX &&
+      rect.x <= enterMaxX &&
+      rect.y + rect.height >= enterMinY &&
+      rect.y <= enterMaxY;
+
+    const intersectsLeave = (rect: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }) =>
+      rect.x + rect.width >= leaveMinX &&
+      rect.x <= leaveMaxX &&
+      rect.y + rect.height >= leaveMinY &&
+      rect.y <= leaveMaxY;
 
     for (const model of layoutNodes) {
       if (isGroupNode(model)) {
         continue;
       }
-      const keepLive =
-        isLiveCanvasNode(model, runningSessionIds) ||
-        selectedIds.has(model.id) ||
-        intersects(worldRect(layoutNodes, model));
-      if (!keepLive) {
+      if (selectedIds.has(model.id)) {
+        continue;
+      }
+
+      const prevNode = previousMarkedById?.get(`session-${model.id}`);
+      if (isLiveCanvasNode(model, runningSessionIds)) {
+        if (!model.expanded) {
+          continue;
+        }
+        const rect = worldRect(layoutNodes, model);
+        const wasContentHidden = Boolean(prevNode?.data?.contentHidden);
+        const nextContentHidden =
+          !prevNode || !wasContentHidden
+            ? !intersectsLeave(rect)
+            : !intersectsEnter(rect);
+        if (nextContentHidden) {
+          contentHiddenIds.add(model.id);
+        }
+        continue;
+      }
+
+      const rect = worldRect(layoutNodes, model);
+      const wasOffscreen = Boolean(prevNode?.data?.offscreen);
+      const nextOffscreen =
+        prevNode && !wasOffscreen
+          ? !intersectsLeave(rect)
+          : !intersectsEnter(rect);
+      if (nextOffscreen) {
         offscreenIds.add(model.id);
       }
     }
@@ -208,13 +269,20 @@ export function markOffscreenNonLiveFlowNodes({
   const nextNodes = flowNodes.map((node) => {
     const instanceId = parseCanvasNodeId(node.id);
     const nextOffscreen = instanceId ? offscreenIds.has(instanceId) : false;
-    if (Boolean(node.data?.offscreen) === nextOffscreen) {
+    const nextContentHidden = instanceId
+      ? contentHiddenIds.has(instanceId)
+      : false;
+    if (
+      Boolean(node.data?.offscreen) === nextOffscreen &&
+      Boolean(node.data?.contentHidden) === nextContentHidden
+    ) {
       return node;
     }
     const prevMarked = previousMarkedById?.get(node.id);
     if (
       prevMarked &&
       Boolean(prevMarked.data?.offscreen) === nextOffscreen &&
+      Boolean(prevMarked.data?.contentHidden) === nextContentHidden &&
       prevMarked.position.x === node.position.x &&
       prevMarked.position.y === node.position.y &&
       prevMarked.width === node.width &&
@@ -242,6 +310,7 @@ export function markOffscreenNonLiveFlowNodes({
       data: {
         ...node.data,
         offscreen: nextOffscreen,
+        contentHidden: nextContentHidden,
       },
     };
   });
@@ -276,6 +345,96 @@ export function SessionCanvasFlow({
   const surfaceRef = useRef<HTMLDivElement>(null);
   const dotBackgroundRef = useRef<CanvasDotBackgroundHandle | null>(null);
   const onlyRenderVisibleRef = useRef(false);
+
+  const externalCallbacksRef = useRef({
+    onRenameSession,
+    onArchiveSession,
+    onDeleteSession,
+    onCreateSession,
+    onCreateSessionWithExecutor,
+    onApiReady,
+  });
+  externalCallbacksRef.current = {
+    onRenameSession,
+    onArchiveSession,
+    onDeleteSession,
+    onCreateSession,
+    onCreateSessionWithExecutor,
+    onApiReady,
+  };
+
+  const hasRenameSession = Boolean(onRenameSession);
+  const hasArchiveSession = Boolean(onArchiveSession);
+  const hasDeleteSession = Boolean(onDeleteSession);
+  const hasCreateSession = Boolean(onCreateSession);
+  const hasCreateSessionWithExecutor = Boolean(onCreateSessionWithExecutor);
+  const hasApiReady = Boolean(onApiReady);
+
+  const stableOnRenameSession = useMemo<
+    SessionCanvasViewContextValue['onRenameSession']
+  >(
+    () =>
+      hasRenameSession
+        ? (session, name) =>
+            externalCallbacksRef.current.onRenameSession?.(session, name) ??
+            Promise.resolve()
+        : undefined,
+    [hasRenameSession]
+  );
+
+  const stableOnArchiveSession = useMemo<
+    SessionCanvasViewContextValue['onArchiveSession']
+  >(
+    () =>
+      hasArchiveSession
+        ? (session) => externalCallbacksRef.current.onArchiveSession?.(session)
+        : undefined,
+    [hasArchiveSession]
+  );
+
+  const stableOnDeleteSession = useMemo<
+    SessionCanvasViewContextValue['onDeleteSession']
+  >(
+    () =>
+      hasDeleteSession
+        ? (session) => externalCallbacksRef.current.onDeleteSession?.(session)
+        : undefined,
+    [hasDeleteSession]
+  );
+
+  const stableOnCreateSession = useMemo<(() => void) | undefined>(
+    () =>
+      hasCreateSession
+        ? () => {
+            externalCallbacksRef.current.onCreateSession?.();
+          }
+        : undefined,
+    [hasCreateSession]
+  );
+
+  const stableOnCreateSessionWithExecutor = useMemo<
+    SessionCanvasViewProps['onCreateSessionWithExecutor']
+  >(
+    () =>
+      hasCreateSessionWithExecutor
+        ? (executor) => {
+            externalCallbacksRef.current.onCreateSessionWithExecutor?.(
+              executor
+            );
+          }
+        : undefined,
+    [hasCreateSessionWithExecutor]
+  );
+
+  const stableOnApiReady = useMemo<SessionCanvasViewProps['onApiReady']>(
+    () =>
+      hasApiReady
+        ? (api) => {
+            externalCallbacksRef.current.onApiReady?.(api);
+          }
+        : undefined,
+    [hasApiReady]
+  );
 
   const [creationHost, setCreationHost] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(
@@ -329,12 +488,17 @@ export function SessionCanvasFlow({
     () => workspace.documentState.viewport ?? null
   );
   const previousMarkedNodesRef = useRef<Map<string, Node>>(new Map());
+  const appliedViewportSyncEpochRef = useRef(workspace.viewportSyncEpoch);
 
   useLayoutEffect(() => {
+    if (appliedViewportSyncEpochRef.current === workspace.viewportSyncEpoch) {
+      return;
+    }
+    appliedViewportSyncEpochRef.current = workspace.viewportSyncEpoch;
     if (workspace.documentState.viewport) {
       setViewportState(workspace.documentState.viewport);
     }
-  }, [workspace.documentState.viewport]);
+  }, [workspace.documentState.viewport, workspace.viewportSyncEpoch]);
 
   const commitSettledViewport = useCallback((viewport: Viewport) => {
     startTransition(() => {
@@ -395,8 +559,8 @@ export function SessionCanvasFlow({
     setCenter,
     screenToFlowPosition,
     registerWorkspaceController,
-    onApiReady,
-    onCreateSession,
+    onApiReady: stableOnApiReady,
+    onCreateSession: stableOnCreateSession,
     t,
   });
 
@@ -439,6 +603,21 @@ export function SessionCanvasFlow({
     collapseCard: actions.collapseCard,
   });
 
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) {
+      return undefined;
+    }
+    if (links.isConnecting) {
+      surface.setAttribute('data-canvas-connecting', '');
+    } else {
+      surface.removeAttribute('data-canvas-connecting');
+    }
+    return () => {
+      surface.removeAttribute('data-canvas-connecting');
+    };
+  }, [links.isConnecting]);
+
   const viewContext = useMemo<SessionCanvasViewContextValue>(
     () => ({
       sessionStore: sessionSync.sessionStoreRef.current ?? undefined,
@@ -456,20 +635,19 @@ export function SessionCanvasFlow({
       previewGroupResize: actions.previewGroupResize,
       resizeGroup: actions.resizeGroup,
       collapseGroup: actions.collapseGroup,
-      onRenameSession,
-      onArchiveSession,
-      onDeleteSession,
+      onRenameSession: stableOnRenameSession,
+      onArchiveSession: stableOnArchiveSession,
+      onDeleteSession: stableOnDeleteSession,
       beginHandleConnect: links.beginHandleConnect,
       completeHandleConnect: links.completeHandleConnect,
       hoverHandleTarget: links.hoverHandleTarget,
-      isConnectingLink: links.isConnecting,
       openOrFocusPanelNode: actions.openOrFocusPanelNode,
       openOrFocusSessionNode: actions.openOrFocusSessionNode,
       duplicateCanvasNode: actions.duplicateCanvasNode,
       closeOtherCanvasNodes: actions.closeOtherCanvasNodes,
       sortCanvasNodes: actions.sortCanvasNodes,
-      onCreateSessionWithExecutor,
-      onNewSession: onCreateSession,
+      onCreateSessionWithExecutor: stableOnCreateSessionWithExecutor,
+      onNewSession: stableOnCreateSession,
       updatePanelNodeMeta: actions.updatePanelNodeMeta,
     }),
     [
@@ -495,14 +673,13 @@ export function SessionCanvasFlow({
       links.beginHandleConnect,
       links.completeHandleConnect,
       links.hoverHandleTarget,
-      links.isConnecting,
-      onArchiveSession,
-      onCreateSession,
-      onCreateSessionWithExecutor,
-      onDeleteSession,
-      onRenameSession,
       sessionSync.sessionStoreRef,
       sessionsReady,
+      stableOnArchiveSession,
+      stableOnCreateSession,
+      stableOnCreateSessionWithExecutor,
+      stableOnDeleteSession,
+      stableOnRenameSession,
     ]
   );
 
@@ -678,8 +855,8 @@ export function SessionCanvasFlow({
       selectedNodes,
       onCollapseGroup: actions.collapseGroup,
       onCreateGroup: actions.createGroupAtView,
-      onCreateSession,
-      onCreateSessionWithExecutor,
+      onCreateSession: stableOnCreateSession,
+      onCreateSessionWithExecutor: stableOnCreateSessionWithExecutor,
       onCreatePanelNode: handleCreatePanelNode,
       onSelectImportMode: setImportMode,
       onFitView: handleFitView,
@@ -697,11 +874,11 @@ export function SessionCanvasFlow({
       actions.expandSelection,
       handleCreatePanelNode,
       handleFitView,
-      onCreateSession,
-      onCreateSessionWithExecutor,
       selectedExpanded,
       selectedIds.size,
       selectedNodes,
+      stableOnCreateSession,
+      stableOnCreateSessionWithExecutor,
       workspace.canRedo,
       workspace.canUndo,
       workspace.redoCanvas,
@@ -738,6 +915,7 @@ export function SessionCanvasFlow({
             onPaneContextMenu={drag.preventFlowContextMenu}
             onNodeContextMenu={drag.preventFlowContextMenu}
             onSelectionContextMenu={drag.preventFlowContextMenu}
+            onMoveStart={viewportPan.handleMoveStart}
             onMove={handleFlowMove}
             onMoveEnd={handleFlowMoveEnd}
             onInit={handleFlowInit}
@@ -820,6 +998,8 @@ export function SessionCanvasFlow({
             />
           </ReactFlow>
         </div>
+
+        <div className="canvas-pan-shield" aria-hidden="true" />
 
         {dockPosition !== 'bottom' ? (
           <CanvasSideDockOverlay

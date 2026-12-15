@@ -1136,15 +1136,25 @@ async fn main() {
     loop {
         let next_line = tokio::select! {
             biased;
-            _ = async {
+            res = async {
                 if let Some(rx) = parent_exit_rx.as_mut() {
-                    let _ = rx.await;
+                    rx.await
                 } else {
-                    std::future::pending::<()>().await;
+                    std::future::pending().await
                 }
             } => {
-                exited_from_parent_watch = true;
-                break;
+                match res {
+                    Ok(()) => {
+                        exited_from_parent_watch = true;
+                        break;
+                    }
+                    Err(_) => {
+                        // Parent watch could not monitor the parent PID (e.g. ERROR_ACCESS_DENIED);
+                        // keep serving and fall back to stdin EOF as the shutdown trigger.
+                        parent_exit_rx = None;
+                        continue;
+                    }
+                }
             }
             line = lines.next_line() => line,
         };

@@ -540,4 +540,92 @@ describe('opening a conversation', () => {
 
     expect(viewport.scrollTop).toBe(1100);
   });
+
+  it('restores mid-conversation reading offset on dimo:conversation-portal-reattached even without hidden-frame observer transitions', async () => {
+    viewportHeight = 400;
+    history.view = historyView(40);
+    const { container } = render(timelineElement());
+    const viewport = container.querySelector<HTMLElement>(
+      '[data-panel="conversation-logs"]'
+    );
+    if (!viewport) throw new Error('Conversation viewport was not rendered');
+    await waitFor(() =>
+      expect(viewport.scrollTop).toBeGreaterThanOrEqual(2000)
+    );
+
+    // User scrolls up into the middle of the conversation.
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    viewport.scrollTop = 1200;
+    fireEvent.scroll(viewport);
+    await nextFrame();
+    expect(viewport.scrollTop).toBe(1200);
+
+    // Simulate Chromium zeroing scrollTop on synchronous portal reparenting
+    // without IntersectionObserver or ResizeObserver seeing a hidden frame.
+    viewport.scrollTop = 0;
+    act(() => {
+      viewport.dispatchEvent(
+        new CustomEvent('dimo:conversation-portal-reattached', {
+          detail: { savedScrollTop: 1200 },
+        })
+      );
+    });
+    await nextFrame();
+
+    expect(viewport.scrollTop).toBe(1200);
+  });
+
+  it('does not re-render or disturb scroll in conversation A when conversation B toggles a process fold', async () => {
+    const { useExpandable } = await import('@/stores/useExpandableStore');
+    const { renderHook } = await import('@testing-library/react');
+    viewportHeight = 400;
+    history.view = historyView(20);
+
+    let onAtBottomCalls = 0;
+    const { container } = render(
+      <MemoryRouter
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <ConversationTimeline
+            attempt={attempt}
+            task={null}
+            onAtBottomChange={() => {
+              onAtBottomCalls += 1;
+            }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const viewport = container.querySelector<HTMLElement>(
+      '[data-panel="conversation-logs"]'
+    );
+    if (!viewport) throw new Error('Conversation viewport was not rendered');
+    await waitFor(() =>
+      expect(viewport.scrollTop).toBeGreaterThanOrEqual(2000)
+    );
+
+    // Simulate clicking a local aria-expanded popover/menu in node A that does
+    // not write to useExpandableStore (so expansionInViewRef was armed).
+    const menuBtn = document.createElement('button');
+    menuBtn.setAttribute('aria-expanded', 'false');
+    viewport.appendChild(menuBtn);
+    fireEvent.click(menuBtn);
+
+    const callsBefore = onAtBottomCalls;
+    const scrollBefore = viewport.scrollTop;
+
+    // Sibling node B toggles its own process fold in useExpandableStore.
+    const { result } = renderHook(() =>
+      useExpandable('process:other-session-turn:0', false)
+    );
+    act(() => {
+      result.current[1](true);
+    });
+    await nextFrame();
+
+    // Node A must NOT detach from bottom or change scrollTop because of node B's process fold.
+    expect(onAtBottomCalls).toBe(callsBefore);
+    expect(viewport.scrollTop).toBe(scrollBefore);
+  });
 });

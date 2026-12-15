@@ -81,14 +81,12 @@ export function useCanvasWorkspaceState({
     () => loadCanvasWorkspace(projectId)
   );
   const workspaceRef = useRef(workspaceState);
-  workspaceRef.current = workspaceState;
   const activeBoard = useMemo(
     () => getActiveCanvasEntry(workspaceState),
     [workspaceState]
   );
   const documentState = activeBoard.document;
   const documentRef = useRef(documentState);
-  documentRef.current = documentState;
 
   const hasPendingDocumentSaveRef = useRef(false);
   const pendingViewportDirtyRef = useRef(false);
@@ -99,6 +97,7 @@ export function useCanvasWorkspaceState({
   const saveTimer = useRef<number | null>(null);
 
   const [, setHistoryVersion] = useState(0);
+  const [viewportSyncEpoch, setViewportSyncEpoch] = useState(0);
   const historyByCanvasRef = useRef(new Map<string, CanvasHistoryStack>());
   const skipHistoryRef = useRef(false);
 
@@ -129,6 +128,7 @@ export function useCanvasWorkspaceState({
       knownRevisionRef.current = revision;
       flowNodeCacheRef.current.clear();
       setWorkspaceState(loaded);
+      setViewportSyncEpoch((value) => value + 1);
     },
     [boardLifecycleRef]
   );
@@ -183,10 +183,19 @@ export function useCanvasWorkspaceState({
 
   const writeDocument = useCallback(
     (next: SessionCanvasDocument, persistToDisk: boolean) => {
-      documentRef.current = next;
+      // Preserve any live panned/zoomed viewport that has not flushed through
+      // the debounced silent save yet, so node mutations never revert the
+      // saved viewport (or off-screen culling) back to an older position.
+      const resolvedNext =
+        pendingViewportDirtyRef.current &&
+        pendingViewport.current &&
+        next.viewport === documentRef.current.viewport
+          ? { ...next, viewport: pendingViewport.current }
+          : next;
+      documentRef.current = resolvedNext;
       const nextWorkspace = updateWorkspaceActiveDocument(
         workspaceRef.current,
-        next
+        resolvedNext
       );
       workspaceRef.current = nextWorkspace;
       setWorkspaceState(nextWorkspace);
@@ -295,11 +304,11 @@ export function useCanvasWorkspaceState({
 
       const switched =
         nextWorkspace.activeCanvasId !== flushedCurrent.activeCanvasId;
+      const nextDoc = getActiveCanvasEntry(nextWorkspace).document;
       workspaceRef.current = nextWorkspace;
+      documentRef.current = nextDoc;
 
       if (switched) {
-        const nextDoc = getActiveCanvasEntry(nextWorkspace).document;
-        documentRef.current = nextDoc;
         pendingViewport.current = nextDoc.viewport;
         zoomRef.current = nextDoc.viewport?.zoom ?? 1;
         flowNodeCacheRef.current.clear();
@@ -319,6 +328,9 @@ export function useCanvasWorkspaceState({
       hasPendingDocumentSaveRef.current = false;
       pendingViewportDirtyRef.current = false;
       setWorkspaceState(nextWorkspace);
+      if (switched) {
+        setViewportSyncEpoch((value) => value + 1);
+      }
       knownRevisionRef.current = saveCanvasWorkspace(projectId, nextWorkspace, {
         sourceInstanceId: instanceIdRef.current,
       });
@@ -357,15 +369,35 @@ export function useCanvasWorkspaceState({
     [commitWorkspaceTransition]
   );
 
+  const persistViewportSilently = useCallback(
+    (viewport: SessionCanvasViewport) => {
+      const nextDoc: SessionCanvasDocument = {
+        ...documentRef.current,
+        viewport,
+      };
+      documentRef.current = nextDoc;
+      const nextWorkspace = updateWorkspaceActiveDocument(
+        workspaceRef.current,
+        nextDoc
+      );
+      workspaceRef.current = nextWorkspace;
+      pendingViewportDirtyRef.current = false;
+      knownRevisionRef.current = saveCanvasWorkspace(projectId, nextWorkspace, {
+        sourceInstanceId: instanceIdRef.current,
+      });
+    },
+    [projectId]
+  );
+
   const scheduleViewportSave = useCallback(() => {
     if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
       saveTimer.current = null;
       if (!pendingViewportDirtyRef.current || !pendingViewport.current) return;
       const next: SessionCanvasViewport = pendingViewport.current;
-      persist({ ...documentRef.current, viewport: next });
+      persistViewportSilently(next);
     }, VIEWPORT_SAVE_DELAY_MS);
-  }, [persist]);
+  }, [persistViewportSilently]);
 
   const handleMapVisibleChange = useCallback(
     (visible: boolean) => {
@@ -425,6 +457,7 @@ export function useCanvasWorkspaceState({
     zoomRef,
     pendingViewport,
     pendingViewportDirtyRef,
+    viewportSyncEpoch,
     writeDocument,
     persist,
     updateNodes,

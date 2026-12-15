@@ -139,6 +139,7 @@ export type CanvasFlowLookups = {
   minSize: (groupId: string) => { width: number; height: number };
   groupRunning: (groupId: string) => boolean;
   groupReviewing: (groupId: string) => boolean;
+  isOverflowHidden: (nodeId: string) => boolean;
 };
 
 export type CanvasFlowData = {
@@ -148,6 +149,7 @@ export type CanvasFlowData = {
   reviewGroups: Set<string>;
   containers: Set<string>;
   minSizes: Map<string, { width: number; height: number }>;
+  overflowHiddenIds: Set<string>;
 };
 
 export function buildCanvasFlowData(
@@ -160,11 +162,29 @@ export function buildCanvasFlowData(
   const runningGroups = new Set<string>();
   const reviewGroups = new Set<string>();
   const containers = new Set<string>();
+  const overflowHiddenIds = new Set<string>();
 
   for (const node of nodes) {
     if (isGroupNode(node)) {
       const kids = index.children.get(node.id) ?? EMPTY_CHILDREN;
       if (kids.some(isGroupNode)) containers.add(node.id);
+      if (node.collapsed) {
+        for (const child of kids) {
+          if (isSessionNode(child) && !child.expanded) {
+            overflowHiddenIds.add(child.id);
+          }
+        }
+      } else if (!node.showAll && kids.length > 0) {
+        const sessions = kids.filter(
+          (child) => isSessionNode(child) && !child.expanded
+        );
+        if (sessions.length > 0) {
+          const plan = planSessionGrid(sessions.length, node);
+          for (let i = plan.visible; i < sessions.length; i += 1) {
+            overflowHiddenIds.add(sessions[i]!.id);
+          }
+        }
+      }
     }
     if (!isSessionNode(node) || (!node.sessionId && !node.panelComponent)) {
       continue;
@@ -199,6 +219,7 @@ export function buildCanvasFlowData(
     reviewGroups,
     containers,
     minSizes,
+    overflowHiddenIds,
   };
 }
 
@@ -235,6 +256,7 @@ export function flowLookupsFromData(
     reviewGroups,
     containers,
     minSizes,
+    overflowHiddenIds,
   } = data;
   const draggedRoot = draggedId
     ? (index.rootOf.get(draggedId) ?? draggedId)
@@ -249,7 +271,7 @@ export function flowLookupsFromData(
   return {
     zIndex(node) {
       const rootId = index.rootOf.get(node.id) ?? node.id;
-      const rootIndex = Math.max(0, index.roots.indexOf(rootId));
+      const rootIndex = index.rootIndexOf.get(rootId) ?? 0;
       const depth = index.depthOf.get(node.id) ?? 0;
       const local = isGroupNode(node)
         ? depth * 2
@@ -281,6 +303,9 @@ export function flowLookupsFromData(
     },
     groupReviewing(groupId) {
       return reviewGroups.has(groupId);
+    },
+    isOverflowHidden(nodeId) {
+      return overflowHiddenIds.has(nodeId);
     },
   };
 }

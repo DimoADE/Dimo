@@ -1,4 +1,4 @@
-import { forwardRef } from 'react';
+import { forwardRef, memo } from 'react';
 import type { TaskWithAttemptStatus } from 'shared/types';
 import type { WorkspaceWithSession } from '@/types/attempt';
 // Conversations always render through the ACP-native timeline. This module keeps
@@ -607,8 +607,8 @@ export function isVirtualizerJumpActive(
  * forwarder to {@link AgentTimelineConversation} (the unified, event-sourced
  * timeline). Kept as `VirtualizedList` so existing call sites are unchanged.
  */
-const VirtualizedList = forwardRef<VirtualizedListRef, VirtualizedListProps>(
-  function VirtualizedList(
+const VirtualizedList = memo(
+  forwardRef<VirtualizedListRef, VirtualizedListProps>(function VirtualizedList(
     { attempt, task, onAtBottomChange, widthMode },
     ref
   ) {
@@ -621,7 +621,7 @@ const VirtualizedList = forwardRef<VirtualizedListRef, VirtualizedListProps>(
         widthMode={widthMode}
       />
     );
-  }
+  })
 );
 
 export default VirtualizedList;

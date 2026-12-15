@@ -198,6 +198,7 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
     ch("local-history-import-progress", EventDurability::BestEffort, "application.call"),
     ch("local-history-scan-progress", EventDurability::BestEffort, "application.call"),
     ch("host-tunnel-lease-rejected", EventDurability::BestEffort, "application.call"),
+    ch("usage-statistics-updated", EventDurability::Invalidation, "application.call"),
     ch("agent-events", EventDurability::BestEffort, "application.call"),
     ch("terminal-output", EventDurability::BestEffort, "application.call"),
     ch("terminal-exit", EventDurability::BestEffort, "application.call"),

@@ -2,6 +2,7 @@ import {
   estimateVirtualEntrySize,
   restoreTimelineScrollPositionAfterReveal,
   useTimelineExternalScrollEvents,
+  useTimelinePortalReattach,
 } from './timelineScrollHelpers';
 import {
   useCallback,
@@ -55,7 +56,7 @@ import {
 import {
   getExpandableRevision,
   isExpandableOpen,
-  useProcessExpandableRevision,
+  useScopedProcessExpandableSignature,
 } from '@/stores/useExpandableStore';
 import {
   findActiveConversationMessageNavEntry,
@@ -136,7 +137,7 @@ export function useTimelineScrollController({
   const programmaticScrollDepthRef = useRef(0);
   const smoothFollowRef = useRef(false);
   const seenExpansionRef = useRef<number | null>(null);
-  const expansionInViewRef = useRef(false);
+  const expansionInViewExpiresAtRef = useRef(0);
   const activeExpansionRowRef = useRef<{
     index: number;
     expiresAt: number;
@@ -212,11 +213,23 @@ export function useTimelineScrollController({
     [timelineItems, visibleTimelineStartIndex]
   );
 
-  // Only `process:*` fold keys alter virtual row slicing; non-process card
-  // expansions are measured by TanStack Virtual and checked via getExpandableRevision().
-  const processExpandableRevision = useProcessExpandableRevision();
+  // Only `process:*` fold keys belonging to this conversation's turns alter
+  // virtual row slicing; scoping prevents sibling canvas nodes from re-slicing
+  // or firing scroll effects when another conversation toggles a fold.
+  const visibleAssistantTurnIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of visibleTimelineItems) {
+      if (item.kind === 'message' && item.item.turn.role === 'assistant') {
+        ids.add(item.item.turn.id);
+      }
+    }
+    return ids;
+  }, [visibleTimelineItems]);
+  const scopedProcessExpandableSignature = useScopedProcessExpandableSignature(
+    visibleAssistantTurnIds
+  );
   const virtualEntries = useMemo(() => {
-    void processExpandableRevision;
+    void scopedProcessExpandableSignature;
     return buildTimelineVirtualEntries({
       items: visibleTimelineItems,
       collapseProcess,
@@ -229,7 +242,7 @@ export function useTimelineScrollController({
     collapseProcess,
     contextCompactByRowKey,
     hideThinking,
-    processExpandableRevision,
+    scopedProcessExpandableSignature,
     visibleTimelineItems,
   ]);
 
@@ -758,7 +771,6 @@ export function useTimelineScrollController({
     [scrollToTimelineIndexWithAlign]
   );
 
-
   useTimelineExternalScrollEvents({
     sessionId,
     timelineItems,
@@ -796,7 +808,6 @@ export function useTimelineScrollController({
     };
   }, [sessionId]);
 
-
   const restoreScrollPositionAfterReveal = useCallback((): boolean => {
     return restoreTimelineScrollPositionAfterReveal({
       sessionId,
@@ -832,6 +843,13 @@ export function useTimelineScrollController({
     updateScrollMargin,
   ]);
 
+  useTimelinePortalReattach({
+    sessionId,
+    containerRef,
+    hiddenScrollSnapshotRef,
+    followTailRef,
+    restoreScrollPositionAfterReveal,
+  });
 
   useLayoutEffect(() => {
     surfaceActiveRef.current = surfaceActive;
@@ -1174,11 +1192,14 @@ export function useTimelineScrollController({
     previousTotalSizeRef.current = totalSize;
     sessionPinRef.current = sessionId;
     const currentExpandableRevision = getExpandableRevision();
+    const expansionInView =
+      expansionInViewExpiresAtRef.current > 0 &&
+      Date.now() <= expansionInViewExpiresAtRef.current;
     const expansionChanged =
-      expansionInViewRef.current &&
+      expansionInView &&
       seenExpansionRef.current !== null &&
       seenExpansionRef.current !== currentExpandableRevision;
-    expansionInViewRef.current = false;
+    expansionInViewExpiresAtRef.current = 0;
     seenExpansionRef.current = currentExpandableRevision;
     const decision = conversationTailFollowAction({
       attached: followTailRef.current,
@@ -1224,7 +1245,7 @@ export function useTimelineScrollController({
     olderTurnsPrependEpoch,
     onAtBottomChange,
     pinToBottom,
-    processExpandableRevision,
+    scopedProcessExpandableSignature,
     rowVirtualizer,
     runProgrammaticScroll,
     paintedWindowHeight,
@@ -1416,7 +1437,7 @@ export function useTimelineScrollController({
   }, [runProgrammaticScroll]);
 
   const markExpansionInView = useCallback((target?: EventTarget | null) => {
-    expansionInViewRef.current = true;
+    expansionInViewExpiresAtRef.current = Date.now() + 500;
     const rowEl =
       target instanceof Element ? target.closest('[data-index]') : null;
     const index = rowEl ? Number(rowEl.getAttribute('data-index')) : Number.NaN;
@@ -1463,4 +1484,3 @@ export function useTimelineScrollController({
     markExpansionInView,
   };
 }
-

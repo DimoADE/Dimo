@@ -6,10 +6,10 @@ import type {
   ServerCapabilities,
   SubscriptionRequest,
 } from './backendTransport';
-import { getElectronBackendTransport } from './electronTransport';
 
 const REMOTE_HOST_EVENT_CHANNEL = 'dimo://remote-host-event';
 const REMOTE_SUBSCRIPTION_EVENT_CHANNEL = 'dimo://remote-subscription-event';
+const REMOTE_RECONNECTED_EVENT_SUFFIX = '__reconnected__';
 
 type RemoteHostEventEnvelope = {
   windowLabel?: string;
@@ -54,8 +54,8 @@ function createSharedChannelMultiplexer<T>(channel: string) {
       return;
     }
     const currentEpoch = ++epoch;
-    unlistenPromise = getElectronBackendTransport()
-      .listen<T>(channel, (envelope) => {
+    unlistenPromise = getDesktopShell()
+      .events.listen<T>(channel, (envelope) => {
         for (const listener of Array.from(listeners)) {
           try {
             listener(envelope);
@@ -422,6 +422,10 @@ export class RemoteDesktopTransport implements BackendTransport {
   private readonly baseUrl: string;
   private readonly bridge: RemoteDesktopBridge;
   private destroyed = false;
+  private readonly reconnectListeners = new Set<(generation: number) => void>();
+  private reconnectGeneration = 0;
+  private reconnectUnlisten: (() => void) | null = null;
+  private reconnectSubscribing = false;
 
   private constructor(
     profileId: string,
@@ -431,6 +435,10 @@ export class RemoteDesktopTransport implements BackendTransport {
     this.profileId = profileId;
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.bridge = bridge;
+  }
+
+  get origin(): string {
+    return this.baseUrl;
   }
 
   static async connect(
@@ -499,6 +507,71 @@ export class RemoteDesktopTransport implements BackendTransport {
     );
   }
 
+  onReconnected(listener: (generation: number) => void): () => void {
+    if (this.destroyed) {
+      return () => undefined;
+    }
+    this.reconnectListeners.add(listener);
+    this.ensureReconnectSubscription();
+    return () => {
+      this.reconnectListeners.delete(listener);
+      if (this.reconnectListeners.size === 0) {
+        this.teardownReconnectSubscription();
+      }
+    };
+  }
+
+  private ensureReconnectSubscription(): void {
+    if (this.reconnectUnlisten || this.reconnectSubscribing || this.destroyed) {
+      return;
+    }
+    this.reconnectSubscribing = true;
+    const expectedChannel = `remote-desktop:${this.profileId}:${REMOTE_RECONNECTED_EVENT_SUFFIX}`;
+    const currentLabel = getDesktopShell().getWindowLabel();
+    void remoteHostEventMux
+      .subscribe((envelope) => {
+        if (!envelope || envelope.channel !== expectedChannel) {
+          return;
+        }
+        if (
+          Array.isArray(envelope.targets) &&
+          envelope.targets.length > 0 &&
+          !envelope.targets.includes(currentLabel) &&
+          envelope.windowLabel !== currentLabel
+        ) {
+          return;
+        }
+        this.reconnectGeneration += 1;
+        for (const fn of Array.from(this.reconnectListeners)) {
+          try {
+            fn(this.reconnectGeneration);
+          } catch (error) {
+            console.error(
+              '[remoteDesktopTransport] Reconnect listener failed:',
+              error
+            );
+          }
+        }
+      })
+      .then((unlisten) => {
+        this.reconnectSubscribing = false;
+        if (this.destroyed || this.reconnectListeners.size === 0) {
+          unlisten();
+          return;
+        }
+        this.reconnectUnlisten = unlisten;
+      })
+      .catch(() => {
+        this.reconnectSubscribing = false;
+      });
+  }
+
+  private teardownReconnectSubscription(): void {
+    const cleanup = this.reconnectUnlisten;
+    this.reconnectUnlisten = null;
+    cleanup?.();
+  }
+
   subscribe(request: SubscriptionRequest): AsyncIterable<RemoteEvent> {
     return this.bridge.subscribe(this.profileId, request);
   }
@@ -515,11 +588,15 @@ export class RemoteDesktopTransport implements BackendTransport {
 
   detach(): void {
     this.destroyed = true;
+    this.reconnectListeners.clear();
+    this.teardownReconnectSubscription();
   }
 
   async destroy(): Promise<void> {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.reconnectListeners.clear();
+    this.teardownReconnectSubscription();
     await this.bridge.disconnect(this.profileId);
   }
 

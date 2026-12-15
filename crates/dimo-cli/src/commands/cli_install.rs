@@ -259,12 +259,8 @@ fn install_binary_link_or_copy(source: &Path, target: &Path) -> Result<&'static 
 
     #[cfg(windows)]
     {
-        if target.exists() {
-            let _ = fs::remove_file(target);
-        }
-        if fs::hard_link(source, target).is_ok() {
-            return Ok("hardlink");
-        }
+        // Always copy rather than hard-linking so running `%LOCALAPPDATA%\Dimo\bin\dimo.exe`
+        // never holds a file lock on `$INSTDIR\resources\bin\dimo.exe` during updates/uninstalls.
         let tmp = target.with_extension("exe.tmp");
         let _ = fs::remove_file(&tmp);
         fs::copy(source, &tmp).map_err(|err| {
@@ -277,13 +273,27 @@ fn install_binary_link_or_copy(source: &Path, target: &Path) -> Result<&'static 
                 ),
             )
         })?;
-        fs::rename(&tmp, target).map_err(|err| {
-            let _ = fs::remove_file(&tmp);
-            CliError::runtime(
-                "install_rename_error",
-                format!("Failed to replace `{}`: {err}", target.display()),
-            )
-        })?;
+        if let Err(first_err) = fs::rename(&tmp, target) {
+            if target.exists() {
+                let retired = target.with_extension(format!("exe.old-{}", std::process::id()));
+                let _ = fs::remove_file(&retired);
+                let _ = fs::rename(target, &retired);
+                fs::rename(&tmp, target).map_err(|err| {
+                    let _ = fs::remove_file(&tmp);
+                    CliError::runtime(
+                        "install_rename_error",
+                        format!("Failed to replace `{}`: {err}", target.display()),
+                    )
+                })?;
+                let _ = fs::remove_file(&retired);
+            } else {
+                let _ = fs::remove_file(&tmp);
+                return Err(CliError::runtime(
+                    "install_rename_error",
+                    format!("Failed to replace `{}`: {first_err}", target.display()),
+                ));
+            }
+        }
         Ok("copy")
     }
 }

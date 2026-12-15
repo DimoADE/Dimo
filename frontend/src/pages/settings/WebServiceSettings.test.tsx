@@ -42,10 +42,6 @@ const hostTunnelApiMock = vi.hoisted(() => ({
 
 const hostConnectivityApiMock = vi.hoisted(() => ({
   getStatus: vi.fn(async () => null),
-  listCustomPublicOrigins: vi.fn(async () => []),
-  probeCustomPublicOrigin: vi.fn(),
-  addCustomPublicOrigin: vi.fn(),
-  removeCustomPublicOrigin: vi.fn(),
   setTunnelEnabled: vi.fn(),
   reconnectTunnel: vi.fn(),
 }));

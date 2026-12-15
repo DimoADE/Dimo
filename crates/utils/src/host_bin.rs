@@ -73,8 +73,8 @@ fn locate_runnable_host_family_binary_with(
         cargo_target_dir,
         search_path,
     ) {
-        if is_build_tree_binary(&source)
-            && let Some(stage_dir) = stage_dir
+        if let Some(stage_dir) = stage_dir
+            && should_stage_host_family_binary(base, &source, explicit_override, stage_dir)
         {
             match stage_binary_into_dir(&source, stage_dir, &file_name) {
                 Ok(staged) => return Some(staged),
@@ -83,7 +83,7 @@ fn locate_runnable_host_family_binary_with(
                         %error,
                         source = %source.display(),
                         stage_dir = %stage_dir.display(),
-                        "failed to stage host-family binary; falling back to build-tree path"
+                        "failed to stage host-family binary; falling back to source path"
                     );
                 }
             }
@@ -107,6 +107,26 @@ fn locate_runnable_host_family_binary_with(
 
 fn is_known_host_family_binary(base: &str) -> bool {
     matches!(base, "dimo" | "dimo-mcp" | "dimo-computer-helper")
+}
+
+fn should_stage_host_family_binary(
+    base: &str,
+    source: &Path,
+    explicit_override: Option<&Path>,
+    stage_dir: &Path,
+) -> bool {
+    if source.parent().is_some_and(|parent| parent == stage_dir) {
+        return false;
+    }
+    if is_build_tree_binary(source) {
+        return true;
+    }
+    // On Windows, external MCP hosts (codex, grokbuild, agy, etc.) keep
+    // `dimo-mcp.exe` running continuously. Running directly from `$INSTDIR`
+    // locks the install directory and breaks NSIS updates and uninstalls.
+    // Stage packaged host-family binaries into the user-owned runtime dir
+    // unless the caller explicitly pinned a custom non-build-tree override.
+    cfg!(windows) && explicit_override.is_none() && is_known_host_family_binary(base)
 }
 
 fn locate_raw_host_family_binary_with(
@@ -888,5 +908,51 @@ mod tests {
             fs::read(&restaged).unwrap(),
             fake_executable_bytes(b"v2-updated-binary")
         );
+    }
+
+    #[test]
+    fn windows_packaged_host_family_binary_stages_outside_install_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let install_bin = root.path().join("Programs/Dimo/resources/bin");
+        let stage_dir = root.path().join("host-bin");
+        fs::create_dir_all(&install_bin).unwrap();
+        fs::create_dir_all(&stage_dir).unwrap();
+
+        let server_exe = install_bin.join(binary_file_name("dimo-server"));
+        let mcp_exe = install_bin.join(binary_file_name("dimo-mcp"));
+        write_fake_executable(&server_exe, b"server");
+        write_fake_executable(&mcp_exe, b"packaged-mcp");
+
+        let resolved = locate_runnable_host_family_binary_with(
+            "dimo-mcp",
+            None,
+            Some(&server_exe),
+            None,
+            Some(&stage_dir),
+            false,
+        )
+        .expect("packaged dimo-mcp should resolve");
+
+        if cfg!(windows) {
+            assert_eq!(resolved, stage_dir.join(binary_file_name("dimo-mcp")));
+            assert_eq!(
+                fs::read(&resolved).unwrap(),
+                fake_executable_bytes(b"packaged-mcp")
+            );
+        } else {
+            assert_eq!(resolved, mcp_exe);
+        }
+
+        // Explicit non-build-tree override is respected as-is.
+        let explicit = locate_runnable_host_family_binary_with(
+            "dimo-mcp",
+            Some(&mcp_exe),
+            Some(&server_exe),
+            None,
+            Some(&stage_dir),
+            false,
+        )
+        .expect("explicit override should resolve");
+        assert_eq!(explicit, mcp_exe);
     }
 }

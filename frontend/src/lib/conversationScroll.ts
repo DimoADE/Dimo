@@ -7,6 +7,13 @@ export const CONVERSATION_SCROLL_TO_GOAL_EVENT =
 export const CONVERSATION_SCROLL_TO_QUOTE_EVENT =
   'dimo:conversation-scroll-to-quote';
 
+export const CONVERSATION_PORTAL_REATTACHED_EVENT =
+  'dimo:conversation-portal-reattached';
+
+export type ConversationPortalReattachedDetail = {
+  savedScrollTop?: number;
+};
+
 export type ConversationScrollToTurnDetail = {
   conversationId: string;
   turnId: string;

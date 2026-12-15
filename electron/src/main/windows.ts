@@ -851,6 +851,41 @@ export class WindowManager {
     });
   }
 
+  sendEventToLabels(
+    labels: readonly string[],
+    event: string,
+    payload?: unknown,
+  ): void {
+    if (labels.length === 0) {
+      return;
+    }
+    const targetLabels = new Set(labels);
+    const sentWebContentsIds = new Set<number>();
+    for (const [label, win] of this.windows.entries()) {
+      if (!targetLabels.has(label) || win.isDestroyed()) {
+        continue;
+      }
+      const wc = win.webContents;
+      if (sentWebContentsIds.has(wc.id)) {
+        continue;
+      }
+      sentWebContentsIds.add(wc.id);
+      wc.send(IPC_CHANNELS.EVENTS_MESSAGE, { event, payload });
+    }
+    for (const wc of Array.from(this.auxiliaryWebContents)) {
+      if (wc.isDestroyed?.()) {
+        this.auxiliaryWebContents.delete(wc);
+        continue;
+      }
+      const label = this.labelsByWebContents.get(wc);
+      if (!label || !targetLabels.has(label) || sentWebContentsIds.has(wc.id)) {
+        continue;
+      }
+      sentWebContentsIds.add(wc.id);
+      wc.send(IPC_CHANNELS.EVENTS_MESSAGE, { event, payload });
+    }
+  }
+
   private broadcastEventInternal(
     event: string,
     payload: unknown,

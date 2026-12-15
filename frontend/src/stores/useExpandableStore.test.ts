@@ -7,6 +7,7 @@ import {
   useExpandableGroup,
   useExpandableRevision,
   useProcessExpandableRevision,
+  useScopedProcessExpandableSignature,
 } from './useExpandableStore';
 
 describe('useExpandableStore revision tracking', () => {
@@ -57,5 +58,46 @@ describe('useExpandableStore revision tracking', () => {
     });
     expect(result.current.rev).toBe(initialRev + 3);
     expect(result.current.processRev).toBe(startProcessRev + 2);
+  });
+
+  it('scopes process expandable signatures to only the requested turnIds', () => {
+    const convATurns = new Set(['conv-a-turn-1']);
+    const convBTurns = new Set(['conv-b-turn-1']);
+    let convARenders = 0;
+
+    const { result: resultA } = renderHook(() => {
+      convARenders += 1;
+      return useScopedProcessExpandableSignature(convATurns);
+    });
+    const { result: resultB } = renderHook(() => ({
+      sig: useScopedProcessExpandableSignature(convBTurns),
+      foldA: useExpandable('process:conv-a-turn-1:2', false),
+      foldB: useExpandable('process:conv-b-turn-1:0', false),
+    }));
+
+    expect(resultA.current).toBe('');
+    expect(resultB.current.sig).toBe('');
+    const rendersBeforeB = convARenders;
+
+    act(() => {
+      resultB.current.foldB[1](true);
+    });
+
+    expect(resultB.current.sig).toBe('process:conv-b-turn-1:0|');
+    expect(resultA.current).toBe('');
+    expect(convARenders).toBe(rendersBeforeB);
+
+    act(() => {
+      resultB.current.foldA[1](true);
+    });
+
+    expect(resultA.current).toBe('process:conv-a-turn-1:2|');
+    expect(convARenders).toBe(rendersBeforeB + 1);
+
+    act(() => {
+      resultB.current.foldA[1](false);
+    });
+
+    expect(resultA.current).toBe('');
   });
 });

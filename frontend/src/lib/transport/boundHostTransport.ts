@@ -13,6 +13,8 @@ const HOST_COMMAND_SET = new Set<string>(HOST_COMMANDS);
 const DESKTOP_SHELL_COMMAND_SET = new Set<string>(DESKTOP_SHELL_COMMANDS);
 
 const HOST_PUSH_EVENT_PREFIXES = [
+  'bot-v2-host-event',
+  'workbench-ui-intent',
   'conversation-events',
   'conversation-rate-limit',
   'workspace-sessions-changed',
@@ -24,6 +26,7 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'agent-management-event',
   'agent-management-snapshot-invalidated',
   'agent-management-discovery-progress',
+  'agent-capability-catalog-updated',
   'agent-terminal-events',
   'desktop-session-attention',
   'file-tree-stream',
@@ -36,6 +39,7 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'slash-commands-stream',
   'log-stream',
   'dimo://settings-file-changed',
+  'dimo://backup-progress',
   'dimo://local-app-data-cleared',
   'dimo://collaboration-space-changed',
   'dimo://collaboration-receipts-changed',
@@ -44,6 +48,8 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'logs://appended',
   'local-history-import-progress',
   'local-history-scan-progress',
+  'host-tunnel-lease-rejected',
+  'usage-statistics-updated',
   'agent-events',
   'terminal-output',
   'terminal-exit',
@@ -79,6 +85,10 @@ export class BoundHostTransport implements BackendTransport {
   readonly environment = 'remote-desktop' as const;
 
   constructor(private readonly remote: RemoteDesktopTransport) {}
+
+  get origin(): string {
+    return this.remote.origin;
+  }
 
   call(
     command: string,
@@ -128,6 +138,10 @@ export class BoundHostTransport implements BackendTransport {
       return () => undefined;
     }
     return localTransport.listen(event, handler);
+  }
+
+  onReconnected(listener: (generation: number) => void): () => void {
+    return this.remote.onReconnected(listener);
   }
 
   async emit(event: string, payload?: unknown): Promise<void> {

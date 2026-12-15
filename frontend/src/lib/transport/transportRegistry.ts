@@ -25,9 +25,22 @@ export const fallbackDesktopTransport: BackendTransport = {
   },
 };
 
+function isRemoteHostWindowLabel(label: string | undefined): boolean {
+  return Boolean(
+    label && (label.startsWith('host-') || label.startsWith('settings-host-'))
+  );
+}
+
 export function getLocalDesktopTransport(): BackendTransport {
   if (hasElectronDesktopRuntime()) {
     const desktop = window.dimoDesktop;
+    const windowLabel =
+      typeof desktop?.getWindowLabel === 'function'
+        ? desktop.getWindowLabel()
+        : undefined;
+    if (isRemoteHostWindowLabel(windowLabel)) {
+      return fallbackDesktopTransport;
+    }
     const status =
       typeof desktop?.getSidecarStatus === 'function'
         ? desktop.getSidecarStatus()

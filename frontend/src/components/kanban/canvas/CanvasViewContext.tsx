@@ -49,6 +49,11 @@ export interface SessionCanvasViewContextValue {
     targetId: string | null,
     targetHandle: CanvasHandleSide | null
   ) => void;
+  /**
+   * Optional backwards-compatible override; SessionCanvasFlow drives
+   * handle-connect styling via `data-canvas-connecting` on `.canvas-surface`
+   * so toggling link-drag state does not re-render every canvas node.
+   */
   isConnectingLink?: boolean;
   openOrFocusPanelNode?: (request: OpenCanvasPanelRequest) => string;
   openOrFocusSessionNode?: (request: OpenCanvasSessionRequest) => string;

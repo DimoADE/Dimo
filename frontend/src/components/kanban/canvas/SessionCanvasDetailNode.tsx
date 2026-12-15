@@ -34,6 +34,7 @@ export interface SessionCanvasDetailData {
   sessionId: string;
   instanceId?: string;
   offscreen?: boolean;
+  contentHidden?: boolean;
   slotIndex?: number | null;
   panelId?: string;
   panelComponent?: string;
@@ -87,6 +88,7 @@ function SessionCanvasDetailNodeContent({
       panelTitle: data.panelTitle ?? null,
       panelParams: data.panelParams,
     });
+    const isContentHidden = Boolean(data.contentHidden && !selected);
 
     if (data.panelComponent) {
       const isCollaborationSpacePanel =
@@ -103,6 +105,7 @@ function SessionCanvasDetailNodeContent({
         <div
           className="group/canvas-node canvas-board-units relative h-full w-full cursor-auto select-text"
           data-canvas-node-id={instanceId}
+          data-canvas-content-hidden={isContentHidden ? 'true' : undefined}
           data-testid={`canvas-panel-window-${data.panelComponent}`}
           onPointerDownCapture={() =>
             setPendingCanvasParentNode(instanceId, 4000)
@@ -240,6 +243,7 @@ function SessionCanvasDetailNodeContent({
       <div
         className="group/canvas-node canvas-board-units relative h-full w-full cursor-auto select-text"
         data-canvas-node-id={instanceId}
+        data-canvas-content-hidden={isContentHidden ? 'true' : undefined}
         onPointerDownCapture={() =>
           setPendingCanvasParentNode(instanceId, 1500)
         }
@@ -292,6 +296,7 @@ export const SessionCanvasDetailNode = memo(
     previous.data.sessionId === next.data.sessionId &&
     previous.data.instanceId === next.data.instanceId &&
     previous.data.offscreen === next.data.offscreen &&
+    previous.data.contentHidden === next.data.contentHidden &&
     previous.data.slotIndex === next.data.slotIndex &&
     previous.data.panelId === next.data.panelId &&
     previous.data.panelComponent === next.data.panelComponent &&

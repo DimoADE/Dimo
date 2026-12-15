@@ -1,11 +1,20 @@
 import {
   Suspense,
   lazy,
+  useCallback,
+  useRef,
   type MutableRefObject,
   type ReactNode,
   type RefObject,
 } from 'react';
-import type { ExecutorProfileId } from 'shared/types';
+import type {
+  BundlePreflightIssue,
+  ExecutorConfigs,
+  ExecutorProfileId,
+  Session,
+} from 'shared/types';
+import type { RepoBranchConfig } from '@/hooks';
+import type { LinkedWorktreeOption } from '@/components/sessions/useLinkedWorktreeSelection';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import { setKanbanCanvasListVisible } from '@/lib/kanbanCanvasListVisible';
@@ -36,7 +45,7 @@ export function KanbanPulseDispatchSlot(props: {
   boardStyle: string;
   queryClient: QueryClient;
   placeCreatedSession: (params: { sessionId: string; workspaceId: string }) => void;
-  rememberCreatedCanvasSession: (created: any) => void;
+  rememberCreatedCanvasSession: (created: Session) => void;
   onTogglePulseDeck: () => void;
 }) {
   const {
@@ -124,31 +133,47 @@ export interface KanbanCanvasStageProps {
   createWorkspaceValue: string;
   defaultWorkspaceValue: string;
   updateCreateWorkspaceValue: (value: string) => void;
-  profiles: any;
+  profiles: ExecutorConfigs['executors'] | null;
   selectedExecutorProfile: ExecutorProfileId | null;
   updateSelectedExecutorProfile: (profile: ExecutorProfileId | null) => void;
-  repoBranchConfigs: any;
+  repoBranchConfigs: RepoBranchConfig[];
   setRepoBranch: (repoId: string, branch: string) => void;
   isLoadingRepoBranches: boolean;
-  linkedWorktreeItems: any;
-  toggleLinkedWorktree: any;
-  toggleAllLinkedWorktrees: any;
-  setLinkedWorktreeBaseBranch: any;
-  linkedWorktreeIssues: any;
+  linkedWorktreeItems: LinkedWorktreeOption[];
+  toggleLinkedWorktree: (projectId: string) => void;
+  toggleAllLinkedWorktrees: () => void;
+  setLinkedWorktreeBaseBranch: (projectId: string, branch: string) => void;
+  linkedWorktreeIssues: BundlePreflightIssue[];
   isLoadingLinkedWorktrees: boolean;
   canCreateSession: boolean;
   createSessionMutation: { isPending: boolean; error: unknown };
   isPreflightingLinkedWorktrees: boolean;
   projectRepos: readonly unknown[];
-  handleSubmitCreateSession: (input?: any, overrides?: any) => Promise<unknown>;
+  handleSubmitCreateSession: (
+    input?: { includeUncommitted?: boolean },
+    overrides?: {
+      workspaceValue: string;
+      executorProfile: ExecutorProfileId;
+      mode: SessionCreationMode;
+    }
+  ) => Promise<unknown>;
   handleCreatePopoverOpenChange: (open: boolean) => void;
   sessionControlsPresetRef: MutableRefObject<SessionControlsPreset | null>;
-  renameListedSession: any;
-  handleSessionStatusChange: any;
-  handleDeleteSession: any;
+  renameListedSession: (
+    session: KanbanProjectSessionRecord,
+    name: string | null
+  ) => Promise<void>;
+  handleSessionStatusChange: (
+    session: KanbanProjectSessionRecord,
+    nextStatus: KanbanProjectSessionRecord['status']
+  ) => Promise<boolean>;
+  handleDeleteSession: (session: KanbanProjectSessionRecord) => Promise<void>;
   canvasApiRef: MutableRefObject<SessionCanvasApi | null>;
   setCanvasWindowSessionIds: (ids: string[]) => void;
-  replaceRightSession: any;
+  replaceRightSession: (session: {
+    sessionId: string;
+    workspaceId: string;
+  }) => void;
   pendingCreateParentNodeIdRef: MutableRefObject<string | null>;
 }
 
@@ -199,6 +224,108 @@ export function KanbanCanvasStage(props: KanbanCanvasStageProps) {
     replaceRightSession,
     pendingCreateParentNodeIdRef,
   } = props;
+
+  const handleArchiveSession = useCallback(
+    async (session: KanbanProjectSessionRecord) => {
+      const archived = await handleSessionStatusChange(
+        session,
+        ARCHIVED_SESSION_STATUS
+      );
+      if (archived) canvasApiRef.current?.removeSession(session.id);
+    },
+    [canvasApiRef, handleSessionStatusChange]
+  );
+
+  const handleApiReady = useCallback(
+    (api: SessionCanvasApi) => {
+      canvasApiRef.current = api;
+    },
+    [canvasApiRef]
+  );
+
+  const handleCreateSession = useCallback(() => {
+    pendingCreateParentNodeIdRef.current = consumeCanvasParentNodeId();
+    if (!workspaceStage) setKanbanCanvasListVisible(true);
+    handleCreatePopoverOpenChange(true);
+  }, [
+    handleCreatePopoverOpenChange,
+    pendingCreateParentNodeIdRef,
+    workspaceStage,
+  ]);
+
+  const createWithExecutorStateRef = useRef({
+    workspaceStage,
+    createSessionMutationIsPending: createSessionMutation.isPending,
+    isLoadingLinkedWorktrees,
+    defaultCreateMode,
+    isCreatePopoverVisible,
+    workspaceBranchOptions,
+    defaultWorkspaceValue,
+    isGitProject: Boolean(project?.is_git),
+    projectRepoCount: projectRepos.length,
+    repoBranchConfigs,
+    handleCreatePopoverOpenChange,
+    updateSelectedExecutorProfile,
+    handleSubmitCreateSession,
+    pendingCreateParentNodeIdRef,
+  });
+  createWithExecutorStateRef.current = {
+    workspaceStage,
+    createSessionMutationIsPending: createSessionMutation.isPending,
+    isLoadingLinkedWorktrees,
+    defaultCreateMode,
+    isCreatePopoverVisible,
+    workspaceBranchOptions,
+    defaultWorkspaceValue,
+    isGitProject: Boolean(project?.is_git),
+    projectRepoCount: projectRepos.length,
+    repoBranchConfigs,
+    handleCreatePopoverOpenChange,
+    updateSelectedExecutorProfile,
+    handleSubmitCreateSession,
+    pendingCreateParentNodeIdRef,
+  };
+
+  const handleCreateSessionWithExecutor = useCallback(
+    (executorName: string) => {
+      const state = createWithExecutorStateRef.current;
+      if (state.createSessionMutationIsPending) return;
+      state.pendingCreateParentNodeIdRef.current =
+        consumeCanvasParentNodeId();
+      if (!state.workspaceStage) setKanbanCanvasListVisible(true);
+      state.handleCreatePopoverOpenChange(true);
+      const executorProfile: ExecutorProfileId = {
+        executor:
+          executorName as NonNullable<ExecutorProfileId>['executor'],
+        variant: null,
+      };
+      state.updateSelectedExecutorProfile(executorProfile);
+      if (
+        getCanCreateKanbanSession({
+          executorProfile,
+          isPending: state.createSessionMutationIsPending,
+          isLoadingLinkedWorktrees:
+            state.isLoadingLinkedWorktrees ||
+            (state.defaultCreateMode === 'new_workspace' &&
+              !state.isCreatePopoverVisible),
+          mode: state.defaultCreateMode,
+          selectedWorkspaceOption: findWorkspaceBranchOption(
+            state.workspaceBranchOptions,
+            state.defaultWorkspaceValue
+          ),
+          projectRepoCount: state.isGitProject ? state.projectRepoCount : 0,
+          repoBranchConfigs: state.repoBranchConfigs,
+        })
+      ) {
+        void state.handleSubmitCreateSession(undefined, {
+          workspaceValue: state.defaultWorkspaceValue,
+          executorProfile,
+          mode: state.defaultCreateMode,
+        });
+      }
+    },
+    []
+  );
 
     return (
       <TooltipProvider delayDuration={120}>
@@ -276,65 +403,15 @@ export function KanbanCanvasStage(props: KanbanCanvasStageProps) {
                   ) : null
                 }
                 onRenameSession={renameListedSession}
-                onArchiveSession={async (session) => {
-                  const archived = await handleSessionStatusChange(
-                    session,
-                    ARCHIVED_SESSION_STATUS
-                  );
-                  if (archived) canvasApiRef.current?.removeSession(session.id);
-                }}
+                onArchiveSession={handleArchiveSession}
                 onDeleteSession={handleDeleteSession}
-                onApiReady={(api) => {
-                  canvasApiRef.current = api;
-                }}
+                onApiReady={handleApiReady}
                 onWindowSessionIdsChange={setCanvasWindowSessionIds}
                 onSelectedSessionChange={replaceRightSession}
                 hideSessionList={workspaceStage}
                 registerWorkspaceController={workspaceStage}
-                onCreateSession={() => {
-                  pendingCreateParentNodeIdRef.current =
-                    consumeCanvasParentNodeId();
-                  if (!workspaceStage) setKanbanCanvasListVisible(true);
-                  handleCreatePopoverOpenChange(true);
-                }}
-                onCreateSessionWithExecutor={(executorName) => {
-                  if (createSessionMutation.isPending) return;
-                  pendingCreateParentNodeIdRef.current =
-                    consumeCanvasParentNodeId();
-                  if (!workspaceStage) setKanbanCanvasListVisible(true);
-                  handleCreatePopoverOpenChange(true);
-                  const executorProfile: ExecutorProfileId = {
-                    executor:
-                      executorName as NonNullable<ExecutorProfileId>['executor'],
-                    variant: null,
-                  };
-                  updateSelectedExecutorProfile(executorProfile);
-                  if (
-                    getCanCreateKanbanSession({
-                      executorProfile,
-                      isPending: createSessionMutation.isPending,
-                      isLoadingLinkedWorktrees:
-                        isLoadingLinkedWorktrees ||
-                        (defaultCreateMode === 'new_workspace' &&
-                          !isCreatePopoverVisible),
-                      mode: defaultCreateMode,
-                      selectedWorkspaceOption: findWorkspaceBranchOption(
-                        workspaceBranchOptions,
-                        defaultWorkspaceValue
-                      ),
-                      projectRepoCount: project?.is_git
-                        ? projectRepos.length
-                        : 0,
-                      repoBranchConfigs,
-                    })
-                  ) {
-                    void handleSubmitCreateSession(undefined, {
-                      workspaceValue: defaultWorkspaceValue,
-                      executorProfile,
-                      mode: defaultCreateMode,
-                    });
-                  }
-                }}
+                onCreateSession={handleCreateSession}
+                onCreateSessionWithExecutor={handleCreateSessionWithExecutor}
               />
             </Suspense>
           )}

@@ -41,6 +41,7 @@ import {
   alignGuidesEqual,
   applyDragOverlayToFlowNode,
   BOARD_DOT_GAP,
+  buildCanvasWindowSlotMap,
   CARD_HEIGHT,
   CARD_WIDTH,
   computeAlignment,
@@ -261,6 +262,11 @@ export function useCanvasDragAndFlowNodes({
     [layoutNodes, runningSessionIds, reviewSessionIds]
   );
 
+  const windowSlotMap = useMemo(
+    () => buildCanvasWindowSlotMap(allPlacedSessionIds),
+    [allPlacedSessionIds]
+  );
+
   const structuralRfNodes = useMemo(() => {
     const cache = flowNodeCacheRef.current;
     const nextCache = new Map<string, Node>();
@@ -273,7 +279,7 @@ export function useCanvasDragAndFlowNodes({
         lookups,
         selectedIds,
         dropHint,
-        allPlacedSessionIds,
+        windowSlotMap,
         runningSessionIds
       );
       // Preserve React Flow's measured box across selection/zIndex rebuilds.
@@ -301,7 +307,6 @@ export function useCanvasDragAndFlowNodes({
     flowNodeCacheRef.current = nextCache;
     return result;
   }, [
-    allPlacedSessionIds,
     draggedId,
     dropHint,
     flowData,
@@ -310,6 +315,7 @@ export function useCanvasDragAndFlowNodes({
     layoutNodes,
     runningSessionIds,
     selectedIds,
+    windowSlotMap,
   ]);
 
   const dragStructureKey = draggedId

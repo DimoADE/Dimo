@@ -8,10 +8,11 @@ import {
 import { ViewportPortal } from '@xyflow/react';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { applyDragOverlayToCanvasNodes, worldRect } from './canvasGrouping';
+import { MAX_GROUP_DEPTH } from './canvasGrouping';
 import {
   CARD_HEIGHT,
   handleAnchor,
+  sizeForNode,
   type CanvasHandleSide,
   type SessionCanvasLink,
   type SessionCanvasNode,
@@ -44,12 +45,35 @@ export interface CanvasLinksLayerProps {
   onDisconnectLink: (link: SessionCanvasLink) => void;
 }
 
+function worldRectWithOverlay(
+  nodeMap: ReadonlyMap<string, SessionCanvasNode>,
+  dragOverlay: CanvasDragOverlayMap,
+  node: SessionCanvasNode
+): { x: number; y: number; width: number; height: number } {
+  const size = sizeForNode(node);
+  const firstPos = dragOverlay.get(node.id);
+  let x = firstPos ? firstPos.x : node.x;
+  let y = firstPos ? firstPos.y : node.y;
+  let curr: SessionCanvasNode | undefined = node;
+  for (let hop = 0; hop < MAX_GROUP_DEPTH; hop += 1) {
+    if (!curr.parentId || curr.expanded) break;
+    const parent = nodeMap.get(curr.parentId);
+    if (!parent) break;
+    const parentPos = dragOverlay.get(parent.id);
+    x += parentPos ? parentPos.x : parent.x;
+    y += parentPos ? parentPos.y : parent.y;
+    curr = parent;
+  }
+  return { x, y, width: size.width, height: size.height };
+}
+
 function linkAnchor(
-  nodes: readonly SessionCanvasNode[],
+  nodeMap: ReadonlyMap<string, SessionCanvasNode>,
+  dragOverlay: CanvasDragOverlayMap,
   node: SessionCanvasNode,
   side?: CanvasHandleSide
 ): { x: number; y: number } {
-  const rect = worldRect(nodes, node);
+  const rect = worldRectWithOverlay(nodeMap, dragOverlay, node);
   if (side) {
     return handleAnchor(rect, side);
   }
@@ -84,21 +108,13 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
     setHoveredLinkId(null);
   }, [activeCanvasId]);
 
-  const liveNodes = useMemo(
-    () =>
-      dragOverlay.size === 0
-        ? layoutNodes
-        : applyDragOverlayToCanvasNodes(layoutNodes, dragOverlay),
-    [dragOverlay, layoutNodes]
-  );
-
-  const nodeMap = useMemo(() => {
+  const baseNodeMap = useMemo(() => {
     const map = new Map<string, SessionCanvasNode>();
-    for (const node of liveNodes) {
+    for (const node of layoutNodes) {
       map.set(node.id, node);
     }
     return map;
-  }, [liveNodes]);
+  }, [layoutNodes]);
 
   const resolvedLinks = useMemo(() => {
     const items: Array<{
@@ -109,11 +125,16 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
       midY: number;
     }> = [];
     for (const link of sessionLinks) {
-      const from = nodeMap.get(link.sourceId);
-      const to = nodeMap.get(link.targetId);
+      const from = baseNodeMap.get(link.sourceId);
+      const to = baseNodeMap.get(link.targetId);
       if (!from || !to) continue;
-      const start = linkAnchor(liveNodes, from, link.sourceHandle);
-      const end = linkAnchor(liveNodes, to, link.targetHandle);
+      const start = linkAnchor(
+        baseNodeMap,
+        dragOverlay,
+        from,
+        link.sourceHandle
+      );
+      const end = linkAnchor(baseNodeMap, dragOverlay, to, link.targetHandle);
       items.push({
         link,
         start,
@@ -123,14 +144,15 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
       });
     }
     return items;
-  }, [liveNodes, nodeMap, sessionLinks]);
+  }, [baseNodeMap, dragOverlay, sessionLinks]);
 
   const connectingPreview = useMemo(() => {
     if (!connectingState) return null;
-    const sourceNode = nodeMap.get(connectingState.sourceId);
+    const sourceNode = baseNodeMap.get(connectingState.sourceId);
     if (!sourceNode) return null;
     const start = linkAnchor(
-      liveNodes,
+      baseNodeMap,
+      dragOverlay,
       sourceNode,
       connectingState.sourceHandle
     );
@@ -138,10 +160,11 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
       connectingState.hoveredTarget &&
       connectingState.hoveredTarget.nodeId !== connectingState.sourceId
     ) {
-      const targetNode = nodeMap.get(connectingState.hoveredTarget.nodeId);
+      const targetNode = baseNodeMap.get(connectingState.hoveredTarget.nodeId);
       if (targetNode) {
         const end = linkAnchor(
-          liveNodes,
+          baseNodeMap,
+          dragOverlay,
           targetNode,
           connectingState.hoveredTarget.side
         );
@@ -149,7 +172,7 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
       }
     }
     return { start, end: connectingState.currentFlowPoint };
-  }, [connectingState, liveNodes, nodeMap]);
+  }, [baseNodeMap, connectingState, dragOverlay]);
 
   if (resolvedLinks.length === 0 && !connectingPreview) {
     return null;

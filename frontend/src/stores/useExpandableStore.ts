@@ -3,6 +3,8 @@ import { useShallow } from 'zustand/react/shallow';
 
 type State = {
   expanded: Record<string, boolean>;
+  /** Currently-open `process:${turnId}:${foldStart}` keys mapped to `turnId`. */
+  openProcessKeys: Record<string, string>;
   revision: number;
   processRevision: number;
   setKey: (key: string, value: boolean) => void;
@@ -11,8 +13,56 @@ type State = {
   clear: () => void;
 };
 
+const PROCESS_KEY_PREFIX = 'process:';
+
 function isProcessKey(key: string): boolean {
-  return key.startsWith('process:');
+  return key.startsWith(PROCESS_KEY_PREFIX);
+}
+
+function processKeyTurnId(key: string): string | null {
+  if (!key.startsWith(PROCESS_KEY_PREFIX)) return null;
+  const lastColon = key.lastIndexOf(':');
+  if (lastColon <= PROCESS_KEY_PREFIX.length) return null;
+  return key.slice(PROCESS_KEY_PREFIX.length, lastColon);
+}
+
+function buildOpenProcessKeys(
+  expanded: Record<string, boolean>
+): Record<string, string> {
+  const open: Record<string, string> = {};
+  for (const key in expanded) {
+    if (!expanded[key]) continue;
+    const turnId = processKeyTurnId(key);
+    if (turnId !== null) {
+      open[key] = turnId;
+    }
+  }
+  return open;
+}
+
+function updateOpenProcessKeys(
+  previous: Record<string, string>,
+  nextExpanded: Record<string, boolean>,
+  updates: readonly (readonly [string, boolean])[],
+  evictedAny: boolean
+): Record<string, string> {
+  if (evictedAny) {
+    return buildOpenProcessKeys(nextExpanded);
+  }
+  let next: Record<string, string> | null = null;
+  for (const [key, value] of updates) {
+    const turnId = processKeyTurnId(key);
+    if (turnId === null) continue;
+    const currentlyOpen = key in (next ?? previous);
+    if (value && !currentlyOpen) {
+      if (!next) next = { ...previous };
+      next[key] = turnId;
+    } else if (!value && currentlyOpen) {
+      if (!next) next = { ...previous };
+      delete next[key];
+    }
+  }
+  return next ?? previous;
 }
 
 const MAX_EXPANDABLE_KEYS = 2000;
@@ -20,7 +70,7 @@ const MAX_EXPANDABLE_KEYS = 2000;
 function withBoundedExpandableEntries(
   current: Record<string, boolean>,
   updates: readonly (readonly [string, boolean])[]
-): Record<string, boolean> {
+): { expanded: Record<string, boolean>; evicted: boolean } {
   const next: Record<string, boolean> = { ...current };
   for (const [key, value] of updates) {
     if (key in next) {
@@ -29,48 +79,69 @@ function withBoundedExpandableEntries(
     next[key] = value;
   }
   const keys = Object.keys(next);
+  let evicted = false;
   if (keys.length > MAX_EXPANDABLE_KEYS) {
+    evicted = true;
     const overflow = keys.length - MAX_EXPANDABLE_KEYS;
     for (let i = 0; i < overflow; i += 1) {
       delete next[keys[i]];
     }
   }
-  return next;
+  return { expanded: next, evicted };
 }
 
 const useExpandableStore = create<State>((set) => ({
   expanded: {},
+  openProcessKeys: {},
   revision: 0,
   processRevision: 0,
   setKey: (key, value) =>
-    set((s) =>
-      s.expanded[key] === value
-        ? s
-        : {
-            expanded: withBoundedExpandableEntries(s.expanded, [[key, value]]),
-            revision: s.revision + 1,
-            processRevision: s.processRevision + (isProcessKey(key) ? 1 : 0),
-          }
-    ),
+    set((s) => {
+      if (s.expanded[key] === value) return s;
+      const updates: readonly (readonly [string, boolean])[] = [[key, value]];
+      const bounded = withBoundedExpandableEntries(s.expanded, updates);
+      return {
+        expanded: bounded.expanded,
+        openProcessKeys: updateOpenProcessKeys(
+          s.openProcessKeys,
+          bounded.expanded,
+          updates,
+          bounded.evicted
+        ),
+        revision: s.revision + 1,
+        processRevision: s.processRevision + (isProcessKey(key) ? 1 : 0),
+      };
+    }),
   setKeys: (keys, value) =>
-    set((s) =>
-      keys.every((key) => s.expanded[key] === value)
-        ? s
-        : {
-            expanded: withBoundedExpandableEntries(
-              s.expanded,
-              keys.map((key) => [key, value] as const)
-            ),
-            revision: s.revision + 1,
-            processRevision:
-              s.processRevision + (keys.some(isProcessKey) ? 1 : 0),
-          }
-    ),
+    set((s) => {
+      if (keys.every((key) => s.expanded[key] === value)) return s;
+      const updates = keys.map((key) => [key, value] as const);
+      const bounded = withBoundedExpandableEntries(s.expanded, updates);
+      return {
+        expanded: bounded.expanded,
+        openProcessKeys: updateOpenProcessKeys(
+          s.openProcessKeys,
+          bounded.expanded,
+          updates,
+          bounded.evicted
+        ),
+        revision: s.revision + 1,
+        processRevision: s.processRevision + (keys.some(isProcessKey) ? 1 : 0),
+      };
+    }),
   toggleKey: (key, fallback = false) =>
     set((s) => {
       const next = !(s.expanded[key] ?? fallback);
+      const updates: readonly (readonly [string, boolean])[] = [[key, next]];
+      const bounded = withBoundedExpandableEntries(s.expanded, updates);
       return {
-        expanded: withBoundedExpandableEntries(s.expanded, [[key, next]]),
+        expanded: bounded.expanded,
+        openProcessKeys: updateOpenProcessKeys(
+          s.openProcessKeys,
+          bounded.expanded,
+          updates,
+          bounded.evicted
+        ),
         revision: s.revision + 1,
         processRevision: s.processRevision + (isProcessKey(key) ? 1 : 0),
       };
@@ -78,6 +149,7 @@ const useExpandableStore = create<State>((set) => ({
   clear: () =>
     set((s) => ({
       expanded: {},
+      openProcessKeys: {},
       revision: s.revision + 1,
       processRevision: s.processRevision + 1,
     })),
@@ -116,6 +188,26 @@ export function useExpandableRevision(): number {
 
 export function useProcessExpandableRevision(): number {
   return useExpandableStore((s) => s.processRevision);
+}
+
+/**
+ * Primitive signature of opened `process:${turnId}:*` keys belonging only to
+ * the given turns, isolating sibling conversations on the infinite canvas from
+ * each other's process-fold toggles.
+ */
+export function useScopedProcessExpandableSignature(
+  turnIds: ReadonlySet<string>
+): string {
+  return useExpandableStore((s) => {
+    if (turnIds.size === 0) return '';
+    let signature = '';
+    for (const key in s.openProcessKeys) {
+      if (turnIds.has(s.openProcessKeys[key])) {
+        signature += `${key}|`;
+      }
+    }
+    return signature;
+  });
 }
 
 export function getExpandableRevision(): number {

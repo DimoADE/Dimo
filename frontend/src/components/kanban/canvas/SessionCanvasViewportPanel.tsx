@@ -124,19 +124,17 @@ const CanvasMiniMapSlot = memo(function CanvasMiniMapSlot({
   );
   const mapHeight = Math.round(mapWidth * MINIMAP_ASPECT);
 
-  if (suspended) {
-    return (
-      <div
-        className="pointer-events-none"
-        style={{ width: mapWidth, height: mapHeight }}
-        aria-hidden="true"
-      />
-    );
-  }
-
   return (
     <div
-      className="pointer-events-auto"
+      className="transition-opacity duration-150"
+      aria-hidden={suspended || undefined}
+      style={{
+        width: mapWidth,
+        height: mapHeight,
+        visibility: suspended ? 'hidden' : 'visible',
+        opacity: suspended ? 0 : 1,
+        pointerEvents: suspended ? 'none' : 'auto',
+      }}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >

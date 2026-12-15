@@ -193,7 +193,7 @@ Var DimoCheckDir
   ${If} $IsPowerShellAvailable == 0
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_INSTDIR", t "${dirVar}")'
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_SELF_PID", t "$pid")'
-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$root = $$env:DIMO_NSIS_INSTDIR; if (-not $$root) { exit 1 }; $$prefix = $$root.TrimEnd('\') + '\'; $$procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue); $$exclude = New-Object 'System.Collections.Generic.HashSet[int]'; $$selfPid = 0; [void][int]::TryParse($$env:DIMO_NSIS_SELF_PID, [ref]$$selfPid); foreach ($$seed in @([int]$$PID, $$selfPid)) { $$cur = $$seed; while ($$cur -gt 0 -and $$exclude.Add($$cur)) { $$p = $$procs | Where-Object { $$_.ProcessId -eq $$cur } | Select-Object -First 1; $$cur = if ($$p) { [int]$$p.ParentProcessId } else { 0 } } }; $$hits = @($$procs | Where-Object { -not $$exclude.Contains([int]$$_.ProcessId) -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [System.StringComparison]::OrdinalIgnoreCase) }); if ($$hits.Count -gt 0) { exit 0 } else { exit 1 }"`
+    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$root = $$env:DIMO_NSIS_INSTDIR; if (-not $$root) { exit 1 }; $$prefix = $$root.TrimEnd('\') + '\'; $$procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue); $$exclude = New-Object 'System.Collections.Generic.HashSet[int]'; $$selfPid = 0; [void][int]::TryParse($$env:DIMO_NSIS_SELF_PID, [ref]$$selfPid); foreach ($$seed in @([int]$$PID, $$selfPid)) { $$cur = $$seed; while ($$cur -gt 0 -and $$exclude.Add($$cur)) { $$p = $$procs | Where-Object { $$_.ProcessId -eq $$cur } | Select-Object -First 1; $$cur = if ($$p) { [int]$$p.ParentProcessId } else { 0 } } }; $$hits = @($$procs | Where-Object { -not $$exclude.Contains([int]$$_.ProcessId) -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $$_.ExecutablePath) }); if ($$hits.Count -gt 0) { exit 0 } else { exit 1 }"`
     Pop ${outVar}
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_INSTDIR", i 0)'
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_SELF_PID", i 0)'
@@ -225,6 +225,12 @@ Var DimoCheckDir
     !endif
     nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "${APP_EXECUTABLE_FILENAME}" /FI "PID ne $pid" /FI "USERNAME eq %USERNAME%"`
     Pop $0
+    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "dimo-server.exe" /FI "USERNAME eq %USERNAME%"`
+    Pop $0
+    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "dimo-mcp.exe" /FI "USERNAME eq %USERNAME%"`
+    Pop $0
+    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "dimo.exe" /FI "USERNAME eq %USERNAME%"`
+    Pop $0
   ${EndIf}
   Pop $0
 !macroend
@@ -249,6 +255,7 @@ Var DimoCheckDir
     ${EndIf}
     ${labelPrefix}_stop_process:
     DetailPrint "$(appClosing)"
+    !insertmacro DimoRetireLockedBinaries "${dirVar}"
     !insertmacro DimoKillRunningInDir "${dirVar}" 0
     Sleep 300
     StrCpy $R1 0
@@ -278,7 +285,9 @@ Var DimoCheckDir
 !macroend
 
 Function DimoCheckAppRunning
-  !insertmacro CHECK_APP_RUNNING
+  !insertmacro DimoInitProcessHelpers
+  !insertmacro DimoCheckAppRunningInDirBody "$INSTDIR" "inst_cur"
+  !insertmacro stopStagedSidecars
 FunctionEnd
 
 Function DimoCheckAppRunningInDir
@@ -451,6 +460,8 @@ Section "install" INSTALL_SECTION_ID
 
     ; Ensure $INSTDIR is writable and copy unpacked files into $INSTDIR
     ; (with retry loop for transient delete-pending/AV/process locks, then custom error UI)
+    !insertmacro DimoRetireLockedBinaries "$INSTDIR"
+    !insertmacro stopStagedSidecars
     StrCpy $R1 0
   dimo_copy_loop:
     IntOp $R1 $R1 + 1
@@ -741,6 +752,8 @@ Section "un.Uninstall"
 
   !insertmacro DimoSetStage "un." "$(DIMO_PROGRESS_UNINSTALL)" 100
   Call un.DimoCheckAppRunning
+  !insertmacro DimoRetireLockedBinaries "$INSTDIR"
+  !insertmacro stopStagedSidecars
 
   !insertmacro setLinkVars
 
@@ -770,6 +783,9 @@ Section "un.Uninstall"
 
   SetOutPath $TEMP
   RMDir /r $INSTDIR
+  ${If} ${FileExists} "$INSTDIR\*.*"
+    RMDir /r /REBOOTOK $INSTDIR
+  ${EndIf}
 
   Push 650
   Call un.DimoSetProgress

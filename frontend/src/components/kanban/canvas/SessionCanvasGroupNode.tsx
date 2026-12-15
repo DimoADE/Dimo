@@ -35,10 +35,11 @@ export type SessionCanvasGroupFlowNode = Node<
   'sessionGroup'
 >;
 
-export const SessionCanvasGroupNode = memo(function SessionCanvasGroupNode({
-  data,
-  selected,
-}: NodeProps<SessionCanvasGroupFlowNode>) {
+export const SessionCanvasGroupNode = memo(
+  function SessionCanvasGroupNode({
+    data,
+    selected,
+  }: NodeProps<SessionCanvasGroupFlowNode>) {
   const { t } = useTranslation(['tasks']);
   const {
     renameGroup,
@@ -174,4 +175,20 @@ export const SessionCanvasGroupNode = memo(function SessionCanvasGroupNode({
       ) : null}
     </div>
   );
-});
+  },
+  (previous, next) =>
+    previous.data.instanceId === next.data.instanceId &&
+    previous.data.name === next.data.name &&
+    previous.data.index === next.data.index &&
+    previous.data.count === next.data.count &&
+    previous.data.overflow === next.data.overflow &&
+    previous.data.placeholderX === next.data.placeholderX &&
+    previous.data.placeholderY === next.data.placeholderY &&
+    previous.data.showAll === next.data.showAll &&
+    previous.data.collapsed === next.data.collapsed &&
+    previous.data.isRunning === next.data.isRunning &&
+    previous.data.isReviewing === next.data.isReviewing &&
+    previous.data.minWidth === next.data.minWidth &&
+    previous.data.minHeight === next.data.minHeight &&
+    previous.selected === next.selected
+);

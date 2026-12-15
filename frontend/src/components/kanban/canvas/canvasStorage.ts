@@ -232,15 +232,150 @@ function parseViewport(value: unknown): SessionCanvasViewport | null {
 }
 
 export const CANVAS_DOCUMENT_SAVE_DELAY_MS = 500;
+const LOCAL_BUNDLE_IDLE_TIMEOUT_MS = 1500;
+const LOCAL_BUNDLE_FALLBACK_DELAY_MS = 100;
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingBundle: Record<string, unknown> | null = null;
 
+let cachedBundle: Record<string, unknown> | null = null;
+let cachedBundleRaw: string | null = null;
+let pendingLocalBundleWrite: Record<string, unknown> | null = null;
+let pendingBundleBaseRaw: string | null = null;
+let idleBundleWriteHandle:
+  | { kind: 'idle'; id: number }
+  | { kind: 'timeout'; id: ReturnType<typeof setTimeout> }
+  | null = null;
+
+function readBundleRaw(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return localStorage.getItem(CANVAS_BUNDLE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function invalidatePendingBundleIfStorageDiverged(): boolean {
+  if (pendingLocalBundleWrite === null) return false;
+  const currentRaw = readBundleRaw();
+  if (currentRaw === pendingBundleBaseRaw) return false;
+  cancelIdleBundleWrite();
+  pendingLocalBundleWrite = null;
+  pendingBundleBaseRaw = null;
+  cachedBundle = null;
+  cachedBundleRaw = null;
+  return true;
+}
+
 function readStoredBundle(): Record<string, unknown> {
-  const bundled = readJson(CANVAS_BUNDLE_KEY);
-  return bundled && typeof bundled === 'object' && !Array.isArray(bundled)
-    ? { ...(bundled as Record<string, unknown>) }
-    : {};
+  if (typeof window === 'undefined') {
+    return {};
+  }
+  if (
+    pendingLocalBundleWrite !== null &&
+    !invalidatePendingBundleIfStorageDiverged()
+  ) {
+    return { ...pendingLocalBundleWrite };
+  }
+  const raw = readBundleRaw();
+  if (raw === cachedBundleRaw && cachedBundle !== null) {
+    return { ...cachedBundle };
+  }
+  let parsed: Record<string, unknown> = {};
+  if (raw) {
+    try {
+      const value = JSON.parse(raw) as unknown;
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        parsed = value as Record<string, unknown>;
+      }
+    } catch {
+      parsed = {};
+    }
+  }
+  cachedBundleRaw = raw;
+  cachedBundle = parsed;
+  return { ...parsed };
+}
+
+function cancelIdleBundleWrite(): void {
+  if (!idleBundleWriteHandle) return;
+  if (
+    idleBundleWriteHandle.kind === 'idle' &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelIdleCallback === 'function'
+  ) {
+    window.cancelIdleCallback(idleBundleWriteHandle.id);
+  } else if (idleBundleWriteHandle.kind === 'timeout') {
+    clearTimeout(idleBundleWriteHandle.id);
+  }
+  idleBundleWriteHandle = null;
+}
+
+function writeLocalBundleSync(next: Record<string, unknown>): void {
+  if (typeof window === 'undefined') {
+    cachedBundle = null;
+    cachedBundleRaw = null;
+    return;
+  }
+  try {
+    const raw = JSON.stringify(next);
+    localStorage.setItem(CANVAS_BUNDLE_KEY, raw);
+    cachedBundleRaw = raw;
+    cachedBundle = { ...next };
+  } catch {
+    /* ignore quota / private-mode failures */
+    cachedBundle = null;
+    cachedBundleRaw = null;
+  }
+}
+
+function flushLocalBundleWrite(): void {
+  if (invalidatePendingBundleIfStorageDiverged()) return;
+  cancelIdleBundleWrite();
+  const next = pendingLocalBundleWrite;
+  pendingLocalBundleWrite = null;
+  pendingBundleBaseRaw = null;
+  if (!next) return;
+  writeLocalBundleSync(next);
+}
+
+function scheduleLocalBundleWrite(bundle: Record<string, unknown>): void {
+  // Seed CANVAS_BUNDLE_KEY synchronously when absent so every subsequent
+  // deferred write holds a non-null CAS base string and can reliably detect
+  // external localStorage.clear() or cross-tab mutations.
+  if (pendingLocalBundleWrite === null && cachedBundleRaw === null) {
+    writeLocalBundleSync(bundle);
+    return;
+  }
+  if (pendingLocalBundleWrite === null) {
+    pendingBundleBaseRaw = cachedBundleRaw;
+  }
+  pendingLocalBundleWrite = { ...bundle };
+  cancelIdleBundleWrite();
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.requestIdleCallback === 'function'
+  ) {
+    idleBundleWriteHandle = {
+      kind: 'idle',
+      id: window.requestIdleCallback(
+        () => {
+          idleBundleWriteHandle = null;
+          flushLocalBundleWrite();
+        },
+        { timeout: LOCAL_BUNDLE_IDLE_TIMEOUT_MS }
+      ),
+    };
+  } else {
+    idleBundleWriteHandle = {
+      kind: 'timeout',
+      id: setTimeout(() => {
+        idleBundleWriteHandle = null;
+        flushLocalBundleWrite();
+      }, LOCAL_BUNDLE_FALLBACK_DELAY_MS),
+    };
+  }
 }
 
 function scheduleBundlePersist(bundle: Record<string, unknown>) {
@@ -257,6 +392,7 @@ function scheduleBundlePersist(bundle: Record<string, unknown>) {
 }
 
 export function flushCanvasDocumentPersist(): void {
+  flushLocalBundleWrite();
   if (persistTimer == null) return;
   clearTimeout(persistTimer);
   persistTimer = null;
@@ -268,6 +404,11 @@ export function flushCanvasDocumentPersist(): void {
 }
 
 export function cancelPendingCanvasPersist(): void {
+  cancelIdleBundleWrite();
+  pendingLocalBundleWrite = null;
+  pendingBundleBaseRaw = null;
+  cachedBundle = null;
+  cachedBundleRaw = null;
   if (persistTimer != null) {
     clearTimeout(persistTimer);
     persistTimer = null;
@@ -447,7 +588,8 @@ export function loadCanvasWorkspace(projectId: string): SessionCanvasWorkspace {
   // Per-project key is written on every save and is not part of settings sync.
   // A stale preference bundle must not replace it.
   const perProject = readJson(documentKey(projectId));
-  const bundled = readStoredBundle()[projectId];
+  const bundled =
+    perProject === null ? readStoredBundle()[projectId] : undefined;
   return parseWorkspace(perProject ?? bundled);
 }
 
@@ -461,7 +603,8 @@ export function saveCanvasWorkspace(
   writeJson(documentKey(projectId), stored);
   const bundle = readStoredBundle();
   bundle[projectId] = stored;
-  writeJson(CANVAS_BUNDLE_KEY, bundle);
+  cachedBundle = { ...bundle };
+  scheduleLocalBundleWrite(bundle);
   scheduleBundlePersist(bundle);
   workspaceSaveRevision += 1;
   projectWorkspaceRevisions.set(projectId, workspaceSaveRevision);
