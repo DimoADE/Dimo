@@ -593,14 +593,16 @@ describe.skipIf(!fs.existsSync(DEBUG_SERVER_BIN))(
           },
         });
 
-        expect(connection.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        const internal = manager.getInternalHttpConnection();
+        expect(internal.baseUrl).toBe(connection.baseUrl.replace(/^https:/, 'http:'));
+        expect(internal.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
         expect(connection.token).toMatch(/^[0-9a-f]{64}$/);
         const readyInfo = manager.getReadyInfo();
         expect(readyInfo).not.toBeNull();
         expect(readyInfo!.pid).toBeGreaterThan(0);
 
         // Unauthenticated desktop health endpoint must reject with 401.
-        const unauthRes = await fetch(`${connection.baseUrl}/api/v1/desktop/health`);
+        const unauthRes = await fetch(`${internal.baseUrl}/api/v1/desktop/health`);
         expect(unauthRes.status).toBe(401);
 
         // Authenticated desktop health check succeeds.
@@ -609,7 +611,7 @@ describe.skipIf(!fs.existsSync(DEBUG_SERVER_BIN))(
         expect(health.desktop_mode).toBe(true);
 
         // Standard server capabilities endpoint responds with Bearer token.
-        const capsRes = await fetch(`${connection.baseUrl}/api/v1/capabilities`, {
+        const capsRes = await fetch(`${internal.baseUrl}/api/v1/capabilities`, {
           headers: { Authorization: `Bearer ${connection.token}` },
         });
         expect(capsRes.status).toBe(200);

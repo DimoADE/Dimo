@@ -786,6 +786,7 @@ export const hostClientApi = {
   },
   connectWithGrant: async (request: {
     hostId: string;
+    hostIdentityPubkey?: string | null;
     name?: string;
     endpoints: Array<{ origin: string; kind?: string }>;
     grantToken: string;
@@ -796,6 +797,7 @@ export const hostClientApi = {
       {
         request: {
           hostId: request.hostId,
+          hostIdentityPubkey: request.hostIdentityPubkey ?? undefined,
           name: request.name,
           endpoints: normalizeClientEndpoints(request.endpoints) ?? [],
           grantToken: request.grantToken,

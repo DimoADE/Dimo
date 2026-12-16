@@ -13,6 +13,7 @@ const KEEPALIVE_INTERVAL_MS = 25_000;
 
 export interface RemoteHostEventBridgeOptions {
   getConnection: () => ElectronBackendConnectionInfo;
+  onRestored?: () => void;
   dispatchToLabels: (
     labels: readonly string[],
     event: string,
@@ -26,8 +27,10 @@ export interface RemoteHostEventBridgeOptions {
 
 type WsServerFrame =
   | { type: 'pong' }
+  | { type: 'ready' | 'detached'; subscription_id: string }
   | {
       type: 'error';
+      error?: { code?: string; message?: string };
       code?: string;
       message?: string;
       subscription_id?: string | null;
@@ -82,6 +85,9 @@ export class RemoteHostEventBridge {
   private readonly remoteSubscriptionSubscriptionId = randomUUID();
 
   private running = false;
+  private readonly onRestored?: () => void;
+  private connectedOnce = false;
+  private readonly ready = new Set<string>();
   private generation = 0;
   private socket: WebSocket | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -91,6 +97,7 @@ export class RemoteHostEventBridge {
 
   constructor(options: RemoteHostEventBridgeOptions) {
     this.getConnection = options.getConnection;
+    this.onRestored = options.onRestored;
     this.dispatchToLabels = options.dispatchToLabels;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.WebSocketImpl = options.WebSocketImpl ?? WebSocket;
@@ -110,6 +117,7 @@ export class RemoteHostEventBridge {
 
   stop(): void {
     this.running = false;
+    this.connectedOnce = true;
     this.generation += 1;
     this.clearReconnectTimer();
     this.stopKeepalive();
@@ -250,6 +258,7 @@ export class RemoteHostEventBridge {
       return;
     }
 
+    this.ready.clear();
     this.socket = ws;
 
     ws.addEventListener('open', () => {
@@ -328,9 +337,25 @@ export class RemoteHostEventBridge {
       this.awaitingPong = false;
       return;
     }
+    if (frame.type === 'ready' || frame.type === 'detached') {
+      if (frame.subscription_id !== this.remoteHostSubscriptionId &&
+          frame.subscription_id !== this.remoteSubscriptionSubscriptionId) return;
+      if (frame.type === 'detached') {
+        this.closeCurrentSocket();
+        this.scheduleReconnect();
+        return;
+      }
+      if (this.ready.has(frame.subscription_id)) return;
+      this.ready.add(frame.subscription_id);
+      if (this.ready.size === 2) {
+        if (this.connectedOnce) this.onRestored?.();
+        this.connectedOnce = true;
+      }
+      return;
+    }
     if (frame.type === 'error') {
       this.logger.warn(
-        `[remoteHostEventBridge] Sidecar WS error (${frame.code ?? 'unknown'}): ${frame.message ?? 'unknown error'}`
+        `[remoteHostEventBridge] Sidecar WS error (${frame.error?.code ?? frame.code ?? 'unknown'}): ${frame.error?.message ?? frame.message ?? 'unknown error'}`
       );
       return;
     }

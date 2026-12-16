@@ -43,7 +43,7 @@ pub fn gemini_home() -> Option<std::path::PathBuf> {
 }
 
 pub fn antigravity_token_path() -> Option<std::path::PathBuf> {
-    gemini_home().map(|home| home.join("antigravity-acp").join("acp_token.json"))
+    gemini_home().map(|home| crate::antigravity_cli_token_path(&home))
 }
 
 pub fn opencode_config_path() -> Option<std::path::PathBuf> {

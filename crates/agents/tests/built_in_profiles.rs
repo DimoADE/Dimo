@@ -220,77 +220,27 @@ fn codeg_pinned_distribution_matrix_is_exact() {
             ..
         }
     ));
-    let antigravity = profile("antigravity").install_sources.first().unwrap();
-    assert!(matches!(
-        antigravity,
-        ProfileInstallSource::Binary {
-            component: ProfileComponent::CombinedRuntime,
-            version: "1.4.1",
-            command: "agy_acp_server",
-            ..
-        }
-    ));
+    let agy = profile("antigravity");
     let ProfileInstallSource::Binary {
-        artifacts,
-        entry,
+        command,
         args,
+        artifacts,
         ..
-    } = antigravity
+    } = &agy.install_sources[0]
     else {
-        panic!("antigravity must be a binary");
+        panic!("Antigravity must install the CLI");
     };
+    assert_eq!(*command, "agy");
+    assert_eq!(*args, ["acp"]);
     assert_eq!(artifacts.len(), 6);
-    assert!(artifacts.iter().any(|artifact| {
-        artifact.platform == "darwin-x86_64"
-            && artifact
-                .archive_url
-                .contains("agy-acp-server-1.4.1-darwin-x86_64.zip")
-    }));
-    let entry = entry
-        .as_ref()
-        .expect("antigravity keeps the extracted tree");
-    assert_eq!(entry.unix, "agy_acp_server.par");
     assert!(
-        profile("antigravity")
-            .external_candidates
+        artifacts
             .iter()
-            .any(|candidate| candidate.executable == "agy_acp_server.par")
+            .all(|artifact| artifact.sha256.is_some_and(|hash| hash.len() == 64))
     );
-    assert!(
-        profile("antigravity")
-            .external_candidates
-            .iter()
-            .all(|candidate| candidate.version_args.is_empty()),
-        "agy_acp_server does not accept --version and blocks on stdio if spawned with --version"
-    );
-    assert_eq!(entry.windows, "agy_acp_server.exe");
-    assert_eq!(entry.unix_siblings, &["localharness_external"]);
-    let antigravity_profile = profile("antigravity");
-    assert_eq!(
-        antigravity_profile.binary_required_siblings_for_command("./agy_acp_server.exe", true),
-        &["localharness_external.exe"]
-    );
-    assert_eq!(
-        antigravity_profile.binary_required_siblings_for_command("./agy_acp_server.par", false),
-        &["localharness_external"]
-    );
-    assert!(
-        antigravity_profile
-            .binary_required_siblings_for_command("./cli_windows_x64.exe", true)
-            .is_empty(),
-        "standalone Antigravity 1.5.29 CLI does not ship localharness_external.exe"
-    );
-    assert!(
-        antigravity_profile
-            .binary_required_siblings_for_command("./antigravity", false)
-            .is_empty(),
-        "standalone Antigravity 1.5.29 Unix CLI does not ship localharness_external"
-    );
-    if cfg!(target_os = "linux") {
-        assert_eq!(*args, ["--uid="]);
-    } else {
-        assert!(args.is_empty());
-    }
+    assert_eq!(agy.external_candidates[0].executable, "agy");
+    assert_eq!(agy.external_candidates[0].version_args, ["--version"]);
+    assert_eq!(agy.external_candidates[0].acp_args, ["acp"]);
 
     let ProfileInstallSource::Binary {
         artifacts: opencode_artifacts,

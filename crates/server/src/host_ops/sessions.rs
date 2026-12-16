@@ -50,7 +50,9 @@ impl ServerApplicationDomains {
         )
         .await
         .map_err(internal_error)?;
-        serialize(self.require_session(args.session_id).await?)
+        let session = self.require_session(args.session_id).await?;
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
+        serialize(session)
     }
 
     pub(super) async fn mark_session_viewed(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -58,7 +60,9 @@ impl ServerApplicationDomains {
         conversations::workbench_status::mark_latest_turn_viewed(&self.pool, args.session_id)
             .await
             .map_err(internal_error)?;
-        serialize(self.require_session(args.session_id).await?)
+        let session = self.require_session(args.session_id).await?;
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
+        serialize(session)
     }
 
     pub(super) async fn set_session_pinned(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -66,7 +70,9 @@ impl ServerApplicationDomains {
         DbConversationSummary::set_pinned(&self.pool, args.session_id, args.pinned)
             .await
             .map_err(internal_error)?;
-        serialize(self.require_session(args.session_id).await?)
+        let session = self.require_session(args.session_id).await?;
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
+        serialize(session)
     }
 
     pub(super) async fn session_summaries(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -226,6 +232,7 @@ impl ServerApplicationDomains {
             remember_creation_session_controls(&self.pool, session.id, Some(&highest_mode), [])
                 .await;
         }
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
         serialize(session)
     }
 
@@ -274,6 +281,7 @@ impl ServerApplicationDomains {
             remember_creation_session_controls(&self.pool, session.id, Some(&highest_mode), [])
                 .await;
         }
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
         serialize(session)
     }
 
@@ -305,6 +313,7 @@ impl ServerApplicationDomains {
         {
             tracing::warn!("failed to remove conversation from search index: {error}");
         }
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
         Ok(Value::Null)
     }
 
@@ -519,6 +528,7 @@ impl ServerApplicationDomains {
             .agent_runtime
             .commit_prepared_session(AgentSessionId(session_id))
             .await;
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
         serialize(session)
     }
 
@@ -539,7 +549,9 @@ impl ServerApplicationDomains {
                 .await
                 .map_err(internal_error)?;
         }
-        serialize(self.require_session(args.session_id).await?)
+        let session = self.require_session(args.session_id).await?;
+        self.emit_workspace_sessions_changed(session.workspace_id, session.id);
+        serialize(session)
     }
 
     pub(super) async fn update_session_workspace(
@@ -618,6 +630,16 @@ impl ServerApplicationDomains {
             );
         }
         serialize(self.require_session(session.id).await?)
+    }
+
+    fn emit_workspace_sessions_changed(&self, workspace_id: Uuid, conversation_id: Uuid) {
+        self.events.emit(
+            "workspace-sessions-changed",
+            conversations::WorkspaceSessionsChanged {
+                workspace_id,
+                conversation_id,
+            },
+        );
     }
 
     pub(crate) async fn require_session(

@@ -643,6 +643,30 @@ pub(crate) async fn test_connection(
                         error: Some(err.to_string()),
                     },
                 }
+            } else if canonical_agent == "antigravity"
+                && let Some(id) = input.instance_id.as_deref()
+                && let Some(record) = ProviderInstanceRecord::find_by_instance(
+                    domains.writer_pool(),
+                    &canonical_agent,
+                    id,
+                )
+                .await
+                .map_err(map_store_error)?
+            {
+                let agent_id = agents::AgentId::parse(&canonical_agent).map_err(internal_error)?;
+                let view = super::management::instance_scope::custom_auth_mode(
+                    domains.writer_pool(),
+                    &record,
+                    agent_id,
+                )
+                .await?;
+                let ready = !view.mode.starts_with("oauth-") && view.credential_present;
+                ProviderConnectionTestWireResult {
+                    ok: ready,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    account_email: None,
+                    error: (!ready).then(|| "Missing Antigravity credentials".to_string()),
+                }
             } else {
                 ProviderConnectionTestWireResult {
                     ok: false,

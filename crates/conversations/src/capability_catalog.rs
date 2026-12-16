@@ -362,11 +362,11 @@ fn hash_native_model_sources(digest: &mut Sha256, launch: &AgentRuntimeLaunchSet
 }
 
 /// Hash only stable Antigravity account identity fields (`email` and `project_id`)
-/// from `acp_token.json`. Volatile OAuth tokens (`access_token`, `refresh_token`,
+/// from the active agy file slot. Volatile OAuth tokens (`access_token`, `refresh_token`,
 /// expiry) are excluded so routine token refreshes never invalidate the catalog,
 /// while switching accounts or signing out immediately produces a new fingerprint.
 fn hash_antigravity_account_identity(digest: &mut Sha256, gemini_home: &Path) {
-    let token_path = gemini_home.join("antigravity-acp").join("acp_token.json");
+    let token_path = agents::antigravity_cli_token_path(gemini_home);
     let Some(doc) = std::fs::read_to_string(&token_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -477,7 +477,14 @@ fn native_model_source(
         ),
         id if AgentKind::Antigravity.matches_id(id) => (
             configured(&["GEMINI_HOME"], ".gemini"),
-            &["settings.json", "antigravity-acp/settings.json"],
+            &[
+                "settings.json",
+                "antigravity-acp/settings.json",
+                "antigravity-cli/settings.json",
+                "config/config.json",
+                agents::ANTIGRAVITY_PROVIDER_CONFIG,
+                agents::ANTIGRAVITY_PROVIDER_SETTINGS,
+            ],
         ),
         _ => return None,
     };

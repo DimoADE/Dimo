@@ -950,7 +950,10 @@ export function SessionCreationForm({
           type="submit"
           data-basic-guide="session-create-submit"
           disabled={
-            !canSubmit || isSubmitting || Boolean(executor && !activeControls)
+            !canSubmit ||
+            isSubmitting ||
+            controlsPending ||
+            Boolean(preparationError)
           }
         >
           {isSubmitting ? t('sessionCreation.creating') : resolvedSubmitLabel}

@@ -1,6 +1,7 @@
 import { act, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as desktopShell from '@/lib/desktopShell';
 import type { SyncableHostProfile } from '@/lib/api';
 
 import type { RouterOverview } from './account';
@@ -14,7 +15,6 @@ import {
 } from './accountSavedHosts';
 
 const mocks = vi.hoisted(() => ({
-  isTauri: true,
   windowLabel: 'main',
   accountState: {
     isSignedIn: false,
@@ -30,11 +30,6 @@ const mocks = vi.hoisted(() => ({
   listSavedHosts: vi.fn(),
   putSavedHosts: vi.fn(),
   deleteSavedHost: vi.fn(),
-}));
-
-vi.mock('@/lib/desktopShell', () => ({
-  isTauriClient: () => mocks.isTauri,
-  getDesktopWindowLabel: () => mocks.windowLabel,
 }));
 
 vi.mock('@/lib/backendTransport', async (importOriginal) => {
@@ -98,8 +93,10 @@ const userB: NonNullable<RouterOverview['user']> = {
 describe('accountSavedHosts', () => {
   beforeEach(() => {
     resetAccountSavedHostsForTests();
-    mocks.isTauri = true;
     mocks.windowLabel = 'main';
+    vi.spyOn(desktopShell, 'getDesktopWindowLabel').mockImplementation(
+      () => mocks.windowLabel
+    );
     mocks.accountState = { isSignedIn: false, user: null };
     mocks.listeners.clear();
 
@@ -126,6 +123,24 @@ describe('accountSavedHosts', () => {
     mocks.putSavedHosts.mockResolvedValue({ savedHosts: [] });
     mocks.deleteSavedHost.mockResolvedValue({ deleted: 1 });
   });
+
+  it.each(['host-a', 'settings-host-a'])(
+    'keeps %s out of local profile sync even while reconnecting',
+    async (label) => {
+      mocks.windowLabel = label;
+      mocks.accountState = { isSignedIn: true, user: userA };
+      const view = render(<AccountSavedHostsSyncBridge />);
+      await syncAccountSavedHosts(userA);
+      await pushLocalSavedHostChanges(userA);
+      await isolateSavedHostsOnSignOut();
+      expect(mocks.status).not.toHaveBeenCalled();
+      expect(mocks.setSyncAccount).not.toHaveBeenCalled();
+      expect(mocks.exportSyncProfiles).not.toHaveBeenCalled();
+      expect(mocks.mergeSyncProfiles).not.toHaveBeenCalled();
+      expect(mocks.putSavedHosts).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  );
 
   it('flushes pending cloud deletes before pulling, merges authoritatively, pushes local changes, and strips secrets from UI summaries', async () => {
     const callOrder: string[] = [];

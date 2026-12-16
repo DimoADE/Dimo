@@ -324,6 +324,8 @@ export function HostSelector() {
           });
           const result = await hostClientApi.connectWithGrant({
             hostId: matchingOnlineAccountHost.hostId,
+            hostIdentityPubkey:
+              matchingOnlineAccountHost.hostIdentityPubkey ?? undefined,
             name: matchingOnlineAccountHost.hostName || profile.name,
             endpoints: matchingOnlineAccountHost.endpoints,
             grantToken: grant.grantToken,
@@ -363,6 +365,9 @@ export function HostSelector() {
         const result = await hostClientApi.connect({
           profile_id: profile.id,
           origin: durableOrigin || undefined,
+          ...(matchingOnlineAccountHost
+            ? { endpoints: matchingOnlineAccountHost.endpoints }
+            : {}),
         });
         if (result.profile?.connected) {
           void reconcileRemoteHostAccount(result.profile);

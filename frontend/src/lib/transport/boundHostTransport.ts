@@ -43,6 +43,7 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'dimo://local-app-data-cleared',
   'dimo://collaboration-space-changed',
   'dimo://collaboration-receipts-changed',
+  'theme-changed',
   'vibex://pulse-deck-changed',
   'log-settings://changed',
   'logs://appended',
@@ -126,6 +127,13 @@ export class BoundHostTransport implements BackendTransport {
     return this.remote.capabilities();
   }
 
+  requestJson<T>(
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ): Promise<T> {
+    return this.remote.requestJson<T>(path, init);
+  }
+
   async listen<T>(
     event: string,
     handler: (payload: T) => void
@@ -170,7 +178,7 @@ export class BoundHostTransport implements BackendTransport {
     this.remote.detach();
   }
 
-  destroy(): void {
-    this.remote.destroy?.();
+  destroy(): Promise<void> {
+    return this.remote.destroy?.() ?? Promise.resolve();
   }
 }

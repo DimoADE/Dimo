@@ -3,6 +3,10 @@
 ; full compatibility with electron-builder differential blockmaps, electron-updater
 ; silent/auto upgrades, and legacy Tauri v2 upgrades.
 
+; installer.nsh includes getProcessInfo.nsh for _CHECK_APP_RUNNING compatibility,
+; while this custom script uses DimoFindRunningInDir/DimoKillRunningInDir instead.
+!pragma warning disable 6010
+
 ManifestDPIAware true
 ManifestDPIAwareness PerMonitorV2
 XPStyle on
@@ -175,37 +179,40 @@ Function .onInit
 FunctionEnd
 
 Var DimoCheckDir
+Var DimoCmdPath
+Var DimoPowerShellPath
+Var DimoIsPowerShellAvailable
 
 !macro DimoInitProcessHelpers
   System::Call 'kernel32::GetCurrentProcessId() i.s'
   Pop $pid
-  StrCpy $CmdPath "$SYSDIR\cmd.exe"
-  StrCpy $PowerShellPath "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
-  nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"`
+  StrCpy $DimoCmdPath "$SYSDIR\cmd.exe"
+  StrCpy $DimoPowerShellPath "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  nsExec::Exec `"$DimoPowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"`
   Pop $0
   ${If} $0 != 0
     StrCpy $0 1
   ${EndIf}
-  StrCpy $IsPowerShellAvailable $0
+  StrCpy $DimoIsPowerShellAvailable $0
 !macroend
 
 !macro DimoFindRunningInDir dirVar outVar
-  ${If} $IsPowerShellAvailable == 0
+  ${If} $DimoIsPowerShellAvailable == 0
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_INSTDIR", t "${dirVar}")'
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_SELF_PID", t "$pid")'
-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$root = $$env:DIMO_NSIS_INSTDIR; if (-not $$root) { exit 1 }; $$prefix = $$root.TrimEnd('\') + '\'; $$procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue); $$exclude = New-Object 'System.Collections.Generic.HashSet[int]'; $$selfPid = 0; [void][int]::TryParse($$env:DIMO_NSIS_SELF_PID, [ref]$$selfPid); foreach ($$seed in @([int]$$PID, $$selfPid)) { $$cur = $$seed; while ($$cur -gt 0 -and $$exclude.Add($$cur)) { $$p = $$procs | Where-Object { $$_.ProcessId -eq $$cur } | Select-Object -First 1; $$cur = if ($$p) { [int]$$p.ParentProcessId } else { 0 } } }; $$hits = @($$procs | Where-Object { -not $$exclude.Contains([int]$$_.ProcessId) -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $$_.ExecutablePath) }); if ($$hits.Count -gt 0) { exit 0 } else { exit 1 }"`
+    nsExec::Exec `"$DimoPowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$root = $$env:DIMO_NSIS_INSTDIR; if (-not $$root) { exit 1 }; $$prefix = $$root.TrimEnd('\') + '\'; $$procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue); $$exclude = New-Object 'System.Collections.Generic.HashSet[int]'; $$selfPid = 0; [void][int]::TryParse($$env:DIMO_NSIS_SELF_PID, [ref]$$selfPid); foreach ($$seed in @([int]$$PID, $$selfPid)) { $$cur = $$seed; while ($$cur -gt 0 -and $$exclude.Add($$cur)) { $$p = $$procs | Where-Object { $$_.ProcessId -eq $$cur } | Select-Object -First 1; $$cur = if ($$p) { [int]$$p.ParentProcessId } else { 0 } } }; $$hits = @($$procs | Where-Object { -not $$exclude.Contains([int]$$_.ProcessId) -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $$_.ExecutablePath) }); if ($$hits.Count -gt 0) { exit 0 } else { exit 1 }"`
     Pop ${outVar}
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_INSTDIR", i 0)'
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_SELF_PID", i 0)'
   ${Else}
-    nsExec::Exec `"$CmdPath" /C tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+    nsExec::Exec `"$DimoCmdPath" /C tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
     Pop ${outVar}
   ${EndIf}
 !macroend
 
 !macro DimoKillRunningInDir dirVar forceFlag
   Push $0
-  ${If} $IsPowerShellAvailable == 0
+  ${If} $DimoIsPowerShellAvailable == 0
     !if ${forceFlag} == 1
       StrCpy $0 "-Force"
     !else
@@ -213,7 +220,7 @@ Var DimoCheckDir
     !endif
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_INSTDIR", t "${dirVar}")'
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_SELF_PID", t "$pid")'
-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$root = $$env:DIMO_NSIS_INSTDIR; if ($$root) { $$prefix = $$root.TrimEnd('\') + '\'; $$procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue); $$exclude = New-Object 'System.Collections.Generic.HashSet[int]'; $$selfPid = 0; [void][int]::TryParse($$env:DIMO_NSIS_SELF_PID, [ref]$$selfPid); foreach ($$seed in @([int]$$PID, $$selfPid)) { $$cur = $$seed; while ($$cur -gt 0 -and $$exclude.Add($$cur)) { $$p = $$procs | Where-Object { $$_.ProcessId -eq $$cur } | Select-Object -First 1; $$cur = if ($$p) { [int]$$p.ParentProcessId } else { 0 } } }; $$pids = @($$procs | Where-Object { -not $$exclude.Contains([int]$$_.ProcessId) -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -ExpandProperty ProcessId); if ($$pids.Count -gt 0) { Stop-Process -Id $$pids $0 -ErrorAction SilentlyContinue; Wait-Process -Id $$pids -Timeout 5 -ErrorAction SilentlyContinue } }"`
+    nsExec::Exec `"$DimoPowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$root = $$env:DIMO_NSIS_INSTDIR; if ($$root) { $$prefix = $$root.TrimEnd('\') + '\'; $$procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue); $$exclude = New-Object 'System.Collections.Generic.HashSet[int]'; $$selfPid = 0; [void][int]::TryParse($$env:DIMO_NSIS_SELF_PID, [ref]$$selfPid); foreach ($$seed in @([int]$$PID, $$selfPid)) { $$cur = $$seed; while ($$cur -gt 0 -and $$exclude.Add($$cur)) { $$p = $$procs | Where-Object { $$_.ProcessId -eq $$cur } | Select-Object -First 1; $$cur = if ($$p) { [int]$$p.ParentProcessId } else { 0 } } }; $$pids = @($$procs | Where-Object { -not $$exclude.Contains([int]$$_.ProcessId) -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -ExpandProperty ProcessId); if ($$pids.Count -gt 0) { Stop-Process -Id $$pids $0 -ErrorAction SilentlyContinue; Wait-Process -Id $$pids -Timeout 5 -ErrorAction SilentlyContinue } }"`
     Pop $0
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_INSTDIR", i 0)'
     System::Call 'Kernel32::SetEnvironmentVariable(t "DIMO_NSIS_SELF_PID", i 0)'
@@ -223,13 +230,13 @@ Var DimoCheckDir
     !else
       StrCpy $0 ""
     !endif
-    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "${APP_EXECUTABLE_FILENAME}" /FI "PID ne $pid" /FI "USERNAME eq %USERNAME%"`
+    nsExec::Exec `"$DimoCmdPath" /C taskkill $0 /IM "${APP_EXECUTABLE_FILENAME}" /FI "PID ne $pid" /FI "USERNAME eq %USERNAME%"`
     Pop $0
-    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "dimo-server.exe" /FI "USERNAME eq %USERNAME%"`
+    nsExec::Exec `"$DimoCmdPath" /C taskkill $0 /IM "dimo-server.exe" /FI "USERNAME eq %USERNAME%"`
     Pop $0
-    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "dimo-mcp.exe" /FI "USERNAME eq %USERNAME%"`
+    nsExec::Exec `"$DimoCmdPath" /C taskkill $0 /IM "dimo-mcp.exe" /FI "USERNAME eq %USERNAME%"`
     Pop $0
-    nsExec::Exec `"$CmdPath" /C taskkill $0 /IM "dimo.exe" /FI "USERNAME eq %USERNAME%"`
+    nsExec::Exec `"$DimoCmdPath" /C taskkill $0 /IM "dimo.exe" /FI "USERNAME eq %USERNAME%"`
     Pop $0
   ${EndIf}
   Pop $0

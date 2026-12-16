@@ -878,7 +878,7 @@ fn built_in_update_with_registry_rejects_a_mismatched_target() {
 }
 
 #[test]
-fn built_in_registry_binding_accepts_a_distinct_registry_agent_id() {
+fn antigravity_ignores_a_cached_standalone_acp_server_distribution() {
     let planner = InstallPlanner::bundled();
     let target = RegistryAddTarget {
         snapshot_id: Uuid::new_v4(),
@@ -909,12 +909,8 @@ fn built_in_registry_binding_accepts_a_distinct_registry_agent_id() {
         })
         .expect("registry id antigravity-acp binds to the antigravity profile");
     assert_eq!(plan.agent_id.as_str(), "antigravity");
-    assert_eq!(plan.version, "20260818.01");
-    assert!(matches!(
-        plan.source,
-        LockedInstallSource::BuiltInProfileWithRegistry { registry_id, .. }
-            if registry_id == "antigravity-acp"
-    ));
+    assert_eq!(plan.components[0].command, "agy");
+    assert_eq!(plan.components[0].args, ["acp"]);
 }
 
 #[test]

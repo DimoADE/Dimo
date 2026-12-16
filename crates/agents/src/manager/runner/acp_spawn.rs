@@ -158,6 +158,13 @@ impl AgentConnectionRunner {
         // install cleanup, moved external install). Fail with an actionable
         // repair message instead of a raw ENOENT from `Command::spawn`.
         let acp_program = crate::prefer_path_launch_program(&launch_lock.absolute_acp_program);
+        if self.snapshot.agent_id.as_str() == "antigravity"
+            && crate::launch_program_is_legacy_acp_shim(&self.snapshot.agent_id, &acp_program)
+        {
+            return Err(AgentError::Runtime(
+                "Antigravity requires agy >= 1.5.5. Reinstall it in Settings.".into(),
+            ));
+        }
         if !crate::launch_program_available(&acp_program) {
             return Err(AgentError::Runtime(crate::missing_launch_program_error(
                 &acp_program,
@@ -190,6 +197,10 @@ impl AgentConnectionRunner {
                     &mut launch_args,
                 );
             }
+        }
+        if self.snapshot.agent_id.as_str() == "antigravity" {
+            crate::antigravity_auth::antigravity_acp_args(&self.snapshot.env, &mut launch_args)
+                .map_err(AgentError::Runtime)?;
         }
         let mut zcode_launch_env = HashMap::new();
         if self.snapshot.agent_id.as_str() == "zcode" {
@@ -330,6 +341,12 @@ impl AgentConnectionRunner {
             &self.snapshot.env,
         ) {
             command.env_remove(key);
+        }
+        if self.snapshot.agent_id.as_str() == "antigravity" {
+            crate::antigravity_auth::isolate_antigravity_environment(
+                &mut command,
+                &self.snapshot.env,
+            );
         }
         // This is a Dimo-side policy toggle, not an environment variable Pi
         // or pi-acp should observe.

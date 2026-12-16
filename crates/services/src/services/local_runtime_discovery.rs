@@ -195,6 +195,16 @@ async fn discover_profile_local_runtime(
     let mut last_error = None;
     for candidate in runtime_candidates {
         let mut candidates = agents::resolve_user_runtime_commands(candidate.executable).await;
+        if profile.agent_id.as_str() == "antigravity" {
+            for candidate in agents::standard_agy_candidates() {
+                if candidate.is_file()
+                    && !candidates.contains(&candidate)
+                    && agents::published_cli_shim_agent(&candidate).is_none()
+                {
+                    candidates.push(candidate);
+                }
+            }
+        }
         if matches!(profile.topology, ProfileTopology::NativeEngine(_))
             && let Some(home) = dirs::home_dir()
             && let Some(extra_cli) =
@@ -212,6 +222,13 @@ async fn discover_profile_local_runtime(
             continue;
         }
         match probe_resolved_candidates(candidates, candidate.version_args).await {
+            Ok(evidence) if profile.agent_id.as_str() == "antigravity" => {
+                agents::validate_antigravity_version(
+                    evidence.version.as_deref().unwrap_or_default(),
+                )
+                .map_err(anyhow::Error::msg)?;
+                return Ok(evidence);
+            }
             Ok(evidence) => return Ok(evidence),
             Err(error) => last_error = Some(error),
         }

@@ -55,6 +55,7 @@ export function useBrowserUserData({
           ),
           dispatch('userdata.bookmarks.list', { profileId }).catch(() => null),
         ]);
+        if (profileId !== activeProfileIdRef.current) return;
         const hist = (histRes as { history?: unknown } | null)?.history;
         if (Array.isArray(hist)) {
           setFrequentHistory(hist as BrowserFrequentHistoryItem[]);
@@ -67,7 +68,7 @@ export function useBrowserUserData({
         // Ignore transient or mocked transport rejections
       }
     },
-    [dispatch]
+    [activeProfileIdRef, dispatch]
   );
 
   const loadMatchingCredentials = useCallback(
@@ -86,6 +87,7 @@ export function useBrowserUserData({
           profileId,
           url: trimmedUrl,
         });
+        if (profileId !== activeProfileIdRef.current) return;
         const list = (res as { credentials?: unknown } | null)?.credentials;
         setMatchingCredentials(
           Array.isArray(list) ? (list as BrowserCredentialSummary[]) : []
@@ -94,10 +96,13 @@ export function useBrowserUserData({
         setMatchingCredentials([]);
       }
     },
-    [dispatch]
+    [activeProfileIdRef, dispatch]
   );
 
   useEffect(() => {
+    setFrequentHistory([]);
+    setBookmarks([]);
+    setMatchingCredentials([]);
     void loadUserDataProfile(activeProfileId);
   }, [activeProfileId, loadUserDataProfile]);
 

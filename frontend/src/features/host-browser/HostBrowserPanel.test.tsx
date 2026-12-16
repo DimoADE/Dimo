@@ -1929,6 +1929,18 @@ describe('HostBrowserPanel', () => {
     emitHostEvent({
       kind: 'tab.shortcut',
       tabId: 'tab-shortcut',
+      action: 'hard-reload',
+    });
+    await waitFor(() =>
+      expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
+        operation: 'tab.reload',
+        input: { tabId: 'tab-shortcut', ignoreCache: true },
+      })
+    );
+
+    emitHostEvent({
+      kind: 'tab.shortcut',
+      tabId: 'tab-shortcut',
       action: 'zoom-in',
     });
     await waitFor(() =>
@@ -1937,6 +1949,25 @@ describe('HostBrowserPanel', () => {
           input: { tabId: 'tab-shortcut', factor: 1 },
         })
     );
+
+    emitHostEvent({
+      kind: 'tab.shortcut',
+      tabId: 'tab-shortcut',
+      action: 'history',
+    });
+    expect(
+      await screen.findByRole(
+        'dialog',
+        {
+          name: i18n.t('browserPanel.history', { ns: 'panels' }),
+        },
+        { timeout: 5000 }
+      )
+    ).toBeInTheDocument();
+    expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
+      operation: 'userdata.history.list',
+      input: { profileId: 'default' },
+    });
 
     emitHostEvent({
       kind: 'tab.shortcut',

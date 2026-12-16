@@ -480,7 +480,7 @@ export interface AgentWorkbenchStore {
     sessionId: string | null | undefined,
     listener: () => void
   ) => () => void;
-  hydrate: (snapshot: AgentRuntimeSnapshot) => void;
+  hydrate: (snapshot: AgentRuntimeSnapshot, resetSequence?: boolean) => void;
   dispatchEvent: (envelope: AgentEventEnvelope) => void;
   setLoadStatus: (loadState: AgentWorkbenchLoadState, error?: unknown) => void;
 }
@@ -645,7 +645,8 @@ function collectAffectedSessionIds(
     }
     case 'permission_responded': {
       const ids = new Set<string>();
-      const prevPermission = prevState.permissions[envelope.event.permission_id];
+      const prevPermission =
+        prevState.permissions[envelope.event.permission_id];
       if (prevPermission?.session_id) {
         ids.add(prevPermission.session_id);
       }
@@ -818,16 +819,18 @@ export function createAgentWorkbenchStore(
         }
       };
     },
-    hydrate(runtimeSnapshot) {
+    hydrate(runtimeSnapshot, resetSequence = false) {
       const prevState = state;
-      const nextState = hydrateAgentSnapshot(prevState, runtimeSnapshot);
+      const nextState = resetSequence
+        ? stateFromAgentSnapshot(runtimeSnapshot)
+        : hydrateAgentSnapshot(prevState, runtimeSnapshot);
       if (nextState === prevState) {
         return;
       }
       state = nextState;
       updateSnapshot();
-      notifyGlobalListeners();
       notifyAffectedSessions(prevState, 'all');
+      notifyGlobalListeners();
     },
     dispatchEvent(envelope) {
       const prevState = state;
@@ -837,17 +840,14 @@ export function createAgentWorkbenchStore(
       }
       state = nextState;
       updateSnapshot();
-      notifyGlobalListeners();
       notifyAffectedSessions(
         prevState,
         collectAffectedSessionIds(prevState, nextState, envelope)
       );
+      notifyGlobalListeners();
     },
     setLoadStatus(nextLoadState, nextError = null) {
-      if (
-        Object.is(loadState, nextLoadState) &&
-        Object.is(error, nextError)
-      ) {
+      if (Object.is(loadState, nextLoadState) && Object.is(error, nextError)) {
         return;
       }
       loadState = nextLoadState;

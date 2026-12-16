@@ -402,6 +402,8 @@ export const SERVER_DESKTOP_COMMANDS = new Set<string>([
   'remote_desktop_connect',
   'remote_desktop_disconnect',
   'remote_desktop_call',
+  'remote_desktop_request_json',
+  'restore_host_window',
   'remote_desktop_capabilities',
   'remote_desktop_listen',
   'remote_desktop_subscribe',

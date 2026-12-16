@@ -552,6 +552,17 @@ describe('SessionCreationForm agent capability catalog controls', () => {
     expect(refreshCapabilityCatalog).not.toHaveBeenCalled();
   });
 
+  it('allows passive agents to create a session when no controls catalog exists', async () => {
+    capabilityCatalog.mockResolvedValueOnce(null);
+    renderForm('antigravity', vi.fn(), 'new_workspace');
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'sessionCreation.submit' })
+      ).toBeEnabled()
+    );
+  });
+
   it('shows controls loading during an in-flight login/auth catalog refresh and renders controls once updated', async () => {
     capabilityCatalog.mockResolvedValueOnce(null);
     const { client } = renderForm('antigravity', vi.fn(), 'new_workspace');

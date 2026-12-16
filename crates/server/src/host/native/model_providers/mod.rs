@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use agents::{NativeFileMutation, NativeFileSystem, TokioNativeFileSystem};
 use api_types::{AgentId, AgentModelProviderSaveRequest, AgentModelProvidersView};
 
 use super::model_provider_import::{ImportDraft, annotate_duplicate};
@@ -54,6 +55,7 @@ use zcode::*;
 
 #[derive(Debug, Clone)]
 struct ProviderNativeHomes {
+    pub(super) antigravity: PathBuf,
     pub(super) claude: PathBuf,
     pub(super) codex: PathBuf,
     pub(super) grok: PathBuf,
@@ -75,6 +77,7 @@ struct ProviderNativeHomes {
 impl ProviderNativeHomes {
     fn resolve(home: &Path, environment: &HashMap<String, String>) -> Self {
         Self {
+            antigravity: resolve_native_home(home, environment, "GEMINI_HOME", ".gemini"),
             claude: resolve_native_home(home, environment, "CLAUDE_CONFIG_DIR", ".claude"),
             codex: resolve_native_home(home, environment, "CODEX_HOME", ".codex"),
             grok: resolve_native_home(home, environment, "GROK_HOME", ".grok"),
@@ -101,6 +104,7 @@ impl ProviderNativeHomes {
 
     fn native_list_home(&self, agent_id: &AgentId) -> &Path {
         match agent_id.as_str() {
+            "antigravity" => &self.antigravity,
             "pi" => &self.pi,
             "omp" => &self.omp,
             "claude_code" => &self.claude,
@@ -276,6 +280,18 @@ pub async fn save(
     {
         return Err("Model Provider 的 Agent 类型不能更改".into());
     }
+    if request.agent_id.as_str() == "antigravity"
+        && let Some(index) = existing
+        && store.providers[index].api_url.trim_end_matches('/')
+            != request.api_url.trim().trim_end_matches('/')
+        && request
+            .api_key
+            .as_deref()
+            .is_none_or(|key| key.trim().is_empty())
+        && !store.providers[index].api_key.is_empty()
+    {
+        return Err("修改 Gateway 地址后请重新填写 API Key".into());
+    }
     let prior_key = existing
         .map(|index| store.providers[index].api_key.clone())
         .unwrap_or_default();
@@ -285,6 +301,9 @@ pub async fn save(
         .map(str::trim)
         .map(str::to_string)
         .unwrap_or(prior_key);
+    if request.agent_id.as_str() == "antigravity" && api_key.is_empty() {
+        return Err("请填写 Antigravity Gateway API Key".into());
+    }
     let provider = StoredProvider {
         id: id.clone(),
         name: request.name.trim().to_string(),
@@ -773,6 +792,26 @@ async fn native_import_drafts(
     let homes = ProviderNativeHomes::resolve(home, environment);
     let mut drafts = Vec::new();
     match agent_id.as_str() {
+        "antigravity" => {
+            let config = crate::host::native::read_json_object_or_empty(
+                &homes.antigravity.join("config/config.json"),
+            )
+            .await?;
+            if let Some(gateway) = config.get("gateway") {
+                let api_url = json_text(gateway, &["url", "baseUrl"]);
+                if !api_url.is_empty() {
+                    let api_key = json_text(gateway, &["apiKey"]);
+                    drafts.push(ImportDraft {
+                        source_id: "agy-gateway".into(),
+                        name: native_provider_name(&api_url),
+                        api_url,
+                        skip_reason: api_key.is_empty().then(|| "Gateway 未配置 API Key".into()),
+                        api_key,
+                        model: String::new(),
+                    });
+                }
+            }
+        }
         "claude_code" => {
             if let Some(draft) = native_claude_draft(&homes.claude).await? {
                 drafts.push(draft);
@@ -868,6 +907,43 @@ async fn apply_provider_with_fallback(
         "claude_code" => apply_claude(&homes.claude, provider).await,
         "codex" => apply_codex(&homes.codex, provider).await,
         "grok" => apply_grok(&homes.grok, provider).await,
+        "antigravity" => {
+            let path = homes.antigravity.join(agents::ANTIGRAVITY_PROVIDER_CONFIG);
+            let gateway = serde_json::json!({
+                "gateway": {"enabled": true, "url": provider.api_url, "apiKey": provider.api_key},
+            });
+            let settings = homes
+                .antigravity
+                .join(agents::ANTIGRAVITY_PROVIDER_SETTINGS);
+            let original = TokioNativeFileSystem.read(&settings).await?;
+            let mut document = parse_json_object_bytes(&settings, original.as_deref())?;
+            insert_string(
+                document
+                    .as_object_mut()
+                    .ok_or("Invalid Antigravity settings")?,
+                "model",
+                &model_default(&provider.model),
+            );
+            apply_projection_mutations(&[
+                NativeFileMutation {
+                    expected: TokioNativeFileSystem.read(&path).await?,
+                    path,
+                    replacement: Some(
+                        serde_json::to_vec_pretty(&gateway).map_err(|e| e.to_string())?,
+                    ),
+                    sensitive: true,
+                },
+                NativeFileMutation {
+                    path: settings,
+                    expected: original,
+                    replacement: Some(
+                        serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?,
+                    ),
+                    sensitive: false,
+                },
+            ])
+            .await
+        }
         "kimi_code" => apply_kimi(&homes.kimi, provider).await,
         "hermes" => apply_hermes(&homes.hermes, provider).await,
         "openclaw" => apply_openclaw(&homes.openclaw, provider, allow_url_fallback).await,

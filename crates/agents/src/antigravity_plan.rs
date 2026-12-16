@@ -59,7 +59,10 @@ fn version_cache() -> &'static Mutex<VersionCache> {
 }
 
 pub(crate) async fn probe_antigravity_plan_usage(context: &PlanProbeContext) -> PlanUsageResult {
-    if !subscription_env_allowed(context) {
+    if !subscription_env_allowed(context)
+        || crate::antigravity_native_auth_mode(dirs::home_dir().as_deref(), &context.environment)
+            .is_some()
+    {
         return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
     }
 
@@ -125,15 +128,11 @@ fn subscription_auth_allowed(settings_path: &Path) -> bool {
 /// Guard against spawning `agy -p /usage` on a completely unsigned-in machine
 /// where `agy` could fall back to launching an interactive OAuth browser window.
 fn has_local_antigravity_state(gemini_home: &Path) -> bool {
-    let acp_token = gemini_home.join("antigravity-acp").join("acp_token.json");
-    if acp_token.is_file() {
+    if crate::antigravity_cli_token_path(gemini_home).is_file() {
         return true;
     }
     let cli_dir = gemini_home.join("antigravity-cli");
-    if cli_dir.join("installation_id").is_file()
-        || cli_dir.join("settings.json").is_file()
-        || cli_dir.join("antigravity-oauth-token").is_file()
-    {
+    if cli_dir.join("installation_id").is_file() || cli_dir.join("settings.json").is_file() {
         return true;
     }
     false
@@ -158,7 +157,7 @@ fn context_env(context: &PlanProbeContext, key: &str) -> Option<String> {
         })
 }
 
-fn standard_agy_candidates() -> Vec<PathBuf> {
+pub fn standard_agy_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
     #[cfg(windows)]
@@ -324,7 +323,7 @@ fn validate_agy_version(version: Option<(u64, u64, u64)>) -> Result<(), PlanUsag
     Ok(())
 }
 
-fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
     for token in text.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ')') {
         let trimmed = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.');
         let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);

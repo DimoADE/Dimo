@@ -2,6 +2,7 @@ import { usePanels } from '@dimoai/plugin-sdk';
 import { useEffect, useMemo, useState } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { useParams } from 'react-router-dom';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
 import { PluginRemoteView } from '@/components/plugins/PluginRemoteView';
 import { HostBrowserPanel } from '@/features/host-browser/HostBrowserPanel';
 import { isHostBrowserEngine } from '@/features/host-browser/hostBrowserEngine';
@@ -21,6 +22,7 @@ export default function PluginDockviewPanel(props: IDockviewPanelProps) {
     contributionId?: string;
     requestedUrl?: string | null;
     nativeTabId?: string | null;
+    browserProfileId?: string;
   };
   const { workspaceId, sessionId } = useParams<{
     workspaceId?: string;
@@ -64,14 +66,13 @@ export default function PluginDockviewPanel(props: IDockviewPanelProps) {
       metadata: sdkMatch.icon ? { icon: sdkMatch.icon } : {},
     };
   }, [contributionId, panels, pluginId, sdkPanels]);
-  const stageMatchesHost =
-    surfaceHost === 'canvas'
-      ? workspaceStageStyle === 'canvas'
-      : workspaceStageStyle !== 'canvas';
+  const surfaceVisible = useSurfaceVisible();
   const panelVisible =
     dockVisible &&
-    stageMatchesHost &&
-    isWorkspaceSurfaceActive(workspaceId, sessionId, activeTab);
+    surfaceVisible &&
+    (surfaceHost === 'canvas' ||
+      (workspaceStageStyle !== 'canvas' &&
+        isWorkspaceSurfaceActive(workspaceId, sessionId, activeTab)));
 
   if (
     isHostBrowserEngine(
@@ -86,6 +87,7 @@ export default function PluginDockviewPanel(props: IDockviewPanelProps) {
         panelVisible={panelVisible}
         surfaceHost={surfaceHost}
         requestedUrl={params.requestedUrl}
+        browserProfileId={params.browserProfileId}
         nativeTabId={
           typeof params.nativeTabId === 'string' ? params.nativeTabId : null
         }

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { BrowserDisplay, BrowserDevice } from './panel/types';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
 import {
   resetWebviewAudibleProbesForTests,
@@ -24,6 +25,9 @@ export interface RegisteredElectronBrowserTab {
   lastInteractionAt: number;
   lastAgentActivityAt: number;
   wakeSeq: number;
+  display?: BrowserDisplay;
+  zoom?: number;
+  device?: BrowserDevice;
 }
 
 export interface ElectronBrowserSurfacePresentation {
@@ -130,6 +134,9 @@ export function registerElectronBrowserTab(input: {
       lastAgentActivityAt:
         input.lastAgentActivityAt ?? existing?.lastAgentActivityAt ?? 0,
       wakeSeq: existing?.wakeSeq ?? 0,
+      display: existing?.display,
+      zoom: existing?.zoom,
+      device: existing?.device,
     };
     if (
       existing &&
@@ -176,6 +183,9 @@ export function updateElectronBrowserTab(
       ...patch,
     };
     if (
+      existing.display === nextTab.display &&
+      existing.zoom === nextTab.zoom &&
+      existing.device === nextTab.device &&
       existing.url === nextTab.url &&
       existing.profileId === nextTab.profileId &&
       existing.title === nextTab.title &&

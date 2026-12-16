@@ -150,7 +150,7 @@ fn codeg_directory_semantics_and_settings_capabilities_are_profile_declared() {
             .as_ref()
             .unwrap()
             .override_relative_directory,
-        "antigravity-acp"
+        "antigravity-cli"
     );
     assert!(
         antigravity

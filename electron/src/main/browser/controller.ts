@@ -20,6 +20,8 @@ import {
   injectScript,
   type FrozenFramePayload,
 } from './cdp';
+import { TabDisplay, parsePageDisplay } from './pageDisplay';
+import { BrowserExtensions } from './extensions';
 import {
   BrowserRpcError,
   EPHEMERAL_BROWSER_PARTITION,
@@ -43,6 +45,7 @@ import {
   type HostBrowserShortcutAction,
 } from './policy';
 import {
+  type ActiveDownload,
   executeBrowserCookiesRpc,
   findInWebContents,
   installBaseWebContentsNavigationHooks,
@@ -84,6 +87,7 @@ interface TabState {
   headlessWindow: BrowserWindow | null;
   zoomFactor: number;
   device: string;
+  display?: TabDisplay;
   closed: boolean;
   creatingHeadlessPromise: Promise<WebContents> | null;
   cleanupListeners: (() => void) | null;
@@ -97,9 +101,11 @@ export interface ElectronBrowserControllerOptions {
   getDownloadsDir?: () => string | undefined;
   checkNavigation?: (url: string) => Promise<BrowserNavigationPolicy>;
   guestPreloadPath?: string;
+  userDataDir?: string;
 }
 
 export class ElectronBrowserController {
+  readonly extensions?: BrowserExtensions;
   private readonly tabs = new Map<string, TabState>();
   private readonly tabIdByWebContentsId = new Map<number, string>();
   private readonly hookedSessions = new WeakSet<Session>();
@@ -107,6 +113,7 @@ export class ElectronBrowserController {
   private readonly sessionPartitions = new WeakMap<Session, string>();
   private readonly baseHookedWebContents = new WeakSet<WebContents>();
   private readonly baseWebContentsCleanups = new Map<number, () => void>();
+  private readonly activeDownloads = new Map<string, ActiveDownload>();
   private readonly reservedDownloadPaths = new Set<string>();
   private readonly approvedNavigations = new Set<string>();
   private readonly onEvent: (payload: Record<string, unknown>) => void;
@@ -118,6 +125,7 @@ export class ElectronBrowserController {
   private destroyed = false;
 
   constructor(options: ElectronBrowserControllerOptions) {
+    if (options.userDataDir) this.extensions = new BrowserExtensions(options.userDataDir);
     this.onEvent = options.onEvent;
     this.onWakeTab = options.onWakeTab;
     this.getDownloadsDir = options.getDownloadsDir ?? (() => undefined);
@@ -318,7 +326,7 @@ export class ElectronBrowserController {
     if (!wc || wc.isDestroyed()) {
       return null;
     }
-    return captureFreezeFrame(wc);
+    return captureFreezeFrame(wc, { thumbnail: true });
   }
 
   async handleRpc(
@@ -348,10 +356,44 @@ export class ElectronBrowserController {
         return this.rpcStop(params);
       case 'find':
         return this.rpcFind(params);
+      case 'control_download': {
+        const download = this.activeDownloads.get(String(params.id));
+        if (!download || download.tabId !== params.tabId) {
+          throw new BrowserRpcError('browser_invalid', 'Download is no longer active');
+        }
+        const { item } = download;
+        switch (params.action) {
+          case 'cancel':
+            item.cancel();
+            break;
+          case 'pause':
+            item.pause();
+            download.refresh();
+            break;
+          case 'resume':
+            if (!item.canResume()) {
+              throw new BrowserRpcError('browser_invalid', 'Cannot resume download');
+            }
+            item.resume();
+            download.refresh();
+            break;
+          default:
+            throw new BrowserRpcError('browser_invalid', 'Unknown download action');
+        }
+        return { ok: true };
+      }
       case 'set_zoom':
         return this.rpcSetZoom(params);
       case 'open_devtools':
         return this.rpcOpenDevtools(params);
+      case 'set_display': {
+        const entry = this.requireEntry(params);
+        const display = parsePageDisplay(params.display);
+        const wc = await this.waitForOrCreateWebContents(entry);
+        entry.display ??= new TabDisplay();
+        await entry.display.apply(wc, entry.device, display);
+        return { ok: true };
+      }
       case 'set_device':
         return this.rpcSetDevice(params);
       case 'inject':
@@ -367,6 +409,7 @@ export class ElectronBrowserController {
       case 'clear_profile':
         return this.rpcClearProfile(params);
       case 'remove_profile':
+        await this.extensions?.removeProfile(String(params.profileId));
         return this.rpcClearProfile(params);
       case 'reset_all':
         return this.rpcResetAll();
@@ -526,6 +569,7 @@ export class ElectronBrowserController {
 
     const onStopLoading = () => {
       if (wc.isDestroyed()) return;
+      entry.display?.restoreFit(wc);
       const current = wc.getURL() || entry.url;
       const title = wc.getTitle() || undefined;
       entry.url = current;
@@ -722,8 +766,9 @@ export class ElectronBrowserController {
       wc.setZoomFactor(entry.zoomFactor);
     }
     if (entry.device !== 'desktop') {
-      void applyDevicePreset(wc, entry.device);
+      void applyDevicePreset(wc, entry.device).catch(() => undefined);
     }
+    void entry.display?.apply(wc, entry.device).catch(() => undefined);
 
     // Sync initial chrome/loading state in case the page already finished before dom-ready attach.
     if (!wc.isDestroyed() && !entry.pendingNavigationUrl) {
@@ -803,6 +848,7 @@ export class ElectronBrowserController {
       webRequestHookedSessions: this.webRequestHookedSessions,
       tabIdByWebContentsId: this.tabIdByWebContentsId,
       reservedDownloadPaths: this.reservedDownloadPaths,
+      activeDownloads: this.activeDownloads,
       checkNavigation: this.checkNavigation,
       getDownloadsDir: this.getDownloadsDir,
       resolveFallbackTabIdForSession: (s) =>
@@ -1068,14 +1114,14 @@ export class ElectronBrowserController {
       while (this.ephemeralClearPromise) {
         await this.ephemeralClearPromise;
       }
-      if (this.destroyed) {
-        throw new BrowserRpcError(
-          'browser_closed',
-          'browser controller is destroyed'
-        );
-      }
+    } else if (this.extensions) {
+      await this.extensions.restore(profileId).catch((error) => {
+        console.warn('Could not restore browser extensions', error);
+      });
     }
-
+    if (this.destroyed) {
+      throw new BrowserRpcError('browser_closed', 'browser controller is destroyed');
+    }
     const existing = this.tabs.get(tabId);
     if (existing) {
       existing.url = url;
@@ -1210,6 +1256,11 @@ export class ElectronBrowserController {
     params: Record<string, unknown>
   ): Promise<{ ok: true }> {
     const entry = this.requireEntry(params);
+    if (params.ignoreCache === true) {
+      const wc = await this.waitForOrCreateWebContents(entry);
+      wc.reloadIgnoringCache();
+      return { ok: true };
+    }
     const wc = this.getAttachedWebContents(entry);
     if (wc) {
       wc.reload();

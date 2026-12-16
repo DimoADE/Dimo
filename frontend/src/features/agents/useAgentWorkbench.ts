@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { toast } from '@/components/ui/toast';
 import i18n from '@/i18n';
+import { useBackendTransport } from '@/lib/transport/BackendTransportProvider';
 import { agentsApi } from './api';
 import { listenToAgentEvents } from './events';
 import {
@@ -103,22 +104,35 @@ export function AgentWorkbenchProvider({ children }: { children: ReactNode }) {
   const [store] = useState<AgentWorkbenchStore>(() =>
     createAgentWorkbenchStore()
   );
+  const transport = useBackendTransport();
+  const refreshGeneration = useRef(0);
   const latestSequenceRef = useRef(0);
 
-  const refresh = useCallback(async () => {
-    const snapshot = await agentsApi.snapshot();
-    if (snapshot.sequence >= latestSequenceRef.current) {
-      latestSequenceRef.current = snapshot.sequence;
-      store.hydrate(snapshot);
-    }
-    store.setLoadStatus('ready', null);
-    return snapshot;
-  }, [store]);
+  const refresh = useCallback(
+    async (resetSequence = false) => {
+      const generation = ++refreshGeneration.current;
+      const snapshot = await agentsApi.snapshot();
+      if (generation !== refreshGeneration.current) return snapshot;
+      if (resetSequence || snapshot.sequence >= latestSequenceRef.current) {
+        latestSequenceRef.current = snapshot.sequence;
+        store.hydrate(snapshot, resetSequence);
+      }
+      store.setLoadStatus('ready', null);
+      return snapshot;
+    },
+    [store]
+  );
 
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
 
+    const stopReconnect = transport.onReconnected?.(() => {
+      latestSequenceRef.current = 0;
+      void refresh(true).catch((error) => {
+        if (active) store.setLoadStatus('error', error);
+      });
+    });
     listenToAgentEvents((envelope) => {
       if (envelope.sequence > latestSequenceRef.current) {
         latestSequenceRef.current = envelope.sequence;
@@ -156,9 +170,10 @@ export function AgentWorkbenchProvider({ children }: { children: ReactNode }) {
 
     return () => {
       active = false;
+      stopReconnect?.();
       unlisten?.();
     };
-  }, [refresh, store]);
+  }, [refresh, store, transport]);
 
   const connect = useCallback(
     (request: AgentConnectRequest) => agentsApi.connect(request),
@@ -217,7 +232,9 @@ export function useOptionalAgentWorkbenchStore(): AgentWorkbenchStore | null {
 }
 
 export function useAgentWorkbenchActions(): AgentWorkbenchActions {
-  return useContext(AgentWorkbenchStoreContext)?.actions ?? EMPTY_WORKBENCH_ACTIONS;
+  return (
+    useContext(AgentWorkbenchStoreContext)?.actions ?? EMPTY_WORKBENCH_ACTIONS
+  );
 }
 
 export function useAgentWorkbench(): AgentWorkbench {

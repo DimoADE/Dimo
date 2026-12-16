@@ -176,6 +176,36 @@ fn shrink_timeline_row_for_window_truncates_thinking_not_text() {
 }
 
 #[test]
+fn cap_timeline_row_for_storage_caps_multi_tool_turn_while_preserving_text() {
+    let reply = "Summary preserved intact.";
+    let mut blocks = Vec::new();
+    for idx in 0..80 {
+        blocks.push(ContentBlock::ToolResult {
+            tool_use_id: Some(format!("call-{idx}")),
+            is_error: false,
+            output_preview: Some("x".repeat(16 * 1024)),
+            agent_stats: None,
+        });
+    }
+    blocks.push(ContentBlock::Text {
+        text: reply.to_string(),
+    });
+    let mut row = window_message_row(blocks);
+    let size = cap_timeline_row_for_storage(&mut row);
+    assert!(
+        size <= PERSISTED_TIMELINE_ROW_TARGET_BYTES,
+        "persisted row must stay within storage budget, got {size} bytes"
+    );
+    match &row.row {
+        ConversationTimelineRow::MessageTurn { turn, .. } => match turn.blocks.last() {
+            Some(ContentBlock::Text { text }) => assert_eq!(text, reply),
+            other => panic!("unexpected last block: {other:?}"),
+        },
+        other => panic!("unexpected row: {other:?}"),
+    }
+}
+
+#[test]
 fn capability_snapshot_defaults_are_degraded() {
     let snapshot = AcpCapabilitySnapshot::default();
 

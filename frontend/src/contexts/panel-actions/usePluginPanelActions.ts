@@ -209,26 +209,9 @@ export function usePluginPanelActions(core: DockviewCore) {
     ensureBrowserTabOpenBridge();
     let disposed = false;
     let stop: (() => void) | undefined;
-    void backendListen<{
-      kind?: string;
-      url?: string;
-      tabId?: string;
-      sourceTabId?: string;
-      reason?: string;
-      action?: string;
-      outcome?: string;
-      at?: number;
-      requestId?: string;
-      origin?: string | null;
-      title?: string | null;
-      code?: string;
-      expiresAt?: number;
-      state?: string;
-      fileName?: string;
-      path?: string | null;
-    }>(BROWSER_HOST_EVENT, (payload) => {
-      applyBrowserHostEvent(payload);
-    }).then((unlisten) => {
+    void backendListen<Parameters<typeof applyBrowserHostEvent>[0]>(
+      BROWSER_HOST_EVENT, applyBrowserHostEvent
+    ).then((unlisten) => {
       if (disposed) unlisten();
       else stop = unlisten;
     });

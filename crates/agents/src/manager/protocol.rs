@@ -112,6 +112,9 @@ pub(crate) fn controls_snapshot_from_acp_handshake(
         config_options.unwrap_or_default(),
         vendor_config.is_some(),
     );
+    if agent_id.as_str() == "antigravity" && !unified_options.iter().any(has_model_choices) {
+        return None;
+    }
     let (session_modes, current_mode) = session_modes_from_config_options(&unified_options);
     let config_options = agent_session_config_options_from_acp(unified_options);
     if session_modes.is_empty() && config_options.is_empty() {

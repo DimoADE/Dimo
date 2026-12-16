@@ -429,6 +429,10 @@ impl AgentConnectionRunner {
             );
             if let Some(rejection) =
                 config_option_rejection(&updated, &selection.config_id, requested)
+                && !(agent_kind == Some(AgentKind::Antigravity)
+                    && selection.config_id == "model"
+                    && session_model_ids.iter().any(|id| id == requested)
+                    && antigravity_variant_applied(&updated, &rejection.actual_value, requested))
             {
                 self.drop_asserted_config(session_id, &rejection.config_id)
                     .await;

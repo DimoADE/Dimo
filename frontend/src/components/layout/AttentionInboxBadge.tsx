@@ -235,11 +235,15 @@ export function AttentionInboxBadge() {
   }, [pulseSnapshot?.pendingInteractions]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenAttention: (() => void) | undefined;
+    let unlistenSessions: (() => void) | undefined;
     let cancelled = false;
     void backendListen<SessionAttentionPayload>(
       'desktop-session-attention',
       (payload) => {
+        if (!cancelled) {
+          setPushSubscribed(true);
+        }
         void queryClient.invalidateQueries({ queryKey: ['attention-inbox'] });
         if (
           payload.kind === 'permission' ||
@@ -274,8 +278,7 @@ export function AttentionInboxBadge() {
         if (cancelled) {
           dispose();
         } else {
-          unlisten = dispose;
-          setPushSubscribed(true);
+          unlistenAttention = dispose;
         }
       },
       () => {
@@ -284,10 +287,23 @@ export function AttentionInboxBadge() {
         }
       }
     );
+    void backendListen('workspace-sessions-changed', () => {
+      void queryClient.invalidateQueries({ queryKey: ['attention-inbox'] });
+    }).then(
+      (dispose) => {
+        if (cancelled) {
+          dispose();
+        } else {
+          unlistenSessions = dispose;
+        }
+      },
+      () => undefined
+    );
     return () => {
       cancelled = true;
       setPushSubscribed(false);
-      unlisten?.();
+      unlistenAttention?.();
+      unlistenSessions?.();
     };
   }, [queryClient]);
 

@@ -149,7 +149,7 @@ pub(super) fn antigravity_profile() -> BuiltInProfile {
     BuiltInProfile {
         agent_id: AgentId::parse("antigravity").expect("bundled AgentId"),
         display_name: "Google Antigravity",
-        description: "Google's AI coding agent (first-party ACP server)",
+        description: "Google's Antigravity CLI (agy acp)",
         icon: ProfileIcon {
             light: "/agents/antigravity.svg",
             dark: "/agents/antigravity.svg",
@@ -161,41 +161,42 @@ pub(super) fn antigravity_profile() -> BuiltInProfile {
         supported_platforms: ANTIGRAVITY_PLATFORMS,
         install_sources: vec![ProfileInstallSource::Binary {
             component: ProfileComponent::CombinedRuntime,
-            version: "1.4.1",
-            command: "agy_acp_server",
+            version: "1.5.32",
+            command: "agy",
             args: ANTIGRAVITY_LAUNCH_ARGS,
             artifacts: vec![
-                tofu_binary_artifact(
+                binary_artifact(
                     "darwin-aarch64",
-                    "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.4.1-darwin-arm64.zip",
+                    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/darwin-arm/cli_mac_arm64.tar.gz",
+                    "635d63a0ef40890a9f5ed2079278925e3de568ae543e777309ead23b33699c82",
                 ),
-                tofu_binary_artifact(
+                binary_artifact(
                     "darwin-x86_64",
-                    "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.4.1-darwin-x86_64.zip",
+                    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/darwin-x64/cli_mac_x64.tar.gz",
+                    "788ffe1d0044d2b927a3764d51abbc60d2a03cb45882489d4f149dfd473db992",
                 ),
-                tofu_binary_artifact(
+                binary_artifact(
                     "linux-aarch64",
-                    "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.4.1-linux-arm64.zip",
+                    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-arm/cli_linux_arm64.tar.gz",
+                    "81645d3773b58e47a172b714110cc86ac98ff3533d60bd6169b736234817fa32",
                 ),
-                tofu_binary_artifact(
+                binary_artifact(
                     "linux-x86_64",
-                    "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.4.1-linux-x86_64.zip",
+                    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-x64/cli_linux_x64.tar.gz",
+                    "e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b",
                 ),
-                tofu_binary_artifact(
+                binary_artifact(
                     "windows-aarch64",
-                    "https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.1-windows-arm64.zip",
+                    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-arm/cli_windows_arm64.exe",
+                    "04dcd41f2356e2ce9f63b1735ea1f2c325dace717b5c1bbaa5666030db88baa0",
                 ),
-                tofu_binary_artifact(
+                binary_artifact(
                     "windows-x86_64",
-                    "https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.1-windows-x86_64.zip",
+                    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-x64/cli_windows_x64.exe",
+                    "bf14c83056131bbb96e0c33ce2596483664cfe94cd3702744f1644f41280902a",
                 ),
             ],
-            entry: Some(ProfileBinaryEntry {
-                unix: "agy_acp_server.par",
-                windows: "agy_acp_server.exe",
-                unix_siblings: &["localharness_external"],
-                windows_siblings: &["localharness_external.exe"],
-            }),
+            entry: None,
         }],
         external_candidates: ANTIGRAVITY_CANDIDATES,
         dependencies: ARCHIVE_DEPENDENCIES,
@@ -206,10 +207,10 @@ pub(super) fn antigravity_profile() -> BuiltInProfile {
         authentication_precedence: AuthenticationPrecedence::AccountThenApiKey,
         authentication_required_by_default: true,
         account_evidence: Some(AccountEvidence {
-            home_relative_directory: ".gemini/antigravity-acp",
+            home_relative_directory: ".gemini/antigravity-cli",
             directory_override_env: Some("GEMINI_HOME"),
-            override_relative_directory: "antigravity-acp",
-            relative_file: "acp_token.json",
+            override_relative_directory: "antigravity-cli",
+            relative_file: "antigravity-oauth-token",
             kind: AccountEvidenceKind::NonEmptyObject,
         }),
     }

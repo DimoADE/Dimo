@@ -126,6 +126,9 @@ pub async fn provider(
     }
     let base_url = validate_model_endpoint(base_url)?;
     let api_key = api_key.trim();
+    if agent_id.as_str() == "antigravity" {
+        return antigravity_gateway_catalog(agent_id, base_url, api_key).await;
+    }
     let mut urls = model_catalog_urls(&base_url);
     if agent_id.as_str() == "muse_code" {
         let path = base_url.path().trim_end_matches('/');
@@ -187,6 +190,59 @@ pub async fn provider(
         }
     }
     Err(last_error.unwrap_or_else(|| "Provider 未返回任何模型".to_string()))
+}
+
+// Match agy Gateway discovery, including a tenant path before /v1beta.
+async fn antigravity_gateway_catalog(
+    agent_id: AgentId,
+    base: url::Url,
+    key: &str,
+) -> Result<AgentModelCatalogView, String> {
+    if base.query().is_some() || base.fragment().is_some() {
+        return Err("Antigravity Gateway URL 不能包含查询参数或片段".into());
+    }
+    let url = base
+        .join("v1beta/models")
+        .map_err(|_| "无效的 Gateway URL")?;
+    let client = crate::host::native::local_http::client_for_url(&url, PROVIDER_CATALOG_TIMEOUT)?;
+    let mut request = client.get(url);
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "无法连接 Antigravity Gateway")?;
+    let (status, bytes) = read_limited_body(response).await.map_err(|e| e.message)?;
+    if !status.is_success() {
+        return Err(format!("Antigravity Gateway HTTP {status}"));
+    }
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| "Gateway 返回了无效的模型目录")?;
+    let models = normalize_catalog_models(
+        body.get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let name = item.get("name")?.as_str()?;
+                let mut model = parse_catalog_model(&Value::String(name.to_owned()))?;
+                if let Some(label) = item.get("displayName").and_then(Value::as_str) {
+                    model.label = label.to_owned();
+                }
+                Some(model)
+            })
+            .collect(),
+    );
+    if models.is_empty() {
+        return Err("Antigravity Gateway 未返回可用的 Gemini 协议模型".into());
+    }
+    Ok(AgentModelCatalogView {
+        agent_id,
+        source: AgentModelCatalogSource::Live,
+        models,
+        default_model: None,
+        error: None,
+    })
 }
 
 pub async fn codex(

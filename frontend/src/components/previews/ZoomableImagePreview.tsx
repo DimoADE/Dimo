@@ -1,5 +1,7 @@
 import {
   useCallback,
+  useImperativeHandle,
+  type Ref,
   useEffect,
   useMemo,
   useRef,
@@ -100,7 +102,12 @@ type PointerSession =
       point: Point;
     };
 
+export interface ImagePreviewHandle {
+  exportImage: () => Promise<File>;
+}
+
 type ZoomableImagePreviewProps = {
+  ref?: Ref<ImagePreviewHandle>;
   src: string;
   alt: string;
   className?: string;
@@ -142,6 +149,7 @@ function fileStemFromAlt(alt: string) {
 }
 
 export function ZoomableImagePreview({
+  ref,
   src,
   alt,
   className,
@@ -597,6 +605,17 @@ export function ZoomableImagePreview({
     );
   };
 
+  const exportImage = useCallback(() => {
+    const view = viewRef.current;
+    return fileFromAnnotatedImage({
+      src: view.src,
+      naturalSize: view.naturalSize,
+      annotations: view.annotations,
+      fileName: fileStemFromAlt(view.alt),
+    });
+  }, []);
+  useImperativeHandle(ref, () => ({ exportImage }), [exportImage]);
+
   const beginFileDrag = async (
     pointerId: number,
     clientX: number,
@@ -607,12 +626,7 @@ export function ZoomableImagePreview({
       return;
     }
     try {
-      const file = await fileFromAnnotatedImage({
-        src: view.src,
-        naturalSize: view.naturalSize,
-        annotations: view.annotations,
-        fileName: fileStemFromAlt(view.alt),
-      });
+      const file = await exportImage();
       const session = sessionRef.current;
       if (
         !session ||

@@ -11,7 +11,7 @@ export type { SessionCanvasApi, SessionCanvasViewProps };
 
 export function SessionCanvasView(props: SessionCanvasViewProps) {
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider key={props.projectId}>
       <SessionCanvasFlow {...props} />
     </ReactFlowProvider>
   );

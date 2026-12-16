@@ -130,6 +130,38 @@ describe('useProjects and useProjectMutations in WebUI/remote mode', () => {
     });
   });
 
+  it('streams projects from a bound remote Host', async () => {
+    const subscribeSpy = vi.fn(() => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async () => new Promise<IteratorResult<RemoteEvent>>(() => {}),
+      }),
+    }));
+    const callSpy = vi.fn(async () => []);
+    const remoteTransport: BackendTransport = {
+      environment: 'remote-desktop',
+      call: callSpy,
+      subscribe: subscribeSpy,
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={remoteTransport}>
+          {children}
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    renderHook(() => useProjects(), { wrapper });
+
+    await waitFor(() => expect(subscribeSpy).toHaveBeenCalledOnce());
+    expect(subscribeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ resource: 'patch_stream', stream: 'projects' })
+    );
+    expect(callSpy).not.toHaveBeenCalled();
+  });
+
   it('keeps desktop isLoading true across transient startup stream lock error and recovers on retry', async () => {
     vi.useFakeTimers();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -212,18 +212,32 @@ pub async fn handshake_with_options(
         .map_err(|_| "failed to compute E2EE public key".to_string())?;
     let client_pub_b64 = BASE64.encode(client_pub.as_ref());
 
-    let url = format!("{}/api/v1/e2ee/handshake", base_url.trim_end_matches('/'));
-    let response = client
-        .get(&url)
+    let clean_base = base_url.trim_end_matches('/');
+    let handshake_url = format!("{clean_base}/api/v1/e2ee/handshake");
+    let mut response = client
+        .get(&handshake_url)
         .header(HEADER_E2EE_CLIENT_PUB, &client_pub_b64)
         .send()
         .await
-        .map_err(|error| format!("E2EE handshake request failed: {error}"))?;
+        .map_err(|error| format!("E2EE handshake request to {handshake_url} failed: {error}"))?;
+
+    // Older Host versions and some reverse proxies expose the same signed
+    // handshake headers on /health without mounting the dedicated route.
+    if matches!(response.status().as_u16(), 404 | 405) {
+        let health_url = format!("{clean_base}/health");
+        response = client
+            .get(&health_url)
+            .header(HEADER_E2EE_CLIENT_PUB, &client_pub_b64)
+            .send()
+            .await
+            .map_err(|error| format!("E2EE handshake request to {health_url} failed: {error}"))?;
+    }
 
     if !response.status().is_success() {
         return Err(format!(
-            "E2EE handshake returned HTTP {}",
-            response.status().as_u16()
+            "E2EE handshake returned HTTP {} at {}",
+            response.status().as_u16(),
+            response.url()
         ));
     }
 
@@ -569,6 +583,7 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_with_options_end_to_end_v2_and_downgrade_rejection() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let dir = tempfile::tempdir().expect("tempdir");
         let identity = Arc::new(
             HostIdentity::load_or_create_at(&dir.path().join("host-id.json")).expect("identity"),
@@ -669,6 +684,73 @@ mod tests {
         .expect_err("wrong pinned key must fail");
         assert!(err.contains("mismatch"), "got: {err}");
 
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn handshake_falls_back_to_health_when_dedicated_route_is_missing() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let identity = Arc::new(
+            HostIdentity::load_or_create_at(&dir.path().join("host-id.json")).expect("identity"),
+        );
+        let identity_for_health = Arc::clone(&identity);
+        let host_id = "host-health-fallback";
+        let router = Router::new().route(
+            "/health",
+            get(move |headers: AxumHeaderMap| {
+                let identity = Arc::clone(&identity_for_health);
+                async move {
+                    let client_pub = headers
+                        .get(HEADER_E2EE_CLIENT_PUB)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let session = crate::e2ee::get_or_create_session_for_client_pub(&client_pub)
+                        .expect("E2EE session");
+                    let unix_ts = current_unix_secs();
+                    let mut response = StatusCode::NO_CONTENT.into_response();
+                    let response_headers = response.headers_mut();
+                    response_headers.extend(make_v2_headers(
+                        &identity,
+                        host_id,
+                        &session.session_id,
+                        &client_pub,
+                        &session.server_pub_b64,
+                        unix_ts,
+                    ));
+                    response_headers.insert(
+                        HeaderName::from_static(HEADER_E2EE_SESSION),
+                        AxumHeaderValue::from_str(&session.session_id).unwrap(),
+                    );
+                    response_headers.insert(
+                        HeaderName::from_static(HEADER_E2EE_SERVER_PUB),
+                        AxumHeaderValue::from_str(&session.server_pub_b64).unwrap(),
+                    );
+                    response
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let session = handshake_with_options(
+            &reqwest::Client::new(),
+            &format!("http://{address}"),
+            E2eeHandshakeOptions {
+                expected_host_id: Some(host_id.to_string()),
+                expected_host_pubkey: Some(identity.public_key_b64url()),
+                now_unix_sec: None,
+            },
+        )
+        .await
+        .expect("health handshake succeeds");
+
+        assert_eq!(session.version, E2eeHandshakeVersion::V2);
+        assert_eq!(session.host_id.as_deref(), Some(host_id));
         task.abort();
     }
 }

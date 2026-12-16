@@ -977,32 +977,24 @@ fn kimi_official_api_projects_model_env_and_non_api_modes_scrub_keys() {
 }
 
 #[test]
-fn antigravity_excludes_model_provider_falls_back_from_legacy_and_scrubs_custom_endpoint_env() {
+fn antigravity_supports_bound_providers_and_isolates_official_credentials() {
     let antigravity = AgentId::parse("antigravity").unwrap();
     let policy = built_in_auth_mode_policy(&antigravity).expect("antigravity policy");
-    assert!(
-        !policy.modes.contains(&"model_provider"),
-        "Antigravity must not expose third-party model_provider mode"
-    );
-    assert_eq!(
-        policy.modes,
-        &[
-            "oauth-personal",
-            "oauth-business",
-            "gemini-api-key",
-            "agent-platform",
-        ]
-    );
-
-    // Legacy persisted AGY_AUTH_METHOD=model_provider (or bound provider / custom endpoint)
-    // must never resolve to model_provider and falls back cleanly to oauth-personal.
+    assert!(policy.modes.contains(&"model_provider"));
+    for method in ["oauth-personal", "model_provider"] {
+        let env = HashMap::from([("AGY_AUTH_METHOD".to_string(), method.to_string())]);
+        assert_eq!(
+            super::built_in_auth_mode_scrubbed_env_keys(&antigravity, &env),
+            policy.subscription_scrub_env
+        );
+    }
     let legacy_env = HashMap::from([
         ("AGY_AUTH_METHOD".to_string(), "model_provider".to_string()),
         ("GEMINI_API_KEY".to_string(), "sk-gemini".to_string()),
     ]);
     assert_eq!(
         resolve_built_in_auth_mode(&antigravity, policy, &legacy_env, true, true, None),
-        "oauth-personal"
+        "model_provider"
     );
 
     let legacy_without_key = HashMap::from([(
@@ -1014,7 +1006,7 @@ fn antigravity_excludes_model_provider_falls_back_from_legacy_and_scrubs_custom_
         "oauth-personal"
     );
 
-    // Custom third-party base URL and model override env vars are always scrubbed.
+    // Official credentials stay on the official endpoint.
     let mut api_env = HashMap::from([
         ("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string()),
         ("GEMINI_API_KEY".to_string(), "sk-gemini".to_string()),

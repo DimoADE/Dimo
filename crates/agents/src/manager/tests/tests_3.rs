@@ -190,6 +190,44 @@ fn antigravity_variant_models() -> serde_json::Value {
 }
 
 #[test]
+fn antigravity_gateway_preserves_exact_ids_and_rejects_cross_provider_matches() {
+    let raw = serde_json::json!({"currentModelId":"org/claude:high", "availableModels":[
+        {"modelId":"org/claude:high"},{"modelId":"org/claude:low"},{"modelId":"org/gpt-oss"}
+    ]});
+    let empty = AcpSessionConfigOption::select(
+        "model",
+        "Model",
+        "",
+        SessionConfigSelectOptions::Ungrouped(Vec::new()),
+    );
+    assert!(!has_model_choices(&empty));
+    let (_, options, wire) = session_controls_with_models_and_vendor_fallback(
+        None,
+        Some(vec![empty]),
+        None,
+        Some(&raw),
+        "antigravity",
+    );
+    let options = options.unwrap();
+    assert_eq!(wire, None);
+    let pick = |id: &str| {
+        find_config_override_selection_for_agent(
+            &options,
+            Some(AgentKind::Antigravity),
+            "model",
+            &serde_json::json!(id),
+            &[],
+        )
+    };
+    assert_eq!(
+        pick("org/claude:low").unwrap().event_value,
+        "org/claude:low"
+    );
+    assert!(pick("claude:high").is_none());
+    assert!(pick("org/claude:max").is_none());
+}
+
+#[test]
 fn antigravity_available_models_do_not_switch_vendor_wire_to_kiro() {
     let (_, options, vendor_config) = session_controls_with_models_and_vendor_fallback(
         None,

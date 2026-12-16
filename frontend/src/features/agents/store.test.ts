@@ -622,6 +622,28 @@ describe('agent workbench store', () => {
     expect(connError.sessions['sess-2']?.status).toBe('failed');
   });
 
+  it('publishes all session snapshots before notifying subscribers', () => {
+    const store = createAgentWorkbenchStore();
+    const publishUsage = (sequence: number) =>
+      store.dispatchEvent({
+        sequence,
+        workspace_id: 'ws-1',
+        connection_id: 'conn-1',
+        session_id: 'sess-a',
+        created_at: new Date().toISOString(),
+        event: { kind: 'usage', usage: { used: sequence } },
+      });
+
+    publishUsage(1);
+    expect(store.getSessionState('sess-a').usage?.used).toBe(1);
+    const observed: (number | undefined)[] = [];
+    store.subscribe(() => {
+      observed.push(store.getSessionState('sess-a').usage?.used);
+    });
+    publishUsage(2);
+    expect(observed).toEqual([2]);
+  });
+
   it('isolates per-session external store subscribers from unrelated session events', () => {
     const store = createAgentWorkbenchStore();
     const listenerA = vi.fn();

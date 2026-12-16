@@ -7,6 +7,8 @@ import type {
 } from 'shared/types';
 
 import { agentManagementApi } from '@/features/agent-management';
+import { backendListen } from '@/lib/backendTransport';
+import { useBackendTransport } from '@/lib/transport/BackendTransportProvider';
 
 export type SelectableAgent = {
   agentId: AgentId;
@@ -44,22 +46,46 @@ function toSelectableAgent(agent: AgentManagementView): SelectableAgent {
  * decisions from the public Registry or a closed built-in list.
  */
 export function useSelectableAgents(refreshKey?: unknown): SelectableAgent[] {
+  const transport = useBackendTransport();
   const [agents, setAgents] = useState<SelectableAgent[]>([]);
 
   useEffect(() => {
     let active = true;
-    void agentManagementApi
-      .bar()
-      .then((rows) => {
-        if (active) setAgents(rows.map(toSelectableAgent));
+    let unlisten: (() => void) | undefined;
+    let generation = 0;
+    const refresh = () => {
+      const current = ++generation;
+      void agentManagementApi
+        .bar()
+        .then((rows) => {
+          if (active && current === generation)
+            setAgents(rows.map(toSelectableAgent));
+        })
+        .catch(() => {
+          if (active && current === generation && current === 1) setAgents([]);
+        });
+    };
+    const invalidate = () => {
+      if (!active) return;
+      agentManagementApi.invalidateBarCache?.();
+      refresh();
+    };
+    const stopReconnect = transport.onReconnected?.(invalidate);
+    void backendListen('agent-management-snapshot-invalidated', invalidate)
+      .then((stop) => {
+        if (active) unlisten = stop;
+        else stop();
       })
-      .catch(() => {
-        if (active) setAgents([]);
+      .catch(() => undefined)
+      .then(() => {
+        if (active && !generation) refresh();
       });
     return () => {
       active = false;
+      stopReconnect?.();
+      unlisten?.();
     };
-  }, [refreshKey]);
+  }, [refreshKey, transport]);
 
   return agents;
 }

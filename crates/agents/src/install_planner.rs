@@ -340,6 +340,10 @@ impl InstallPlanner {
             });
         }
         let component = self.registry_plan_component(&target, &input)?;
+        // A cached Registry may still point to the retired standalone ACP server.
+        if plan.agent_id.as_str() == "antigravity" && component.command.contains("agy_acp_server") {
+            return Ok(plan);
+        }
         let slot = plan
             .components
             .iter()

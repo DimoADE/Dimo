@@ -81,6 +81,7 @@ export function serializeEvalResult(value: unknown): string {
 
 const debuggerRefCounts = new WeakMap<WebContents, number>();
 const debuggerAttachedByUs = new WeakSet<WebContents>();
+const colorEmulationActive = new WeakSet<WebContents>();
 const deviceEmulationActive = new WeakSet<WebContents>();
 const debuggerDetachHooked = new WeakSet<WebContents>();
 
@@ -93,6 +94,7 @@ function ensureDebuggerDetachHook(wc: WebContents): void {
   }
   debuggerDetachHooked.add(wc);
   wc.debugger.on('detach', () => {
+    colorEmulationActive.delete(wc);
     debuggerAttachedByUs.delete(wc);
     deviceEmulationActive.delete(wc);
     debuggerRefCounts.delete(wc);
@@ -132,7 +134,7 @@ function releaseDebugger(wc: WebContents): void {
   }
   debuggerRefCounts.delete(wc);
 
-  if (deviceEmulationActive.has(wc)) {
+  if (deviceEmulationActive.has(wc) || colorEmulationActive.has(wc)) {
     return;
   }
   if (!debuggerAttachedByUs.has(wc)) {
@@ -256,7 +258,8 @@ export async function capturePngBase64(wc: WebContents): Promise<string> {
 }
 
 export async function captureFreezeFrame(
-  wc: WebContents
+  wc: WebContents,
+  options?: { thumbnail: boolean }
 ): Promise<FrozenFramePayload | null> {
   if (wc.isDestroyed()) {
     return null;
@@ -264,16 +267,31 @@ export async function captureFreezeFrame(
 
   try {
     const jpeg = await withUnthrottledCapture(wc, async () => {
-      const image = await wc.capturePage();
-      return image.toJPEG(82);
+      // A hidden webview can stop painting indefinitely. Hibernation must
+      // still release its guest when no thumbnail frame is available.
+      const thumbnail = options?.thumbnail === true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const image = await Promise.race([
+          wc.capturePage(undefined, { stayHidden: thumbnail }),
+          new Promise<null>((resolve) => {
+            const timeoutMs = thumbnail ? 1000 : CDP_SCREENSHOT_TIMEOUT_MS;
+            timer = setTimeout(() => resolve(null), timeoutMs);
+          }),
+        ]);
+        return image?.toJPEG(82);
+      } finally {
+        clearTimeout(timer);
+      }
     });
-    if (jpeg.length > 0) {
+    if (jpeg?.length) {
       return { mime: 'image/jpeg', data: jpeg.toString('base64') };
     }
   } catch {
     // Fall back to CDP screenshot below when native capturePage is unavailable.
   }
 
+  if (options?.thumbnail) return null;
   if (acquireDebugger(wc)) {
     try {
       const response = await sendCdpCommandWithTimeout<{ data?: string }>(
@@ -298,14 +316,35 @@ export async function captureFreezeFrame(
   return null;
 }
 
+export async function applyPageColorScheme(
+  wc: WebContents,
+  scheme: 'system' | 'light' | 'dark'
+): Promise<void> {
+  if (!acquireDebugger(wc)) throw new Error('Page display is unavailable');
+  try {
+    const features =
+      scheme === 'system'
+        ? []
+        : [{ name: 'prefers-color-scheme', value: scheme }];
+    await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { features });
+    if (scheme === 'system') colorEmulationActive.delete(wc);
+    else colorEmulationActive.add(wc);
+  } finally {
+    releaseDebugger(wc);
+  }
+}
+
 export async function applyDevicePreset(
   wc: WebContents,
-  device: string
+  device: string,
+  viewport?: { width: number; height: number } | null
 ): Promise<void> {
   if (wc.isDestroyed()) {
     return;
   }
-  const metrics = deviceMetricsForPreset(device);
+  const metrics = viewport
+    ? { ...viewport, mobile: false, deviceScaleFactor: 1, userAgent: '' }
+    : deviceMetricsForPreset(device);
   if (!metrics) {
     deviceEmulationActive.delete(wc);
     if (!wc.debugger.isAttached()) {
@@ -328,7 +367,7 @@ export async function applyDevicePreset(
   }
 
   if (!acquireDebugger(wc)) {
-    return;
+    throw new Error('Device emulation is unavailable');
   }
 
   try {

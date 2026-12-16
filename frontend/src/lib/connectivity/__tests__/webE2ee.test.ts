@@ -419,4 +419,33 @@ describe('webE2ee', () => {
       })
     ).rejects.toBeInstanceOf(E2eeDowngradeError);
   });
+
+  it('retries the signed handshake on /health when the dedicated route is absent', async () => {
+    const host = await createSimulatedV2Host({ hostId: 'host_health_fallback' });
+    const requestedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/api/v1/e2ee/handshake')) {
+        return new Response(null, { status: 404 });
+      }
+      return host.fetchImpl(input, init);
+    };
+
+    const session = await handshakeWebE2ee(
+      'https://relay.dimo-ai.com/t/host_health_fallback',
+      {
+        fetchImpl,
+        expectedHostId: host.hostId,
+        expectedHostPubkey: host.hostPubB64Url,
+      }
+    );
+
+    expect(requestedUrls).toEqual([
+      'https://relay.dimo-ai.com/t/host_health_fallback/api/v1/e2ee/handshake',
+      'https://relay.dimo-ai.com/t/host_health_fallback/health',
+    ]);
+    expect(session.hostId).toBe(host.hostId);
+    expect(session.hostIdentityPubkey).toBe(host.hostPubB64Url);
+  });
 });

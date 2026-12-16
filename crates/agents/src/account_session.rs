@@ -215,14 +215,6 @@ pub fn account_label_from_codex_auth(auth: &Value) -> Option<String> {
 
 const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 
-/// Whether the agent's on-disk `account_evidence` file is the sole official
-/// account store (never backed by an OS keychain that Dimo cannot inspect).
-/// When true, removing the token file on disk clears a stale recorded `Account`
-/// probe status instead of leaving Settings stuck in a false signed-in state.
-pub fn account_evidence_is_sole_store(agent_id: &AgentId) -> bool {
-    matches!(agent_id.as_str(), "antigravity" | "gemini")
-}
-
 pub fn antigravity_token_path_with_env(
     home: Option<&std::path::Path>,
     environment: &std::collections::HashMap<String, String>,
@@ -249,7 +241,28 @@ pub fn antigravity_token_path_with_env(
         home.map(|h| h.join(".gemini"))
             .or_else(metadata::gemini_home)
     })?;
-    Some(gemini_home.join("antigravity-acp").join("acp_token.json"))
+    if matches!(
+        crate::recorded_auth_method(environment),
+        Some("oauth-personal" | "oauth-business")
+    ) && crate::antigravity_auth::separate_google_home(&gemini_home)
+    {
+        return Some(antigravity_cli_token_path(
+            &gemini_home.join("dimo-antigravity-account"),
+        ));
+    }
+    Some(antigravity_cli_token_path(&gemini_home))
+}
+
+pub fn antigravity_cli_token_path(gemini_home: &std::path::Path) -> std::path::PathBuf {
+    let cli = gemini_home.join("antigravity-cli");
+    if cli
+        .join("antigravity-oauth-token-unified-session")
+        .is_file()
+    {
+        cli.join("antigravity-oauth-token-unified")
+    } else {
+        cli.join("antigravity-oauth-token")
+    }
 }
 
 pub async fn clear_antigravity_account_token(
@@ -284,10 +297,7 @@ async fn refresh_antigravity_token_email(doc: &Value) -> Option<String> {
         .get("client_secret")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let token_uri = doc
-        .get("token_uri")
-        .and_then(Value::as_str)
-        .unwrap_or("https://oauth2.googleapis.com/token");
+    let token_uri = "https://oauth2.googleapis.com/token";
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(CONFIRM_TIMEOUT_SECS))
@@ -327,15 +337,13 @@ async fn refresh_antigravity_token_email(doc: &Value) -> Option<String> {
     account_label_from_document(&userinfo)
 }
 
-/// Resolve the signed-in Antigravity ACP account solely from `acp_token.json`.
-/// Never falls back to `antigravity-cli` logs because the CLI and ACP server
-/// maintain independent OAuth sessions.
+/// Read the active agy file slot. Keyring logins are checked through ACP.
 pub async fn resolve_antigravity_account_label_with_env(
     home: Option<&std::path::Path>,
     environment: &std::collections::HashMap<String, String>,
 ) -> Option<String> {
     let token_path = antigravity_token_path_with_env(home, environment)?;
-    let mut token_doc = read_json_value(token_path.clone()).await?;
+    let token_doc = read_json_value(token_path).await?;
     if token_doc.as_object().is_none_or(|map| map.is_empty()) {
         return None;
     }
@@ -344,15 +352,8 @@ pub async fn resolve_antigravity_account_label_with_env(
         return Some(label);
     }
 
-    let resolved_email = refresh_antigravity_token_email(&token_doc).await?;
-    if let Some(obj) = token_doc.as_object_mut() {
-        obj.insert("email".to_string(), Value::String(resolved_email.clone()));
-        if let Ok(bytes) = serde_json::to_vec_pretty(&token_doc) {
-            let _ = tokio::fs::write(&token_path, bytes).await;
-        }
-    }
-
-    Some(resolved_email)
+    // The CLI owns this file and may refresh it while the panel is open.
+    refresh_antigravity_token_email(&token_doc).await
 }
 
 pub fn account_label_from_document(value: &Value) -> Option<String> {
@@ -488,6 +489,10 @@ async fn read_account_evidence_bytes(
     agent_id: &AgentId,
     environment: &std::collections::HashMap<String, String>,
 ) -> Option<Vec<u8>> {
+    if agent_id.as_str() == "antigravity" {
+        let path = antigravity_token_path_with_env(Some(home), environment)?;
+        return tokio::fs::read(path).await.ok();
+    }
     let evidence = BuiltInProfileCatalog::bundled()
         .profile(agent_id)
         .and_then(|profile| profile.account_evidence.clone())?;
@@ -874,10 +879,10 @@ mod tests {
         ));
         let _ = tokio::fs::remove_dir_all(&root).await;
         let custom_gemini = root.join("custom-gemini");
-        let acp_dir = custom_gemini.join("antigravity-acp");
+        let acp_dir = custom_gemini.join("antigravity-cli");
         tokio::fs::create_dir_all(&acp_dir).await.unwrap();
         tokio::fs::write(
-            acp_dir.join("acp_token.json"),
+            acp_dir.join("antigravity-oauth-token"),
             r#"{"email":"acp@gmail.com","refresh_token":"tok"}"#,
         )
         .await
@@ -898,15 +903,18 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_uses_sole_on_disk_account_evidence() {
-        assert!(account_evidence_is_sole_store(
-            &AgentId::parse("antigravity").unwrap()
-        ));
-        assert!(!account_evidence_is_sole_store(
-            &AgentId::parse("claude_code").unwrap()
-        ));
-        assert!(!account_evidence_is_sole_store(
-            &AgentId::parse("codex").unwrap()
-        ));
+    fn antigravity_selects_only_the_active_cli_file_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("antigravity-cli");
+        std::fs::create_dir_all(&cli).unwrap();
+        assert_eq!(
+            antigravity_cli_token_path(dir.path()),
+            cli.join("antigravity-oauth-token")
+        );
+        std::fs::write(cli.join("antigravity-oauth-token-unified-session"), b"1").unwrap();
+        assert_eq!(
+            antigravity_cli_token_path(dir.path()),
+            cli.join("antigravity-oauth-token-unified")
+        );
     }
 }

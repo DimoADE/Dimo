@@ -1,3 +1,4 @@
+import { mountBackendTransport } from './transport/transportRegistry';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -41,6 +42,22 @@ describe('syncFrontendPreferences', () => {
 
     expect(localStorage.getItem('dimo:session-list-appearance')).toBe('full');
     expect(localStorage.getItem('dimo:kanban-session-list-view')).toBe('mixed');
+  });
+
+  it('reads remote settings without migrating missing browser preferences', async () => {
+    const unmount = mountBackendTransport({
+      environment: 'remote-desktop',
+      call: vi.fn(),
+    });
+    try {
+      localStorage.setItem('dimo:last-session-agent', 'local-agent');
+      api.get.mockResolvedValue({ ui_zoom: 1.25 });
+      await syncFrontendPreferences(api, { allowLocalMigration: true });
+      expect(api.update).not.toHaveBeenCalled();
+      expect(localStorage.getItem('dimo:ui-zoom')).toBe('1.25');
+    } finally {
+      unmount();
+    }
   });
 
   it('migrates existing browser preferences missing from the JSON document', async () => {

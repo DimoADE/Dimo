@@ -565,7 +565,13 @@ pub(in super::super) async fn resolve_management_program_from_components(
         if agents::launch_program_is_legacy_acp_shim(agent_id, &path) {
             continue;
         }
-        if executable_matches(&path, program) && path.is_file() {
+        let managed_agy = agent_id.as_str() == "antigravity"
+            && program == "agy"
+            && matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("antigravity" | "cli_windows_x64.exe" | "cli_windows_arm64.exe")
+            );
+        if (managed_agy || executable_matches(&path, program)) && path.is_file() {
             return Some(path);
         }
         if let Some(parent) = path.parent() {
@@ -599,6 +605,11 @@ pub(in super::super) async fn resolve_management_program_from_components(
         && !agents::launch_program_is_legacy_acp_shim(agent_id, &path)
     {
         return Some(path);
+    }
+    if agent_id.as_str() == "antigravity" && program == "agy" {
+        return agents::standard_agy_candidates()
+            .into_iter()
+            .find(|path| path.is_file());
     }
     discover_executable_in_common_locations(program)
 }
@@ -678,19 +689,33 @@ pub(in super::super) async fn spawn_antigravity_login_flow(
     mut environment: HashMap<String, String>,
     program: ResolvedManagementProgram,
 ) -> Result<AgentManagementActionReceipt, ApplicationError> {
-    let report = agents::apply_antigravity_launch_env(&mut environment);
-    if let (agents::AntigravitySyncStatus::Skipped, Some(reason)) = (report.status, report.reason) {
-        return Err(ApplicationError::bad_request(format!(
-            "无法写入 Antigravity 登录设置：{reason}"
-        )));
+    use super::super::instance_scope::{ManagementInstanceScope, scoped_store_path};
+
+    let scope = custom_record
+        .clone()
+        .map(ManagementInstanceScope::Custom)
+        .unwrap_or(ManagementInstanceScope::Local);
+    let original_revision = environment_revision(&environment);
+    let store_path = scoped_store_path(&scope)?;
+    let original_provider = model_providers::list(&store_path, agent_id.clone())
+        .await
+        .map_err(internal_error)?
+        .bound_provider_id;
+    if !matches!(
+        agents::recorded_auth_method(&environment),
+        Some("oauth-personal" | "oauth-business")
+    ) {
+        environment.insert("AGY_AUTH_METHOD".into(), "oauth-personal".into());
     }
+    // An aborted browser login must leave the active provider and settings intact.
+    agents::apply_antigravity_env_policy(&mut environment);
     let cwd =
         dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
     let instance_id = custom_record
         .as_ref()
         .map(|record| record.instance_id.as_str());
-    let result_path = account_flow::account_flow_result_path_for_instance(&agent_id, instance_id);
-    let _ = tokio::fs::remove_file(&result_path).await;
+    let result_path = account_flow::account_flow_result_path_for_instance(&agent_id, instance_id)
+        .with_extension(format!("{}.exit", uuid::Uuid::new_v4()));
     account_flow::register_account_flow_for_instance(
         &agent_id,
         instance_id,
@@ -721,6 +746,27 @@ pub(in super::super) async fn spawn_antigravity_login_flow(
                 );
             },
         )
+        .await;
+        let _guard = super::super::antigravity_auth_write_guard(&agent_id).await;
+        if account_flow::peek_account_flow_for_instance(&agent_id, scope.instance_id())
+            .is_none_or(|pending| pending.result_path != result_path)
+        {
+            return;
+        }
+        let outcome = async {
+            let controls = outcome?;
+            super::super::account_catalog_sync::activate_antigravity_login(
+                &pool,
+                &agent_id,
+                &scope,
+                &original_revision,
+                original_provider,
+                agents::recorded_auth_method(&environment).unwrap_or("oauth-personal"),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok::<_, String>(controls)
+        }
         .await;
         let exit_code = match outcome {
             Ok(captured_controls) => {

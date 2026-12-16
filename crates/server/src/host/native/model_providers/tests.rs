@@ -503,44 +503,103 @@ async fn bound_claude_provider_projects_structured_model_and_preserves_unknown_s
 }
 
 #[tokio::test]
-async fn antigravity_and_gemini_reject_reusable_model_provider_operations() {
+async fn antigravity_gateway_binding_is_scoped_and_restores_on_unbind() {
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
-    let store_path = temp.path().join("data/providers.json");
-    let env = HashMap::new();
-
-    for raw_id in ["antigravity", "gemini"] {
-        let agent_id = AgentId::parse(raw_id).unwrap();
-        assert!(list(&store_path, agent_id.clone()).await.is_err());
-        assert!(
-            save(
-                &store_path,
-                &home,
-                &env,
-                AgentModelProviderSaveRequest {
-                    id: None,
-                    name: "Gateway".to_string(),
-                    agent_id: agent_id.clone(),
-                    api_url: "https://gemini.example/v1".to_string(),
-                    api_key: Some("provider-secret".to_string()),
-                    model: "gemini-3".to_string(),
-                },
-            )
+    let home = temp.path();
+    let store_path = home.join("providers.json");
+    let root = home.join("scoped");
+    let env = HashMap::from([("GEMINI_HOME".into(), root.display().to_string())]);
+    let agent = AgentId::parse("antigravity").unwrap();
+    assert!(
+        list(&store_path, AgentId::parse("gemini").unwrap())
             .await
             .is_err()
-        );
-        assert!(
-            bind(
-                &store_path,
-                &home,
-                &env,
-                agent_id,
-                Some("provider-1".to_string()),
-            )
+    );
+    let config = root.join(agents::ANTIGRAVITY_PROVIDER_CONFIG);
+    let settings = root.join(agents::ANTIGRAVITY_PROVIDER_SETTINGS);
+    let view = save(
+        &store_path,
+        home,
+        &env,
+        AgentModelProviderSaveRequest {
+            id: None,
+            name: "Gateway".into(),
+            agent_id: agent.clone(),
+            api_url: "https://example.test/proxy".into(),
+            api_key: Some("provider-secret".into()),
+            model: "tenant/claude:high".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!config.exists());
+    let id = view.providers[0].id.clone();
+    let view = bind(&store_path, home, &env, agent.clone(), Some(id.clone()))
+        .await
+        .unwrap();
+    assert!(view.providers[0].bound);
+    let doc = crate::host::native::read_json_object_or_empty(&config)
+        .await
+        .unwrap();
+    assert_eq!(doc["gateway"]["url"], "https://example.test/proxy");
+    assert_eq!(doc["gateway"]["apiKey"], "provider-secret");
+    assert_eq!(
+        crate::host::native::read_json_object_or_empty(&settings)
             .await
-            .is_err()
-        );
-    }
+            .unwrap()["model"],
+        "tenant/claude:high"
+    );
+    assert!(!root.join("config/config.json").exists());
+    let mut edit = AgentModelProviderSaveRequest {
+        id: Some(id.clone()),
+        name: "Renamed gateway".into(),
+        agent_id: agent.clone(),
+        api_url: "https://different.test".into(),
+        api_key: None,
+        model: "tenant/claude:low".into(),
+    };
+    assert!(save(&store_path, home, &env, edit.clone()).await.is_err());
+    edit.api_url = "https://example.test/proxy".into();
+    let edited = save(&store_path, home, &env, edit).await.unwrap();
+    assert!(edited.providers[0].api_key.is_empty());
+    let gateway = crate::host::native::read_json_object_or_empty(&config)
+        .await
+        .unwrap();
+    assert_eq!(gateway["gateway"]["apiKey"], "provider-secret");
+    assert_eq!(gateway["gateway"]["url"], "https://example.test/proxy");
+    let (_, key) = resolve_probe_target(
+        &store_path,
+        home,
+        &env,
+        &agent,
+        Some(&id),
+        Some("https://different.test"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(key.is_empty());
+    bind(&store_path, home, &env, agent.clone(), None)
+        .await
+        .unwrap();
+    assert!(!config.exists() && !settings.exists());
+    assert!(view.providers[0].api_key.is_empty());
+    save(
+        &store_path,
+        home,
+        &env,
+        AgentModelProviderSaveRequest {
+            id: None,
+            name: "Other".into(),
+            agent_id: agent.clone(),
+            api_url: "https://gateway.example".into(),
+            api_key: Some("other-key".into()),
+            model: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    delete(&store_path, home, &env, agent, &id).await.unwrap();
 }
 
 #[tokio::test]

@@ -122,6 +122,28 @@ impl AgentConnectionRunner {
                     return Err(acp::Error::internal_error());
                 }
             };
+        if self.snapshot.agent_id.as_str() == "antigravity" {
+            let version = initialize_response
+                .agent_info
+                .as_ref()
+                .map(|info| info.version.as_str())
+                .unwrap_or_default();
+            crate::validate_antigravity_version(version)
+                .map_err(|reason| acp::Error::into_internal_error(std::io::Error::other(reason)))?;
+            if let Some(method @ ("gemini-api-key" | "agent-platform")) =
+                crate::recorded_auth_method(&self.snapshot.env)
+            {
+                let authenticate =
+                    conn.send_request(acp::schema::v1::AuthenticateRequest::new(method.to_owned()));
+                tokio::time::timeout(handshake_timeout_duration, authenticate.block_task())
+                    .await
+                    .map_err(|_| {
+                        acp::Error::into_internal_error(std::io::Error::other(
+                            "Antigravity authentication timed out",
+                        ))
+                    })??;
+            }
+        }
         let mut capability_snapshot = AcpCapabilityNormalizer::normalize(
             initialize_response.protocol_version,
             &initialize_response.agent_capabilities,

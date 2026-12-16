@@ -22,6 +22,7 @@ import {
   SETTINGS_CHANGED_EVENT,
   applyImportedFrontendPreferences,
   collectPortableFrontendPreferences,
+  ownsLocalDesktopPreferences,
 } from '@/lib/frontendPreferences';
 import { initColorThemes } from '@/lib/theme/colorThemeStore';
 import { getBackendTransport } from '@/lib/transport';
@@ -34,7 +35,6 @@ import { useEditorSettingsStore } from '@/stores/useEditorSettingsStore';
 import {
   AccountError,
   DESKTOP_SHARED_ACCOUNT_OWNER_KEY,
-  DESKTOP_SHARED_ACCOUNT_TOKEN_KEY,
   accountApi,
   accountToken,
   writeHostBoundAccount,
@@ -46,7 +46,7 @@ import {
   resolveCurrentHostIdentity,
   type AccountHostKind,
 } from './hostIdentity';
-import { resolveAccountDisplayName, useDimoAccount } from './useDimoAccount';
+import { useDimoAccount } from './useDimoAccount';
 
 export { resolveCurrentHostIdentity, type AccountHostKind };
 
@@ -133,7 +133,6 @@ function subscribeStore(listener: () => void): () => void {
 function getStoreSnapshot(): AccountHostConfigStoreState {
   return storeState;
 }
-
 
 async function captureCurrentHostSnapshotWithMeta(accountKey: string): Promise<{
   snapshot: AccountHostConfigSnapshot;
@@ -256,136 +255,50 @@ type RemoteHostProfileSummary = {
   origin?: string | null;
 };
 
-function isRemoteHostProfileSummary(
-  value: unknown
-): value is RemoteHostProfileSummary {
-  if (!value || typeof value !== 'object') return false;
-  return 'origin' in value || 'host_id' in value;
-}
+let ownerRefresh = 0;
 
 export async function reconcileRemoteHostAccount(
-  userOrProfile?: RouterOverview['user'] | RemoteHostProfileSummary | null,
-  profileOverride?: RemoteHostProfileSummary | null
-): Promise<{
-  syncedToRemote: boolean;
-  differentAccount: AccountOwnerSummary | null;
-}> {
-  const passedProfile = isRemoteHostProfileSummary(userOrProfile)
-    ? userOrProfile
-    : (profileOverride ?? null);
-  let user = isRemoteHostProfileSummary(userOrProfile)
-    ? null
-    : (userOrProfile ?? null);
+  requested?: RemoteHostProfileSummary
+): Promise<void> {
+  const transport = getBackendTransport();
+  if (transport.environment !== 'remote-desktop') return;
+  const status = await hostClientApi.status().catch(() => null);
+  const profile = status?.profile;
+  if (!status?.connected || !profile || getBackendTransport() !== transport)
+    return;
+  if (requested?.id && requested.id !== profile.id) return;
+  if (requested?.host_id && requested.host_id !== profile.host_id) return;
 
+  const refresh = ++ownerRefresh;
+  const preferences = await frontendPreferencesApi.get().catch(() => null);
   if (
-    !passedProfile &&
-    getBackendTransport().environment !== 'remote-desktop'
-  ) {
-    return { syncedToRemote: true, differentAccount: null };
-  }
-  const [status, remotePrefs] = await Promise.all([
-    passedProfile
-      ? Promise.resolve(null)
-      : Promise.resolve()
-          .then(() => hostClientApi.status())
-          .catch(() => null),
-    Promise.resolve()
-      .then(() => frontendPreferencesApi.get())
-      .catch(() => null),
-  ]);
-  const profile = passedProfile ?? status?.profile ?? null;
-  const rawHostId = profile?.host_id?.trim().replace(/^host:/, '') || '';
-  const profileKeys = [
-    profile?.id,
-    profile?.id ? `profile:${profile.id}` : null,
-    rawHostId || null,
-    rawHostId ? `host:${rawHostId}` : null,
-    profile?.origin?.trim().replace(/\/+$/, '') || null,
-    profile?.origin
-      ? `origin:${profile.origin.trim().replace(/\/+$/, '')}`
-      : null,
-  ];
+    !preferences ||
+    refresh !== ownerRefresh ||
+    getBackendTransport() !== transport
+  )
+    return;
 
-  const remoteTokenRaw = remotePrefs?.[DESKTOP_SHARED_ACCOUNT_TOKEN_KEY];
-  const remoteToken =
-    typeof remoteTokenRaw === 'string'
-      ? remoteTokenRaw.trim()
-      : remoteTokenRaw &&
-          typeof remoteTokenRaw === 'object' &&
-          typeof (remoteTokenRaw as { token?: unknown }).token === 'string'
-        ? ((remoteTokenRaw as { token: string }).token || '').trim()
-        : '';
-  let remoteOwner = parseAccountOwnerSummary(
-    remotePrefs?.[DESKTOP_SHARED_ACCOUNT_OWNER_KEY]
+  const hostId = profile.host_id?.trim().replace(/^host:/, '');
+  const origin = profile.origin.trim().replace(/\/+$/, '');
+  const owner = parseAccountOwnerSummary(
+    preferences[DESKTOP_SHARED_ACCOUNT_OWNER_KEY]
   );
+  writeHostBoundAccount(
+    [
+      profile.id,
+      `profile:${profile.id}`,
+      hostId,
+      hostId ? `host:${hostId}` : null,
+      origin,
+      origin ? `origin:${origin}` : null,
+    ],
+    owner
+  );
+}
 
-  const localToken = accountToken()?.trim() || '';
-  if (!user && localToken) {
-    const localOverview = await accountApi.overview().catch(() => null);
-    user = localOverview?.user ?? null;
-  }
-  const localUsername = user?.username?.trim() || '';
-
-  if (!remoteOwner && remoteToken && remoteToken !== localToken) {
-    const remoteOverview = await accountApi
-      .overviewWithToken(remoteToken)
-      .catch(() => null);
-    if (remoteOverview?.user?.username) {
-      remoteOwner = {
-        username: remoteOverview.user.username.trim(),
-        displayName: resolveAccountDisplayName(remoteOverview.user),
-        avatarUrl: remoteOverview.user.avatarUrl ?? null,
-      };
-    }
-  }
-
-  // Case 1: Remote Host has no logged-in Dimo account -> automatically sync current account to it
-  if (!remoteToken && !remoteOwner) {
-    if (localToken && localUsername) {
-      await Promise.resolve()
-        .then(() =>
-          frontendPreferencesApi.update({
-            [DESKTOP_SHARED_ACCOUNT_TOKEN_KEY]: localToken,
-            [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: {
-              username: localUsername,
-              displayName: resolveAccountDisplayName(user),
-              avatarUrl: user?.avatarUrl ?? null,
-            },
-          })
-        )
-        .catch(() => undefined);
-    }
-    writeHostBoundAccount(profileKeys, null);
-    return { syncedToRemote: true, differentAccount: null };
-  }
-
-  // Case 2: Remote Host is logged into a DIFFERENT user's Dimo account -> do NOT overwrite; record boundAccount
-  if (
-    remoteOwner &&
-    (!localUsername ||
-      remoteOwner.username.toLowerCase() !== localUsername.toLowerCase())
-  ) {
-    writeHostBoundAccount(profileKeys, remoteOwner);
-    return { syncedToRemote: false, differentAccount: remoteOwner };
-  }
-
-  // Case 3: Remote Host is logged into the SAME user's Dimo account
-  writeHostBoundAccount(profileKeys, null);
-  if (localToken && localUsername && remoteToken !== localToken) {
-    await Promise.resolve()
-      .then(() =>
-        frontendPreferencesApi.update({
-          [DESKTOP_SHARED_ACCOUNT_TOKEN_KEY]: localToken,
-          [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: {
-            username: localUsername,
-            displayName: resolveAccountDisplayName(user),
-            avatarUrl: user?.avatarUrl ?? null,
-          },
-        })
-      )
-      .catch(() => undefined);
-  }
-  return { syncedToRemote: true, differentAccount: null };
+function isRemoteAccountWindow(): boolean {
+  const { environment } = getBackendTransport();
+  return environment !== 'web' && !ownsLocalDesktopPreferences(environment);
 }
 
 function hasFreshIssuedRelayLease(
@@ -461,7 +374,11 @@ async function issueAndApplyLocalRelayLease(
 export async function syncCurrentHostRelayLease(options?: {
   force?: boolean;
 }): Promise<boolean> {
-  if (!accountToken()) return false;
+  if (
+    !ownsLocalDesktopPreferences(getBackendTransport().environment) ||
+    !accountToken()
+  )
+    return false;
   const identity = await resolveCurrentHostIdentity().catch(() => null);
   if (!identity || identity.kind !== 'local' || !identity.hostId) {
     return false;
@@ -501,6 +418,7 @@ export async function syncAccountHostConfigs(
   user: RouterOverview['user'] | null | undefined,
   options?: { forceSaveCurrent?: boolean }
 ): Promise<AccountHostConfigSnapshot[]> {
+  if (isRemoteAccountWindow() && !options?.forceSaveCurrent) return [];
   const accountKey = resolveAccountStorageKey(user);
   if (!accountKey) {
     lastIssuedRelayLease = null;
@@ -599,16 +517,8 @@ export async function syncAccountHostConfigs(
         }
       }
 
-      const reconciledRemote =
-        getBackendTransport().environment === 'remote-desktop'
-          ? await reconcileRemoteHostAccount(user)
-          : { syncedToRemote: true, differentAccount: null };
-
       const { snapshot: rawCaptured, agentsLoaded } =
         await captureCurrentHostSnapshotWithMeta(accountKey);
-      const isDifferentRemoteAccount = Boolean(
-        reconciledRemote.differentAccount
-      );
       const existingCurrent = bucket.hosts[rawCaptured.hostId];
       const fallbackAgents = existingCurrent?.agents.length
         ? existingCurrent.agents
@@ -621,10 +531,9 @@ export async function syncAccountHostConfigs(
           : rawCaptured;
 
       const shouldUpdateLocalCurrent =
-        !isDifferentRemoteAccount &&
-        (Boolean(options?.forceSaveCurrent) ||
-          !existingCurrent ||
-          hasHostSnapshotChanged(existingCurrent, captured));
+        Boolean(options?.forceSaveCurrent) ||
+        !existingCurrent ||
+        hasHostSnapshotChanged(existingCurrent, captured);
 
       const effectiveCurrent = shouldUpdateLocalCurrent
         ? captured
@@ -632,9 +541,7 @@ export async function syncAccountHostConfigs(
       const nextDeleted = { ...bucket.deleted };
       delete nextDeleted[captured.hostId];
       const nextHosts = { ...bucket.hosts };
-      if (!isDifferentRemoteAccount) {
-        nextHosts[captured.hostId] = effectiveCurrent;
-      }
+      nextHosts[captured.hostId] = effectiveCurrent;
       const nextBucket: AccountBucket = {
         hosts: nextHosts,
         deleted: nextDeleted,
@@ -679,6 +586,7 @@ export async function syncAccountHostConfigs(
       }
 
       if (
+        ownsLocalDesktopPreferences(getBackendTransport().environment) &&
         captured.kind === 'local' &&
         captured.hostId &&
         !hasFreshIssuedRelayLease(accountKey, captured.hostId)
@@ -1031,7 +939,23 @@ export function useAccountHostConfigs() {
 export function AccountHostConfigSyncBridge(): null {
   const { isSignedIn, user } = useDimoAccount();
   const { config, loading } = useUserSystem();
-  const accountKey = isSignedIn ? resolveAccountStorageKey(user) : null;
+  const remote = isRemoteAccountWindow();
+  const accountKey =
+    isSignedIn && !remote ? resolveAccountStorageKey(user) : null;
+  useEffect(() => {
+    const transport = getBackendTransport();
+    if (transport.environment !== 'remote-desktop') return;
+    const refresh = () => void reconcileRemoteHostAccount();
+    refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener(SETTINGS_CHANGED_EVENT, refresh);
+    const stop = transport.onReconnected?.(refresh);
+    return () => {
+      stop?.();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(SETTINGS_CHANGED_EVENT, refresh);
+    };
+  }, [remote]);
   const debounceTimerRef = useRef<number | null>(null);
   const userRef = useRef(user);
   userRef.current = user;
@@ -1052,6 +976,7 @@ export function AccountHostConfigSyncBridge(): null {
   // Immediate sync upon login / account identity resolution, and debounced sync when Config changes.
   const hasInitialSyncForAccountRef = useRef<string | null>(null);
   useEffect(() => {
+    if (remote) return;
     if (!isSignedIn) {
       hasInitialSyncForAccountRef.current = null;
       resetStoreOnSignOut();
@@ -1065,10 +990,14 @@ export function AccountHostConfigSyncBridge(): null {
       return;
     }
     scheduleAutoSync();
-  }, [accountKey, config, isSignedIn, loading, scheduleAutoSync, user]);
+  }, [accountKey, config, isSignedIn, loading, remote, scheduleAutoSync, user]);
 
   useEffect(() => {
-    if (!accountKey) return;
+    if (
+      !accountKey ||
+      !ownsLocalDesktopPreferences(getBackendTransport().environment)
+    )
+      return;
     let disposed = false;
     let unlistenLeaseRejected: (() => void) | undefined;
     let unlistenPowerResumed: (() => void) | undefined;
@@ -1196,7 +1125,9 @@ export function AccountHostConfigSyncBridge(): null {
 
 function resetStoreOnSignOut(): void {
   lastIssuedRelayLease = null;
-  void hostTunnelApi.setAccountLease(null).catch(() => undefined);
+  if (ownsLocalDesktopPreferences(getBackendTransport().environment)) {
+    void hostTunnelApi.setAccountLease(null).catch(() => undefined);
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('dimo:host-tunnel-updated'));
   }
@@ -1217,4 +1148,3 @@ function resetStoreOnSignOut(): void {
     });
   }
 }
-

@@ -21,7 +21,7 @@ import { conversationApi } from '@/features/conversation/conversationApi';
 import { listenToConversationEvents } from '@/features/conversation/events';
 import { configuredBackendTransport } from '@/lib/backendTransport';
 
-const COLLABORATION_SPACE_CHANGED_EVENT = 'collaboration-space-changed';
+const COLLABORATION_SPACE_CHANGED_EVENT = 'dimo://collaboration-space-changed';
 
 const EMPTY_QUEUE_STATUS: QueueStatus = { status: 'empty', messages: [] };
 const EDIT_LOCK_HEARTBEAT_MS = 30_000;

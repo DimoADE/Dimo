@@ -88,7 +88,11 @@ pub(super) fn project(store: &ProviderStore, agent_id: AgentId) -> AgentModelPro
             agent_id: provider.agent_id.clone(),
             api_url: provider.api_url.clone(),
             model: provider.model.clone(),
-            api_key: provider.api_key.clone(),
+            api_key: if agent_id.as_str() == "antigravity" {
+                String::new()
+            } else {
+                provider.api_key.clone()
+            },
             credential_present: !provider.api_key.is_empty(),
             bound: bound_provider_id.as_deref() == Some(provider.id.as_str()),
             managed: true,
@@ -353,6 +357,13 @@ pub(super) async fn write_store(
 }
 
 pub(super) fn validate_agent(agent_id: &AgentId) -> Result<(), crate::host::native::NativeError> {
+    // Retired identifiers resolve to the same profile for reads, but cannot
+    // create a second binding against the canonical agent's native files.
+    if agents::AgentKind::Antigravity.matches_id(agent_id.as_str())
+        && agent_id.as_str() != "antigravity"
+    {
+        return Err("旧标识不支持可复用 Model Provider，请使用 antigravity 管理供应商".into());
+    }
     if BuiltInProfileCatalog::bundled().supports_reusable_model_providers(agent_id) {
         Ok(())
     } else {
@@ -372,6 +383,11 @@ pub(super) fn validate_request(
     }
     let url = url::Url::parse(request.api_url.trim())
         .map_err(|error| format!("Model Provider API URL 无效：{error}"))?;
+    if request.agent_id.as_str() == "antigravity"
+        && (url.query().is_some() || url.fragment().is_some())
+    {
+        return Err("Antigravity Gateway URL 不能包含查询参数或片段".into());
+    }
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()

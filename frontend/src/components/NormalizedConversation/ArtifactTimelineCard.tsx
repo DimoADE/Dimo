@@ -51,7 +51,9 @@ export function ArtifactTimelineCard({
   const lifecycleGenerationRef = useRef(0);
   const name = fileName(artifact.relative_path);
   const previewUrl = lease
-    ? (lease.previewUrl ?? transport.artifactPreviewUrl?.(lease) ?? null)
+    ? transport.environment === 'remote-desktop'
+      ? (transport.artifactPreviewUrl?.(lease) ?? lease.previewUrl ?? null)
+      : (lease.previewUrl ?? transport.artifactPreviewUrl?.(lease) ?? null)
     : null;
 
   useEffect(() => {

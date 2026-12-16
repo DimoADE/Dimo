@@ -144,10 +144,16 @@ pub(super) fn parse_jsonrpc_or_sse_tools(raw: &str) -> Vec<String> {
 }
 
 pub(super) fn scan_cached_agent_mcp_schemas_in(gemini_home: &Path, server_id: &str) -> Vec<String> {
-    let brain_root = gemini_home.join("antigravity-acp").join("brain");
-    let Ok(conversations) = fs::read_dir(&brain_root) else {
-        return Vec::new();
-    };
+    let conversations = [
+        "antigravity-cli",
+        "dimo-antigravity/antigravity-cli",
+        "dimo-antigravity-api/antigravity-cli",
+        "dimo-antigravity-account/antigravity-cli",
+        "antigravity-acp",
+    ]
+    .into_iter()
+    .filter_map(|folder| fs::read_dir(gemini_home.join(folder).join("brain")).ok())
+    .flatten();
     let target_lower = server_id.trim().to_ascii_lowercase();
     let target_short = target_lower
         .rsplit('/')

@@ -657,6 +657,23 @@ pub async fn resolve_probe_target(
     api_key: Option<&str>,
 ) -> Result<(String, String), crate::host::native::NativeError> {
     if let Some(url) = api_url.map(str::trim).filter(|value| !value.is_empty()) {
+        if agent_id.as_str() == "antigravity" && api_key.is_none_or(|key| key.trim().is_empty()) {
+            // A newly typed endpoint must never inherit a different gateway's key.
+            let store = read_store(store_path).await?;
+            let id =
+                provider_id.or_else(|| store.bindings.get(agent_id.as_str()).map(String::as_str));
+            let key = store
+                .providers
+                .iter()
+                .find(|p| {
+                    &p.agent_id == agent_id
+                        && Some(p.id.as_str()) == id
+                        && p.api_url.trim_end_matches('/') == url.trim_end_matches('/')
+                })
+                .map(|p| p.api_key.clone())
+                .unwrap_or_default();
+            return Ok((url.to_string(), key));
+        }
         let key = resolve_probe_api_key_from(
             store_path,
             agent_id,
@@ -972,6 +989,17 @@ pub(super) async fn capture_projection(
     validate_agent(agent_id)?;
     let mut backup = ProviderProjectionBackup::default();
     match agent_id.as_str() {
+        "antigravity" => {
+            capture_files(
+                &homes.antigravity,
+                &[
+                    agents::ANTIGRAVITY_PROVIDER_CONFIG,
+                    agents::ANTIGRAVITY_PROVIDER_SETTINGS,
+                ],
+                &mut backup,
+            )
+            .await?
+        }
         "claude_code" => {
             capture_json_env(
                 &homes.claude.join("settings.json"),
@@ -1064,6 +1092,11 @@ pub(super) fn empty_projection_backup(agent_id: &AgentId) -> ProviderProjectionB
             .insert(GROK_DEFAULT_BACKUP_KEY.to_string(), None);
     }
     for key in match agent_id.as_str() {
+        "antigravity" => [
+            agents::ANTIGRAVITY_PROVIDER_CONFIG,
+            agents::ANTIGRAVITY_PROVIDER_SETTINGS,
+        ]
+        .as_slice(),
         "kimi_code" => ["config.toml", "credentials/kimi-code.json"].as_slice(),
         "hermes" => ["config.yaml"].as_slice(),
         "openclaw" => ["openclaw.json"].as_slice(),
@@ -1088,6 +1121,17 @@ pub(super) async fn restore_projection(
     backup: &ProviderProjectionBackup,
 ) -> Result<(), crate::host::native::NativeError> {
     match agent_id.as_str() {
+        "antigravity" => {
+            restore_files(
+                &homes.antigravity,
+                &[
+                    (agents::ANTIGRAVITY_PROVIDER_CONFIG, true),
+                    (agents::ANTIGRAVITY_PROVIDER_SETTINGS, false),
+                ],
+                backup,
+            )
+            .await
+        }
         "claude_code" => {
             restore_json_env(
                 &homes.claude.join("settings.json"),

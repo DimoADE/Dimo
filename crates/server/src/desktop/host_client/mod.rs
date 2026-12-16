@@ -254,9 +254,14 @@ impl HostClientRuntime {
         let active_snapshot = self.active.lock().await.clone();
         let active_id = active_snapshot.get(lookup).cloned();
         let profiles = views_with_active_windows(&state, active_id.as_deref(), &active_snapshot);
-        let profile = active_id
+        let mut profile = active_id
             .as_deref()
             .and_then(|id| profiles.iter().find(|item| item.id == id).cloned());
+        if let Some(current) = profile.as_mut()
+            && let Some((origin, _, _)) = registry.active_route_info(lookup, ACTIVE_PROFILE_ID).await
+        {
+            current.origin = origin;
+        }
         let local_host_id = self.local_host_id.lock().await.clone();
         Ok(HostClientStatus {
             connected: profile.is_some(),
@@ -496,21 +501,26 @@ impl HostClientRuntime {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let parsed_pairing = supplied_token.map(probe::parse_pairing_input);
-        let origin = self
-            .resolve_origin_for_connect(&request, selected.as_ref(), parsed_pairing.as_ref())
-            .await?;
         let stored_token = selected
             .as_ref()
             .and_then(|profile| profile.access_token.clone())
             .filter(|value| !value.is_empty());
         let device_name = local_device_name();
-        let security = probe::HostRequestSecurity::from_profile(
+        let mut security = probe::HostRequestSecurity::from_profile(
             selected.as_ref(),
             parsed_pairing.as_ref().and_then(|p| p.host_id.as_deref()),
             parsed_pairing
                 .as_ref()
                 .and_then(|p| p.host_identity_pubkey.as_deref()),
         );
+        let origin = self
+            .resolve_origin_for_connect(
+                &request,
+                selected.as_ref(),
+                parsed_pairing.as_ref(),
+                &mut security,
+            )
+            .await?;
 
         let (credential, auth_e2ee) = if let Some(token) = supplied_token {
             match probe::obtain_device_credential(

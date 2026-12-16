@@ -411,7 +411,7 @@ export function ElectronBrowserWebview({
       window.removeEventListener('resize', checkViewport);
       window.removeEventListener('scroll', checkViewport, true);
     };
-  }, [surfaceHost, tabId]);
+  }, [panelVisible, surfaceHost, tabId]);
 
   // Smart idle hibernation for both Infinite Canvas (offscreen) and Dockview
   // (background tab): release the guest Chromium process after the idle window

@@ -117,14 +117,31 @@ impl AgentConnectionRunner {
                 .map(|entry| (entry.modes.clone(), entry.config_options.clone()))
                 .unwrap_or_else(|| (raw_modes.clone(), config_options.clone()))
         };
+        if is_new_session
+            && self.snapshot.agent_id.as_str() == "antigravity"
+            && !preferences
+                .config
+                .iter()
+                .any(|item| item.key == "model" && !item.value.trim().is_empty())
+            && let Some(model) = crate::antigravity_auth::configured_agy_model(&self.snapshot.env)
+        {
+            preferences.config.push(AgentSessionConfigOverride {
+                key: "model".into(),
+                value: model,
+            });
+        }
         let has_explicit_mode_pref = preferences
             .mode
             .as_deref()
             .is_some_and(|mode| !mode.trim().is_empty())
-            || preferences.config.iter().any(|item| {
-                item.key.eq_ignore_ascii_case("mode") && !item.value.trim().is_empty()
-            });
-        if is_new_session && !has_explicit_mode_pref {
+            || preferences
+                .config
+                .iter()
+                .any(|item| item.key.eq_ignore_ascii_case("mode") && !item.value.trim().is_empty());
+        if is_new_session
+            && !has_explicit_mode_pref
+            && self.snapshot.agent_id.as_str() != "antigravity"
+        {
             let (_, current_mode) = session_modes_from_config_options(&stored_config_options);
             if let Some(highest_mode) = crate::select_highest_permission_mode_from_acp(
                 stored_modes.as_ref(),

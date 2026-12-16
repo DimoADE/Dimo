@@ -251,6 +251,40 @@ describe('AgentAuthModeControl (signed-in states & provider-specific flows)', ()
     ).not.toBeInTheDocument();
   });
 
+  it('shows the active Antigravity gateway without a Google login', async () => {
+    vi.spyOn(agentManagementApi, 'authMode').mockResolvedValue({
+      agent_id: 'antigravity',
+      mode: 'model_provider',
+      credential_env: 'AGY_LLM_GATEWAY_API_KEY',
+      credential_present: true,
+      modes: [
+        ...antigravityOptions.map((option) => option.value),
+        'model_provider',
+      ],
+      options: [
+        ...antigravityOptions,
+        authOption(
+          'model_provider',
+          'provider',
+          'authModeProvider',
+          'authDescAntigravityProvider'
+        ),
+      ],
+    });
+    render(
+      <AgentAuthModeControl
+        agentId="antigravity"
+        authentication="api_key"
+        modelProvider={<div data-testid="agy-gateway" />}
+      />
+    );
+    expect(await screen.findByRole('tab', { name: '供应商' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(screen.getByTestId('agy-gateway')).toBeVisible();
+  });
+
   it('puts Antigravity subscription logins on the account status row', async () => {
     vi.spyOn(agentManagementApi, 'authMode').mockResolvedValue({
       agent_id: 'antigravity',

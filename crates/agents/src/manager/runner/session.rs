@@ -717,7 +717,22 @@ impl AgentConnectionRunner {
                 .await
                 .and_then(deserialize_raw_session_response::<NewSessionResponse>)
             {
-                Ok((response, raw_models)) => return Ok((response, raw_models, current_dirs)),
+                Ok((response, raw_models)) => {
+                    if self.snapshot.agent_id.as_str() == "antigravity"
+                        && !response
+                            .config_options
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .any(has_model_choices)
+                        && session_model_ids(raw_models.as_ref()).is_empty()
+                    {
+                        return Err(acp::Error::into_internal_error(std::io::Error::other(
+                            "Antigravity returned no models. Check the active account or gateway in Settings.",
+                        )));
+                    }
+                    return Ok((response, raw_models, current_dirs));
+                }
                 Err(error) if is_session_contention_error(&error.to_string()) => {
                     last_contention = Some(error);
                 }

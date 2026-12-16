@@ -1,6 +1,6 @@
 //! Antigravity ACP sign-in.
 //!
-//! Official `agy_acp_server` advertises auth methods from `initialize` and
+//! Official `agy acp` advertises auth methods from `initialize` and
 //! launches a loopback Google OAuth flow from `authenticate`. We suppress the
 //! server's own `webbrowser.open()` launch via `BROWSER`, strictly validate
 //! captured Google OAuth authorization URLs, and open the browser at most once
@@ -81,7 +81,6 @@ impl SignInOpener {
         })
     }
 
-    #[cfg(test)]
     fn discard() -> Arc<Self> {
         Arc::new(Self {
             opened: Mutex::new(None),
@@ -140,6 +139,75 @@ impl SignInOpener {
     }
 }
 
+/// Query the active CLI login without reading keyring contents. Only an
+/// explicit logout action may request removal of the active credential.
+#[derive(Clone, Copy)]
+pub enum AntigravityAccountAction {
+    Check,
+    Logout,
+}
+
+pub async fn antigravity_account_action(
+    program: &Path,
+    env: &HashMap<String, String>,
+    action: AntigravityAccountAction,
+) -> Result<bool, String> {
+    let mut args = Vec::new();
+    crate::antigravity_auth::antigravity_acp_args(env, &mut args)?;
+    let mut command = new_hidden_tokio_command(program, &args);
+    command
+        .envs(env)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    crate::antigravity_auth::isolate_antigravity_environment(&mut command, env);
+    workspace_utils::process::scrub_host_secret_env_tokio(&mut command);
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    let mut reader = BufReader::new(child.stdout.take().ok_or("Missing ACP stdout")?);
+    let mut writer = child.stdin.take().ok_or("Missing ACP stdin")?;
+    let opener = SignInOpener::discard();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut id = 1;
+        let init = call(
+            &mut reader,
+            &mut writer,
+            &mut id,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+            &opener,
+        )
+        .await
+        .map_err(|err| err.message)?;
+        crate::validate_antigravity_version(
+            init.pointer("/agentInfo/version")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let method = match action {
+            AntigravityAccountAction::Check => "session/list",
+            AntigravityAccountAction::Logout => "logout",
+        };
+        match call(
+            &mut reader,
+            &mut writer,
+            &mut id,
+            method,
+            json!({}),
+            &opener,
+        )
+        .await
+        {
+            Ok(_) => Ok(matches!(action, AntigravityAccountAction::Check)),
+            Err(err) if err.auth_required => Ok(false),
+            Err(err) => Err(err.message),
+        }
+    })
+    .await
+    .map_err(|_| "Antigravity account check timed out".to_owned())?
+}
+
 pub async fn run_antigravity_login(
     program: &Path,
     args: &[String],
@@ -164,7 +232,7 @@ where
     let mut env = env.clone();
     let agent_id = AgentId::parse("antigravity").expect("bundled AgentId");
     // Declared before `child` so the temp directory is removed after
-    // `kill_on_drop` stops the PyInstaller bootloader.
+    // `kill_on_drop` stops the CLI.
     let runtime_temp = prepare_agent_runtime_temp_session(&agent_id).map_err(|err| {
         format!("could not create a writable temporary directory for Antigravity ({err})")
     })?;
@@ -176,17 +244,17 @@ where
     std::fs::create_dir_all(&login_cwd)
         .map_err(|err| format!("could not create an Antigravity sign-in workspace ({err})"))?;
 
-    env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_string(), "1".to_string());
+    let mut args = args.to_vec();
+    crate::antigravity_auth::antigravity_acp_args(&env, &mut args)?;
     env.insert(
         "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
         "true".to_string(),
     );
-    env.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
     if let Some(browser_cmd) = resolve_browser_suppression_command().await {
         env.insert("BROWSER".to_string(), browser_cmd);
     }
 
-    let mut command: Command = new_hidden_tokio_command(program, args);
+    let mut command: Command = new_hidden_tokio_command(program, &args);
     for key in REMOVED_INHERITED_ENV_KEYS {
         command.env_remove(key);
     }
@@ -197,6 +265,8 @@ where
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    crate::antigravity_auth::isolate_antigravity_environment(&mut command, &env);
+    workspace_utils::process::scrub_host_secret_env_tokio(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| format!("could not start {} ({err})", program.display()))?;
@@ -231,6 +301,10 @@ where
     )
     .await
     {
+        Ok(Ok(None)) => Err(
+            "Antigravity sign-in returned no available models. Check the active account and retry."
+                .into(),
+        ),
         Ok(result) => result,
         Err(_) => Err(format!(
             "sign-in did not finish within {} seconds",
@@ -437,8 +511,30 @@ where
     )
     .await
     .map_err(|error| error.message)?;
+    if let Some(version) = initialized
+        .pointer("/agentInfo/version")
+        .and_then(Value::as_str)
+    {
+        crate::validate_antigravity_version(version)?;
+    }
+    let methods = advertised_methods(&initialized);
+    // Recent agy releases share a single Google sign-in for personal and enterprise accounts.
+    let preferred_method = if preferred_method == "oauth-business"
+        && !methods.iter().any(|method| method == preferred_method)
+        && methods.iter().any(|method| method == "oauth-personal")
+    {
+        "oauth-personal"
+    } else {
+        preferred_method
+    };
+    if !methods.is_empty() && !methods.iter().any(|method| method == preferred_method) {
+        return Err(format!(
+            "This agy version does not offer {preferred_method} authentication."
+        ));
+    }
     let mut authenticated = false;
-    if let Some(method) = choose_auth_method(&advertised_methods(&initialized), preferred_method) {
+    if !methods.is_empty() {
+        let method = preferred_method;
         call(
             &mut reader,
             &mut writer,
@@ -464,8 +560,7 @@ where
     {
         Ok(result) => result,
         Err(error) if error.auth_required && !authenticated => {
-            let method = choose_auth_method(&[], preferred_method)
-                .unwrap_or_else(|| preferred_method.to_string());
+            let method = preferred_method;
             call(
                 &mut reader,
                 &mut writer,
@@ -631,19 +726,6 @@ fn advertised_methods(result: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn choose_auth_method(advertised: &[String], preferred: &str) -> Option<String> {
-    if advertised.is_empty() {
-        return None;
-    }
-    if advertised.iter().any(|method| method == preferred) {
-        return Some(preferred.to_string());
-    }
-    if advertised.iter().any(|method| method == "oauth-personal") {
-        return Some("oauth-personal".to_string());
-    }
-    advertised.first().cloned()
 }
 
 fn error_message(error: &Value) -> String {

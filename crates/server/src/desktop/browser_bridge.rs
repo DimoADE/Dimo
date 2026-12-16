@@ -429,6 +429,35 @@ impl NativeTabs for ElectronBrowserBridge {
         Ok(())
     }
 
+    async fn hard_reload(&self, tab_id: &str) -> Result<(), BrowserHostError> {
+        self.rpc("reload", json!({ "tabId": tab_id, "ignoreCache": true }))
+            .await?;
+        Ok(())
+    }
+
+    async fn set_display(&self, tab_id: &str, display: Value) -> Result<(), BrowserHostError> {
+        self.rpc(
+            "set_display",
+            json!({ "tabId": tab_id, "display": display }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn control_download(
+        &self,
+        tab_id: &str,
+        id: &str,
+        action: &str,
+    ) -> Result<(), BrowserHostError> {
+        self.rpc(
+            "control_download",
+            json!({ "tabId": tab_id, "id": id, "action": action }),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn set_zoom(&self, tab_id: &str, factor: f64) -> Result<(), BrowserHostError> {
         let _ = self
             .rpc("set_zoom", json!({ "tabId": tab_id, "factor": factor }))

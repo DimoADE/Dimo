@@ -1,4 +1,5 @@
 import { backendCall, backendListen } from '@/lib/backendTransport';
+import { getBackendTransport } from '@/lib/transport/transportRegistry';
 
 /** One `file-tree-stream` message, as the host emits it. */
 export interface FileTreeChange {
@@ -53,11 +54,19 @@ export function subscribeFileTreeChanges(
   let cancelled = false;
   let unlisten: (() => void) | null = null;
 
-  void backendCall('subscribe_file_tree_stream', { rootPath }).catch(
-    (error) => {
-      console.error('Failed to subscribe file tree stream:', error);
-    }
-  );
+  const subscribe = () => {
+    void backendCall('subscribe_file_tree_stream', { rootPath }).catch(
+      (error) => {
+        console.error('Failed to subscribe file tree stream:', error);
+      }
+    );
+  };
+  const stopReconnect = getBackendTransport().onReconnected?.(() => {
+    if (cancelled) return;
+    subscribe();
+    for (const current of handlers)
+      current({ root_path: rootPath, added_paths_truncated: true });
+  });
 
   void backendListen<FileTreeChange>('file-tree-stream', (payload) => {
     if (cancelled) {
@@ -78,6 +87,7 @@ export function subscribeFileTreeChanges(
         return;
       }
       unlisten = dispose;
+      subscribe();
     })
     .catch((error) => {
       console.error('Failed to listen for file tree updates:', error);
@@ -85,6 +95,7 @@ export function subscribeFileTreeChanges(
 
   subscription.dispose = () => {
     cancelled = true;
+    stopReconnect?.();
     unlisten?.();
   };
 

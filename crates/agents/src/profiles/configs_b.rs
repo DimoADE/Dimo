@@ -887,6 +887,7 @@ pub(super) const MUSE_SETTINGS: &[AgentSettingsFeature] = &[
 ];
 pub(super) const ANTIGRAVITY_SETTINGS: &[AgentSettingsFeature] = &[
     AgentSettingsFeature::AuthenticationMode,
+    AgentSettingsFeature::ReusableModelProviders,
     AgentSettingsFeature::NativeMcp,
     AgentSettingsFeature::NativeSkills,
 ];

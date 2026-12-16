@@ -323,6 +323,7 @@ pub async fn dispatch_model_provider_save(
     let instance_id = extract_provider_instance_id(&args);
     let request: AgentModelProviderSaveRequest = parse_request(args)?;
     let agent_id = request.agent_id.clone();
+    let _guard = management::antigravity_auth_write_guard(&agent_id).await;
     let (scope, home, env, store_path) =
         resolve_native_scope_context(pool, &agent_id, instance_id.as_deref()).await?;
     let view = model_providers::save(&store_path, &home, &env, request)
@@ -353,6 +354,7 @@ pub async fn dispatch_model_provider_delete(
     }
     let instance_id = extract_provider_instance_id(&args);
     let args: DeleteArgs = parse_request(args)?;
+    let _guard = management::antigravity_auth_write_guard(&args.agent_id).await;
     let (scope, home, env, store_path) =
         resolve_native_scope_context(pool, &args.agent_id, instance_id.as_deref()).await?;
     let native_home = native_home_for(&home, &env, &args.agent_id);
@@ -409,6 +411,7 @@ pub async fn dispatch_model_provider_bind(
         .provider_id
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
+    let _guard = management::antigravity_auth_write_guard(&args.agent_id).await;
     let (scope, home, env, store_path) =
         resolve_native_scope_context(pool, &args.agent_id, instance_id.as_deref()).await?;
     let native_home = native_home_for(&home, &env, &args.agent_id);
@@ -531,6 +534,7 @@ pub async fn dispatch_model_provider_import(
 ) -> Result<(AgentId, Option<String>, Value), ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
     let request: AgentModelProviderImportRequest = parse_request(args)?;
+    let _guard = management::antigravity_auth_write_guard(&request.agent_id).await;
     let (scope, home, env, store_path) =
         resolve_native_scope_context(pool, &request.agent_id, instance_id.as_deref()).await?;
     let view = model_providers::apply_import(

@@ -2,7 +2,7 @@
 //!
 //! Guarantees strict isolation between `"local"` (`agent_setting` / `agent_probe` / global store)
 //! and custom isolated instances (`<asset_dir>/provider-instances/<agent>/<instance_id>/...`),
-//! supporting `claude_code` and `codex` without ever mutating `"local"` state.
+//! supporting Claude Code, Codex and Antigravity with isolated native configuration.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -241,6 +241,9 @@ async fn scoped_custom_environment_with_root(
         instances_root_override,
     )?;
     let mut env = HashMap::new();
+    if agent_id.as_str() == "antigravity" {
+        env.insert("DIMO_ISOLATE_PROVIDER_PROFILE".to_owned(), "1".to_owned());
+    }
     let env_path = instance_dir.join("instance-env.json");
     if let Ok(raw) = tokio::fs::read_to_string(&env_path).await
         && let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw)
@@ -313,6 +316,7 @@ async fn persist_custom_environment_with_root(
             key.as_str(),
             "CLAUDE_CONFIG_DIR"
                 | "CODEX_HOME"
+                | "GEMINI_HOME"
                 | "DIMO_PROVIDER_INSTANCE_ID"
                 | "DIMO_PROVIDER_INSTANCES_ROOT"
                 | "DIMO_ISOLATE_PROVIDER_PROFILE"
@@ -343,6 +347,11 @@ pub(crate) async fn sync_custom_instance_auth_summary(
     let resolver = SecretResolver::new();
 
     let next_auth_value = match mode {
+        "model_provider" | "gemini-api-key" | "agent-platform"
+            if agent_id.as_str() == "antigravity" =>
+        {
+            json!({"mode": "ApiKey"})
+        }
         "official_api" | "api_key" => {
             let explicit_key = api_key.map(str::trim).filter(|s| !s.is_empty());
             if let Some(secret) = explicit_key {
@@ -489,14 +498,29 @@ pub(crate) async fn custom_auth_mode_set(
         )));
     }
     let mut env = scoped_environment(pool, &scope, &agent_id).await?;
+    if agent_id.as_str() == "antigravity"
+        && mode == "model_provider"
+        && model_providers::list(&store_path, agent_id.clone())
+            .await
+            .map_err(internal_error)?
+            .bound_provider_id
+            .is_none()
+    {
+        return Err(ApplicationError::bad_request("请先绑定 Antigravity 供应商"));
+    }
     env.insert(policy.mode_env.to_string(), mode.clone());
+    let credential_env = if agent_id.as_str() == "antigravity" {
+        agents::auth_mode_credential_env(&agent_id, &mode).unwrap_or(policy.credential_env)
+    } else {
+        policy.credential_env
+    };
     if policy.credential_modes.contains(&mode.as_str()) {
         if let Some(secret) = api_key
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            env.insert(policy.credential_env.to_string(), secret.to_string());
+            env.insert(credential_env.to_string(), secret.to_string());
         }
         let native_snapshot = agents::NativeConfigProvider::with_environment(
             std::sync::Arc::new(TokioNativeFileSystem),
@@ -506,21 +530,25 @@ pub(crate) async fn custom_auth_mode_set(
         .read(&agent_id, false)
         .await
         .ok();
-        let has_native_key = native_snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.field_present("anthropic_api_key"));
+        let has_native_key = native_snapshot.as_ref().is_some_and(|snapshot| {
+            if agent_id.as_str() == "antigravity" {
+                super::auth_projection::antigravity_native_api_ready(snapshot, &mode)
+            } else {
+                snapshot.field_present("anthropic_api_key")
+            }
+        });
         if env
-            .get(policy.credential_env)
+            .get(credential_env)
             .is_none_or(|value| value.trim().is_empty())
             && !has_native_key
         {
             return Err(ApplicationError::bad_request(format!(
                 "{} 模式需要 {}",
-                mode, policy.credential_env
+                mode, credential_env
             )));
         }
     } else {
-        env.remove(policy.credential_env);
+        env.remove(credential_env);
     }
     if mode != "model_provider" {
         release_provider_projection(&home, &store_path, &agent_id, &env).await?;
@@ -661,12 +689,7 @@ pub(crate) async fn custom_run_action(
             {
                 let _ = tokio::fs::remove_file(&pending.result_path).await;
             }
-            if let Err(error) =
-                agents::clear_antigravity_account_token(dirs::home_dir().as_deref(), &environment)
-                    .await
-            {
-                tracing::warn!(%error, "Failed to remove custom Antigravity token during logout");
-            }
+            super::logout_antigravity(pool, &agent_id, &environment).await?;
             agents::recorded_auth_method(&environment)
                 .unwrap_or("oauth-personal")
                 .to_string()
@@ -754,7 +777,11 @@ pub(crate) async fn custom_account_flow_status(
         } else {
             "official_subscription".to_string()
         };
-        if matches!(pending.kind, ProfileManagementActionKind::Login) {
+        // agy already activated the successful login before capturing its catalog.
+        // Polling a completed flow must not overwrite a newer provider selection.
+        if matches!(pending.kind, ProfileManagementActionKind::Login)
+            && agent_id.as_str() != "antigravity"
+        {
             if let Some(policy) = built_in_auth_mode_policy(&agent_id) {
                 env.insert(policy.mode_env.to_string(), target_mode.clone());
                 env.remove(policy.credential_env);
@@ -804,11 +831,9 @@ pub(crate) async fn scoped_logged_in(
 ) -> bool {
     match scope {
         ManagementInstanceScope::Local => {
-            if agents::account_evidence_is_sole_store(agent_id) {
-                let Some(home) = dirs::home_dir() else {
-                    return false;
-                };
-                return official_account_present(&home, agent_id, env).await;
+            if agent_id.as_str() == "antigravity" {
+                return super::observed_authentication(pool, agent_id, env).await
+                    == AgentAuthenticationStatus::Account;
             }
             agent_probe_is_account(pool, agent_id).await
         }
@@ -907,6 +932,8 @@ pub(crate) async fn sync_model_provider_auth_overlay_scoped(
             "model_provider"
         } else if agent_id.as_str() == "codex" {
             "chatgpt_subscription"
+        } else if agent_id.as_str() == "antigravity" {
+            "oauth-personal"
         } else {
             "official_subscription"
         };

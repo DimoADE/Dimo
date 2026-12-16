@@ -3,12 +3,44 @@ import { describe, expect, it } from 'vitest';
 import {
   applyBrowserHostEvent,
   getAgentActivity,
+  getBrowserDownloads,
   getBrowserNotice,
   getEvalRequest,
   resetBrowserChromeForTests,
 } from './browserChromeStore';
 
 describe('browserChromeStore', () => {
+  it('renders native download progress and replaces the same row on completion', () => {
+    resetBrowserChromeForTests();
+    const item = {
+      kind: 'download',
+      id: 'd1',
+      tabId: 'a',
+      filename: 'video.mp4',
+      totalBytes: 1000,
+      receivedBytes: 200,
+      state: 'progressing',
+      url: 'https://example.com/video.mp4',
+    };
+    applyBrowserHostEvent(item);
+    const first = getBrowserDownloads('a');
+    expect(first[0]).toMatchObject({
+      id: 'd1',
+      receivedBytes: 200,
+      totalBytes: 1000,
+    });
+    applyBrowserHostEvent({
+      ...item,
+      receivedBytes: 1000,
+      path: '/video.mp4',
+      state: 'completed',
+    });
+    expect(getBrowserDownloads('a')).not.toBe(first);
+    expect(getBrowserDownloads('a')).toHaveLength(1);
+    expect(first[0]?.state).toBe('progressing');
+    expect(getBrowserDownloads('a')[0]?.state).toBe('completed');
+  });
+
   it('merges consecutive agent activity and caps growth', () => {
     resetBrowserChromeForTests();
     applyBrowserHostEvent({

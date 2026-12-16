@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { useElectronBrowserSurfaceStore } from '@/features/host-browser/electronBrowserSurfaceStore';
 import { sessionsApi } from '@/lib/api';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import { emptyGroupFootprint } from './canvasGrouping';
@@ -154,6 +155,26 @@ describe('SessionCanvasView', () => {
     setViewport.mockReset();
     getViewport.mockReturnValue({ x: 0, y: 0, zoom: 1 });
     vi.mocked(sessionsApi.markViewed).mockClear();
+  });
+
+  it('releases browser input when a project changes during marquee selection', () => {
+    const view = (id: string) => (
+      <SessionCanvasView
+        projectId={id}
+        sessions={[]}
+        listWidth={280}
+        list={null}
+      />
+    );
+    const { rerender } = renderCanvas(view('a'));
+    act(() => latestOnSelectionStart?.());
+    expect(useElectronBrowserSurfaceStore.getState().canvasInteracting).toBe(
+      true
+    );
+    rerender(view('b'));
+    expect(useElectronBrowserSurfaceStore.getState().canvasInteracting).toBe(
+      false
+    );
   });
 
   it('shows the minimap by default', () => {

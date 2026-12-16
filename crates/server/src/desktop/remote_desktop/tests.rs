@@ -55,6 +55,72 @@ fn remote_server_urls_accept_http_or_https_origins() {
     assert!(validate_base_url("https://server.example/dimo#frag").is_err());
 }
 
+#[tokio::test]
+async fn host_event_ready_frame_releases_initial_listen_waiter() {
+    use super::{SubscriptionDelivery, SubscriptionEntry};
+
+    let subscription_id = Uuid::new_v4();
+    let (ready, mut acknowledged) = tokio::sync::oneshot::channel();
+    let emitter = Arc::new(|_: &str, _: &str, _: &serde_json::Value| {});
+    let entry = SubscriptionEntry {
+        subscription_id,
+        after_sequence: 0,
+        ready: Some(ready),
+        delivery: SubscriptionDelivery::HostEvent {
+            emitter,
+            window_label: "host-test".to_string(),
+            channel: "remote-desktop:profile-test:agent-events".to_string(),
+            event_name: "agent-events".to_string(),
+        },
+    };
+    let subscriptions = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
+        (subscription_id, entry),
+    ])));
+
+    super::ws_mux::dispatch_incoming_frame(
+        &subscriptions,
+        &serde_json::json!({
+            "type": "ready",
+            "subscription_id": subscription_id,
+        }),
+    )
+    .await;
+
+    assert_eq!(acknowledged.try_recv().unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn patch_stream_restarts_with_fresh_snapshot_and_surfaces_unexpected_detach() {
+    use super::{SubscriptionDelivery, SubscriptionEntry};
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let subscription_id = Uuid::new_v4();
+    let mut entry = SubscriptionEntry {
+        subscription_id,
+        after_sequence: 123,
+        ready: None,
+        delivery: SubscriptionDelivery::EventStream {
+            request: serde_json::json!({"resource": "patch_stream", "stream": "projects"}),
+            on_event: Arc::new(move |event| tx.send(event).unwrap()),
+        },
+    };
+    entry.prepare_reconnect();
+    assert!(entry.build_attach_frame()["request"].get("after_sequence").is_none());
+    assert_eq!(rx.try_recv().unwrap()["kind"], "reconnect");
+    let subscriptions = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
+        (subscription_id, entry),
+    ])));
+    super::ws_mux::dispatch_incoming_frame(
+        &subscriptions,
+        &serde_json::json!({"type": "detached", "subscription_id": subscription_id}),
+    )
+    .await;
+    let error = rx.try_recv().unwrap();
+    assert_eq!(error["kind"], "subscription_error");
+    assert_eq!(error["payload"]["retryable"], true);
+    assert!(subscriptions.read().await.is_empty());
+}
+
 #[test]
 fn failover_filter_excludes_loopback_for_non_ssh_remote_hosts() {
     let candidates = vec![
@@ -555,6 +621,37 @@ async fn ws_ticket_404_falls_back_to_legacy_token_protocol() {
 
     registry.disconnect("host-legacy", "active-host-client").await;
     server_task.abort();
+}
+
+#[tokio::test]
+async fn bound_json_uses_verified_http_fallback_and_restricts_routes() {
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary = format!("http://{}", dead.local_addr().unwrap());
+    let alternate = format!("http://{}", fallback.local_addr().unwrap());
+    drop(dead);
+    let router = Router::new()
+        .route("/health", get(|| async { Json(serde_json::json!({"ok":true,"host_id":"test-host"})) }))
+        .route("/api/v1/mcp-oauth/grants", get(|| async { Json(serde_json::json!({"grants":[]})) }))
+        .route("/api/v1/secrets/{id}/decline", post(|| async { StatusCode::NO_CONTENT }));
+    let server = tokio::spawn(async move { axum::serve(fallback, router).await });
+    let registry = RemoteDesktopRegistry::new().unwrap();
+    registry.connect_with_options("host-test", "active", &primary, "x".repeat(32), RemoteConnectOptions {
+        candidate_endpoints: vec![alternate.clone()],
+        expected_host_id: Some("test-host".into()),
+        is_ssh: true,
+        ..Default::default()
+    }).await.unwrap();
+    let grants = "/api/v1/mcp-oauth/grants";
+    assert!(registry.request_json("host-other", "active", grants, None, None).await.is_err());
+    let result = registry.request_json("settings-host-test", "active", grants, None, None).await.unwrap();
+    assert_eq!(result, serde_json::json!({"grants":[]}));
+    assert_eq!(registry.active_route_info("host-test", "active").await.unwrap().0, alternate);
+    assert!(registry.request_json("host-test", "active", "/api/v1/secrets/req-1/decline", Some("POST"), None).await.unwrap().is_null());
+    for path in ["/api/v1/desktop/invoke/test", "/api/v1/secrets/%2e%2e/submit", "//invalid", "/api/v1/mcp-oauth/grants"] {
+        assert!(super::remote_json_method(path, Some("POST")).is_err());
+    }
+    server.abort();
 }
 
 #[tokio::test]
