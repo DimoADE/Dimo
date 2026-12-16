@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
 import { TurnStats, type TurnStatsProps } from './TurnStats';
 import { liveElapsedMs } from './turnClock';
 
@@ -12,9 +13,17 @@ export function LiveTurnStats({
   startedAt,
   ...props
 }: LiveTurnStatsProps) {
+  const surfaceVisible = useSurfaceVisible();
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const wasVisibleRef = useRef(surfaceVisible);
 
   useEffect(() => {
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = surfaceVisible;
+    if (!surfaceVisible) return;
+    if (!wasVisible) {
+      setNowMs(Date.now());
+    }
     const interval = window.setInterval(() => {
       if (
         typeof document !== 'undefined' &&
@@ -25,7 +34,7 @@ export function LiveTurnStats({
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(interval);
-  }, []);
+  }, [surfaceVisible]);
 
   const liveStats = useMemo(
     () => ({

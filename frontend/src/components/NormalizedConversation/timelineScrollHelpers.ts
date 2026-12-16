@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useRef,
   type MutableRefObject,
   type RefObject,
 } from 'react';
@@ -21,7 +22,10 @@ import {
 import type { TimelineVirtualEntry } from '@/components/logs/assistantVirtualSlices';
 import {
   ESTIMATED_CONVERSATION_ROW_HEIGHT,
+  getVirtualWindowTranslateY,
+  measureScrollMargin,
   remeasureMountedVirtualRows,
+  virtualListHeightPx,
 } from '@/components/logs/VirtualizedList';
 import {
   dimoTurnIdFromTimelineRowId,
@@ -55,6 +59,240 @@ export function estimateVirtualEntrySize(
     : ESTIMATED_CONVERSATION_ROW_HEIGHT;
 }
 
+export function syncVirtualWindowGeometryBeforePaint(params: {
+  container: HTMLDivElement;
+  list: HTMLDivElement;
+  win: HTMLDivElement | null;
+  widthChanged: boolean;
+  rowVirtualizer: {
+    resizeItem: (index: number, size: number) => void;
+    getTotalSize: () => number;
+    measurementsCache: ReadonlyArray<{ start: number } | undefined>;
+    getVirtualItems: () => ReadonlyArray<{ start: number }>;
+    scrollOffset: number | null;
+  };
+  followTailRef: MutableRefObject<boolean>;
+  lastScrollTopRef: MutableRefObject<number>;
+  lastScrollHeightRef: MutableRefObject<number>;
+  lastMeasuredWindowHeightRef: MutableRefObject<number>;
+  setPaintedWindowHeight: (updater: (current: number) => number) => void;
+  runProgrammaticScroll: (fn: () => void) => void;
+}): void {
+  const {
+    container,
+    list,
+    win,
+    widthChanged,
+    rowVirtualizer,
+    followTailRef,
+    lastScrollTopRef,
+    lastScrollHeightRef,
+    lastMeasuredWindowHeightRef,
+    setPaintedWindowHeight,
+    runProgrammaticScroll,
+  } = params;
+  remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+  const liveTotalSize = rowVirtualizer.getTotalSize();
+  const liveScrollMargin = measureScrollMargin(list, container);
+  const liveWindowHeight = win ? win.offsetHeight : 0;
+  lastMeasuredWindowHeightRef.current = liveWindowHeight;
+
+  const rawFirstIndex = win?.firstElementChild?.getAttribute('data-index');
+  const firstMountedIndex =
+    rawFirstIndex != null && rawFirstIndex !== '' ? Number(rawFirstIndex) : NaN;
+  const mountedWindowStart = Number.isFinite(firstMountedIndex)
+    ? (rowVirtualizer.measurementsCache[firstMountedIndex]?.start ??
+      rowVirtualizer.getVirtualItems()[0]?.start)
+    : rowVirtualizer.getVirtualItems()[0]?.start;
+  if (win) {
+    setPaintedWindowHeight((current) =>
+      shouldUpdatePaintedWindowHeight({
+        current,
+        next: liveWindowHeight,
+        totalSize: liveTotalSize,
+        windowStart: mountedWindowStart,
+        scrollMargin: liveScrollMargin,
+      })
+        ? liveWindowHeight
+        : current
+    );
+  }
+
+  const nextListHeight = virtualListHeightPx({
+    totalSize: liveTotalSize,
+    windowStart: mountedWindowStart,
+    scrollMargin: liveScrollMargin,
+    windowHeight: liveWindowHeight,
+  });
+
+  const applyGeometry = () => {
+    const nextHeightCss = `${nextListHeight}px`;
+    if (list.style.height !== nextHeightCss) {
+      list.style.height = nextHeightCss;
+    }
+    if (win && mountedWindowStart !== undefined) {
+      const nextTransform = getVirtualWindowTranslateY(
+        mountedWindowStart,
+        liveScrollMargin
+      );
+      if (win.style.transform !== nextTransform) {
+        win.style.transform = nextTransform;
+      }
+    }
+
+    if (!widthChanged) return;
+
+    const currentViewportHeight = container.clientHeight;
+    if (currentViewportHeight <= 0) return;
+
+    const maxScroll = Math.max(
+      0,
+      container.scrollHeight - currentViewportHeight
+    );
+    const visualTop = Math.max(0, mountedWindowStart ?? liveScrollMargin);
+    const visualBottom = visualTop + liveWindowHeight;
+
+    if (followTailRef.current) {
+      const bottomPadding =
+        Number.parseFloat(getComputedStyle(container).paddingBottom) || 0;
+      const targetTop =
+        win && liveWindowHeight > 1
+          ? Math.min(
+              Math.max(0, visualBottom + bottomPadding - currentViewportHeight),
+              maxScroll
+            )
+          : maxScroll;
+      if (Math.abs(container.scrollTop - targetTop) > 1) {
+        container.scrollTop = targetTop;
+      }
+      rowVirtualizer.scrollOffset = container.scrollTop;
+      lastScrollTopRef.current = container.scrollTop;
+      lastScrollHeightRef.current = container.scrollHeight;
+      return;
+    }
+
+    let nextScrollTop = Math.min(container.scrollTop, maxScroll);
+    if (win && liveWindowHeight > 1) {
+      const viewBottom = nextScrollTop + currentViewportHeight;
+      if (visualBottom <= nextScrollTop + 1) {
+        nextScrollTop = Math.min(
+          Math.max(0, visualBottom - currentViewportHeight),
+          maxScroll
+        );
+      } else if (visualTop >= viewBottom - 1) {
+        nextScrollTop = Math.min(visualTop, maxScroll);
+      }
+    }
+    if (Math.abs(nextScrollTop - container.scrollTop) > 1) {
+      container.scrollTop = nextScrollTop;
+    }
+    rowVirtualizer.scrollOffset = container.scrollTop;
+    lastScrollTopRef.current = container.scrollTop;
+    lastScrollHeightRef.current = container.scrollHeight;
+  };
+
+  if (widthChanged) {
+    runProgrammaticScroll(applyGeometry);
+  } else {
+    applyGeometry();
+  }
+}
+
+export function shouldUpdatePaintedWindowHeight(input: {
+  current: number;
+  next: number;
+  totalSize: number;
+  windowStart: number | undefined;
+  scrollMargin: number;
+}): boolean {
+  if (Math.abs(input.current - input.next) <= 1) return false;
+  const anchor = input.windowStart ?? input.scrollMargin;
+  const shift = Math.max(0, anchor - input.scrollMargin);
+  const nextOverhangs = shift + Math.max(0, input.next) > input.totalSize + 1;
+  const prevOverhung =
+    shift + Math.max(0, input.current) > input.totalSize + 1;
+  return nextOverhangs || prevOverhung;
+}
+
+function applyTimelineQuoteJump(
+  detail: ConversationScrollToQuoteDetail,
+  params: {
+    sessionId?: string | null;
+    timelineItems: readonly ConversationTimelineItem[];
+    containerRef: RefObject<HTMLDivElement | null>;
+    scrollToTimelineIndexWithAlign: (
+      index: number,
+      align: 'start' | 'center' | 'end' | 'auto',
+      shouldDetach?: boolean
+    ) => void;
+    pulseTimers: number[];
+  }
+): void {
+  const {
+    sessionId,
+    timelineItems,
+    containerRef,
+    scrollToTimelineIndexWithAlign,
+    pulseTimers,
+  } = params;
+  if (
+    detail.conversationId &&
+    sessionId &&
+    detail.conversationId !== sessionId
+  ) {
+    return;
+  }
+  const needle = detail.snippet?.trim();
+  let index = -1;
+  if (detail.messageId) {
+    const targetTurnPrefix = dimoTurnIdFromTimelineRowId(detail.messageId);
+    index = timelineItems.findIndex(
+      (item) =>
+        (item.kind === 'message' &&
+          (item.item.turn.id === detail.messageId ||
+            item.item.key === detail.messageId ||
+            (Boolean(targetTurnPrefix) &&
+              dimoTurnIdFromTimelineRowId(item.item.turn.id) ===
+                targetTurnPrefix))) ||
+        (item.kind === 'side' && item.row.row_id === detail.messageId)
+    );
+  }
+  if (index < 0 && detail.turnId) {
+    index = timelineItems.findIndex(
+      (item) =>
+        item.kind === 'message' &&
+        (item.item.turn.id === detail.turnId ||
+          dimoTurnIdFromTimelineRowId(item.item.turn.id) === detail.turnId)
+    );
+  }
+  if (index < 0 && detail.turnOrdinal != null) {
+    let userOrdinal = 0;
+    index = timelineItems.findIndex((item) => {
+      if (item.kind !== 'message') return false;
+      if (item.item.turn.role === 'user') {
+        userOrdinal += 1;
+      }
+      return userOrdinal === detail.turnOrdinal;
+    });
+  }
+  if (index < 0 && needle) {
+    index = timelineItems.findIndex(
+      (item) =>
+        item.kind === 'message' && turnCopyText(item.item.turn).includes(needle)
+    );
+  }
+  if (index >= 0) {
+    scrollToTimelineIndexWithAlign(index, 'center', true);
+  }
+  const runPulse = () => {
+    if (containerRef.current) {
+      pulseQuoteTargetElement(containerRef.current, detail);
+    }
+  };
+  runPulse();
+  pulseTimers.push(window.setTimeout(runPulse, 140));
+}
+
 export interface TimelineExternalScrollEventsParams {
   sessionId?: string | null;
   timelineItems: readonly ConversationTimelineItem[];
@@ -74,12 +312,20 @@ export function useTimelineExternalScrollEvents({
   scrollToIndex,
   scrollToTimelineIndexWithAlign,
 }: TimelineExternalScrollEventsParams): void {
+  const timelineItemsRef = useRef(timelineItems);
+  timelineItemsRef.current = timelineItems;
+  const scrollToIndexRef = useRef(scrollToIndex);
+  scrollToIndexRef.current = scrollToIndex;
+  const scrollToAlignRef = useRef(scrollToTimelineIndexWithAlign);
+  scrollToAlignRef.current = scrollToTimelineIndexWithAlign;
+  const pulseTimersRef = useRef<number[]>([]);
+
   useEffect(() => {
     const onJump = (event: Event) => {
       const detail = (event as CustomEvent<ConversationScrollToTurnDetail>)
         .detail;
       if (!detail || detail.conversationId !== sessionId) return;
-      const index = timelineItems.findIndex((item) => {
+      const index = timelineItemsRef.current.findIndex((item) => {
         if (item.kind !== 'message' || item.item.turn.role !== 'user') {
           return false;
         }
@@ -90,27 +336,28 @@ export function useTimelineExternalScrollEvents({
         );
       });
       if (index < 0) return;
-      scrollToIndex(index);
+      scrollToIndexRef.current(index);
     };
     window.addEventListener(CONVERSATION_SCROLL_TO_TURN_EVENT, onJump);
     return () => {
       window.removeEventListener(CONVERSATION_SCROLL_TO_TURN_EVENT, onJump);
     };
-  }, [scrollToIndex, sessionId, timelineItems]);
+  }, [sessionId]);
 
   useEffect(() => {
     const onJumpToGoal = (event: Event) => {
       const detail = (event as CustomEvent<ConversationScrollToGoalDetail>)
         .detail;
       if (!detail || detail.conversationId !== sessionId) return;
-      for (let i = timelineItems.length - 1; i >= 0; i -= 1) {
-        const item = timelineItems[i];
+      const items = timelineItemsRef.current;
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const item = items[i];
         if (item?.kind !== 'message') continue;
         const hasGoalTool = item.item.turn.blocks.some(
           (block) => block.type === 'tool_use' && isGoalToolUse(block)
         );
         if (hasGoalTool) {
-          scrollToIndex(i);
+          scrollToIndexRef.current(i);
           return;
         }
       }
@@ -122,92 +369,45 @@ export function useTimelineExternalScrollEvents({
         onJumpToGoal
       );
     };
-  }, [scrollToIndex, sessionId, timelineItems]);
+  }, [sessionId]);
 
   useEffect(() => {
-    const pulseTimers: number[] = [];
-    const applyJumpDetail = (detail: ConversationScrollToQuoteDetail) => {
-      if (
-        detail.conversationId &&
-        sessionId &&
-        detail.conversationId !== sessionId
-      ) {
-        return;
-      }
-      const needle = detail.snippet?.trim();
-      let index = -1;
-      if (detail.messageId) {
-        const targetTurnPrefix = dimoTurnIdFromTimelineRowId(detail.messageId);
-        index = timelineItems.findIndex(
-          (item) =>
-            (item.kind === 'message' &&
-              (item.item.turn.id === detail.messageId ||
-                item.item.key === detail.messageId ||
-                (Boolean(targetTurnPrefix) &&
-                  dimoTurnIdFromTimelineRowId(item.item.turn.id) ===
-                    targetTurnPrefix))) ||
-            (item.kind === 'side' && item.row.row_id === detail.messageId)
-        );
-      }
-      if (index < 0 && detail.turnId) {
-        index = timelineItems.findIndex(
-          (item) =>
-            item.kind === 'message' &&
-            (item.item.turn.id === detail.turnId ||
-              dimoTurnIdFromTimelineRowId(item.item.turn.id) === detail.turnId)
-        );
-      }
-      if (index < 0 && detail.turnOrdinal != null) {
-        let userOrdinal = 0;
-        index = timelineItems.findIndex((item) => {
-          if (item.kind !== 'message') return false;
-          if (item.item.turn.role === 'user') {
-            userOrdinal += 1;
-          }
-          return userOrdinal === detail.turnOrdinal;
-        });
-      }
-      if (index < 0 && needle) {
-        index = timelineItems.findIndex(
-          (item) =>
-            item.kind === 'message' &&
-            turnCopyText(item.item.turn).includes(needle)
-        );
-      }
-      if (index >= 0) {
-        scrollToTimelineIndexWithAlign(index, 'center', true);
-      }
-      const runPulse = () => {
-        if (containerRef.current) {
-          pulseQuoteTargetElement(containerRef.current, detail);
-        }
-      };
-      runPulse();
-      pulseTimers.push(window.setTimeout(runPulse, 140));
-    };
-
-    if (timelineItems.length > 0) {
-      const pending = consumePendingConversationJump(sessionId);
-      if (pending) {
-        applyJumpDetail(pending);
-      }
-    }
-
+    const pulseTimers = pulseTimersRef.current;
     const onJumpToQuote = (event: Event) => {
       const detail = (event as CustomEvent<ConversationScrollToQuoteDetail>)
         .detail;
       if (!detail) return;
-      applyJumpDetail(detail);
+      applyTimelineQuoteJump(detail, {
+        sessionId,
+        timelineItems: timelineItemsRef.current,
+        containerRef,
+        scrollToTimelineIndexWithAlign: scrollToAlignRef.current,
+        pulseTimers,
+      });
     };
     window.addEventListener(CONVERSATION_SCROLL_TO_QUOTE_EVENT, onJumpToQuote);
     return () => {
-      pulseTimers.forEach((timerId) => window.clearTimeout(timerId));
+      pulseTimers.splice(0).forEach((timerId) => window.clearTimeout(timerId));
       window.removeEventListener(
         CONVERSATION_SCROLL_TO_QUOTE_EVENT,
         onJumpToQuote
       );
     };
-  }, [containerRef, scrollToTimelineIndexWithAlign, sessionId, timelineItems]);
+  }, [containerRef, sessionId]);
+
+  const hasTimelineItems = timelineItems.length > 0;
+  useEffect(() => {
+    if (!hasTimelineItems) return;
+    const pending = consumePendingConversationJump(sessionId);
+    if (!pending) return;
+    applyTimelineQuoteJump(pending, {
+      sessionId,
+      timelineItems: timelineItemsRef.current,
+      containerRef,
+      scrollToTimelineIndexWithAlign: scrollToAlignRef.current,
+      pulseTimers: pulseTimersRef.current,
+    });
+  }, [containerRef, hasTimelineItems, sessionId]);
 }
 
 export interface TimelinePortalReattachParams {

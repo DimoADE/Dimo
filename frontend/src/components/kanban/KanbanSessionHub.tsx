@@ -115,6 +115,7 @@ import {
 } from './session-hub/utils';
 
 type SessionStatusKey = ActiveSessionStatus;
+const EMPTY_SESSIONS: KanbanProjectSessionRecord[] = [];
 
 interface KanbanSessionHubProps {
   /** Left-to-right zone order for the hub row (list / monitor / session). */
@@ -137,6 +138,7 @@ export function KanbanSessionHub({
   const queryClient = useQueryClient();
   const storedBoardStyle = useKanbanBoardStyle();
   const boardStyle = presentation ?? storedBoardStyle;
+  const skipSidebar = boardStyle === 'canvas' && workspaceStage;
   const canvasListVisible = useKanbanCanvasListVisible();
   const hubRootRef = useRef<HTMLDivElement | null>(null);
   const canvasApiRef = useRef<SessionCanvasApi | null>(null);
@@ -199,8 +201,11 @@ export function KanbanSessionHub({
     useKanbanProjectSessions(projectId);
   const hideBotSessions = useHideBotSessions();
   const visibleListSessions = useMemo(
-    () => filterVisibleBotSessions(sessions, hideBotSessions),
-    [hideBotSessions, sessions]
+    () =>
+      skipSidebar
+        ? EMPTY_SESSIONS
+        : filterVisibleBotSessions(sessions, hideBotSessions),
+    [hideBotSessions, sessions, skipSidebar]
   );
   const primaryRepo = repos?.[0];
   const { data: primaryRepoBranches = [], isPending: isBranchesPending } =
@@ -406,17 +411,6 @@ export function KanbanSessionHub({
   }, [goToSessionHub, searchParams, setSearchParams]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    window.localStorage.setItem(
-      SESSION_LIST_WIDTH_STORAGE_KEY,
-      String(sessionListWidth)
-    );
-  }, [sessionListWidth]);
-
-  useEffect(() => {
     if (!openingSessionId) {
       return;
     }
@@ -524,6 +518,7 @@ export function KanbanSessionHub({
   }, [sessions]);
 
   useEffect(() => {
+    if (skipSidebar) return;
     const availableSessionIds = new Set(
       visibleListSessions.map((session) => session.id)
     );
@@ -533,7 +528,7 @@ export function KanbanSessionHub({
       );
       return next.length === current.length ? current : next;
     });
-  }, [visibleListSessions]);
+  }, [skipSidebar, visibleListSessions]);
 
   const { createSessionMutation, renameSessionMutation } =
     useKanbanSessionMutations({
@@ -609,52 +604,6 @@ export function KanbanSessionHub({
     [sessionsWithOptimisticStatus]
   );
 
-  const listActiveSessionsWithOptimisticStatus = useMemo(
-    () =>
-      filterVisibleBotSessions(
-        activeSessionsWithOptimisticStatus,
-        hideBotSessions
-      ),
-    [activeSessionsWithOptimisticStatus, hideBotSessions]
-  );
-
-  const listArchivedSessionsWithOptimisticStatus = useMemo(
-    () =>
-      filterVisibleBotSessions(
-        archivedSessionsWithOptimisticStatus,
-        hideBotSessions
-      ),
-    [archivedSessionsWithOptimisticStatus, hideBotSessions]
-  );
-
-  const executorFilterOptions = useMemo(
-    () => getExecutorFilterOptions(listActiveSessionsWithOptimisticStatus),
-    [listActiveSessionsWithOptimisticStatus]
-  );
-
-  const filteredSessions = useMemo(
-    () =>
-      filterKanbanSessions({
-        sessions: listActiveSessionsWithOptimisticStatus,
-        workspaceFilterIds,
-        executorFilterValues,
-      }),
-    [
-      executorFilterValues,
-      listActiveSessionsWithOptimisticStatus,
-      workspaceFilterIds,
-    ]
-  );
-
-  const flatSessions = useMemo(
-    () => sortSessions(filteredSessions, sortField),
-    [filteredSessions, sortField]
-  );
-
-  const groupedSessions = useMemo(() => {
-    return groupKanbanSessionsByStatus(listActiveSessionsWithOptimisticStatus);
-  }, [listActiveSessionsWithOptimisticStatus]);
-
   const sessionsForCanvas = useMemo(() => {
     if (pendingCreatedRecords.length === 0) {
       return activeSessionsWithOptimisticStatus;
@@ -669,6 +618,46 @@ export function KanbanSessionHub({
       ? activeSessionsWithOptimisticStatus
       : [...extras, ...activeSessionsWithOptimisticStatus];
   }, [activeSessionsWithOptimisticStatus, pendingCreatedRecords]);
+
+  const sidebarData = useMemo(() => {
+    if (skipSidebar) return null;
+    const listActive = filterVisibleBotSessions(
+      activeSessionsWithOptimisticStatus,
+      hideBotSessions
+    );
+    const listArchived = filterVisibleBotSessions(
+      archivedSessionsWithOptimisticStatus,
+      hideBotSessions
+    );
+    const source = boardStyle === 'canvas' ? sessionsForCanvas : listActive;
+    return {
+      sessions:
+        boardStyle === 'canvas'
+          ? filterVisibleBotSessions(sessionsForCanvas, hideBotSessions)
+          : listActive,
+      archivedSessions: listArchived,
+      executorFilterOptions: getExecutorFilterOptions(listActive),
+      groupedSessions: groupKanbanSessionsByStatus(source),
+      flatSessions: sortSessions(
+        filterKanbanSessions({
+          sessions: source,
+          workspaceFilterIds,
+          executorFilterValues,
+        }),
+        sortField
+      ),
+    };
+  }, [
+    activeSessionsWithOptimisticStatus,
+    archivedSessionsWithOptimisticStatus,
+    boardStyle,
+    executorFilterValues,
+    hideBotSessions,
+    sessionsForCanvas,
+    skipSidebar,
+    sortField,
+    workspaceFilterIds,
+  ]);
 
   const activeWorkspacePlacement = useMemo(() => {
     if (activeWorktreeId && activeAttempt?.session?.id) {
@@ -1256,31 +1245,38 @@ export function KanbanSessionHub({
     event: ReactMouseEvent<HTMLDivElement>
   ) => {
     event.preventDefault();
-
-    sessionListResizeStartRef.current = {
-      x: event.clientX,
-      width: sessionListWidth,
-    };
+    let latestWidth = sessionListWidth;
+    sessionListResizeStartRef.current = { x: event.clientX, width: latestWidth };
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const start = sessionListResizeStartRef.current;
-      if (!start) {
-        return;
-      }
-
-      const nextWidth = start.width + (moveEvent.clientX - start.x);
-      setSessionListWidth(
-        Math.min(
-          MAX_SESSION_LIST_WIDTH,
-          Math.max(MIN_SESSION_LIST_WIDTH, nextWidth)
+      if (!start) return;
+      const nextWidth = Math.min(
+        MAX_SESSION_LIST_WIDTH,
+        Math.max(
+          MIN_SESSION_LIST_WIDTH,
+          start.width + (moveEvent.clientX - start.x)
         )
       );
+      if (nextWidth === latestWidth) return;
+      latestWidth = nextWidth;
+      setSessionListWidth(nextWidth);
     };
 
     const handleMouseUp = () => {
       sessionListResizeStartRef.current = null;
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            SESSION_LIST_WIDTH_STORAGE_KEY,
+            String(latestWidth)
+          );
+        } catch {
+          /* ignore quota / private-mode failures */
+        }
+      }
     };
 
     document.addEventListener('mousemove', handleMouseMove);
@@ -1298,40 +1294,21 @@ export function KanbanSessionHub({
   };
   const listFills = kanbanZoneFills('list', kanbanVisibility);
 
-  const sidebarElement = (
+  const sidebarElement = sidebarData ? (
     <SessionHubSidebar
       width={sessionListWidth}
       fill={boardStyle === 'canvas' ? true : listFills}
       compactHeader={boardStyle === 'canvas'}
       isLoading={isLoading}
-      sessions={
-        boardStyle === 'canvas'
-          ? filterVisibleBotSessions(sessionsForCanvas, hideBotSessions)
-          : listActiveSessionsWithOptimisticStatus
-      }
-      archivedSessions={listArchivedSessionsWithOptimisticStatus}
-      groupedSessions={
-        boardStyle === 'canvas'
-          ? groupKanbanSessionsByStatus(sessionsForCanvas)
-          : groupedSessions
-      }
-      flatSessions={
-        boardStyle === 'canvas'
-          ? sortSessions(
-              filterKanbanSessions({
-                sessions: sessionsForCanvas,
-                workspaceFilterIds,
-                executorFilterValues,
-              }),
-              sortField
-            )
-          : flatSessions
-      }
+      sessions={sidebarData.sessions}
+      archivedSessions={sidebarData.archivedSessions}
+      groupedSessions={sidebarData.groupedSessions}
+      flatSessions={sidebarData.flatSessions}
       workspaces={workspaces}
       sortField={sortField}
       workspaceFilterIds={workspaceFilterIds}
       executorFilterValues={executorFilterValues}
-      executorFilterOptions={executorFilterOptions}
+      executorFilterOptions={sidebarData.executorFilterOptions}
       expandedSections={expandedSections}
       isDeleteMode={isDeleteMode}
       selectedSessionIdSet={selectedSessionIdSet}
@@ -1406,7 +1383,7 @@ export function KanbanSessionHub({
         />
       }
     />
-  );
+  ) : null;
 
   const monitorElement = isPulseDeckOpen ? (
     <Suspense fallback={null}>

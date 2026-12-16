@@ -101,7 +101,7 @@ export const CanvasNodeHandles = memo(function CanvasNodeHandles({
             event.stopPropagation();
           }}
           className={cn(
-            'canvas-node-connector-handle nodrag nopan absolute z-30 flex h-3 w-3 items-center justify-center rounded-full border border-primary/80 bg-background shadow-sm transition-all duration-150',
+            'canvas-node-connector-handle nodrag nopan absolute z-30 flex h-3 w-3 items-center justify-center rounded-full border border-primary/80 bg-background transition-[opacity,transform] duration-150',
             'opacity-0 group-hover/canvas-node:opacity-100 hover:scale-125 hover:bg-primary hover:opacity-100 focus:opacity-100',
             isConnectingLink === true && 'opacity-100 scale-110',
             HANDLE_POSITION_CLASSES[side]

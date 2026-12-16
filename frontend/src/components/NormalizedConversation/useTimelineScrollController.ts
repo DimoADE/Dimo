@@ -1,6 +1,8 @@
 import {
   estimateVirtualEntrySize,
   restoreTimelineScrollPositionAfterReveal,
+  shouldUpdatePaintedWindowHeight,
+  syncVirtualWindowGeometryBeforePaint,
   useTimelineExternalScrollEvents,
   useTimelinePortalReattach,
 } from './timelineScrollHelpers';
@@ -38,7 +40,6 @@ import {
   conversationTailNeedsRescue,
   findPreviousUserMessageVirtualIndex,
   findViewportAnchorVirtualIndex,
-  getVirtualWindowTranslateY,
   isConversationNearBottom,
   isVirtualizerJumpActive,
   measureScrollMargin,
@@ -131,6 +132,9 @@ export function useTimelineScrollController({
   const tailRescueBudgetRef = useRef(0);
   const tailRescueItemCountRef = useRef(0);
   const tailRescueWindowHeightRef = useRef(0);
+  const rowsRemeasuredThisFrameRef = useRef(false);
+  const rowsRemeasureResetRafRef = useRef<number | null>(null);
+  const lastMeasuredWindowHeightRef = useRef(0);
   const revealScrollRef = useRef<number | null>(null);
   const revealRestoreRafRef = useRef<number | null>(null);
   const pinToBottomRafRef = useRef<number | null>(null);
@@ -363,6 +367,14 @@ export function useTimelineScrollController({
       cancelAnchorRestore();
       cancelPinToBottomRaf();
       cancelRevealRestoreRaf();
+      if (
+        rowsRemeasureResetRafRef.current !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(rowsRemeasureResetRafRef.current);
+        rowsRemeasureResetRafRef.current = null;
+      }
+      rowsRemeasuredThisFrameRef.current = false;
     },
     [
       cancelAnchorRestore,
@@ -383,9 +395,12 @@ export function useTimelineScrollController({
 
   useEffect(() => () => cancelPendingJump(), [cancelPendingJump]);
 
+  const virtualEntriesLengthRef = useRef(virtualEntries.length);
+  virtualEntriesLengthRef.current = virtualEntries.length;
+
   const jumpToVirtualIndex = useCallback(
     (index: number, align: 'start' | 'center' | 'end' | 'auto' = 'start') => {
-      if (index < 0 || index >= virtualEntries.length) return;
+      if (index < 0 || index >= virtualEntriesLengthRef.current) return;
       cancelAnchorRestore();
       readingAnchorRef.current = null;
       cancelJumpRef.current?.();
@@ -412,7 +427,7 @@ export function useTimelineScrollController({
       };
       cancelJumpRef.current = scheduleMeasuredScrollToIndex(jump, index);
     },
-    [cancelAnchorRestore, rowVirtualizer, virtualEntries.length]
+    [cancelAnchorRestore, rowVirtualizer]
   );
 
   const hasEarlierTimeline = hasHiddenEarlierItems || hasEarlier;
@@ -789,9 +804,6 @@ export function useTimelineScrollController({
     );
   }, []);
 
-  const virtualEntriesLengthRef = useRef(virtualEntries.length);
-  virtualEntriesLengthRef.current = virtualEntries.length;
-
   const captureHiddenScrollSnapshot = useCallback(() => {
     if (hiddenScrollSnapshotRef.current?.sessionId === sessionId) return;
     const container = containerRef.current;
@@ -885,110 +897,20 @@ export function useTimelineScrollController({
     observedViewportHeightRef.current = container.clientHeight;
     let viewportWidth = container.clientWidth;
 
-    const syncVirtualWindowGeometryBeforePaint = (
-      widthChanged: boolean
-    ): void => {
-      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
-      const liveTotalSize = rowVirtualizer.getTotalSize();
-      const liveScrollMargin = measureScrollMargin(list, container);
-      const liveWindowHeight = win ? win.offsetHeight : 0;
-      if (win) {
-        setPaintedWindowHeight((current) =>
-          Math.abs(current - liveWindowHeight) > 1 ? liveWindowHeight : current
-        );
-      }
-
-      const rawFirstIndex = win?.firstElementChild?.getAttribute('data-index');
-      const firstMountedIndex =
-        rawFirstIndex != null && rawFirstIndex !== ''
-          ? Number(rawFirstIndex)
-          : NaN;
-      const mountedWindowStart = Number.isFinite(firstMountedIndex)
-        ? (rowVirtualizer.measurementsCache[firstMountedIndex]?.start ??
-          rowVirtualizer.getVirtualItems()[0]?.start)
-        : rowVirtualizer.getVirtualItems()[0]?.start;
-
-      const nextListHeight = virtualListHeightPx({
-        totalSize: liveTotalSize,
-        windowStart: mountedWindowStart,
-        scrollMargin: liveScrollMargin,
-        windowHeight: liveWindowHeight,
+    const syncGeometry = (widthChanged: boolean): void => {
+      syncVirtualWindowGeometryBeforePaint({
+        container,
+        list,
+        win,
+        widthChanged,
+        rowVirtualizer,
+        followTailRef,
+        lastScrollTopRef,
+        lastScrollHeightRef,
+        lastMeasuredWindowHeightRef,
+        setPaintedWindowHeight,
+        runProgrammaticScroll,
       });
-
-      const applyGeometry = () => {
-        const nextHeightCss = `${nextListHeight}px`;
-        if (list.style.height !== nextHeightCss) {
-          list.style.height = nextHeightCss;
-        }
-        if (win && mountedWindowStart !== undefined) {
-          const nextTransform = getVirtualWindowTranslateY(
-            mountedWindowStart,
-            liveScrollMargin
-          );
-          if (win.style.transform !== nextTransform) {
-            win.style.transform = nextTransform;
-          }
-        }
-
-        if (!widthChanged) return;
-
-        const currentViewportHeight = container.clientHeight;
-        if (currentViewportHeight <= 0) return;
-
-        const maxScroll = Math.max(
-          0,
-          container.scrollHeight - currentViewportHeight
-        );
-        const visualTop = Math.max(0, mountedWindowStart ?? liveScrollMargin);
-        const visualBottom = visualTop + liveWindowHeight;
-
-        if (followTailRef.current) {
-          const bottomPadding =
-            Number.parseFloat(getComputedStyle(container).paddingBottom) || 0;
-          const targetTop =
-            win && liveWindowHeight > 1
-              ? Math.min(
-                  Math.max(
-                    0,
-                    visualBottom + bottomPadding - currentViewportHeight
-                  ),
-                  maxScroll
-                )
-              : maxScroll;
-          if (Math.abs(container.scrollTop - targetTop) > 1) {
-            container.scrollTop = targetTop;
-          }
-          rowVirtualizer.scrollOffset = container.scrollTop;
-          lastScrollTopRef.current = container.scrollTop;
-          lastScrollHeightRef.current = container.scrollHeight;
-          return;
-        }
-
-        let nextScrollTop = Math.min(container.scrollTop, maxScroll);
-        if (win && liveWindowHeight > 1) {
-          const viewBottom = nextScrollTop + currentViewportHeight;
-          if (visualBottom <= nextScrollTop + 1) {
-            nextScrollTop = Math.min(
-              Math.max(0, visualBottom - currentViewportHeight),
-              maxScroll
-            );
-          } else if (visualTop >= viewBottom - 1) {
-            nextScrollTop = Math.min(visualTop, maxScroll);
-          }
-        }
-        if (Math.abs(nextScrollTop - container.scrollTop) > 1) {
-          container.scrollTop = nextScrollTop;
-        }
-        rowVirtualizer.scrollOffset = container.scrollTop;
-        lastScrollTopRef.current = container.scrollTop;
-        lastScrollHeightRef.current = container.scrollHeight;
-      };
-
-      if (widthChanged) {
-        runProgrammaticScroll(applyGeometry);
-      } else {
-        applyGeometry();
-      }
     };
 
     const observer = new ResizeObserver((entries) => {
@@ -1024,8 +946,14 @@ export function useTimelineScrollController({
       viewportWidth = nextWidth;
       const windowResized =
         win != null && entries.some((e) => e.target === win);
-      if (windowResized || widthChanged) {
-        syncVirtualWindowGeometryBeforePaint(widthChanged);
+      if (widthChanged) {
+        syncGeometry(true);
+      } else if (
+        windowResized &&
+        (!rowsRemeasuredThisFrameRef.current ||
+          Math.abs(win.offsetHeight - lastMeasuredWindowHeightRef.current) > 1)
+      ) {
+        syncGeometry(false);
       }
     });
     observer.observe(container);
@@ -1256,25 +1184,58 @@ export function useTimelineScrollController({
 
   const virtualStartIndex = virtualRows[0]?.index ?? -1;
   const virtualEndIndex = virtualRows[virtualRows.length - 1]?.index ?? -1;
+  const virtualStartOffset = virtualRows[0]?.start;
 
   useLayoutEffect(() => {
     const list = virtualListRef.current;
-    if (!list || virtualEntries.length === 0) return;
-    remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+    const win = virtualWindowRef.current;
+    if (list && virtualEntries.length > 0) {
+      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+      rowsRemeasuredThisFrameRef.current = true;
+      if (
+        typeof requestAnimationFrame === 'function' &&
+        rowsRemeasureResetRafRef.current === null
+      ) {
+        rowsRemeasureResetRafRef.current = requestAnimationFrame(() => {
+          rowsRemeasureResetRafRef.current = null;
+          rowsRemeasuredThisFrameRef.current = false;
+        });
+      }
+    }
+    const height = win?.offsetHeight ?? 0;
+    lastMeasuredWindowHeightRef.current = height;
+    const liveTotalSize = rowVirtualizer.getTotalSize();
+    if (list) {
+      const nextHeightCss = `${virtualListHeightPx({
+        totalSize: liveTotalSize,
+        windowStart: virtualStartOffset,
+        scrollMargin,
+        windowHeight: height,
+      })}px`;
+      if (list.style.height !== nextHeightCss) {
+        list.style.height = nextHeightCss;
+      }
+    }
+    setPaintedWindowHeight((current) =>
+      shouldUpdatePaintedWindowHeight({
+        current,
+        next: height,
+        totalSize: liveTotalSize,
+        windowStart: virtualStartOffset,
+        scrollMargin,
+      })
+        ? height
+        : current
+    );
   }, [
     rowVirtualizer,
+    scrollMargin,
     virtualEntries,
     virtualRows.length,
     virtualStartIndex,
     virtualEndIndex,
+    virtualStartOffset,
   ]);
-
-  useLayoutEffect(() => {
-    const height = virtualWindowRef.current?.offsetHeight ?? 0;
-    setPaintedWindowHeight((current) =>
-      Math.abs(current - height) > 1 ? height : current
-    );
-  }, [virtualEntries, virtualRows]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -1341,8 +1302,12 @@ export function useTimelineScrollController({
       tailRescuePassesRef.current = 0;
       tailRescueBudgetRef.current = 0;
     }
-    if (paintedWindowHeight > tailRescueWindowHeightRef.current + 1) {
-      tailRescueWindowHeightRef.current = paintedWindowHeight;
+    const effectiveWindowHeight = Math.max(
+      paintedWindowHeight,
+      lastMeasuredWindowHeightRef.current
+    );
+    if (effectiveWindowHeight > tailRescueWindowHeightRef.current + 1) {
+      tailRescueWindowHeightRef.current = effectiveWindowHeight;
       tailRescuePassesRef.current = 0;
     }
     const container = containerRef.current;

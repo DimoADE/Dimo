@@ -77,6 +77,8 @@ export function ConversationSelectionToolbar({
     });
   }, [hide, rootRef]);
 
+  const isOpen = state !== null;
+
   useEffect(() => {
     const onMouseUp = (event: MouseEvent) => {
       if (
@@ -110,18 +112,24 @@ export function ConversationSelectionToolbar({
         syncFromSelection();
       }
     };
-    const onScroll = () => hide();
     document.addEventListener('mouseup', onMouseUp);
     document.addEventListener('keyup', onKeyUp);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
     return () => {
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onScroll);
     };
   }, [hide, syncFromSelection]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onScrollOrResize = () => hide();
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [hide, isOpen]);
 
   useEffect(() => {
     if (annotating) {

@@ -2220,4 +2220,342 @@ describe('WebTransport', () => {
 
     transport.destroy();
   });
+
+  it('multiplexes concurrent host_event listeners on the same channel with ref-counted attach/detach and re-attach', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const received1: unknown[] = [];
+    const received2: unknown[] = [];
+    const received3: unknown[] = [];
+    const sharedHandler = vi.fn((payload: unknown) => received3.push(payload));
+
+    const [unlisten1, unlisten2, unlisten3a, unlisten3b] = await Promise.all([
+      transport.listen('agent-events', (payload) => received1.push(payload)),
+      transport.listen('agent-events', (payload) => received2.push(payload)),
+      transport.listen('agent-events', sharedHandler),
+      transport.listen('agent-events', sharedHandler),
+    ]);
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+
+    const parsedFrames = () => socket.sent.map((raw) => JSON.parse(raw));
+    const initialAttaches = parsedFrames().filter((f) => f.type === 'attach');
+    expect(initialAttaches).toHaveLength(1);
+    expect(initialAttaches[0].request.channel).toBe('agent-events');
+    const firstSubId = initialAttaches[0].request.subscription_id as string;
+
+    socket.message({
+      type: 'event',
+      subscription_id: firstSubId,
+      event: { sequence: 1, kind: 'agent-events', payload: { seq: 1 } },
+    });
+    await flushMicrotasks();
+
+    expect(received1).toEqual([{ seq: 1 }]);
+    expect(received2).toEqual([{ seq: 1 }]);
+    expect(received3).toEqual([{ seq: 1 }, { seq: 1 }]);
+
+    // Unsubscribing 1 of 4 (plus an idempotent repeat call) must NOT send detach.
+    unlisten1();
+    unlisten1();
+    expect(parsedFrames().filter((f) => f.type === 'detach')).toHaveLength(0);
+
+    // Removing one registration of the duplicate callback keeps the other active.
+    unlisten3a();
+    expect(parsedFrames().filter((f) => f.type === 'detach')).toHaveLength(0);
+
+    socket.message({
+      type: 'event',
+      subscription_id: firstSubId,
+      event: { sequence: 2, kind: 'agent-events', payload: { seq: 2 } },
+    });
+    await flushMicrotasks();
+
+    expect(received1).toEqual([{ seq: 1 }]);
+    expect(received2).toEqual([{ seq: 1 }, { seq: 2 }]);
+    expect(received3).toEqual([{ seq: 1 }, { seq: 1 }, { seq: 2 }]);
+
+    // Unsubscribing remaining listeners sends exactly 1 detach on the final one.
+    unlisten2();
+    expect(parsedFrames().filter((f) => f.type === 'detach')).toHaveLength(0);
+
+    unlisten3b();
+    const detaches = parsedFrames().filter((f) => f.type === 'detach');
+    expect(detaches).toHaveLength(1);
+    expect(detaches[0].subscription_id).toBe(firstSubId);
+
+    // Re-subscribing after full detach sends a fresh attach with a new subscription_id.
+    const receivedAfterReattach: unknown[] = [];
+    const reattachPromise = transport.listen('agent-events', (payload) => {
+      receivedAfterReattach.push(payload);
+    });
+    const allAttaches = parsedFrames().filter((f) => f.type === 'attach');
+    expect(allAttaches).toHaveLength(2);
+    const secondSubId = allAttaches[1].request.subscription_id as string;
+    expect(secondSubId).not.toBe(firstSubId);
+
+    socket.message({ type: 'ready', subscription_id: secondSubId });
+    const unlistenReattached = await reattachPromise;
+
+    socket.message({
+      type: 'event',
+      subscription_id: secondSubId,
+      event: { sequence: 1, kind: 'agent-events', payload: { seq: 3 } },
+    });
+    await flushMicrotasks();
+    expect(receivedAfterReattach).toEqual([{ seq: 3 }]);
+
+    unlistenReattached();
+    transport.destroy();
+  });
+
+  it('deduplicates concurrent in-flight attach on an open socket and survives caller 1 unsubscribing before caller 2 resolves', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    // Establish an already-open socket via an unrelated anchor channel.
+    const stopAnchor = await transport.listen('anchor-channel', () => {});
+    await flushMicrotasks();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    const anchorAttach = JSON.parse(socket.sent[0]!);
+    socket.message({
+      type: 'ready',
+      subscription_id: anchorAttach.request.subscription_id,
+    });
+
+    const received1: unknown[] = [];
+    const received2: unknown[] = [];
+    const received3: unknown[] = [];
+
+    // Three concurrent callers subscribe while the socket is OPEN before `ready` arrives.
+    const p1 = transport.listen('conversation-events:c1', (p) =>
+      received1.push(p)
+    );
+    const p2 = transport.listen('conversation-events:c1', (p) =>
+      received2.push(p)
+    );
+    const p3 = transport.listen('conversation-events:c1', (p) =>
+      received3.push(p)
+    );
+
+    const channelAttaches = socket.sent
+      .map((raw) => JSON.parse(raw))
+      .filter(
+        (f) =>
+          f.type === 'attach' && f.request.channel === 'conversation-events:c1'
+      );
+    expect(channelAttaches).toHaveLength(1);
+    const subId = channelAttaches[0].request.subscription_id as string;
+
+    // Caller 1 immediately unsubscribes in its first `.then()` before p2/p3 continuations run.
+    let unlisten1Ran = false;
+    const p1Unsubscribed = p1.then((unlisten1) => {
+      unlisten1();
+      unlisten1Ran = true;
+    });
+
+    socket.message({ type: 'ready', subscription_id: subId });
+    await p1Unsubscribed;
+    const [unlisten2, unlisten3] = await Promise.all([p2, p3]);
+    expect(unlisten1Ran).toBe(true);
+
+    // Must NOT have sent detach while callers 2 and 3 remain active.
+    const detachesSoFar = socket.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type === 'detach' && f.subscription_id === subId);
+    expect(detachesSoFar).toHaveLength(0);
+
+    socket.message({
+      type: 'event',
+      subscription_id: subId,
+      event: {
+        sequence: 1,
+        kind: 'conversation-events:c1',
+        payload: 'msg-1',
+      },
+    });
+    await flushMicrotasks();
+
+    expect(received1).toEqual([]);
+    expect(received2).toEqual(['msg-1']);
+    expect(received3).toEqual(['msg-1']);
+
+    unlisten2();
+    unlisten3();
+    const finalDetaches = socket.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type === 'detach' && f.subscription_id === subId);
+    expect(finalDetaches).toHaveLength(1);
+
+    stopAnchor();
+    transport.destroy();
+  });
+
+  it('isolates throwing listeners and handles unsubscribes during event dispatch safely', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const received2: unknown[] = [];
+    const received3: unknown[] = [];
+    const siblingStop: { unlisten2?: () => void } = {};
+
+    const unlisten1 = await transport.listen('dispatch-safety', (payload) => {
+      // Unsubscribe sibling 2 mid-dispatch and throw — sibling 3 must still receive payload.
+      siblingStop.unlisten2?.();
+      throw new Error(`listener failure for ${String(payload)}`);
+    });
+    siblingStop.unlisten2 = await transport.listen(
+      'dispatch-safety',
+      (payload) => {
+        received2.push(payload);
+      }
+    );
+    const unlisten3 = await transport.listen('dispatch-safety', (payload) => {
+      received3.push(payload);
+    });
+    await flushMicrotasks();
+
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    const subId = JSON.parse(socket.sent[0]!).request.subscription_id as string;
+
+    socket.message({
+      type: 'event',
+      subscription_id: subId,
+      event: { sequence: 1, kind: 'dispatch-safety', payload: 'first' },
+    });
+    await flushMicrotasks();
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(received2).toEqual([]);
+    expect(received3).toEqual(['first']);
+
+    // Subscription must still be healthy after a listener threw.
+    unlisten1();
+    socket.message({
+      type: 'event',
+      subscription_id: subId,
+      event: { sequence: 2, kind: 'dispatch-safety', payload: 'second' },
+    });
+    await flushMicrotasks();
+    expect(received3).toEqual(['first', 'second']);
+
+    // Last listener unsubscribing during dispatch sends detach cleanly.
+    const unlistenSelf = await transport.listen('dispatch-safety', () => {
+      unlisten3?.();
+      unlistenSelf();
+    });
+    socket.message({
+      type: 'event',
+      subscription_id: subId,
+      event: { sequence: 3, kind: 'dispatch-safety', payload: 'third' },
+    });
+    await flushMicrotasks();
+
+    const detaches = socket.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type === 'detach' && f.subscription_id === subId);
+    expect(detaches).toHaveLength(1);
+
+    errorSpy.mockRestore();
+    transport.destroy();
+  });
+
+  it('re-attaches each active unique host_event channel only once after socket reconnect', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const a1 = vi.fn();
+    const a2 = vi.fn();
+    const a3 = vi.fn();
+    const b1 = vi.fn();
+    const b2 = vi.fn();
+
+    const stops = await Promise.all([
+      transport.listen('agent-events', a1),
+      transport.listen('agent-events', a2),
+      transport.listen('agent-events', a3),
+      transport.listen('projects-changed', b1),
+      transport.listen('projects-changed', b2),
+    ]);
+    await flushMicrotasks();
+
+    const socket1 = MockWebSocket.instances[0]!;
+    socket1.open();
+    const initialAttaches = socket1.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type === 'attach');
+    expect(initialAttaches).toHaveLength(2);
+
+    socket1.drop();
+    await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const socket2 = MockWebSocket.instances[1]!;
+    socket2.open();
+
+    const reattaches = socket2.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type === 'attach');
+    expect(reattaches).toHaveLength(2);
+    const agentAttach = reattaches.find(
+      (f) => f.request.channel === 'agent-events'
+    );
+    const projectsAttach = reattaches.find(
+      (f) => f.request.channel === 'projects-changed'
+    );
+    expect(agentAttach).toBeDefined();
+    expect(projectsAttach).toBeDefined();
+
+    socket2.message({
+      type: 'event',
+      subscription_id: agentAttach.request.subscription_id,
+      event: { sequence: 1, kind: 'agent-events', payload: 'reconnected-a' },
+    });
+    socket2.message({
+      type: 'event',
+      subscription_id: projectsAttach.request.subscription_id,
+      event: {
+        sequence: 1,
+        kind: 'projects-changed',
+        payload: 'reconnected-b',
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(a1).toHaveBeenCalledWith('reconnected-a');
+    expect(a2).toHaveBeenCalledWith('reconnected-a');
+    expect(a3).toHaveBeenCalledWith('reconnected-a');
+    expect(b1).toHaveBeenCalledWith('reconnected-b');
+    expect(b2).toHaveBeenCalledWith('reconnected-b');
+
+    for (const stop of stops) {
+      stop();
+    }
+    transport.destroy();
+  });
 });

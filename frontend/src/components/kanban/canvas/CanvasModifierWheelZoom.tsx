@@ -62,6 +62,16 @@ function flushPendingCanvasDirectPan(domNode: HTMLElement): Viewport | null {
   return null;
 }
 
+const ZOOM_SETTLE_MS = 100;
+
+export interface CanvasModifierWheelZoomProps {
+  minZoom: number;
+  maxZoom: number;
+  getLiveViewport?: () => Viewport;
+  onZoomFrame?: (next: Viewport) => void;
+  onZoomSettle?: (finalViewport: Viewport) => void;
+}
+
 /**
  * React Flow refuses wheel gestures whose target sits inside `.nowheel`.
  * Expanded canvas nodes use that class so a plain scroll moves the thread
@@ -71,24 +81,32 @@ function flushPendingCanvasDirectPan(domNode: HTMLElement): Viewport | null {
 export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
   minZoom,
   maxZoom,
-}: {
-  minZoom: number;
-  maxZoom: number;
-}) {
+  getLiveViewport,
+  onZoomFrame,
+  onZoomSettle,
+}: CanvasModifierWheelZoomProps) {
   const { getViewport, setViewport } = useReactFlow();
   const domNode = useStore((state) => state.domNode);
   const getViewportRef = useRef(getViewport);
   const setViewportRef = useRef(setViewport);
+  const getLiveViewportRef = useRef(getLiveViewport);
+  const onZoomFrameRef = useRef(onZoomFrame);
+  const onZoomSettleRef = useRef(onZoomSettle);
   getViewportRef.current = getViewport;
   setViewportRef.current = setViewport;
+  getLiveViewportRef.current = getLiveViewport;
+  onZoomFrameRef.current = onZoomFrame;
+  onZoomSettleRef.current = onZoomSettle;
 
   useEffect(() => {
     if (!domNode) return;
 
     let cachedBounds: DOMRect | null = null;
     let rafId: number | null = null;
+    let settleTimerId: number | null = null;
     let lastAppliedViewport: Viewport | null = null;
     let pendingViewport: Viewport | null = null;
+    let hasUnsettledDirectZoom = false;
 
     const invalidateBounds = () => {
       cachedBounds = null;
@@ -101,21 +119,35 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
     resizeObserver?.observe(domNode);
     window.addEventListener('resize', invalidateBounds);
 
+    const clearSettleTimer = () => {
+      if (settleTimerId !== null) {
+        window.clearTimeout(settleTimerId);
+        settleTimerId = null;
+      }
+    };
+
+    const applyViewportFrame = (next: Viewport) => {
+      lastAppliedViewport = next;
+      if (onZoomFrameRef.current && onZoomSettleRef.current) {
+        hasUnsettledDirectZoom = true;
+        onZoomFrameRef.current(next);
+      } else {
+        void setViewportRef.current(next);
+      }
+    };
+
     const flushZoomFrame = () => {
       rafId = null;
       const next = pendingViewport;
       pendingViewport = null;
       if (!next) {
-        lastAppliedViewport = null;
-        cachedBounds = null;
         return;
       }
-      lastAppliedViewport = next;
-      void setViewportRef.current(next);
-      rafId = window.requestAnimationFrame(flushZoomFrame);
+      applyViewportFrame(next);
     };
 
-    const flushPendingZoom = () => {
+    const settleZoom = () => {
+      settleTimerId = null;
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
@@ -123,10 +155,27 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
       if (pendingViewport) {
         const next = pendingViewport;
         pendingViewport = null;
-        void setViewportRef.current(next);
+        lastAppliedViewport = next;
+        if (onZoomFrameRef.current && onZoomSettleRef.current) {
+          hasUnsettledDirectZoom = true;
+        } else {
+          void setViewportRef.current(next);
+        }
       }
+      const finalViewport = lastAppliedViewport;
+      const shouldSettleDirect =
+        hasUnsettledDirectZoom && Boolean(finalViewport);
+      hasUnsettledDirectZoom = false;
       lastAppliedViewport = null;
       cachedBounds = null;
+      if (shouldSettleDirect && finalViewport) {
+        onZoomSettleRef.current?.(finalViewport);
+      }
+    };
+
+    const flushPendingZoom = () => {
+      clearSettleTimer();
+      settleZoom();
     };
 
     const zoomFlushEntry = { domNode, flush: flushPendingZoom };
@@ -147,7 +196,11 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
         cachedBounds = domNode.getBoundingClientRect();
       }
       const baseViewport =
-        pendingViewport ?? lastAppliedViewport ?? getViewportRef.current();
+        pendingViewport ??
+        lastAppliedViewport ??
+        (getLiveViewportRef.current
+          ? getLiveViewportRef.current()
+          : getViewportRef.current());
       const next = nextCanvasModifierZoom({
         viewport: baseViewport,
         pointerX: event.clientX - cachedBounds.left,
@@ -159,14 +212,24 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
         maxZoom,
       });
 
-      if (rafId === null) {
-        lastAppliedViewport = next;
-        pendingViewport = null;
-        void setViewportRef.current(next);
-        rafId = window.requestAnimationFrame(flushZoomFrame);
-      } else {
-        pendingViewport = next;
+      if (next === baseViewport) {
+        if (
+          hasUnsettledDirectZoom ||
+          pendingViewport !== null ||
+          lastAppliedViewport !== null
+        ) {
+          clearSettleTimer();
+          settleTimerId = window.setTimeout(settleZoom, ZOOM_SETTLE_MS);
+        }
+        return;
       }
+
+      pendingViewport = next;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushZoomFrame);
+      }
+      clearSettleTimer();
+      settleTimerId = window.setTimeout(settleZoom, ZOOM_SETTLE_MS);
     };
 
     domNode.addEventListener('wheel', onWheel, {
@@ -175,9 +238,7 @@ export const CanvasModifierWheelZoom = memo(function CanvasModifierWheelZoom({
     });
     return () => {
       modifierZoomFlushEntries.delete(zoomFlushEntry);
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
+      flushPendingZoom();
       resizeObserver?.disconnect();
       window.removeEventListener('resize', invalidateBounds);
       domNode.removeEventListener('wheel', onWheel, { capture: true });

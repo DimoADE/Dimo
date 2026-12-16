@@ -53,6 +53,7 @@ import {
   WebTransportError,
   acquireWsAuthSubprotocolWithContext,
   applyBackoffJitter,
+  disposeHostEventChannels,
   globalReconnectListeners,
   isNonRetryableWsSetupError,
   listenHostEventWithContext,
@@ -64,6 +65,7 @@ import {
   type ActiveSubscription,
   type CommandResponse,
   type ErrorEnvelope,
+  type HostEventChannelEntry,
   type RouteChangeInfo,
   type RouteKind,
   type WebTransportCallOptions,
@@ -129,6 +131,7 @@ export class WebTransport implements BackendTransport {
   private visibilityListener: (() => void) | undefined;
   private onlineListener: (() => void) | undefined;
   private readonly subscriptions = new Map<string, ActiveSubscription>();
+  private readonly hostEventChannels = new Map<string, HostEventChannelEntry>();
   private readonly readyResolvers = new Map<string, () => void>();
   private capabilitiesCache: ServerCapabilities | undefined;
   private capabilitiesPromise: Promise<ServerCapabilities> | undefined;
@@ -503,6 +506,7 @@ export class WebTransport implements BackendTransport {
       new WebTransportError('transport destroyed', 'transport_closed', true),
       true
     );
+    disposeHostEventChannels(this.hostEventChannels);
     for (const resolve of this.readyResolvers.values()) {
       resolve();
     }
@@ -1186,6 +1190,7 @@ export class WebTransport implements BackendTransport {
         readyResolvers: this.readyResolvers,
         resolveReady: (subscriptionId) => this.resolveReady(subscriptionId),
         subscribe: (request) => this.subscribe(request),
+        channels: this.hostEventChannels,
       },
       channel,
       handler

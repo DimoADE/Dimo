@@ -646,64 +646,88 @@ describe('SessionCanvasView', () => {
       })
     );
 
-    const { container } = renderCanvas(
-      <SessionCanvasView
-        projectId="p1"
-        sessions={[session('alpha', new Date().toISOString())]}
-        listWidth={280}
-        list={<div>list</div>}
-      />
-    );
-
-    const getLineCoords = () => {
-      const line = container.querySelector('line.canvas-session-link');
-      expect(line).not.toBeNull();
-      return {
-        x1: Number(line?.getAttribute('x1')),
-        y1: Number(line?.getAttribute('y1')),
-        x2: Number(line?.getAttribute('x2')),
-        y2: Number(line?.getAttribute('y2')),
-      };
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const cancelSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => {});
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift();
+        cb?.(performance.now());
+      }
     };
 
-    const initial = getLineCoords();
-    expect(initial.x2).toBe(700 + 760 / 2);
+    try {
+      const { container } = renderCanvas(
+        <SessionCanvasView
+          projectId="p1"
+          sessions={[session('alpha', new Date().toISOString())]}
+          listWidth={280}
+          list={<div>list</div>}
+        />
+      );
 
-    act(() => {
-      latestOnNodesChange?.([
-        {
-          id: 'session-win-1',
-          type: 'position',
-          dragging: true,
-          position: { x: 920, y: 260 },
-        },
-      ]);
-    });
+      const getLineCoords = () => {
+        const line = container.querySelector('line.canvas-session-link');
+        expect(line).not.toBeNull();
+        return {
+          x1: Number(line?.getAttribute('x1')),
+          y1: Number(line?.getAttribute('y1')),
+          x2: Number(line?.getAttribute('x2')),
+          y2: Number(line?.getAttribute('y2')),
+        };
+      };
 
-    expect(getLineCoords()).toEqual({
-      x1: initial.x1,
-      y1: initial.y1,
-      x2: initial.x2 + (920 - 700),
-      y2: initial.y2 + (260 - 100),
-    });
+      const initial = getLineCoords();
+      expect(initial.x2).toBe(700 + 760 / 2);
 
-    act(() => {
-      latestOnNodesChange?.([
-        {
-          id: 'session-group-1',
-          type: 'position',
-          dragging: true,
-          position: { x: 110, y: 140 },
-        },
-      ]);
-    });
+      act(() => {
+        latestOnNodesChange?.([
+          {
+            id: 'session-win-1',
+            type: 'position',
+            dragging: true,
+            position: { x: 920, y: 260 },
+          },
+        ]);
+        flushRaf();
+      });
 
-    expect(getLineCoords()).toEqual({
-      x1: initial.x1 + (110 - 10),
-      y1: initial.y1 + (140 - 20),
-      x2: initial.x2 + (920 - 700),
-      y2: initial.y2 + (260 - 100),
-    });
+      expect(getLineCoords()).toEqual({
+        x1: initial.x1,
+        y1: initial.y1,
+        x2: initial.x2 + (920 - 700),
+        y2: initial.y2 + (260 - 100),
+      });
+
+      act(() => {
+        latestOnNodesChange?.([
+          {
+            id: 'session-group-1',
+            type: 'position',
+            dragging: true,
+            position: { x: 110, y: 140 },
+          },
+        ]);
+        flushRaf();
+      });
+
+      expect(getLineCoords()).toEqual({
+        x1: initial.x1 + (110 - 10),
+        y1: initial.y1 + (140 - 20),
+        x2: initial.x2 + (920 - 700),
+        y2: initial.y2 + (260 - 100),
+      });
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 
   it('creates panel nodes from the dock + menu, links child nodes to parent nodes, and disconnects links via the centered X button', async () => {

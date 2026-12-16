@@ -232,8 +232,19 @@ function parseViewport(value: unknown): SessionCanvasViewport | null {
 }
 
 export const CANVAS_DOCUMENT_SAVE_DELAY_MS = 500;
+const LOCAL_PER_PROJECT_IDLE_TIMEOUT_MS = 1000;
 const LOCAL_BUNDLE_IDLE_TIMEOUT_MS = 1500;
 const LOCAL_BUNDLE_FALLBACK_DELAY_MS = 100;
+
+interface PendingPerProjectWrite {
+  key: string;
+  stored: Record<string, unknown>;
+  baseRaw: string | null;
+}
+
+const pendingPerProjectWrites = new Map<string, PendingPerProjectWrite>();
+let idlePerProjectWriteId: number | null = null;
+let unloadFlushRegistered = false;
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingBundle: Record<string, unknown> | null = null;
@@ -246,6 +257,102 @@ let idleBundleWriteHandle:
   | { kind: 'idle'; id: number }
   | { kind: 'timeout'; id: ReturnType<typeof setTimeout> }
   | null = null;
+
+function ensureUnloadFlushRegistered(): void {
+  if (unloadFlushRegistered || typeof window === 'undefined') return;
+  unloadFlushRegistered = true;
+  const handleFlush = () => {
+    flushCanvasDocumentPersist();
+  };
+  window.addEventListener('pagehide', handleFlush);
+  window.addEventListener('beforeunload', handleFlush);
+}
+
+function safeGetItem(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function hasPerProjectStorageDiverged(entry: PendingPerProjectWrite): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const currentRaw = localStorage.getItem(entry.key);
+    if (currentRaw !== entry.baseRaw) return true;
+    if (entry.baseRaw === null && localStorage.length === 0) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function cancelIdlePerProjectWrite(): void {
+  if (idlePerProjectWriteId === null) return;
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.cancelIdleCallback === 'function'
+  ) {
+    window.cancelIdleCallback(idlePerProjectWriteId);
+  }
+  idlePerProjectWriteId = null;
+}
+
+function flushPerProjectWrites(): void {
+  cancelIdlePerProjectWrite();
+  if (pendingPerProjectWrites.size === 0) return;
+  const entries = [...pendingPerProjectWrites.values()];
+  pendingPerProjectWrites.clear();
+  for (const entry of entries) {
+    if (hasPerProjectStorageDiverged(entry)) continue;
+    writeJson(entry.key, entry.stored);
+  }
+}
+
+function schedulePerProjectWrite(
+  projectId: string,
+  stored: Record<string, unknown>
+): void {
+  const key = documentKey(projectId);
+  if (
+    typeof window === 'undefined' ||
+    typeof window.requestIdleCallback !== 'function'
+  ) {
+    pendingPerProjectWrites.delete(projectId);
+    writeJson(key, stored);
+    return;
+  }
+  ensureUnloadFlushRegistered();
+  const existing = pendingPerProjectWrites.get(projectId);
+  const baseRaw =
+    existing && !hasPerProjectStorageDiverged(existing)
+      ? existing.baseRaw
+      : safeGetItem(key);
+  pendingPerProjectWrites.set(projectId, { key, stored, baseRaw });
+  if (idlePerProjectWriteId === null) {
+    idlePerProjectWriteId = window.requestIdleCallback(
+      () => {
+        idlePerProjectWriteId = null;
+        flushPerProjectWrites();
+      },
+      { timeout: LOCAL_PER_PROJECT_IDLE_TIMEOUT_MS }
+    );
+  }
+}
+
+function readPendingPerProject(
+  projectId: string
+): Record<string, unknown> | null {
+  const entry = pendingPerProjectWrites.get(projectId);
+  if (!entry) return null;
+  if (hasPerProjectStorageDiverged(entry)) {
+    pendingPerProjectWrites.delete(projectId);
+    return null;
+  }
+  return entry.stored;
+}
 
 function readBundleRaw(): string | null {
   if (typeof window === 'undefined') return null;
@@ -341,6 +448,7 @@ function flushLocalBundleWrite(): void {
 }
 
 function scheduleLocalBundleWrite(bundle: Record<string, unknown>): void {
+  ensureUnloadFlushRegistered();
   // Seed CANVAS_BUNDLE_KEY synchronously when absent so every subsequent
   // deferred write holds a non-null CAS base string and can reliably detect
   // external localStorage.clear() or cross-tab mutations.
@@ -392,6 +500,7 @@ function scheduleBundlePersist(bundle: Record<string, unknown>) {
 }
 
 export function flushCanvasDocumentPersist(): void {
+  flushPerProjectWrites();
   flushLocalBundleWrite();
   if (persistTimer == null) return;
   clearTimeout(persistTimer);
@@ -404,6 +513,8 @@ export function flushCanvasDocumentPersist(): void {
 }
 
 export function cancelPendingCanvasPersist(): void {
+  cancelIdlePerProjectWrite();
+  pendingPerProjectWrites.clear();
   cancelIdleBundleWrite();
   pendingLocalBundleWrite = null;
   pendingBundleBaseRaw = null;
@@ -545,8 +656,6 @@ function serializeWorkspace(
   }
 
   return {
-    ...active.document,
-    relativeChildren: true,
     version: 2,
     activeCanvasId: active.id,
     canvases: normalizedCanvases,
@@ -587,7 +696,8 @@ export function loadCanvasWorkspace(projectId: string): SessionCanvasWorkspace {
   if (!projectId) return createDefaultWorkspace({ ...DEFAULT_CANVAS_DOCUMENT });
   // Per-project key is written on every save and is not part of settings sync.
   // A stale preference bundle must not replace it.
-  const perProject = readJson(documentKey(projectId));
+  const perProject =
+    readPendingPerProject(projectId) ?? readJson(documentKey(projectId));
   const bundled =
     perProject === null ? readStoredBundle()[projectId] : undefined;
   return parseWorkspace(perProject ?? bundled);
@@ -600,7 +710,7 @@ export function saveCanvasWorkspace(
 ): number {
   if (!projectId) return 0;
   const stored = serializeWorkspace(workspace);
-  writeJson(documentKey(projectId), stored);
+  schedulePerProjectWrite(projectId, stored);
   const bundle = readStoredBundle();
   bundle[projectId] = stored;
   cachedBundle = { ...bundle };

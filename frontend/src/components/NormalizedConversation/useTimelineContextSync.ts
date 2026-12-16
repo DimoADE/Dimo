@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { SetURLSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
@@ -6,14 +6,18 @@ import type {
   AgentKind,
   AgentPermissionResponse,
   AgentSessionConfigOption,
+  ConversationPermissionView,
   DeliveryChannel,
   MessageTurn,
   TimelineRow,
 } from 'shared/types';
+import type { PatchTypeWithKey } from '@/hooks/conversationEntries';
 import type { WorkspaceWithSession } from '@/types/attempt';
 import {
-  useOptionalConversationStatus,
+  statusNoticesEqual,
+  useOptionalConversationStatusActions,
   type ConversationStatusNotice,
+  type PendingConversationPermission,
 } from '@/contexts/ConversationStatusContext';
 import { useOptionalEntriesActions } from '@/contexts/EntriesContext';
 import { publishLiveSessionControls } from '@/features/agents/sessionControlsQuery';
@@ -55,6 +59,109 @@ const EMPTY_TIMELINE_SESSION_MODES: ConversationSessionModesState = {
   modes: [],
 };
 const EMPTY_TIMELINE_CONFIG_OPTIONS: AgentSessionConfigOption[] = [];
+const EMPTY_STATUS_NOTICES: ConversationStatusNotice[] = [];
+const EMPTY_COMPOSER_PERMISSIONS: PendingConversationPermission[] = [];
+
+function isSameStreamingAssistantNonTextShape(
+  prevTurn: ConversationTimelineTurn,
+  nextTurn: ConversationTimelineTurn
+): boolean {
+  if (
+    prevTurn.key !== nextTurn.key ||
+    prevTurn.phase !== 'streaming' ||
+    nextTurn.phase !== 'streaming' ||
+    prevTurn.turn.role !== 'assistant' ||
+    nextTurn.turn.role !== 'assistant' ||
+    prevTurn.turn.id !== nextTurn.turn.id
+  ) {
+    return false;
+  }
+  const prevBlocks = prevTurn.turn.blocks;
+  const nextBlocks = nextTurn.turn.blocks;
+  if (prevBlocks.length !== nextBlocks.length) return false;
+  for (let i = 0; i < prevBlocks.length; i += 1) {
+    const prevBlock = prevBlocks[i]!;
+    const nextBlock = nextBlocks[i]!;
+    if (prevBlock === nextBlock) continue;
+    if (prevBlock.type !== nextBlock.type) return false;
+    if (prevBlock.type === 'text' || prevBlock.type === 'thinking') continue;
+    return false;
+  }
+  return true;
+}
+
+function sameTurnErrorRows(
+  prevSideRows: TimelineRow[],
+  nextSideRows: TimelineRow[]
+): boolean {
+  if (prevSideRows === nextSideRows) return true;
+  let prevIdx = 0;
+  let nextIdx = 0;
+  while (prevIdx < prevSideRows.length || nextIdx < nextSideRows.length) {
+    while (
+      prevIdx < prevSideRows.length &&
+      prevSideRows[prevIdx]!.row.kind !== 'turn_error'
+    ) {
+      prevIdx += 1;
+    }
+    while (
+      nextIdx < nextSideRows.length &&
+      nextSideRows[nextIdx]!.row.kind !== 'turn_error'
+    ) {
+      nextIdx += 1;
+    }
+    const prevDone = prevIdx >= prevSideRows.length;
+    const nextDone = nextIdx >= nextSideRows.length;
+    if (prevDone && nextDone) return true;
+    if (prevDone !== nextDone) return false;
+    if (prevSideRows[prevIdx] !== nextSideRows[nextIdx]) return false;
+    prevIdx += 1;
+    nextIdx += 1;
+  }
+  return true;
+}
+
+function samePermissionList(
+  prev: ConversationPermissionView[],
+  next: ConversationPermissionView[]
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) return false;
+  }
+  return true;
+}
+
+function isPureStreamingTextDelta(
+  prev: {
+    timeline: ConversationTimelineTurn[];
+    sideRows: TimelineRow[];
+    pendingPermissions: ConversationPermissionView[];
+  },
+  next: {
+    timeline: ConversationTimelineTurn[];
+    sideRows: TimelineRow[];
+    pendingPermissions: ConversationPermissionView[];
+  }
+): boolean {
+  if (!samePermissionList(prev.pendingPermissions, next.pendingPermissions)) {
+    return false;
+  }
+  if (!sameTurnErrorRows(prev.sideRows, next.sideRows)) {
+    return false;
+  }
+  if (prev.timeline.length !== next.timeline.length) return false;
+  for (let i = 0; i < prev.timeline.length; i += 1) {
+    const prevRow = prev.timeline[i]!;
+    const nextRow = next.timeline[i]!;
+    if (prevRow === nextRow) continue;
+    if (!isSameStreamingAssistantNonTextShape(prevRow, nextRow)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 type QuestionRow = Extract<TimelineRow['row'], { kind: 'question_request' }>;
 type RuntimeStatusSnapshot = ReturnType<typeof conversationRuntimeStatus>;
@@ -146,7 +253,7 @@ export function useTimelineContextSync({
 }) {
   const queryClient = useQueryClient();
   const entries = useOptionalEntriesActions();
-  const conversationStatus = useOptionalConversationStatus();
+  const conversationStatus = useOptionalConversationStatusActions();
 
   const setConversationStatusNotices = conversationStatus?.setNotices;
   const setSessionBindReady = conversationStatus?.setSessionBindReady;
@@ -294,11 +401,30 @@ export function useTimelineContextSync({
     () => timeline.map((row) => row.turn),
     [timeline]
   );
-  const composerUserMessageHistory = useMemo(
-    () =>
-      composerMessageHistoryFromTurns(timelineTurns, isContextCompactPrompt),
-    [timelineTurns]
-  );
+  const prevUserHistoryRef = useRef<{
+    userTurns: MessageTurn[];
+    history: string[];
+  } | null>(null);
+  const composerUserMessageHistory = useMemo(() => {
+    const userTurns: MessageTurn[] = [];
+    for (const row of timeline) {
+      if (row.turn.role === 'user') userTurns.push(row.turn);
+    }
+    const prev = prevUserHistoryRef.current;
+    if (
+      prev &&
+      prev.userTurns.length === userTurns.length &&
+      prev.userTurns.every((turn, index) => turn === userTurns[index])
+    ) {
+      return prev.history;
+    }
+    const history = composerMessageHistoryFromTurns(
+      userTurns,
+      isContextCompactPrompt
+    );
+    prevUserHistoryRef.current = { userTurns, history };
+    return history;
+  }, [timeline]);
   useEffect(() => {
     setUserMessageHistory?.(composerUserMessageHistory);
   }, [composerUserMessageHistory, setUserMessageHistory]);
@@ -365,10 +491,37 @@ export function useTimelineContextSync({
   );
 
   const setEntries = entries?.setEntries;
-  const composerEntries = useMemo(
-    () => timelineToPatchEntries(timeline, sideRows, pendingPermissions),
-    [pendingPermissions, sideRows, timeline]
-  );
+  const prevComposerEntriesRef = useRef<{
+    timeline: ConversationTimelineTurn[];
+    sideRows: TimelineRow[];
+    pendingPermissions: ConversationPermissionView[];
+    entries: PatchTypeWithKey[];
+  } | null>(null);
+  const composerEntries = useMemo(() => {
+    const prev = prevComposerEntriesRef.current;
+    if (
+      prev &&
+      isPureStreamingTextDelta(prev, {
+        timeline,
+        sideRows,
+        pendingPermissions,
+      })
+    ) {
+      return prev.entries;
+    }
+    const nextEntries = timelineToPatchEntries(
+      timeline,
+      sideRows,
+      pendingPermissions
+    );
+    prevComposerEntriesRef.current = {
+      timeline,
+      sideRows,
+      pendingPermissions,
+      entries: nextEntries,
+    };
+    return nextEntries;
+  }, [pendingPermissions, sideRows, timeline]);
   useEffect(() => {
     setEntries?.(composerEntries);
   }, [composerEntries, setEntries]);
@@ -496,6 +649,13 @@ export function useTimelineContextSync({
     ]
   );
 
+  const userOrdinalByKeyRef = useRef(userOrdinalByKey);
+  userOrdinalByKeyRef.current = userOrdinalByKey;
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+  const prevStatusNoticesRef =
+    useRef<ConversationStatusNotice[]>(EMPTY_STATUS_NOTICES);
+
   const statusNotices = useMemo(() => {
     const notices: ConversationStatusNotice[] = [];
     const pushSessionNotice = (row: TimelineRow | undefined) => {
@@ -519,7 +679,7 @@ export function useTimelineContextSync({
             ? () =>
                 requestCreateSessionInExecutionArea(
                   setSearchParams,
-                  searchParams
+                  searchParamsRef.current
                 )
             : undefined,
       });
@@ -542,7 +702,7 @@ export function useTimelineContextSync({
         onResend: () =>
           void handleRetry(
             latestInterruptedRow.turn,
-            userOrdinalByKey.get(latestInterruptedRow.key) ?? 0
+            userOrdinalByKeyRef.current.get(latestInterruptedRow.key) ?? 0
           ),
       });
     }
@@ -589,6 +749,14 @@ export function useTimelineContextSync({
         onRetry: runtimeItem.canRetry ? handleRetryLatestTurn : undefined,
       });
     }
+    if (notices.length === 0) {
+      prevStatusNoticesRef.current = EMPTY_STATUS_NOTICES;
+      return EMPTY_STATUS_NOTICES;
+    }
+    if (statusNoticesEqual(prevStatusNoticesRef.current, notices)) {
+      return prevStatusNoticesRef.current;
+    }
+    prevStatusNoticesRef.current = notices;
     return notices;
   }, [
     autoPermissionNoticeRow,
@@ -603,14 +771,12 @@ export function useTimelineContextSync({
     latestSessionNoticeRow,
     latestTurnError,
     latestTurnErrorRow,
-    searchParams,
     setSearchParams,
-    userOrdinalByKey,
   ]);
 
   useEffect(() => {
     if (!usesComposerStatusDock) {
-      setConversationStatusNotices?.([]);
+      setConversationStatusNotices?.(EMPTY_STATUS_NOTICES);
       return;
     }
     setConversationStatusNotices?.(statusNotices);
@@ -622,7 +788,9 @@ export function useTimelineContextSync({
   }, [composerQuestion, setConversationStatusQuestion]);
 
   const composerPermissions = useMemo(() => {
-    if (!usesComposerStatusDock) return [];
+    if (!usesComposerStatusDock || pendingPermissions.length === 0) {
+      return EMPTY_COMPOSER_PERMISSIONS;
+    }
     return pendingPermissions.map((request) => ({
       request,
       responding: respondingPermissionId === request.permission_id,
@@ -637,7 +805,8 @@ export function useTimelineContextSync({
 
   useEffect(() => {
     setConversationStatusPermissions?.(composerPermissions);
-    return () => setConversationStatusPermissions?.([]);
+    return () =>
+      setConversationStatusPermissions?.(EMPTY_COMPOSER_PERMISSIONS);
   }, [composerPermissions, setConversationStatusPermissions]);
 
   const {

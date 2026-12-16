@@ -166,4 +166,58 @@ describe('ConversationSelectionToolbar', () => {
       },
     });
   });
+
+  it('only binds window capture scroll listener while the toolbar is open', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    try {
+      const rootRef = createRef<HTMLDivElement>();
+      render(
+        <div>
+          <div ref={rootRef}>
+            <p>Select me to reveal toolbar</p>
+          </div>
+          <ConversationSelectionToolbar
+            rootRef={rootRef}
+            conversationId="conv-scroll-gate"
+          />
+        </div>
+      );
+
+      // No capture scroll listener while toolbar is hidden.
+      expect(
+        addSpy.mock.calls.filter(([type]) => type === 'scroll')
+      ).toHaveLength(0);
+
+      // Selecting text opens the toolbar and attaches the capture scroll listener.
+      const message = screen.getByText('Select me to reveal toolbar');
+      const range = document.createRange();
+      range.selectNodeContents(message);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      fireEvent.mouseUp(message);
+
+      await screen.findByRole('toolbar');
+      expect(
+        addSpy.mock.calls.filter(
+          ([type, , capture]) => type === 'scroll' && capture === true
+        )
+      ).toHaveLength(1);
+
+      // Scrolling closes the toolbar and tears down the capture scroll listener.
+      fireEvent.scroll(window);
+      await waitFor(() => {
+        expect(screen.queryByRole('toolbar')).toBeNull();
+      });
+      expect(
+        removeSpy.mock.calls.filter(
+          ([type, , capture]) => type === 'scroll' && capture === true
+        )
+      ).toHaveLength(1);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
 });

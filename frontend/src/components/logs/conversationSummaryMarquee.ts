@@ -161,21 +161,50 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
     return ref;
   };
 
+  const batchSyncOverflowMarkers = (
+    labels: HTMLElement[]
+  ): { activeOverflow: number | null; activeReducedMotion: boolean } => {
+    if (labels.length === 0) {
+      return { activeOverflow: null, activeReducedMotion: false };
+    }
+    // Pass 1: batch all DOM layout reads before any classList writes so the
+    // browser does not force a synchronous reflow per label.
+    const measurements: Array<{ label: HTMLElement; overflow: number }> = [];
+    let activeOverflow: number | null = null;
+    let activeReducedMotion = false;
+    for (const label of labels) {
+      const overflow = measureSummaryOverflow(label);
+      measurements.push({ label, overflow });
+      if (label === active) {
+        activeOverflow = overflow;
+        activeReducedMotion = prefersReducedMarquee(label);
+      }
+    }
+    // Pass 2: apply all DOM mutations together.
+    for (const { label, overflow } of measurements) {
+      label.classList.toggle('is-overflow', overflow > 1);
+    }
+    return { activeOverflow, activeReducedMotion };
+  };
+
   const flushPendingResizes = () => {
     resizeFrame = 0;
     if (!isRootVisible(root)) {
       pendingResizeRefs.clear();
       return;
     }
+    const labels: HTMLElement[] = [];
     for (const ref of pendingResizeRefs) {
       const label = ref.deref();
       if (!label || !label.isConnected || !watchedLabels.has(label)) continue;
-      const overflow = syncOverflowMarker(label);
-      if (label === active) {
-        shiftText(label, overflow, !prefersReducedMarquee(label));
-      }
+      labels.push(label);
     }
     pendingResizeRefs.clear();
+    const { activeOverflow, activeReducedMotion } =
+      batchSyncOverflowMarkers(labels);
+    if (active && activeOverflow !== null) {
+      shiftText(active, activeOverflow, !activeReducedMotion);
+    }
   };
 
   const resize = new ResizeObserver((entries) => {
@@ -215,20 +244,27 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
     }
   };
 
-  const watch = (label: HTMLElement) => {
-    if (watchedLabels.has(label)) return;
+  const watch = (label: HTMLElement, deferMeasure = false): boolean => {
+    if (watchedLabels.has(label)) return false;
     watchedLabels.add(label);
     labelRefs.add(refFor(label));
     resize.observe(label);
-    syncOverflowMarker(label);
+    if (!deferMeasure) {
+      syncOverflowMarker(label);
+    }
+    return true;
   };
 
   const scan = () => {
     forgetDisconnected();
     if (!isRootVisible(root)) return;
+    const newlyWatched: HTMLElement[] = [];
     root.querySelectorAll(SUMMARY_LABEL_SELECTOR).forEach((node) => {
-      if (node instanceof HTMLElement) watch(node);
+      if (node instanceof HTMLElement && watch(node, true)) {
+        newlyWatched.push(node);
+      }
     });
+    batchSyncOverflowMarkers(newlyWatched);
   };
 
   const play = (target: EventTarget | null) => {

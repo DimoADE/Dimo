@@ -434,3 +434,426 @@ function clearConnectionPrompts(
 function scopeId(envelope: AgentEventEnvelope): string {
   return envelope.session_id ?? envelope.connection_id;
 }
+
+export type AgentWorkbenchLoadState = 'loading' | 'ready' | 'error';
+
+export type AgentWorkbenchStoreSnapshot = AgentWorkbenchState & {
+  loadState: AgentWorkbenchLoadState;
+  error: unknown;
+};
+
+export type AgentWorkbenchSessionState = {
+  session: AgentSessionSnapshot | undefined;
+  activePrompt: AgentPromptSnapshot | undefined;
+  modes: AgentSessionModesState | undefined;
+  configOptions: AgentSessionConfigOption[] | undefined;
+  availableCommands: AgentAvailableCommand[] | undefined;
+  usage: { used: number; limit?: number | null } | undefined;
+  errors: string[] | undefined;
+  permissions: AgentPermissionRequest[];
+};
+
+const EMPTY_SESSION_PERMISSIONS: AgentPermissionRequest[] = Object.freeze(
+  []
+) as unknown as AgentPermissionRequest[];
+
+export const EMPTY_AGENT_WORKBENCH_SESSION_STATE: AgentWorkbenchSessionState =
+  Object.freeze({
+    session: undefined,
+    activePrompt: undefined,
+    modes: undefined,
+    configOptions: undefined,
+    availableCommands: undefined,
+    usage: undefined,
+    errors: undefined,
+    permissions: EMPTY_SESSION_PERMISSIONS,
+  });
+
+export interface AgentWorkbenchStore {
+  getState: () => AgentWorkbenchState;
+  getSnapshot: () => AgentWorkbenchStoreSnapshot;
+  getSessionState: (
+    sessionId: string | null | undefined
+  ) => AgentWorkbenchSessionState;
+  subscribe: (listener: () => void) => () => void;
+  subscribeSession: (
+    sessionId: string | null | undefined,
+    listener: () => void
+  ) => () => void;
+  hydrate: (snapshot: AgentRuntimeSnapshot) => void;
+  dispatchEvent: (envelope: AgentEventEnvelope) => void;
+  setLoadStatus: (loadState: AgentWorkbenchLoadState, error?: unknown) => void;
+}
+
+const NOOP_UNSUBSCRIBE = () => {};
+
+function getPermissionsForSession(
+  permissions: Record<string, AgentPermissionRequest>,
+  sessionId: string
+): AgentPermissionRequest[] {
+  let matched: AgentPermissionRequest[] | null = null;
+  for (const permission of Object.values(permissions)) {
+    if (permission.session_id === sessionId) {
+      if (!matched) {
+        matched = [permission];
+      } else {
+        matched.push(permission);
+      }
+    }
+  }
+  return matched ?? EMPTY_SESSION_PERMISSIONS;
+}
+
+function arePermissionListsEqual(
+  left: AgentPermissionRequest[],
+  right: AgentPermissionRequest[]
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildSessionState(
+  state: AgentWorkbenchState,
+  sessionId: string,
+  previous?: AgentWorkbenchSessionState
+): AgentWorkbenchSessionState {
+  const session = state.sessions[sessionId];
+  const activePrompt = session?.active_prompt_id
+    ? state.prompts[session.active_prompt_id]
+    : undefined;
+  const modes = state.sessionModesByScope[sessionId];
+  const configOptions = state.sessionConfigOptionsByScope[sessionId];
+  const availableCommands = state.availableCommandsByScope[sessionId];
+  const usage = state.usageByScope[sessionId];
+  const errors = state.errorsByScope[sessionId];
+  const rawPermissions = getPermissionsForSession(state.permissions, sessionId);
+  const permissions =
+    previous && arePermissionListsEqual(previous.permissions, rawPermissions)
+      ? previous.permissions
+      : rawPermissions;
+
+  if (
+    !session &&
+    !activePrompt &&
+    !modes &&
+    !configOptions &&
+    !availableCommands &&
+    !usage &&
+    !errors &&
+    permissions.length === 0
+  ) {
+    return EMPTY_AGENT_WORKBENCH_SESSION_STATE;
+  }
+
+  if (
+    previous &&
+    Object.is(previous.session, session) &&
+    Object.is(previous.activePrompt, activePrompt) &&
+    Object.is(previous.modes, modes) &&
+    Object.is(previous.configOptions, configOptions) &&
+    Object.is(previous.availableCommands, availableCommands) &&
+    Object.is(previous.usage, usage) &&
+    Object.is(previous.errors, errors) &&
+    previous.permissions === permissions
+  ) {
+    return previous;
+  }
+
+  return {
+    session,
+    activePrompt,
+    modes,
+    configOptions,
+    availableCommands,
+    usage,
+    errors,
+    permissions,
+  };
+}
+
+function collectAffectedSessionIds(
+  prevState: AgentWorkbenchState,
+  nextState: AgentWorkbenchState,
+  envelope: AgentEventEnvelope
+): Set<string> | 'all' | null {
+  switch (envelope.event.kind) {
+    case 'connection_status_changed': {
+      const status = envelope.event.snapshot.status;
+      if (status === 'disconnected' || status === 'failed') {
+        return prevState.sessions !== nextState.sessions ? 'all' : null;
+      }
+      return null;
+    }
+    case 'session_created': {
+      if (
+        Object.keys(prevState.sessions).length >=
+        MAX_RETAINED_WORKBENCH_ENTITIES
+      ) {
+        return 'all';
+      }
+      const ids = new Set<string>([envelope.event.snapshot.id]);
+      if (envelope.session_id) {
+        ids.add(envelope.session_id);
+      }
+      return ids;
+    }
+    case 'prompt_started': {
+      if (
+        Object.keys(prevState.prompts).length >= MAX_RETAINED_WORKBENCH_ENTITIES
+      ) {
+        return 'all';
+      }
+      const ids = new Set<string>();
+      if (envelope.session_id) {
+        ids.add(envelope.session_id);
+      }
+      if (envelope.event.snapshot.session_id) {
+        ids.add(envelope.event.snapshot.session_id);
+      }
+      return ids.size > 0 ? ids : null;
+    }
+    case 'prompt_finished': {
+      const ids = new Set<string>();
+      if (envelope.session_id) {
+        ids.add(envelope.session_id);
+      }
+      const prevPrompt = prevState.prompts[envelope.event.finished.prompt_id];
+      if (prevPrompt?.session_id) {
+        ids.add(prevPrompt.session_id);
+      }
+      return ids.size > 0 ? ids : null;
+    }
+    case 'permission_requested': {
+      const ids = new Set<string>();
+      if (envelope.event.request.session_id) {
+        ids.add(envelope.event.request.session_id);
+      }
+      if (envelope.session_id) {
+        ids.add(envelope.session_id);
+      }
+      return ids.size > 0 ? ids : null;
+    }
+    case 'permission_responded': {
+      const ids = new Set<string>();
+      const prevPermission = prevState.permissions[envelope.event.permission_id];
+      if (prevPermission?.session_id) {
+        ids.add(prevPermission.session_id);
+      }
+      if (envelope.session_id) {
+        ids.add(envelope.session_id);
+      }
+      return ids.size > 0 ? ids : null;
+    }
+    case 'session_modes':
+    case 'mode_changed':
+    case 'session_config_options':
+    case 'config_changed':
+    case 'available_commands':
+    case 'usage': {
+      const scopeMap =
+        envelope.event.kind === 'session_modes' ||
+        envelope.event.kind === 'mode_changed'
+          ? prevState.sessionModesByScope
+          : envelope.event.kind === 'session_config_options' ||
+              envelope.event.kind === 'config_changed'
+            ? prevState.sessionConfigOptionsByScope
+            : envelope.event.kind === 'available_commands'
+              ? prevState.availableCommandsByScope
+              : prevState.usageByScope;
+      if (Object.keys(scopeMap).length >= MAX_RETAINED_WORKBENCH_SCOPES) {
+        return 'all';
+      }
+      return envelope.session_id ? new Set([envelope.session_id]) : null;
+    }
+    case 'error': {
+      if (!envelope.session_id) {
+        return 'all';
+      }
+      if (
+        Object.keys(prevState.errorsByScope).length >=
+        MAX_RETAINED_WORKBENCH_SCOPES
+      ) {
+        return 'all';
+      }
+      return new Set([envelope.session_id]);
+    }
+    default:
+      return null;
+  }
+}
+
+export function createAgentWorkbenchStore(
+  initialState: AgentWorkbenchState = emptyAgentWorkbenchState()
+): AgentWorkbenchStore {
+  let state = initialState;
+  let loadState: AgentWorkbenchLoadState = 'loading';
+  let error: unknown = null;
+  let snapshot: AgentWorkbenchStoreSnapshot = {
+    ...state,
+    loadState,
+    error,
+  };
+
+  const globalListeners = new Set<() => void>();
+  const sessionListeners = new Map<string, Set<() => void>>();
+  const sessionStateCache = new Map<string, AgentWorkbenchSessionState>();
+
+  function updateSnapshot() {
+    snapshot = {
+      ...state,
+      loadState,
+      error,
+    };
+  }
+
+  function notifyGlobalListeners() {
+    for (const listener of Array.from(globalListeners)) {
+      listener();
+    }
+  }
+
+  function reconcileSessionSlice(
+    sessionId: string,
+    prevState: AgentWorkbenchState
+  ) {
+    const listeners = sessionListeners.get(sessionId);
+    if (!listeners || listeners.size === 0) {
+      sessionStateCache.delete(sessionId);
+      return;
+    }
+
+    const previous =
+      sessionStateCache.get(sessionId) ??
+      buildSessionState(prevState, sessionId);
+    const next = buildSessionState(state, sessionId, previous);
+    if (next === previous) {
+      return;
+    }
+
+    sessionStateCache.set(sessionId, next);
+    for (const listener of Array.from(listeners)) {
+      listener();
+    }
+  }
+
+  function notifyAffectedSessions(
+    prevState: AgentWorkbenchState,
+    affected: Set<string> | 'all' | null
+  ) {
+    if (!affected) {
+      return;
+    }
+    if (affected === 'all') {
+      for (const cachedId of Array.from(sessionStateCache.keys())) {
+        if (!sessionListeners.has(cachedId)) {
+          sessionStateCache.delete(cachedId);
+        }
+      }
+      for (const sessionId of Array.from(sessionListeners.keys())) {
+        reconcileSessionSlice(sessionId, prevState);
+      }
+      return;
+    }
+    for (const sessionId of affected) {
+      reconcileSessionSlice(sessionId, prevState);
+    }
+  }
+
+  return {
+    getState() {
+      return state;
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    getSessionState(sessionId) {
+      if (!sessionId) {
+        return EMPTY_AGENT_WORKBENCH_SESSION_STATE;
+      }
+      const cached = sessionStateCache.get(sessionId);
+      if (cached) {
+        return cached;
+      }
+      const next = buildSessionState(state, sessionId);
+      if (next !== EMPTY_AGENT_WORKBENCH_SESSION_STATE) {
+        sessionStateCache.set(sessionId, next);
+      }
+      return next;
+    },
+    subscribe(listener) {
+      globalListeners.add(listener);
+      return () => {
+        globalListeners.delete(listener);
+      };
+    },
+    subscribeSession(sessionId, listener) {
+      if (!sessionId) {
+        return NOOP_UNSUBSCRIBE;
+      }
+      let listeners = sessionListeners.get(sessionId);
+      if (!listeners) {
+        listeners = new Set();
+        sessionListeners.set(sessionId, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        const current = sessionListeners.get(sessionId);
+        if (!current) {
+          return;
+        }
+        current.delete(listener);
+        if (current.size === 0) {
+          sessionListeners.delete(sessionId);
+          sessionStateCache.delete(sessionId);
+        }
+      };
+    },
+    hydrate(runtimeSnapshot) {
+      const prevState = state;
+      const nextState = hydrateAgentSnapshot(prevState, runtimeSnapshot);
+      if (nextState === prevState) {
+        return;
+      }
+      state = nextState;
+      updateSnapshot();
+      notifyGlobalListeners();
+      notifyAffectedSessions(prevState, 'all');
+    },
+    dispatchEvent(envelope) {
+      const prevState = state;
+      const nextState = reduceAgentEvent(prevState, envelope);
+      if (nextState === prevState) {
+        return;
+      }
+      state = nextState;
+      updateSnapshot();
+      notifyGlobalListeners();
+      notifyAffectedSessions(
+        prevState,
+        collectAffectedSessionIds(prevState, nextState, envelope)
+      );
+    },
+    setLoadStatus(nextLoadState, nextError = null) {
+      if (
+        Object.is(loadState, nextLoadState) &&
+        Object.is(error, nextError)
+      ) {
+        return;
+      }
+      loadState = nextLoadState;
+      error = nextError;
+      updateSnapshot();
+      notifyGlobalListeners();
+    },
+  };
+}

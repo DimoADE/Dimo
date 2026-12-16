@@ -17,6 +17,8 @@ import {
   type SessionCanvasViewContextValue,
 } from '../CanvasViewContext';
 import {
+  CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD,
+  CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD,
   CANVAS_OFFSCREEN_CULL_MARGIN_PX,
   CANVAS_OFFSCREEN_LEAVE_MARGIN_PX,
   isLiveCanvasNode,
@@ -42,6 +44,21 @@ let latestOnMoveStart:
   | undefined;
 let latestOnMove: ((event: unknown, viewport: Viewport) => void) | undefined;
 let latestOnMoveEnd: ((event: unknown, viewport: Viewport) => void) | undefined;
+
+let importDialogRenderCount = 0;
+
+vi.mock('../ImportRecentSessionsDialog', () => ({
+  ImportRecentSessionsDialog: (props: { open: boolean; mode?: string }) => {
+    importDialogRenderCount += 1;
+    return (
+      <div
+        data-testid="mock-import-recent-dialog"
+        data-open={String(props.open)}
+        data-mode={props.mode ?? ''}
+      />
+    );
+  },
+}));
 
 vi.mock('@xyflow/react', () => ({
   ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
@@ -139,6 +156,7 @@ function renderFlow(ui: ReactNode) {
 describe('SessionCanvasFlow off-screen non-live virtualization', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    importDialogRenderCount = 0;
     latestFlowNodes = [];
     latestOnlyRenderVisibleElements = undefined;
     latestOnMoveStart = undefined;
@@ -776,5 +794,128 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('returns the exact same Node[] reference from markOffscreenNonLiveFlowNodes when viewport settles without state changes', () => {
+    const visibleIdle = createCanvasNode('s-vis', { x: 100, y: 100 }, 'n-vis');
+    const offscreenIdle = createCanvasNode(
+      's-off',
+      { x: 4000, y: 100 },
+      'n-off'
+    );
+    const expandedLive = expandNode(
+      createCanvasNode('s-run', { x: 6000, y: 100 }, 'n-run')
+    );
+    const layoutNodes: SessionCanvasNode[] = [
+      visibleIdle,
+      offscreenIdle,
+      expandedLive,
+    ];
+    const flowNodes: Node[] = layoutNodes.map((n) => ({
+      id: `session-${n.id}`,
+      type: n.expanded ? 'sessionDetail' : 'sessionCard',
+      position: { x: n.x, y: n.y },
+      data: { instanceId: n.id, sessionId: n.sessionId },
+    }));
+
+    const first = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(['s-run']),
+      selectedIds: new Set(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      surfaceSize: { width: 1000, height: 800 },
+    });
+    expect(Boolean(first[1].data?.offscreen)).toBe(true);
+    expect(Boolean(first[2].data?.contentHidden)).toBe(true);
+
+    const prevMap = new Map(first.map((n) => [n.id, n]));
+    const second = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(['s-run']),
+      selectedIds: new Set(),
+      viewport: { x: -20, y: -10, zoom: 1 },
+      surfaceSize: { width: 1000, height: 800 },
+      previousMarkedById: prevMap,
+      previousResult: first,
+    });
+
+    expect(second).toBe(first);
+  });
+
+  it('applies lowZoomLod hysteresis only to non-selected expanded windows and keeps selected windows live', () => {
+    expect(CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD).toBe(0.35);
+    expect(CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD).toBe(0.38);
+
+    const expandedA = expandNode(
+      createCanvasNode('s-a', { x: 100, y: 100 }, 'n-a')
+    );
+    const expandedB = expandNode(
+      createCanvasNode('s-b', { x: 900, y: 100 }, 'n-b')
+    );
+    const collapsedC = createCanvasNode('s-c', { x: 100, y: 900 }, 'n-c');
+    const layoutNodes: SessionCanvasNode[] = [expandedA, expandedB, collapsedC];
+    const flowNodes: Node[] = layoutNodes.map((n) => ({
+      id: `session-${n.id}`,
+      type: n.expanded ? 'sessionDetail' : 'sessionCard',
+      position: { x: n.x, y: n.y },
+      data: { instanceId: n.id, sessionId: n.sessionId },
+    }));
+
+    // Zoom below 0.35: non-selected expanded window enters lowZoomLod; selected window and collapsed card stay false.
+    const zoomedOut = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(),
+      selectedIds: new Set(['n-b']),
+      viewport: { x: 0, y: 0, zoom: 0.3 },
+      surfaceSize: { width: 1000, height: 800 },
+    });
+    expect(Boolean(zoomedOut[0].data?.lowZoomLod)).toBe(true);
+    expect(Boolean(zoomedOut[1].data?.lowZoomLod)).toBe(false);
+    expect(Boolean(zoomedOut[2].data?.lowZoomLod)).toBe(false);
+
+    // Zoom into hysteresis band (0.36): previously lowZoomLod window stays true (no flicker) and array ref is preserved.
+    const hysteresisStay = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(),
+      selectedIds: new Set(['n-b']),
+      viewport: { x: 0, y: 0, zoom: 0.36 },
+      surfaceSize: { width: 1000, height: 800 },
+      previousResult: zoomedOut,
+    });
+    expect(Boolean(hysteresisStay[0].data?.lowZoomLod)).toBe(true);
+    expect(hysteresisStay).toBe(zoomedOut);
+
+    // Zoom to >= 0.38: exits lowZoomLod.
+    const zoomedIn = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(),
+      selectedIds: new Set(['n-b']),
+      viewport: { x: 0, y: 0, zoom: 0.38 },
+      surfaceSize: { width: 1000, height: 800 },
+      previousResult: hysteresisStay,
+    });
+    expect(Boolean(zoomedIn[0].data?.lowZoomLod)).toBe(false);
+    expect(Boolean(zoomedIn[1].data?.lowZoomLod)).toBe(false);
+  });
+
+  it('does not mount ImportRecentSessionsDialog when importMode is closed', () => {
+    const { queryByTestId } = renderFlow(
+      <SessionCanvasFlow
+        projectId="proj-import-closed"
+        sessions={[makeSession('s-1'), makeSession('s-2')]}
+        sessionsReady
+        listWidth={280}
+        list={<div>list</div>}
+        registerWorkspaceController={false}
+      />
+    );
+
+    expect(queryByTestId('mock-import-recent-dialog')).toBeNull();
+    expect(importDialogRenderCount).toBe(0);
   });
 });

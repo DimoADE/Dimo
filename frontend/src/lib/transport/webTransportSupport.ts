@@ -433,21 +433,67 @@ export async function acquireWsAuthSubprotocolWithContext(
   }
 }
 
+type HostEventListenerEntry = {
+  handler: (payload: unknown) => void;
+};
+
+export interface HostEventChannelEntry {
+  readonly readyPromise: Promise<void>;
+  addListener: (listener: HostEventListenerEntry) => void;
+  removeListener: (listener: HostEventListenerEntry) => void;
+  dispose: () => void;
+}
+
 export interface HostEventListenerContext {
   isDestroyed: () => boolean;
   isSocketOpen: () => boolean;
   readyResolvers: Map<string, () => void>;
   resolveReady: (subscriptionId: string) => void;
   subscribe: (request: SubscriptionRequest) => AsyncIterable<RemoteEvent>;
+  channels?: Map<string, HostEventChannelEntry>;
 }
 
-export async function listenHostEventWithContext<T>(
+export function disposeHostEventChannels(
+  channels: Map<string, HostEventChannelEntry>
+): void {
+  const entries = Array.from(channels.values());
+  channels.clear();
+  for (const entry of entries) {
+    entry.dispose();
+  }
+}
+
+function isNonRetriableHostEventError(err: unknown): boolean {
+  if (!(err instanceof WebTransportError)) {
+    return false;
+  }
+  if (
+    err.status === 400 ||
+    err.status === 401 ||
+    err.status === 403 ||
+    err.status === 404
+  ) {
+    return true;
+  }
+  return (
+    err.code === 'unauthorized' ||
+    err.code === 'forbidden' ||
+    err.code === 'not_found' ||
+    err.code === 'bad_request' ||
+    err.code === 'invalid_request'
+  );
+}
+
+function createHostEventChannelEntry(
   ctx: HostEventListenerContext,
   channel: string,
-  handler: (payload: T) => void
-): Promise<() => void> {
+  channels: Map<string, HostEventChannelEntry> | undefined,
+  initialListener: HostEventListenerEntry
+): HostEventChannelEntry {
+  const listeners = new Set<HostEventListenerEntry>([initialListener]);
   let stopped = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let resolveRetry: (() => void) | undefined;
   let retryAttempts = 0;
   let currentIterator: AsyncIterator<RemoteEvent> | undefined;
 
@@ -462,9 +508,15 @@ export async function listenHostEventWithContext<T>(
   const initialSubscriptionId = randomUUID();
   const shouldAwaitReady = ctx.isSocketOpen();
   let readyTimer: ReturnType<typeof setTimeout> | undefined;
+  let finishReady: (() => void) | undefined;
   const readyPromise = shouldAwaitReady
     ? new Promise<void>((resolve) => {
+        let settled = false;
         const finish = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
           if (readyTimer !== undefined) {
             clearTimeout(readyTimer);
             readyTimer = undefined;
@@ -472,32 +524,54 @@ export async function listenHostEventWithContext<T>(
           ctx.readyResolvers.delete(initialSubscriptionId);
           resolve();
         };
+        finishReady = finish;
         ctx.readyResolvers.set(initialSubscriptionId, finish);
         readyTimer = setTimeout(finish, 500);
       })
     : Promise.resolve();
 
-  currentIterator = createIterator(initialSubscriptionId);
+  const dispose = () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    if (channels?.get(channel) === entry) {
+      channels.delete(channel);
+    }
+    listeners.clear();
+    finishReady?.();
+    ctx.resolveReady(initialSubscriptionId);
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    if (resolveRetry) {
+      const wake = resolveRetry;
+      resolveRetry = undefined;
+      wake();
+    }
+    const active = currentIterator;
+    currentIterator = undefined;
+    void active?.return?.();
+  };
 
-  const isNonRetriableError = (err: unknown): boolean => {
-    if (!(err instanceof WebTransportError)) {
-      return false;
-    }
-    if (
-      err.status === 400 ||
-      err.status === 401 ||
-      err.status === 403 ||
-      err.status === 404
-    ) {
-      return true;
-    }
-    return (
-      err.code === 'unauthorized' ||
-      err.code === 'forbidden' ||
-      err.code === 'not_found' ||
-      err.code === 'bad_request' ||
-      err.code === 'invalid_request'
-    );
+  const entry: HostEventChannelEntry = {
+    readyPromise,
+    addListener: (listener) => {
+      if (stopped) {
+        return;
+      }
+      listeners.add(listener);
+    },
+    removeListener: (listener) => {
+      if (!listeners.delete(listener)) {
+        return;
+      }
+      if (listeners.size === 0) {
+        dispose();
+      }
+    },
+    dispose,
   };
 
   const run = async (initialIterator: AsyncIterator<RemoteEvent>) => {
@@ -520,7 +594,23 @@ export async function listenHostEventWithContext<T>(
           );
         }
         retryAttempts = 0;
-        handler(next.value.payload as T);
+        const payload = next.value.payload;
+        for (const listener of Array.from(listeners)) {
+          if (stopped || ctx.isDestroyed()) {
+            break;
+          }
+          if (!listeners.has(listener)) {
+            continue;
+          }
+          try {
+            listener.handler(payload);
+          } catch (handlerErr) {
+            console.error(
+              `[WebTransport] Host event listener "${channel}" failed:`,
+              handlerErr
+            );
+          }
+        }
       } catch (err) {
         if (stopped || ctx.isDestroyed()) {
           return;
@@ -534,15 +624,18 @@ export async function listenHostEventWithContext<T>(
           `[WebTransport] Host event listener "${channel}" interrupted:`,
           err
         );
-        if (isNonRetriableError(err)) {
+        if (isNonRetriableHostEventError(err)) {
+          dispose();
           return;
         }
         const baseDelay = Math.min(500 * 2 ** retryAttempts, 8_000);
         const delay = applyBackoffJitter(baseDelay);
         retryAttempts += 1;
         await new Promise<void>((resolve) => {
+          resolveRetry = resolve;
           retryTimer = setTimeout(() => {
             retryTimer = undefined;
+            resolveRetry = undefined;
             resolve();
           }, delay);
         });
@@ -550,19 +643,42 @@ export async function listenHostEventWithContext<T>(
     }
   };
 
+  channels?.set(channel, entry);
+  currentIterator = createIterator(initialSubscriptionId);
   void run(currentIterator);
-  await readyPromise;
 
+  return entry;
+}
+
+export async function listenHostEventWithContext<T>(
+  ctx: HostEventListenerContext,
+  channel: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (ctx.isDestroyed()) {
+    return () => {};
+  }
+
+  const listener: HostEventListenerEntry = {
+    handler: (payload) => handler(payload as T),
+  };
+
+  let entry = ctx.channels?.get(channel);
+  if (!entry) {
+    entry = createHostEventChannelEntry(ctx, channel, ctx.channels, listener);
+  } else {
+    entry.addListener(listener);
+  }
+
+  await entry.readyPromise;
+
+  let removed = false;
   return () => {
-    stopped = true;
-    ctx.resolveReady(initialSubscriptionId);
-    if (retryTimer !== undefined) {
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
+    if (removed) {
+      return;
     }
-    const active = currentIterator;
-    currentIterator = undefined;
-    void active?.return?.();
+    removed = true;
+    entry.removeListener(listener);
   };
 }
 

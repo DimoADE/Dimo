@@ -1,4 +1,9 @@
-import { useEffect, type MutableRefObject, type RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  type MutableRefObject,
+  type RefObject,
+} from 'react';
 import { isGroupNode } from '../canvasGrouping';
 import type { SessionCanvasDocument } from '../canvasStorage';
 import {
@@ -30,6 +35,9 @@ export function useCanvasKeyboardShortcuts({
   expandCard,
   collapseCard,
 }: UseCanvasKeyboardShortcutsOptions) {
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -47,8 +55,9 @@ export function useCanvasKeyboardShortcuts({
         return;
       }
 
+      const currentSelectedIds = selectedIdsRef.current;
       if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (selectedIds.size === 0) return;
+        if (currentSelectedIds.size === 0) return;
         event.preventDefault();
         deleteSelection();
         return;
@@ -71,8 +80,8 @@ export function useCanvasKeyboardShortcuts({
         redoCanvas();
         return;
       }
-      if (event.key === 'Enter' && selectedIds.size === 1) {
-        const instanceId = [...selectedIds][0];
+      if (event.key === 'Enter' && currentSelectedIds.size === 1) {
+        const instanceId = [...currentSelectedIds][0];
         const current = documentRef.current.nodes.find(
           (node) => node.id === instanceId
         );
@@ -91,7 +100,6 @@ export function useCanvasKeyboardShortcuts({
     expandCard,
     getCurrentHistory,
     redoCanvas,
-    selectedIds,
     surfaceRef,
     undoCanvas,
   ]);

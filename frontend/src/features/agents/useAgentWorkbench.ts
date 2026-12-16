@@ -5,9 +5,9 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { toast } from '@/components/ui/toast';
@@ -15,11 +15,15 @@ import i18n from '@/i18n';
 import { agentsApi } from './api';
 import { listenToAgentEvents } from './events';
 import {
+  createAgentWorkbenchStore,
+  EMPTY_AGENT_WORKBENCH_SESSION_STATE,
   emptyAgentWorkbenchState,
-  hydrateAgentSnapshot,
   isWorkbenchStateEvent,
-  reduceAgentEvent,
+  type AgentWorkbenchLoadState,
+  type AgentWorkbenchSessionState,
   type AgentWorkbenchState,
+  type AgentWorkbenchStore,
+  type AgentWorkbenchStoreSnapshot,
 } from './store';
 import type {
   AgentCancelPromptRequest,
@@ -35,15 +39,7 @@ import type {
   AgentSessionSnapshot,
 } from './types';
 
-type AgentWorkbenchAction =
-  | { type: 'hydrate'; snapshot: AgentRuntimeSnapshot }
-  | { type: 'event'; envelope: import('./types').AgentEventEnvelope };
-
-type AgentWorkbenchLoadState = 'loading' | 'ready' | 'error';
-
-export interface AgentWorkbench extends AgentWorkbenchState {
-  loadState: AgentWorkbenchLoadState;
-  error: unknown;
+export interface AgentWorkbenchActions {
   refresh: () => Promise<AgentRuntimeSnapshot>;
   connect: (request: AgentConnectRequest) => Promise<AgentConnectionSnapshot>;
   newSession: (
@@ -54,44 +50,70 @@ export interface AgentWorkbench extends AgentWorkbenchState {
   respondPermission: (request: AgentRespondPermissionRequest) => Promise<void>;
 }
 
-function agentWorkbenchReducer(
-  state: AgentWorkbenchState,
-  action: AgentWorkbenchAction
-): AgentWorkbenchState {
-  switch (action.type) {
-    case 'hydrate':
-      return hydrateAgentSnapshot(state, action.snapshot);
-    case 'event':
-      return reduceAgentEvent(state, action.envelope);
-  }
+export interface AgentWorkbench
+  extends AgentWorkbenchState,
+    AgentWorkbenchActions {
+  loadState: AgentWorkbenchLoadState;
+  error: unknown;
 }
 
+type AgentWorkbenchStoreContextValue = {
+  store: AgentWorkbenchStore;
+  actions: AgentWorkbenchActions;
+};
+
+const NOOP_UNSUBSCRIBE = () => {};
+
+const EMPTY_WORKBENCH_SNAPSHOT: AgentWorkbenchStoreSnapshot = {
+  ...emptyAgentWorkbenchState(),
+  loadState: 'ready',
+  error: null,
+};
+
+const EMPTY_WORKBENCH_ACTIONS: AgentWorkbenchActions = {
+  refresh: () => agentsApi.snapshot(),
+  connect: (request) => agentsApi.connect(request),
+  newSession: (request) => agentsApi.newSession(request),
+  sendPrompt: (request) => agentsApi.sendPrompt(request),
+  cancelPrompt: (request) => agentsApi.cancelPrompt(request),
+  respondPermission: (request) => agentsApi.respondPermission(request),
+};
+
+// Stable empty fallback used when no provider is mounted (isolated tests /
+// standalone renders). No subscription, no live data — methods still proxy the
+// stateless tauri commands so callers don't crash.
+const EMPTY_WORKBENCH: AgentWorkbench = {
+  ...EMPTY_WORKBENCH_SNAPSHOT,
+  ...EMPTY_WORKBENCH_ACTIONS,
+};
+
+const AgentWorkbenchStoreContext =
+  createContext<AgentWorkbenchStoreContextValue | null>(null);
+
 /**
- * The live agent runtime store. Holds one reducer and one `agent-events`
- * subscription for runtime/debug state. Product conversation history is read
- * from the durable `conversation-events` log.
+ * The live agent runtime store provider. Holds one external store and one
+ * `agent-events` subscription for runtime/debug state. Product conversation
+ * history is read from the durable `conversation-events` log.
+ *
+ * The context value itself is referentially stable for the lifetime of the
+ * provider so workbench events never trigger context-wide re-renders; hooks
+ * subscribe through `useSyncExternalStore` (either globally or per session).
  */
-function useAgentWorkbenchStore(): AgentWorkbench {
-  const [state, dispatch] = useReducer(
-    agentWorkbenchReducer,
-    undefined,
-    emptyAgentWorkbenchState
+export function AgentWorkbenchProvider({ children }: { children: ReactNode }) {
+  const [store] = useState<AgentWorkbenchStore>(() =>
+    createAgentWorkbenchStore()
   );
-  const [loadState, setLoadState] =
-    useState<AgentWorkbenchLoadState>('loading');
-  const [error, setError] = useState<unknown>(null);
   const latestSequenceRef = useRef(0);
 
   const refresh = useCallback(async () => {
     const snapshot = await agentsApi.snapshot();
     if (snapshot.sequence >= latestSequenceRef.current) {
       latestSequenceRef.current = snapshot.sequence;
-      dispatch({ type: 'hydrate', snapshot });
+      store.hydrate(snapshot);
     }
-    setLoadState('ready');
-    setError(null);
+    store.setLoadStatus('ready', null);
     return snapshot;
-  }, []);
+  }, [store]);
 
   useEffect(() => {
     let active = true;
@@ -102,7 +124,7 @@ function useAgentWorkbenchStore(): AgentWorkbench {
         latestSequenceRef.current = envelope.sequence;
       }
       if (isWorkbenchStateEvent(envelope.event.kind)) {
-        dispatch({ type: 'event', envelope });
+        store.dispatchEvent(envelope);
       }
       if (envelope.event.kind === 'config_option_rejected') {
         const rejection = envelope.event;
@@ -129,15 +151,14 @@ function useAgentWorkbenchStore(): AgentWorkbench {
       })
       .catch((caught) => {
         if (!active) return;
-        setLoadState('error');
-        setError(caught);
+        store.setLoadStatus('error', caught);
       });
 
     return () => {
       active = false;
       unlisten?.();
     };
-  }, [refresh]);
+  }, [refresh, store]);
 
   const connect = useCallback(
     (request: AgentConnectRequest) => agentsApi.connect(request),
@@ -161,22 +182,20 @@ function useAgentWorkbenchStore(): AgentWorkbench {
     []
   );
 
-  return useMemo(
+  const contextValue = useMemo<AgentWorkbenchStoreContextValue>(
     () => ({
-      ...state,
-      loadState,
-      error,
-      refresh,
-      connect,
-      newSession,
-      sendPrompt,
-      cancelPrompt,
-      respondPermission,
+      store,
+      actions: {
+        refresh,
+        connect,
+        newSession,
+        sendPrompt,
+        cancelPrompt,
+        respondPermission,
+      },
     }),
     [
-      state,
-      loadState,
-      error,
+      store,
       refresh,
       connect,
       newSession,
@@ -185,34 +204,103 @@ function useAgentWorkbenchStore(): AgentWorkbench {
       respondPermission,
     ]
   );
-}
 
-const AgentWorkbenchContext = createContext<AgentWorkbench | null>(null);
-
-export function AgentWorkbenchProvider({ children }: { children: ReactNode }) {
-  const workbench = useAgentWorkbenchStore();
   return createElement(
-    AgentWorkbenchContext.Provider,
-    { value: workbench },
+    AgentWorkbenchStoreContext.Provider,
+    { value: contextValue },
     children
   );
 }
 
-// Stable empty fallback used when no provider is mounted (isolated tests /
-// standalone renders). No subscription, no live data — methods still proxy the
-// stateless tauri commands so callers don't crash.
-const EMPTY_WORKBENCH: AgentWorkbench = {
-  ...emptyAgentWorkbenchState(),
-  loadState: 'ready',
-  error: null,
-  refresh: () => agentsApi.snapshot(),
-  connect: (request) => agentsApi.connect(request),
-  newSession: (request) => agentsApi.newSession(request),
-  sendPrompt: (request) => agentsApi.sendPrompt(request),
-  cancelPrompt: (request) => agentsApi.cancelPrompt(request),
-  respondPermission: (request) => agentsApi.respondPermission(request),
-};
+export function useOptionalAgentWorkbenchStore(): AgentWorkbenchStore | null {
+  return useContext(AgentWorkbenchStoreContext)?.store ?? null;
+}
+
+export function useAgentWorkbenchActions(): AgentWorkbenchActions {
+  return useContext(AgentWorkbenchStoreContext)?.actions ?? EMPTY_WORKBENCH_ACTIONS;
+}
 
 export function useAgentWorkbench(): AgentWorkbench {
-  return useContext(AgentWorkbenchContext) ?? EMPTY_WORKBENCH;
+  const ctx = useContext(AgentWorkbenchStoreContext);
+  const store = ctx?.store ?? null;
+  const actions = ctx?.actions ?? EMPTY_WORKBENCH_ACTIONS;
+
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      store ? store.subscribe(listener) : NOOP_UNSUBSCRIBE,
+    [store]
+  );
+  const getSnapshot = useCallback(
+    () => (store ? store.getSnapshot() : EMPTY_WORKBENCH_SNAPSHOT),
+    [store]
+  );
+
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  return useMemo<AgentWorkbench>(() => {
+    if (!ctx) {
+      return EMPTY_WORKBENCH;
+    }
+    return {
+      ...snapshot,
+      ...actions,
+    };
+  }, [ctx, snapshot, actions]);
+}
+
+export function useAgentWorkbenchSessionState(
+  sessionId: string | null | undefined
+): AgentWorkbenchSessionState {
+  const store = useContext(AgentWorkbenchStoreContext)?.store ?? null;
+
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!store || !sessionId) {
+        return NOOP_UNSUBSCRIBE;
+      }
+      return store.subscribeSession(sessionId, listener);
+    },
+    [store, sessionId]
+  );
+
+  const getSnapshot = useCallback(
+    () =>
+      store && sessionId
+        ? store.getSessionState(sessionId)
+        : EMPTY_AGENT_WORKBENCH_SESSION_STATE,
+    [store, sessionId]
+  );
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useAgentWorkbenchSessionSelector<T>(
+  sessionId: string | null | undefined,
+  selector: (state: AgentWorkbenchSessionState) => T
+): T {
+  const store = useContext(AgentWorkbenchStoreContext)?.store ?? null;
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!store || !sessionId) {
+        return NOOP_UNSUBSCRIBE;
+      }
+      return store.subscribeSession(sessionId, listener);
+    },
+    [store, sessionId]
+  );
+
+  const getSnapshot = useCallback(
+    () =>
+      selectorRef.current(
+        store && sessionId
+          ? store.getSessionState(sessionId)
+          : EMPTY_AGENT_WORKBENCH_SESSION_STATE
+      ),
+    [store, sessionId]
+  );
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

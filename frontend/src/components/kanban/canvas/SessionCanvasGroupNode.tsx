@@ -1,5 +1,10 @@
-import { memo, useState } from 'react';
-import { NodeResizer, type Node, type NodeProps } from '@xyflow/react';
+import { memo, useCallback, useState } from 'react';
+import {
+  NodeResizer,
+  type Node,
+  type NodeProps,
+  type NodeResizerProps,
+} from '@xyflow/react';
 import { Folder } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -55,6 +60,25 @@ export const SessionCanvasGroupNode = memo(
     instanceId: data.instanceId,
     panelTitle: data.name,
   });
+  const handleResizeStart = useCallback<
+    NonNullable<NodeResizerProps['onResizeStart']>
+  >(() => {
+    beginGroupResize(data.instanceId);
+  }, [beginGroupResize, data.instanceId]);
+  const handleResize = useCallback<NonNullable<NodeResizerProps['onResize']>>(
+    (_event, params) => {
+      previewGroupResize(data.instanceId, params);
+    },
+    [data.instanceId, previewGroupResize]
+  );
+  const handleResizeEnd = useCallback<
+    NonNullable<NodeResizerProps['onResizeEnd']>
+  >(
+    (_event, params) => {
+      resizeGroup(data.instanceId, params);
+    },
+    [data.instanceId, resizeGroup]
+  );
 
   return (
     <div className="relative h-full w-full cursor-grab active:cursor-grabbing">
@@ -162,15 +186,14 @@ export const SessionCanvasGroupNode = memo(
       {!collapsed ? (
         <NodeResizer
           isVisible={selected}
+          autoScale={false}
           minWidth={data.minWidth ?? groupWidthForColumns(1)}
           minHeight={data.minHeight ?? groupHeightForRows(1)}
           lineClassName="canvas-node-resize-line"
           handleClassName="canvas-node-resize-handle"
-          onResizeStart={() => beginGroupResize(data.instanceId)}
-          onResize={(_event, params) =>
-            previewGroupResize(data.instanceId, params)
-          }
-          onResizeEnd={(_event, params) => resizeGroup(data.instanceId, params)}
+          onResizeStart={handleResizeStart}
+          onResize={handleResize}
+          onResizeEnd={handleResizeEnd}
         />
       ) : null}
     </div>

@@ -18706,6 +18706,7 @@ html[data-gpu-mode='software']
     .canvas-session-card .session-hub-card,
     .canvas-session-card.session-hub-card
   ) {
+  contain: layout paint style;
   height: 100%;
   align-items: center;
   padding: 0.375rem 0.625rem;
@@ -18833,7 +18834,6 @@ html[data-gpu-mode='software']
     z-index: 2;
     border: 1.5px solid var(--session-status-inprogress);
     box-sizing: border-box;
-    will-change: opacity;
     animation: canvas-breathe-opacity 1.5s ease-in-out infinite;
   }
 
@@ -19021,6 +19021,7 @@ html[data-gpu-mode='software']
 }
 
 .canvas-surface .canvas-session-group {
+  contain: layout paint style;
   border-width: 1.5px;
   border-color: color-mix(
     in oklab,
@@ -19072,6 +19073,7 @@ html[data-gpu-mode='software']
     .canvas-session-card.session-hub-card
   ),
 .canvas-surface .react-flow__node.canvas-drop-target .canvas-session-group {
+  position: relative;
   border-width: 2px;
   border-color: hsl(var(--primary));
   box-shadow: 0 0 0 4px
@@ -19084,19 +19086,29 @@ html[data-gpu-mode='software']
     :is(
       .canvas-session-card .session-hub-card,
       .canvas-session-card.session-hub-card
-    ),
-  .canvas-surface .react-flow__node.canvas-drop-target .canvas-session-group {
-    animation: canvas-drop-pulse 720ms ease-out infinite;
+    )::before,
+  .canvas-surface
+    .react-flow__node.canvas-drop-target
+    .canvas-session-group::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 3;
+    border: 2px solid hsl(var(--primary));
+    background: color-mix(in oklab, hsl(var(--primary)) 12%, transparent);
+    animation: canvas-drop-pulse 720ms ease-in-out infinite;
   }
 }
 
 @keyframes canvas-drop-pulse {
-  0% {
-    box-shadow: 0 0 0 0
-      color-mix(in oklab, hsl(var(--primary)) 28%, transparent);
-  }
+  0%,
   100% {
-    box-shadow: 0 0 0 8px transparent;
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.9;
   }
 }
 
@@ -19134,12 +19146,94 @@ html[data-gpu-mode='software']
 .canvas-surface
   [data-canvas-content-hidden='true']
   .is-running
-  .session-hub-card::after {
+  .session-hub-card::after,
+.canvas-surface
+  [data-canvas-content-hidden='true']
+  .session-hub-card.is-running::after,
+.canvas-surface:is(
+    [data-canvas-panning],
+    [data-canvas-zooming],
+    [data-canvas-lod='low']
+  )
+  .react-flow__viewport
+  .is-running::after,
+.canvas-surface:is(
+    [data-canvas-panning],
+    [data-canvas-zooming],
+    [data-canvas-lod='low']
+  )
+  .react-flow__viewport
+  .is-running
+  .session-hub-card::after,
+.canvas-surface:is(
+    [data-canvas-panning],
+    [data-canvas-zooming],
+    [data-canvas-lod='low']
+  )
+  .react-flow__viewport
+  .session-hub-card.is-running::after,
+.canvas-surface
+  [data-canvas-content-hidden='true']
+  :is(
+    .conv-pixel-cell,
+    .conv-shimmer-text,
+    .conv-thread-skeleton-bar,
+    .conv-tool-dot-pending,
+    .conv-plan-progress-seg.is-live,
+    .animate-spin
+  ),
+.canvas-surface:is(
+    [data-canvas-panning],
+    [data-canvas-zooming],
+    [data-canvas-lod='low']
+  )
+  .react-flow__viewport
+  :is(
+    .conv-pixel-cell,
+    .conv-shimmer-text,
+    .conv-thread-skeleton-bar,
+    .conv-tool-dot-pending,
+    .conv-plan-progress-seg.is-live,
+    .animate-spin
+  ) {
   animation-play-state: paused;
 }
 
-.canvas-surface[data-canvas-lod='low'] .session-hub-card,
-.canvas-surface[data-canvas-lod='low'] .canvas-session-group.is-collapsed {
+.canvas-surface:is(
+    [data-canvas-lod='low'],
+    [data-canvas-panning],
+    [data-canvas-zooming]
+  )
+  .react-flow__node.selected
+  :is(
+    .canvas-session-card .session-hub-card,
+    .canvas-session-card.session-hub-card,
+    .canvas-session-card .session-hub-card:hover,
+    .canvas-session-card.session-hub-card:hover
+  ),
+.canvas-surface:is(
+    [data-canvas-lod='low'],
+    [data-canvas-panning],
+    [data-canvas-zooming]
+  )
+  .react-flow__node
+  :is(
+    .canvas-session-card .session-hub-card,
+    .canvas-session-card.session-hub-card,
+    .canvas-session-card .session-hub-card:hover,
+    .canvas-session-card.session-hub-card:hover,
+    .canvas-session-card.is-selected .session-hub-card,
+    .canvas-session-card.session-hub-card.is-selected,
+    .canvas-session-card.is-selected .session-hub-card:hover,
+    .canvas-session-card.session-hub-card.is-selected:hover,
+    .canvas-session-group.is-collapsed
+  ),
+.canvas-surface:is(
+    [data-canvas-lod='low'],
+    [data-canvas-panning],
+    [data-canvas-zooming]
+  )
+  :is(.session-hub-card, .canvas-session-group.is-collapsed) {
   box-shadow: none;
 }
 

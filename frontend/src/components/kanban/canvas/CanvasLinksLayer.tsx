@@ -35,12 +35,25 @@ export interface CanvasConnectingState {
   hoveredTarget: { nodeId: string; side: CanvasHandleSide } | null;
 }
 
+export interface CanvasConnectingStateStore {
+  getSnapshot: () => CanvasConnectingState | null;
+  subscribe: (listener: () => void) => () => void;
+}
+
+export type ConnectingStateStore = CanvasConnectingStateStore;
+
+const NOOP_CONNECTING_STATE_STORE: CanvasConnectingStateStore = {
+  getSnapshot: () => null,
+  subscribe: () => () => {},
+};
+
 export interface CanvasLinksLayerProps {
   activeCanvasId: string;
   layoutNodes: readonly SessionCanvasNode[];
   dragOverlayStore: CanvasDragOverlayStore;
   sessionLinks: readonly SessionCanvasLink[];
-  connectingState: CanvasConnectingState | null;
+  connectingState?: CanvasConnectingState | null;
+  connectingStore?: CanvasConnectingStateStore;
   disconnectLinkLabel: string;
   onDisconnectLink: (link: SessionCanvasLink) => void;
 }
@@ -94,6 +107,7 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
   dragOverlayStore,
   sessionLinks,
   connectingState,
+  connectingStore,
   disconnectLinkLabel,
   onDisconnectLink,
 }: CanvasLinksLayerProps) {
@@ -102,6 +116,15 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
     dragOverlayStore.getSnapshot,
     dragOverlayStore.getSnapshot
   );
+  const activeConnectingStore = connectingStore ?? NOOP_CONNECTING_STATE_STORE;
+  const storeConnectingState = useSyncExternalStore(
+    activeConnectingStore.subscribe,
+    activeConnectingStore.getSnapshot,
+    activeConnectingStore.getSnapshot
+  );
+  const activeConnectingState = connectingStore
+    ? storeConnectingState
+    : (connectingState ?? null);
   const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -147,32 +170,35 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
   }, [baseNodeMap, dragOverlay, sessionLinks]);
 
   const connectingPreview = useMemo(() => {
-    if (!connectingState) return null;
-    const sourceNode = baseNodeMap.get(connectingState.sourceId);
+    if (!activeConnectingState) return null;
+    const sourceNode = baseNodeMap.get(activeConnectingState.sourceId);
     if (!sourceNode) return null;
     const start = linkAnchor(
       baseNodeMap,
       dragOverlay,
       sourceNode,
-      connectingState.sourceHandle
+      activeConnectingState.sourceHandle
     );
     if (
-      connectingState.hoveredTarget &&
-      connectingState.hoveredTarget.nodeId !== connectingState.sourceId
+      activeConnectingState.hoveredTarget &&
+      activeConnectingState.hoveredTarget.nodeId !==
+        activeConnectingState.sourceId
     ) {
-      const targetNode = baseNodeMap.get(connectingState.hoveredTarget.nodeId);
+      const targetNode = baseNodeMap.get(
+        activeConnectingState.hoveredTarget.nodeId
+      );
       if (targetNode) {
         const end = linkAnchor(
           baseNodeMap,
           dragOverlay,
           targetNode,
-          connectingState.hoveredTarget.side
+          activeConnectingState.hoveredTarget.side
         );
         return { start, end };
       }
     }
-    return { start, end: connectingState.currentFlowPoint };
-  }, [baseNodeMap, connectingState, dragOverlay]);
+    return { start, end: activeConnectingState.currentFlowPoint };
+  }, [activeConnectingState, baseNodeMap, dragOverlay]);
 
   if (resolvedLinks.length === 0 && !connectingPreview) {
     return null;
@@ -247,14 +273,15 @@ export const CanvasLinksLayer = memo(function CanvasLinksLayer({
               onDisconnectLink(link);
             }}
             className={cn(
-              'nodrag nopan pointer-events-auto absolute z-30 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-sm transition-opacity hover:border-destructive/60 hover:bg-destructive hover:text-destructive-foreground',
+              'nodrag nopan pointer-events-auto absolute z-30 flex size-5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-sm transition-opacity hover:border-destructive/60 hover:bg-destructive hover:text-destructive-foreground',
               isHovered
                 ? 'opacity-100'
                 : 'opacity-0 hover:opacity-100 focus:opacity-100'
             )}
             style={{
-              left: midX,
-              top: midY,
+              left: 0,
+              top: 0,
+              transform: `translate3d(${midX}px, ${midY}px, 0) translate(-50%, -50%)`,
             }}
           >
             <X className="size-3" />

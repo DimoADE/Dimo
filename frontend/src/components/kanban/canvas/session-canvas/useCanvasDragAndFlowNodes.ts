@@ -59,6 +59,16 @@ import {
   toFlowNode,
 } from './flowHelpers';
 import { ALIGN_TOLERANCE_PX } from './types';
+import type { UpdateCanvasNodesFn } from './useCanvasWorkspaceState';
+
+export interface CanvasAlignGuidesStore {
+  getSnapshot: () => readonly AlignmentGuide[];
+  subscribe: (listener: () => void) => () => void;
+}
+
+export type AlignGuidesStore = CanvasAlignGuidesStore;
+
+const EMPTY_ALIGN_GUIDES: readonly AlignmentGuide[] = [];
 
 interface UseCanvasDragAndFlowNodesOptions {
   surfaceRef: RefObject<HTMLDivElement | null>;
@@ -67,16 +77,14 @@ interface UseCanvasDragAndFlowNodesOptions {
   zoomRef: MutableRefObject<number>;
   marqueeSelectingRef?: MutableRefObject<boolean>;
   onMarqueeSelectionEnd?: () => void;
+  onDragActiveChange?: (active: boolean) => void;
   nodes: readonly SessionCanvasNode[];
   allPlacedSessionIds: readonly string[];
   runningSessionIds: ReadonlySet<string>;
   reviewSessionIds: ReadonlySet<string>;
   selectedIds: ReadonlySet<string>;
   setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
-  updateNodes: (
-    mutate: (current: SessionCanvasNode[]) => SessionCanvasNode[],
-    persistToDisk?: boolean
-  ) => void;
+  updateNodes: UpdateCanvasNodesFn;
   expandCard: (instanceId: string) => void;
   resetPanState: () => void;
 }
@@ -88,6 +96,7 @@ export function useCanvasDragAndFlowNodes({
   zoomRef,
   marqueeSelectingRef: externalMarqueeSelectingRef,
   onMarqueeSelectionEnd,
+  onDragActiveChange,
   nodes,
   allPlacedSessionIds,
   runningSessionIds,
@@ -99,10 +108,37 @@ export function useCanvasDragAndFlowNodes({
   resetPanState,
 }: UseCanvasDragAndFlowNodesOptions) {
   const flowStore = useStoreApi();
+  const flowStoreRef = useRef(flowStore);
+  flowStoreRef.current = flowStore;
 
   const [dropHint, setDropHint] = useState<CanvasDropHint | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [alignGuides, setAlignGuides] = useState<AlignmentGuide[]>([]);
+
+  const alignGuidesRef = useRef<readonly AlignmentGuide[]>(EMPTY_ALIGN_GUIDES);
+  const alignGuidesListenersRef = useRef(new Set<() => void>());
+  const updateAlignGuides = useCallback(
+    (next: readonly AlignmentGuide[]) => {
+      if (alignGuidesEqual(alignGuidesRef.current, next)) return;
+      alignGuidesRef.current = next;
+      for (const listener of alignGuidesListenersRef.current) {
+        listener();
+      }
+    },
+    []
+  );
+
+  const alignGuidesStore = useMemo<CanvasAlignGuidesStore>(
+    () => ({
+      getSnapshot: () => alignGuidesRef.current,
+      subscribe: (listener) => {
+        alignGuidesListenersRef.current.add(listener);
+        return () => {
+          alignGuidesListenersRef.current.delete(listener);
+        };
+      },
+    }),
+    []
+  );
 
   const dragOverlayRef = useRef<CanvasDragOverlayMap>(new Map());
   const dragOverlayListenersRef = useRef(new Set<() => void>());
@@ -135,6 +171,14 @@ export function useCanvasDragAndFlowNodes({
     externalMarqueeSelectingRef ?? localMarqueeSelectingRef;
   const onMarqueeSelectionEndRef = useRef(onMarqueeSelectionEnd);
   onMarqueeSelectionEndRef.current = onMarqueeSelectionEnd;
+  const onDragActiveChangeRef = useRef(onDragActiveChange);
+  onDragActiveChangeRef.current = onDragActiveChange;
+  const dragNotifiedActiveRef = useRef(false);
+  const notifyDragActive = useCallback((active: boolean) => {
+    if (dragNotifiedActiveRef.current === active) return;
+    dragNotifiedActiveRef.current = active;
+    onDragActiveChangeRef.current?.(active);
+  }, []);
   const altHeldRef = useRef(false);
   const alignCandidatesRef = useRef<CanvasRect[]>([]);
   const alignPrimaryRef = useRef<{
@@ -147,6 +191,7 @@ export function useCanvasDragAndFlowNodes({
     instanceId: string;
     position: { x: number; y: number };
   } | null>(null);
+  const pendingDragOverlayRef = useRef<CanvasDragOverlayMap | null>(null);
   const pendingPublishOverlayRef = useRef(false);
   const pendingAlignPositionRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -156,6 +201,7 @@ export function useCanvasDragAndFlowNodes({
       dragFrameRef.current = null;
     }
     pendingDragHintRef.current = null;
+    pendingDragOverlayRef.current = null;
     pendingPublishOverlayRef.current = false;
     pendingAlignPositionRef.current = null;
   }, []);
@@ -165,7 +211,12 @@ export function useCanvasDragAndFlowNodes({
 
     if (pendingPublishOverlayRef.current) {
       pendingPublishOverlayRef.current = false;
-      publishCanvasDragPositions(flowStore, dragOverlayRef.current);
+      const pendingOverlay = pendingDragOverlayRef.current;
+      pendingDragOverlayRef.current = null;
+      if (pendingOverlay && pendingOverlay !== dragOverlayRef.current) {
+        updateDragOverlay(pendingOverlay);
+      }
+      publishCanvasDragPositions(flowStoreRef.current, dragOverlayRef.current);
     }
 
     const alignPos = pendingAlignPositionRef.current;
@@ -183,13 +234,9 @@ export function useCanvasDragAndFlowNodes({
         alignCandidatesRef.current,
         ALIGN_TOLERANCE_PX / Math.max(zoomRef.current, 0.01)
       );
-      setAlignGuides((current) =>
-        alignGuidesEqual(current, alignment.guides)
-          ? current
-          : alignment.guides
-      );
+      updateAlignGuides(alignment.guides);
     } else if (primary && altHeldRef.current) {
-      setAlignGuides((current) => (current.length === 0 ? current : []));
+      updateAlignGuides(EMPTY_ALIGN_GUIDES);
     }
 
     const pendingHint = pendingDragHintRef.current;
@@ -207,14 +254,20 @@ export function useCanvasDragAndFlowNodes({
         );
       }
     }
-  }, [documentRef, flowStore, zoomRef]);
+  }, [documentRef, updateAlignGuides, updateDragOverlay, zoomRef]);
 
   const scheduleDragFrame = useCallback(() => {
     if (dragFrameRef.current !== null) return;
     dragFrameRef.current = window.requestAnimationFrame(flushDragFrame);
   }, [flushDragFrame]);
 
-  useEffect(() => cancelPendingDragFrame, [cancelPendingDragFrame]);
+  useEffect(
+    () => () => {
+      cancelPendingDragFrame();
+      notifyDragActive(false);
+    },
+    [cancelPendingDragFrame, notifyDragActive]
+  );
 
   useEffect(() => {
     const sync = (event: KeyboardEvent) => {
@@ -224,6 +277,7 @@ export function useCanvasDragAndFlowNodes({
       altHeldRef.current = false;
       resetPanState();
       surfaceRef.current?.removeAttribute('data-canvas-dragging');
+      notifyDragActive(false);
     };
     window.addEventListener('keydown', sync);
     window.addEventListener('keyup', sync);
@@ -233,10 +287,15 @@ export function useCanvasDragAndFlowNodes({
       window.removeEventListener('keyup', sync);
       window.removeEventListener('blur', clear);
     };
-  }, [resetPanState, surfaceRef]);
+  }, [notifyDragActive, resetPanState, surfaceRef]);
 
   const isDragActive = useCallback(
-    () => Boolean(draggedIdRef.current || dragOverlayRef.current.size > 0),
+    () =>
+      Boolean(
+        draggedIdRef.current ||
+          dragOverlayRef.current.size > 0 ||
+          (pendingDragOverlayRef.current?.size ?? 0) > 0
+      ),
     []
   );
 
@@ -249,8 +308,15 @@ export function useCanvasDragAndFlowNodes({
     dragFreezeKeyRef.current = null;
     stableFlowNodesRef.current = null;
     surfaceRef.current?.removeAttribute('data-canvas-dragging');
-    setAlignGuides([]);
-  }, [cancelPendingDragFrame, surfaceRef, updateDragOverlay]);
+    notifyDragActive(false);
+    updateAlignGuides(EMPTY_ALIGN_GUIDES);
+  }, [
+    cancelPendingDragFrame,
+    notifyDragActive,
+    surfaceRef,
+    updateAlignGuides,
+    updateDragOverlay,
+  ]);
 
   const layoutNodes = useMemo(
     () => previewCanvasDrop(nodes, draggedId, dropHint),
@@ -270,7 +336,7 @@ export function useCanvasDragAndFlowNodes({
   const structuralRfNodes = useMemo(() => {
     const cache = flowNodeCacheRef.current;
     const nextCache = new Map<string, Node>();
-    const nodeLookup = flowStore.getState()?.nodeLookup;
+    const nodeLookup = flowStoreRef.current.getState()?.nodeLookup;
     const lookups = flowLookupsFromData(flowData, draggedId, selectedIds);
     const result = orderCanvasNodes(layoutNodes).map((node) => {
       const built = toFlowNode(
@@ -311,7 +377,6 @@ export function useCanvasDragAndFlowNodes({
     dropHint,
     flowData,
     flowNodeCacheRef,
-    flowStore,
     layoutNodes,
     runningSessionIds,
     selectedIds,
@@ -326,7 +391,7 @@ export function useCanvasDragAndFlowNodes({
     stableFlowNodesRef.current = null;
   } else if (dragFreezeKeyRef.current !== dragStructureKey) {
     dragFreezeKeyRef.current = dragStructureKey;
-    const overlay = dragOverlayRef.current;
+    const overlay = pendingDragOverlayRef.current ?? dragOverlayRef.current;
     stableFlowNodesRef.current =
       overlay.size === 0
         ? structuralRfNodes
@@ -375,52 +440,60 @@ export function useCanvasDragAndFlowNodes({
         pendingAlignPositionRef.current = null;
         scheduleDragFrame();
       }
+      const baseOverlay =
+        pendingDragOverlayRef.current ?? dragOverlayRef.current;
       const nextOverlay = dragOverlayFromPositionChanges(
         documentRef.current.nodes,
         geometryChanges,
-        dragOverlayRef.current
+        baseOverlay
       );
-      if (nextOverlay !== dragOverlayRef.current) {
-        updateDragOverlay(nextOverlay);
+      if (nextOverlay !== baseOverlay) {
+        pendingDragOverlayRef.current = nextOverlay;
         pendingPublishOverlayRef.current = true;
         scheduleDragFrame();
       }
-      setSelectedIds((current) => {
-        let changed = false;
-        const next = new Set(current);
-        for (const change of changes) {
-          if (change.type !== 'select') continue;
-          const instanceId = parseCanvasNodeId(change.id);
-          if (!instanceId) continue;
-          if (change.selected) {
-            if (!next.has(instanceId)) {
-              next.add(instanceId);
+      let hasSelectChange = false;
+      for (const change of changes) {
+        if (change.type === 'select') {
+          hasSelectChange = true;
+          break;
+        }
+      }
+      if (hasSelectChange) {
+        setSelectedIds((current) => {
+          let changed = false;
+          let next: Set<string> | null = null;
+          for (const change of changes) {
+            if (change.type !== 'select') continue;
+            const instanceId = parseCanvasNodeId(change.id);
+            if (!instanceId) continue;
+            if (change.selected) {
+              if (!(next ?? current).has(instanceId)) {
+                next ??= new Set(current);
+                next.add(instanceId);
+                changed = true;
+              }
+            } else if ((next ?? current).has(instanceId)) {
+              next ??= new Set(current);
+              next.delete(instanceId);
               changed = true;
             }
-          } else if (next.delete(instanceId)) {
-            changed = true;
           }
-        }
-        if (!changed) return current;
-        const resolved = marqueeSelectingRef.current
-          ? expandSelectionToGroups(documentRef.current.nodes, next)
-          : excludeSelectedGroupChildren(documentRef.current.nodes, next);
-        if (
-          resolved.size === current.size &&
-          [...resolved].every((id) => current.has(id))
-        ) {
-          return current;
-        }
-        return resolved;
-      });
+          if (!changed || !next) return current;
+          const resolved = marqueeSelectingRef.current
+            ? expandSelectionToGroups(documentRef.current.nodes, next)
+            : excludeSelectedGroupChildren(documentRef.current.nodes, next);
+          if (
+            resolved.size === current.size &&
+            [...resolved].every((id) => current.has(id))
+          ) {
+            return current;
+          }
+          return resolved;
+        });
+      }
     },
-    [
-      documentRef,
-      marqueeSelectingRef,
-      scheduleDragFrame,
-      setSelectedIds,
-      updateDragOverlay,
-    ]
+    [documentRef, marqueeSelectingRef, scheduleDragFrame, setSelectedIds]
   );
 
   const handleNodeDragStart = useCallback(
@@ -430,6 +503,7 @@ export function useCanvasDragAndFlowNodes({
       draggedIdRef.current = instanceId;
       surfaceRef.current?.setAttribute('data-canvas-dragging', '');
       setCanvasBrowserInteracting(true);
+      notifyDragActive(true);
       setDraggedId(instanceId);
       const items = documentRef.current.nodes;
       const model = nodeById(items, instanceId);
@@ -478,7 +552,7 @@ export function useCanvasDragAndFlowNodes({
         return new Set([instanceId]);
       });
     },
-    [documentRef, setSelectedIds, surfaceRef]
+    [documentRef, notifyDragActive, setSelectedIds, surfaceRef]
   );
 
   const handleNodeDrag = useCallback(
@@ -496,9 +570,9 @@ export function useCanvasDragAndFlowNodes({
 
   const handleNodeDragStop = useCallback(
     (_event: unknown, dragged: Node) => {
+      const overlay = pendingDragOverlayRef.current ?? dragOverlayRef.current;
       cancelPendingDragFrame();
       const instanceId = parseCanvasNodeId(dragged.id);
-      const overlay = dragOverlayRef.current;
       const primary = alignPrimaryRef.current;
       let commitSnap = { dx: 0, dy: 0 };
       if (instanceId && primary && !altHeldRef.current) {
@@ -528,8 +602,9 @@ export function useCanvasDragAndFlowNodes({
       stableFlowNodesRef.current = null;
       surfaceRef.current?.removeAttribute('data-canvas-dragging');
       setCanvasBrowserInteracting(false);
+      notifyDragActive(false);
       notifyCanvasBrowserViewportChange(zoomRef.current);
-      setAlignGuides([]);
+      updateAlignGuides(EMPTY_ALIGN_GUIDES);
       setDropHint(null);
       setDraggedId(null);
       updateDragOverlay(new Map());
@@ -554,7 +629,9 @@ export function useCanvasDragAndFlowNodes({
     [
       cancelPendingDragFrame,
       documentRef,
+      notifyDragActive,
       surfaceRef,
+      updateAlignGuides,
       updateDragOverlay,
       updateNodes,
       zoomRef,
@@ -600,8 +677,9 @@ export function useCanvasDragAndFlowNodes({
 
   return {
     dragOverlayStore,
+    alignGuidesStore,
     dropHint,
-    alignGuides,
+    alignGuides: EMPTY_ALIGN_GUIDES,
     layoutNodes,
     flowNodes,
     isDragActive,

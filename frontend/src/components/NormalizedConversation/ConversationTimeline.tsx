@@ -88,7 +88,7 @@ import {
 const EMPTY_TIMELINE_FOR_ROW: ConversationTimelineTurn[] = [];
 import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
 import { WorkflowRunCard } from '@/features/workflow/WorkflowRunCard';
-import { useOptionalConversationStatus } from '@/contexts/ConversationStatusContext';
+import { useOptionalConversationStatusEnabled } from '@/contexts/ConversationStatusContext';
 import { useSessionSurfaceChrome } from '@/contexts/SessionSurfaceChromeContext';
 import { useOptionalKanbanSessionContext } from '@/contexts/KanbanSessionContext';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
@@ -219,8 +219,7 @@ const AgentTimelineConversation = forwardRef<
     () => selectableAgents.filter(isEnabledInstalledAgent),
     [selectableAgents]
   );
-  const usesComposerStatusDock =
-    useOptionalConversationStatus()?.enabled ?? false;
+  const usesComposerStatusDock = useOptionalConversationStatusEnabled();
   const { hidePersonaHostNotes } = useSessionSurfaceChrome();
   const timeline = conversation.timeline;
   const isTurnInFlight = useMemo(
@@ -378,12 +377,13 @@ const AgentTimelineConversation = forwardRef<
     if (!el) return;
     let seenVisible = false;
     let active = true;
-    const apply = (intersecting: boolean) => {
+    const apply = (intersecting: boolean, hasLayout: boolean) => {
       const next = nextSurfaceActive({
         active,
         intersecting,
         visibilityState: document.visibilityState,
         seenVisible,
+        hasLayout,
       });
       seenVisible = next.seenVisible;
       if (next.active === active) return;
@@ -393,13 +393,31 @@ const AgentTimelineConversation = forwardRef<
     const observer = new IntersectionObserver(
       (entries) => {
         const latest = entries[entries.length - 1];
-        if (latest) apply(latest.isIntersecting);
+        if (latest) {
+          const rect = latest.boundingClientRect;
+          const hasLayout =
+            rect != null
+              ? rect.width > 0 && rect.height > 0
+              : el.clientWidth > 0 && el.clientHeight > 0;
+          apply(latest.isIntersecting, hasLayout);
+        }
       },
       { threshold: 0 }
     );
     observer.observe(el);
     const onVisibility = () => {
-      apply(el.getClientRects().length > 0);
+      const rect = el.getBoundingClientRect();
+      const hasLayout =
+        (rect.width > 0 && rect.height > 0) ||
+        (el.clientWidth > 0 && el.clientHeight > 0);
+      const inViewport =
+        rect.width > 0 && rect.height > 0
+          ? rect.bottom > 0 &&
+            rect.right > 0 &&
+            rect.top < window.innerHeight &&
+            rect.left < window.innerWidth
+          : el.getClientRects().length > 0;
+      apply(inViewport, hasLayout);
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -703,16 +721,19 @@ const AgentTimelineConversation = forwardRef<
     return null;
   }, [isTurnInFlight, timeline]);
 
+  const userOrdinalByKeyRef = useRef(userOrdinalByKey);
+  userOrdinalByKeyRef.current = userOrdinalByKey;
+
   const handleRetryLatestTurn = useMemo(
     () =>
       latestRetryableUserRow
         ? () =>
             handleRetry(
               latestRetryableUserRow.turn,
-              userOrdinalByKey.get(latestRetryableUserRow.key) ?? 0
+              userOrdinalByKeyRef.current.get(latestRetryableUserRow.key) ?? 0
             )
         : undefined,
-    [handleRetry, latestRetryableUserRow, userOrdinalByKey]
+    [handleRetry, latestRetryableUserRow]
   );
 
   const {

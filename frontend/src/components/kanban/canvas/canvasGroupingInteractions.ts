@@ -34,7 +34,6 @@ import {
   directChildren,
   nodeById,
   groupDepth,
-  belongsToAncestor,
   planSessionGrid,
   replaceNodes,
   isContainerGroup,
@@ -51,6 +50,53 @@ import {
   attachToGroup,
   isDetachedSessionWindow,
 } from './canvasGroupingCore';
+
+const MAX_ANCESTOR_HOPS = 4;
+
+function hasAncestorWithinDepth(
+  nodes: readonly SessionCanvasNode[],
+  node: SessionCanvasNode,
+  ancestorId: string
+): boolean {
+  let parentId = node.parentId;
+  if (!parentId) return false;
+  const byId = canvasNodeIndex(nodes).byId;
+  for (let hop = 0; hop < MAX_ANCESTOR_HOPS && parentId; hop += 1) {
+    if (parentId === ancestorId) return true;
+    parentId = byId.get(parentId)?.parentId ?? null;
+  }
+  return false;
+}
+
+export function computeOverflowHiddenIds(
+  nodes: readonly SessionCanvasNode[]
+): Set<string> {
+  const index = canvasNodeIndex(nodes);
+  const hidden = new Set<string>();
+  for (const node of nodes) {
+    if (!isGroupNode(node)) continue;
+    const kids = index.children.get(node.id) ?? EMPTY_CHILDREN;
+    if (kids.length === 0) continue;
+    if (node.collapsed) {
+      for (const child of kids) {
+        if (isSessionNode(child) && !child.expanded) {
+          hidden.add(child.id);
+        }
+      }
+    } else if (!node.showAll) {
+      const sessions = kids.filter(
+        (child) => isSessionNode(child) && !child.expanded
+      );
+      if (sessions.length > 0) {
+        const plan = planSessionGrid(sessions.length, node);
+        for (let i = plan.visible; i < sessions.length; i += 1) {
+          hidden.add(sessions[i]!.id);
+        }
+      }
+    }
+  }
+  return hidden;
+}
 
 export function dragHitRect(
   node: SessionCanvasNode,
@@ -190,10 +236,16 @@ export function buildCanvasFlowData(
       continue;
     }
     let current = node.parentId ? index.byId.get(node.parentId) : undefined;
-    const seen = new Set<string>();
-    while (current && isGroupNode(current)) {
-      if (seen.has(current.id)) break;
-      seen.add(current.id);
+    let firstId: string | null = null;
+    let prevId: string | null = null;
+    for (
+      let hop = 0;
+      hop < MAX_ANCESTOR_HOPS && current && isGroupNode(current);
+      hop += 1
+    ) {
+      if (current.id === firstId || current.id === prevId) break;
+      if (firstId === null) firstId = current.id;
+      prevId = current.id;
       if (!node.expanded) {
         sessionCount.set(current.id, (sessionCount.get(current.id) ?? 0) + 1);
       }
@@ -335,7 +387,7 @@ export function computeDropHint(
   let bestDepth = -1;
   for (const node of nodes) {
     if (!isGroupNode(node) || node.id === draggedId || node.collapsed) continue;
-    if (belongsToAncestor(nodes, node, draggedId)) continue;
+    if (hasAncestorWithinDepth(nodes, node, draggedId)) continue;
     const rect = worldRect(nodes, node);
     if (!contains(rect) && overlapRatio(hit, rect) < 0.18) continue;
     const isCurrentParent = dragged.parentId === node.id;
@@ -669,7 +721,7 @@ export function hitTestNode(
   let bestScore = 0.18;
   for (const node of nodes) {
     if (excludeId && node.id === excludeId) continue;
-    if (excludeId && belongsToAncestor(nodes, node, excludeId)) continue;
+    if (excludeId && hasAncestorWithinDepth(nodes, node, excludeId)) continue;
     if (isSessionNode(node) && node.expanded) continue;
     if (isOverflowHidden(nodes, node)) continue;
     const size = sizeForNode(node);
@@ -751,11 +803,15 @@ function isAncestorMoving(
   instanceId: string,
   moving: ReadonlySet<string>
 ): boolean {
-  return [...moving].some(
-    (id) =>
-      id !== instanceId &&
-      (current.parentId === id || belongsToAncestor(nodes, current, id))
-  );
+  if (moving.size === 0) return false;
+  let parentId = current.parentId;
+  if (!parentId) return false;
+  const byId = canvasNodeIndex(nodes).byId;
+  for (let hop = 0; hop < MAX_ANCESTOR_HOPS && parentId; hop += 1) {
+    if (parentId !== instanceId && moving.has(parentId)) return true;
+    parentId = byId.get(parentId)?.parentId ?? null;
+  }
+  return false;
 }
 
 export function dragOverlayFromPositionChanges(

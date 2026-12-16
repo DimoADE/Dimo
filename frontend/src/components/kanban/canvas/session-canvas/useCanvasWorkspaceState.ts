@@ -46,6 +46,16 @@ import {
 
 let nextCanvasInstanceId = 0;
 
+export interface UpdateCanvasNodesOptions {
+  persistToDisk?: boolean;
+  recordHistory?: boolean;
+}
+
+export type UpdateCanvasNodesFn = (
+  mutate: (current: SessionCanvasNode[]) => SessionCanvasNode[],
+  options?: boolean | UpdateCanvasNodesOptions
+) => void;
+
 interface UseCanvasWorkspaceStateOptions {
   projectId: string;
   t: TFunction<readonly ['tasks', 'common'], undefined>;
@@ -227,15 +237,23 @@ export function useCanvasWorkspaceState({
     [writeDocument]
   );
 
-  const updateNodes = useCallback(
-    (
-      mutate: (current: SessionCanvasNode[]) => SessionCanvasNode[],
-      persistToDisk = true
-    ) => {
+  const updateNodes = useCallback<UpdateCanvasNodesFn>(
+    (mutate, options = true) => {
+      const persistToDisk =
+        typeof options === 'boolean'
+          ? options
+          : (options.persistToDisk ?? true);
+      const recordHistory =
+        typeof options === 'boolean'
+          ? options
+          : (options.recordHistory ?? persistToDisk);
       const current = documentRef.current;
       const nextNodes = mutate(current.nodes);
+      if (nextNodes === current.nodes && !hasPendingDocumentSaveRef.current) {
+        return;
+      }
       if (
-        persistToDisk &&
+        recordHistory &&
         !skipHistoryRef.current &&
         !canvasNodesMatch(current.nodes, nextNodes)
       ) {

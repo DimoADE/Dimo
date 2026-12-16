@@ -1,4 +1,9 @@
-import { createContext, useContext, useSyncExternalStore } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useSyncExternalStore,
+} from 'react';
 
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import type { CanvasHandleSide, CanvasNodeGeometry } from './canvasModel';
@@ -84,14 +89,22 @@ export function useSessionCanvasView(): SessionCanvasViewContextValue {
   return value;
 }
 
+const NOOP_UNSUBSCRIBE = () => {};
+
 export function useCanvasSession(
   sessionId: string
 ): KanbanProjectSessionRecord | undefined {
   const { sessionStore, sessionsById } = useSessionCanvasView();
-  return useSyncExternalStore(
-    (onChange) =>
-      sessionStore ? sessionStore.subscribe(sessionId, onChange) : () => {},
-    () => sessionStore?.get(sessionId) ?? sessionsById?.get(sessionId),
-    () => sessionStore?.get(sessionId) ?? sessionsById?.get(sessionId)
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      sessionStore
+        ? sessionStore.subscribe(sessionId, onChange)
+        : NOOP_UNSUBSCRIBE,
+    [sessionId, sessionStore]
   );
+  const getSnapshot = useCallback(
+    () => sessionStore?.get(sessionId) ?? sessionsById?.get(sessionId),
+    [sessionId, sessionStore, sessionsById]
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

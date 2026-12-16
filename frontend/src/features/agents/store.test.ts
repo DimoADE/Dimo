@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  createAgentWorkbenchStore,
   emptyAgentWorkbenchState,
   hydrateAgentSnapshot,
   reduceAgentEvent,
@@ -619,5 +620,133 @@ describe('agent workbench store', () => {
     expect(connError.sessions['sess-2']?.active_prompt_id).toBeNull();
     expect(connError.sessions['sess-2']?.queued_prompt_ids).toEqual([]);
     expect(connError.sessions['sess-2']?.status).toBe('failed');
+  });
+
+  it('isolates per-session external store subscribers from unrelated session events', () => {
+    const store = createAgentWorkbenchStore();
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+    const globalListener = vi.fn();
+
+    const unsubA = store.subscribeSession('sess-a', listenerA);
+    const unsubB = store.subscribeSession('sess-b', listenerB);
+    const unsubGlobal = store.subscribe(globalListener);
+
+    const now = new Date().toISOString();
+    const initialA = store.getSessionState('sess-a');
+
+    // Create and update Session B across prompt, usage, and permission events.
+    store.dispatchEvent({
+      sequence: 1,
+      workspace_id: 'ws-1',
+      connection_id: 'conn-1',
+      session_id: 'sess-b',
+      created_at: now,
+      event: {
+        kind: 'session_created',
+        snapshot: {
+          id: 'sess-b',
+          connection_id: 'conn-1',
+          acp_session_id: 'acp-b',
+          status: 'ready',
+          queued_prompt_ids: [],
+          created_at: now,
+          updated_at: now,
+        },
+      },
+    });
+    store.dispatchEvent({
+      sequence: 2,
+      workspace_id: 'ws-1',
+      connection_id: 'conn-1',
+      session_id: 'sess-b',
+      created_at: now,
+      event: {
+        kind: 'prompt_started',
+        snapshot: {
+          id: 'prompt-b',
+          session_id: 'sess-b',
+          status: { kind: 'running' },
+          text_preview: 'hi B',
+          created_at: now,
+          updated_at: now,
+        },
+      },
+    });
+    store.dispatchEvent({
+      sequence: 3,
+      workspace_id: 'ws-1',
+      connection_id: 'conn-1',
+      session_id: 'sess-b',
+      created_at: now,
+      event: {
+        kind: 'usage',
+        usage: { used: 100, limit: 1000 },
+      },
+    });
+    store.dispatchEvent({
+      sequence: 4,
+      workspace_id: 'ws-1',
+      connection_id: 'conn-1',
+      session_id: 'sess-b',
+      created_at: now,
+      event: {
+        kind: 'permission_requested',
+        request: {
+          id: 'perm-b',
+          session_id: 'sess-b',
+          title: 'Allow B',
+          options: [{ id: 'allow', label: 'Allow' }],
+        },
+      },
+    });
+
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(store.getSessionState('sess-a')).toBe(initialA);
+    expect(listenerB).toHaveBeenCalledTimes(4);
+    expect(globalListener).toHaveBeenCalledTimes(4);
+    expect(store.getSessionState('sess-b').session?.active_prompt_id).toBe(
+      'prompt-b'
+    );
+    expect(store.getSessionState('sess-b').usage).toEqual({
+      used: 100,
+      limit: 1000,
+    });
+    expect(store.getSessionState('sess-b').permissions).toHaveLength(1);
+
+    // Updating Session A notifies Session A but NOT Session B.
+    listenerB.mockClear();
+    store.dispatchEvent({
+      sequence: 5,
+      workspace_id: 'ws-1',
+      connection_id: 'conn-1',
+      session_id: 'sess-a',
+      created_at: now,
+      event: {
+        kind: 'usage',
+        usage: { used: 50, limit: 500 },
+      },
+    });
+
+    expect(listenerA).toHaveBeenCalledTimes(1);
+    expect(listenerB).not.toHaveBeenCalled();
+
+    // Unsubscribing stops notifications cleanly.
+    unsubA();
+    unsubB();
+    unsubGlobal();
+    listenerA.mockClear();
+    store.dispatchEvent({
+      sequence: 6,
+      workspace_id: 'ws-1',
+      connection_id: 'conn-1',
+      session_id: 'sess-a',
+      created_at: now,
+      event: {
+        kind: 'usage',
+        usage: { used: 75, limit: 500 },
+      },
+    });
+    expect(listenerA).not.toHaveBeenCalled();
   });
 });

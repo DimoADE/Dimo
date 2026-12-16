@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  bindConversationSummaryMarquee,
   conversationSummaryLabel,
   measureSummaryOverflow,
   summaryMarqueeDurationMs,
@@ -53,5 +54,63 @@ describe('conversation summary marquee', () => {
       '已读 2 个文件、运行 1 个命令'
     );
     expect(conversationSummaryLabel(root)).toBeNull();
+  });
+
+  it('batches all DOM width reads before classList writes during scan', () => {
+    const events: string[] = [];
+    const root = document.createElement('div');
+    Object.defineProperty(root, 'clientWidth', { value: 400 });
+    Object.defineProperty(root, 'clientHeight', { value: 300 });
+    root.innerHTML = [
+      '<button type="button" class="conv-activity-header"><span>First summary</span></button>',
+      '<button type="button" class="conv-activity-header"><span>Second summary</span></button>',
+      '<button type="button" class="conv-activity-header"><span>Third summary</span></button>',
+    ].join('');
+    document.body.appendChild(root);
+
+    const labels = Array.from(
+      root.querySelectorAll<HTMLElement>('.conv-activity-header > span')
+    );
+    labels.forEach((label, index) => {
+      Object.defineProperty(label, 'clientWidth', {
+        get: () => {
+          events.push(`read:${index}`);
+          return 100;
+        },
+      });
+      Object.defineProperty(label, 'scrollWidth', {
+        get: () => 180,
+      });
+      const origToggle = label.classList.toggle.bind(label.classList);
+      label.classList.toggle = ((token: string, force?: boolean) => {
+        events.push(`write:${index}`);
+        return origToggle(token, force);
+      }) as typeof label.classList.toggle;
+    });
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    try {
+      const cleanup = bindConversationSummaryMarquee(root);
+      cleanup();
+    } finally {
+      vi.unstubAllGlobals();
+      root.remove();
+    }
+
+    expect(events).toEqual([
+      'read:0',
+      'read:1',
+      'read:2',
+      'write:0',
+      'write:1',
+      'write:2',
+    ]);
   });
 });

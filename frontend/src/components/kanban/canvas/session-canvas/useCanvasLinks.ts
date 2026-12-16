@@ -6,8 +6,15 @@ import {
   useState,
   type MutableRefObject,
 } from 'react';
-import type { CanvasConnectingState } from '../CanvasLinksLayer';
-import { isOverflowHidden, nodeById, worldRect } from '../canvasGrouping';
+import type {
+  CanvasConnectingState,
+  CanvasConnectingStateStore,
+} from '../CanvasLinksLayer';
+import {
+  computeOverflowHiddenIds,
+  nodeById,
+  worldRect,
+} from '../canvasGrouping';
 import {
   sameSessionLinks,
   type CanvasHandleSide,
@@ -37,20 +44,47 @@ export function useCanvasLinks({
   persist,
   screenToFlowPosition,
 }: UseCanvasLinksOptions) {
-  const [connectingState, setConnectingState] =
-    useState<CanvasConnectingState | null>(null);
-  const connectingRef = useRef(connectingState);
-  connectingRef.current = connectingState;
+  const [isConnecting, setIsConnecting] = useState(false);
+  const connectingRef = useRef<CanvasConnectingState | null>(null);
+  const connectingListenersRef = useRef(new Set<() => void>());
+
+  const updateConnectingState = useCallback(
+    (next: CanvasConnectingState | null) => {
+      if (next === connectingRef.current) return;
+      connectingRef.current = next;
+      for (const listener of connectingListenersRef.current) {
+        listener();
+      }
+      const nextActive = next != null;
+      setIsConnecting((prev) => (prev === nextActive ? prev : nextActive));
+    },
+    []
+  );
+
+  const connectingStore = useMemo<CanvasConnectingStateStore>(
+    () => ({
+      getSnapshot: () => connectingRef.current,
+      subscribe: (listener) => {
+        connectingListenersRef.current.add(listener);
+        return () => {
+          connectingListenersRef.current.delete(listener);
+        };
+      },
+    }),
+    []
+  );
 
   useEffect(() => {
-    setConnectingState(null);
-  }, [activeCanvasId]);
+    updateConnectingState(null);
+  }, [activeCanvasId, updateConnectingState]);
 
-  const autoSessionLinks = useMemo(
-    () =>
-      sameSessionLinks(nodes.filter((node) => !isOverflowHidden(nodes, node))),
-    [nodes]
-  );
+  const autoSessionLinks = useMemo(() => {
+    const hiddenIds = computeOverflowHiddenIds(nodes);
+    if (hiddenIds.size === 0) {
+      return sameSessionLinks(nodes);
+    }
+    return sameSessionLinks(nodes.filter((node) => !hiddenIds.has(node.id)));
+  }, [nodes]);
 
   const sessionLinks = useMemo(() => {
     const dismissed = new Set(documentState.dismissedAutoLinks ?? []);
@@ -133,38 +167,40 @@ export function useCanvasLinks({
       clientY: number
     ) => {
       const flowPoint = screenToFlowPosition({ x: clientX, y: clientY });
-      setConnectingState({
+      updateConnectingState({
         sourceId: nodeId,
         sourceHandle: side,
         currentFlowPoint: flowPoint,
         hoveredTarget: null,
       });
     },
-    [screenToFlowPosition]
+    [screenToFlowPosition, updateConnectingState]
   );
 
   const hoverHandleTarget = useCallback(
     (targetId: string | null, targetSide: CanvasHandleSide | null) => {
-      setConnectingState((prev) =>
-        prev
-          ? {
-              ...prev,
-              hoveredTarget:
-                targetId && targetSide
-                  ? { nodeId: targetId, side: targetSide }
-                  : null,
-            }
-          : null
-      );
+      const prev = connectingRef.current;
+      if (!prev) return;
+      const nextTarget =
+        targetId && targetSide ? { nodeId: targetId, side: targetSide } : null;
+      if (
+        prev.hoveredTarget?.nodeId === nextTarget?.nodeId &&
+        prev.hoveredTarget?.side === nextTarget?.side
+      ) {
+        return;
+      }
+      updateConnectingState({
+        ...prev,
+        hoveredTarget: nextTarget,
+      });
     },
-    []
+    [updateConnectingState]
   );
 
   const completeHandleConnect = useCallback(
     (targetNodeId: string, targetSide: CanvasHandleSide) => {
       const active = connectingRef.current;
-      connectingRef.current = null;
-      setConnectingState(null);
+      updateConnectingState(null);
       if (!active || active.sourceId === targetNodeId) return;
       addLinkToDocument(
         active.sourceId,
@@ -173,25 +209,49 @@ export function useCanvasLinks({
         targetSide
       );
     },
-    [addLinkToDocument]
+    [addLinkToDocument, updateConnectingState]
   );
 
-  const isConnecting = connectingState != null;
   useEffect(() => {
     if (!isConnecting) return;
+    let moveRafId: number | null = null;
+    let pendingClientPoint: { x: number; y: number } | null = null;
+
+    const flushPointerMove = () => {
+      moveRafId = null;
+      const point = pendingClientPoint;
+      pendingClientPoint = null;
+      if (!point) return;
+      const current = connectingRef.current;
+      if (!current) return;
+      const flowPoint = screenToFlowPosition(point);
+      if (
+        current.currentFlowPoint.x === flowPoint.x &&
+        current.currentFlowPoint.y === flowPoint.y
+      ) {
+        return;
+      }
+      updateConnectingState({ ...current, currentFlowPoint: flowPoint });
+    };
+
+    const cancelPendingMove = () => {
+      if (moveRafId !== null) {
+        window.cancelAnimationFrame(moveRafId);
+        moveRafId = null;
+      }
+      pendingClientPoint = null;
+    };
+
     const onPointerMove = (event: PointerEvent) => {
-      const flowPoint = screenToFlowPosition({
-        x: event.clientX,
-        y: event.clientY,
-      });
-      setConnectingState((prev) =>
-        prev ? { ...prev, currentFlowPoint: flowPoint } : null
-      );
+      pendingClientPoint = { x: event.clientX, y: event.clientY };
+      if (moveRafId === null) {
+        moveRafId = window.requestAnimationFrame(flushPointerMove);
+      }
     };
     const onPointerUp = (event: PointerEvent) => {
+      cancelPendingMove();
       const active = connectingRef.current;
-      connectingRef.current = null;
-      setConnectingState(null);
+      updateConnectingState(null);
       if (!active) return;
       if (
         active.hoveredTarget &&
@@ -252,13 +312,21 @@ export function useCanvasLinks({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp, { once: true });
     return () => {
+      cancelPendingMove();
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [addLinkToDocument, documentRef, isConnecting, screenToFlowPosition]);
+  }, [
+    addLinkToDocument,
+    documentRef,
+    isConnecting,
+    screenToFlowPosition,
+    updateConnectingState,
+  ]);
 
   return {
-    connectingState,
+    connectingState: isConnecting ? connectingRef.current : null,
+    connectingStore,
     isConnecting,
     sessionLinks,
     addLinkToDocument,

@@ -1,8 +1,20 @@
+import { Profiler } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceWithSession } from '@/types/attempt';
+import {
+  ConversationStatusProvider,
+  useConversationStatus,
+  useOptionalConversationStatusActions,
+} from '@/contexts/ConversationStatusContext';
+import {
+  CONVERSATION_SCROLL_TO_GOAL_EVENT,
+  CONVERSATION_SCROLL_TO_QUOTE_EVENT,
+  CONVERSATION_SCROLL_TO_TURN_EVENT,
+} from '@/lib/conversationScroll';
+import { timelineItemsForEntry } from '@/features/conversation/store/selectors';
 import { getConversationTimelineView } from '@/features/conversation/conversationTimelineRegistry';
 import type { ConversationTimelineTurn } from '@/features/conversation/conversationStore';
 import ConversationTimeline from './ConversationTimeline';
@@ -627,5 +639,189 @@ describe('opening a conversation', () => {
     // Node A must NOT detach from bottom or change scrollTop because of node B's process fold.
     expect(onAtBottomCalls).toBe(callsBefore);
     expect(viewport.scrollTop).toBe(scrollBefore);
+  });
+
+  it('keeps ConversationStatusContext setNotices no-op on equal arrays and isolates ConversationTimeline from notice updates', async () => {
+    viewportHeight = 400;
+    history.view = historyView(5);
+    let statusConsumerRenders = 0;
+    let timelineRenders = 0;
+    let triggerSetNotices:
+      | ReturnType<typeof useConversationStatus>['setNotices']
+      | null = null;
+
+    function StatusReader() {
+      const { notices } = useConversationStatus();
+      statusConsumerRenders += 1;
+      return <div data-notice-count={notices.length} />;
+    }
+
+    function StatusWriter() {
+      const actions = useOptionalConversationStatusActions();
+      triggerSetNotices = actions?.setNotices ?? null;
+      return null;
+    }
+
+    render(
+      <MemoryRouter
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <ConversationStatusProvider enabled>
+            <StatusReader />
+            <StatusWriter />
+            <Profiler
+              id="timeline"
+              onRender={() => {
+                timelineRenders += 1;
+              }}
+            >
+              <ConversationTimeline attempt={attempt} task={null} />
+            </Profiler>
+          </ConversationStatusProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    await nextFrame();
+    const consumerBefore = statusConsumerRenders;
+    const timelineBefore = timelineRenders;
+
+    // Setting an empty notices array when already empty is a strict no-op.
+    act(() => {
+      triggerSetNotices?.([]);
+    });
+    expect(statusConsumerRenders).toBe(consumerBefore);
+    expect(timelineRenders).toBe(timelineBefore);
+
+    // Updating notices re-renders StatusReader once, NOT ConversationTimeline.
+    const notice = {
+      id: 'notice-1',
+      kind: 'interrupted-turn' as const,
+    };
+    act(() => {
+      triggerSetNotices?.([notice]);
+    });
+    expect(statusConsumerRenders).toBe(consumerBefore + 1);
+    expect(timelineRenders).toBe(timelineBefore);
+
+    // Setting a structurally identical array is again a no-op.
+    act(() => {
+      triggerSetNotices?.([{ id: 'notice-1', kind: 'interrupted-turn' }]);
+    });
+    expect(statusConsumerRenders).toBe(consumerBefore + 1);
+    expect(timelineRenders).toBe(timelineBefore);
+  });
+
+  it('preserves wrapper identity for unchanged turns in timelineItemsForEntry across streaming deltas', () => {
+    const settledTurn: ConversationTimelineTurn = {
+      key: 'conversation-turn-0:assistant',
+      phase: 'persisted',
+      revision: 1n,
+      turn: {
+        id: 'turn-0:assistant',
+        role: 'assistant',
+        timestamp: '2026-11-13T00:00:00Z',
+        blocks: [{ type: 'text', text: 'First reply' }],
+      },
+    };
+    const streamingV1: ConversationTimelineTurn = {
+      key: 'conversation-turn-1:assistant',
+      phase: 'streaming',
+      revision: 2n,
+      turn: {
+        id: 'turn-1:assistant',
+        role: 'assistant',
+        timestamp: '2026-11-13T00:00:01Z',
+        blocks: [{ type: 'text', text: 'Chunk 1' }],
+      },
+    };
+    const streamingV2: ConversationTimelineTurn = {
+      key: 'conversation-turn-1:assistant',
+      phase: 'streaming',
+      revision: 3n,
+      turn: {
+        id: 'turn-1:assistant',
+        role: 'assistant',
+        timestamp: '2026-11-13T00:00:01Z',
+        blocks: [{ type: 'text', text: 'Chunk 1 + Chunk 2' }],
+      },
+    };
+
+    const itemsV1 = timelineItemsForEntry(
+      null,
+      undefined,
+      [settledTurn, streamingV1],
+      []
+    );
+    const itemsV2 = timelineItemsForEntry(
+      null,
+      undefined,
+      [settledTurn, streamingV2],
+      []
+    );
+
+    expect(itemsV2[0]).toBe(itemsV1[0]);
+    expect(itemsV2[1]).not.toBe(itemsV1[1]);
+  });
+
+  it('does not tear down and re-attach window scroll event listeners across streaming deltas', async () => {
+    viewportHeight = 400;
+    history.view = historyView(5);
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const externalEvents = new Set<string>([
+      CONVERSATION_SCROLL_TO_TURN_EVENT,
+      CONVERSATION_SCROLL_TO_GOAL_EVENT,
+      CONVERSATION_SCROLL_TO_QUOTE_EVENT,
+    ]);
+    try {
+      const { rerender } = render(timelineElement());
+      await nextFrame();
+
+      const countExternal = (spy: typeof addSpy) =>
+        spy.mock.calls.filter(([type]) => externalEvents.has(String(type)))
+          .length;
+
+      const addedAfterMount = countExternal(addSpy);
+      const removedAfterMount = countExternal(removeSpy);
+      expect(addedAfterMount).toBe(3);
+
+      // Simulate streaming deltas updating timelineItems multiple times.
+      for (let step = 0; step < 3; step += 1) {
+        const currentView: ReturnType<
+          typeof getConversationTimelineView
+        > | null = history.view;
+        if (!currentView) throw new Error('Expected test history view');
+        const nextTimeline: ConversationTimelineTurn[] = [
+          ...currentView.timeline,
+        ];
+        nextTimeline[nextTimeline.length - 1] = {
+          ...nextTimeline[nextTimeline.length - 1]!,
+          phase: 'streaming',
+          revision: BigInt(step + 2),
+          turn: {
+            ...nextTimeline[nextTimeline.length - 1]!.turn,
+            blocks: [{ type: 'text', text: `Streaming chunk ${step}` }],
+          },
+        };
+        history.view = {
+          ...currentView,
+          timeline: nextTimeline,
+          items: nextTimeline.map((item) => ({
+            kind: 'message' as const,
+            revision: item.revision,
+            item,
+          })),
+        };
+        rerender(timelineElement());
+      }
+
+      expect(countExternal(addSpy)).toBe(addedAfterMount);
+      expect(countExternal(removeSpy)).toBe(removedAfterMount);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
   });
 });
