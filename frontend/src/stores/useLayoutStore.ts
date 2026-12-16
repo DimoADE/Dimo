@@ -90,7 +90,10 @@ interface LayoutState {
 
   /** Actions */
   setCurrentProject: (projectKey: string) => void;
-  setSerializedLayout: (layout: SerializedDockview | null) => void;
+  setSerializedLayout: (
+    layout: SerializedDockview | null,
+    projectKey?: string
+  ) => void;
   toggleFileTree: () => void;
   setFileTreeVisible: (visible: boolean) => void;
   setRightPanelWidth: (width: number) => void;
@@ -1117,8 +1120,27 @@ export const useLayoutStore = create<LayoutState>()(
         });
       },
 
-      setSerializedLayout: (layout) => {
+      setSerializedLayout: (layout, projectKey = get().currentProjectKey) => {
         const state = get();
+        // The outgoing Dockview can detach after the new project is active.
+        if (projectKey !== state.currentProjectKey) {
+          const snapshot = state.projectLayouts[projectKey];
+          if (!snapshot) return;
+          const next = sanitizeSerializedDockview(layout);
+          if (
+            !next ||
+            serializedDockviewsEqual(snapshot.serializedLayout, next)
+          ) {
+            return;
+          }
+          set({
+            projectLayouts: {
+              ...state.projectLayouts,
+              [projectKey]: { ...snapshot, serializedLayout: next },
+            },
+          });
+          return;
+        }
         const currentProjectLayout =
           state.projectLayouts[state.currentProjectKey]?.serializedLayout ??
           null;

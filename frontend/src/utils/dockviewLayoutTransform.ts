@@ -332,11 +332,28 @@ export function serializedLayoutMatchesArrangement(
 ): boolean {
   const root = layout.grid?.root as SerializedNode | undefined;
   if (!root || isLeafNode(root)) return false;
-  if (layout.grid.orientation !== Orientation.HORIZONTAL) return false;
   const columns = root.data;
-  if (columns.length < 3) return false;
-
+  if (!Array.isArray(columns) || columns.length === 0) return false;
   const columnZones = columns.map((column) => [...zonesInNode(column)]);
+  const zones = new Set(columnZones.flat());
+  if (zones.size === 1 && (zones.has('workspace') || zones.has('session'))) {
+    return true;
+  }
+  if (layout.grid.orientation !== Orientation.HORIZONTAL) return false;
+  if (
+    !zones.has('dock') &&
+    !zones.has('terminal') &&
+    arrangement.bottom === 'terminal'
+  ) {
+    const order = LAYOUT_SLOTS.map((slot) => arrangement[slot]);
+    return columnZones.every(
+      (column, index) =>
+        column.length === 1 &&
+        (index === 0 ||
+          order.indexOf(columnZones[index - 1][0]) <= order.indexOf(column[0]))
+    );
+  }
+
   const isExactly = (zones: LayoutZone[], expected: LayoutZone) =>
     zones.length === 1 && zones[0] === expected;
   const isCenterColumn = (zones: LayoutZone[]) =>
@@ -348,10 +365,7 @@ export function serializedLayoutMatchesArrangement(
   let idx = 0;
   let leadingOppositeDockCount = 0;
   if (arrangement.right === 'dock') {
-    while (
-      idx < columnZones.length &&
-      isExactly(columnZones[idx], 'dock')
-    ) {
+    while (idx < columnZones.length && isExactly(columnZones[idx], 'dock')) {
       leadingOppositeDockCount += 1;
       idx += 1;
     }
@@ -395,10 +409,7 @@ export function serializedLayoutMatchesArrangement(
 
   let trailingOppositeDockCount = 0;
   if (arrangement.left === 'dock' && rightCount > 0) {
-    while (
-      idx < columnZones.length &&
-      isExactly(columnZones[idx], 'dock')
-    ) {
+    while (idx < columnZones.length && isExactly(columnZones[idx], 'dock')) {
       trailingOppositeDockCount += 1;
       idx += 1;
     }
@@ -553,16 +564,13 @@ export function arrangeSerializedLayout(
   const columns = [...leftColumns, ...centerColumns, ...rightColumns];
   if (columns.length === 0) return layout;
 
-  const newRoot: SerializedNode =
-    columns.length === 1
-      ? columns[0]
-      : { type: 'branch', data: columns, size: gridHeight };
-  // A single remaining branch was built as a vertical root column. Promoting
-  // it keeps that axis only when the grid orientation flips with it.
-  const nextOrientation =
-    columns.length === 1 && columns[0].type === 'branch'
-      ? Orientation.VERTICAL
-      : Orientation.HORIZONTAL;
+  const promoteBranch = columns.length === 1 && columns[0].type === 'branch';
+  const newRoot: SerializedNode = promoteBranch
+    ? columns[0]
+    : { type: 'branch', data: columns, size: gridHeight };
+  const nextOrientation = promoteBranch
+    ? Orientation.VERTICAL
+    : Orientation.HORIZONTAL;
 
   const remainingGroupIds = new Set(
     columns.flatMap((column) => {
@@ -572,10 +580,10 @@ export function arrangeSerializedLayout(
     })
   );
 
+  // Maximized locations are paths in the old tree.
   return {
     ...layout,
     grid: {
-      ...layout.grid,
       root: newRoot as SerializedDockview['grid']['root'],
       width: gridWidth,
       height: gridHeight,

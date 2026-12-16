@@ -314,6 +314,63 @@ describe('arrangeSerializedLayout against dockview-core', () => {
     expect(sessionGroup?.panels.map((panel) => panel.id)).toEqual(['ai-chat']);
   });
 
+  it('round-trips a single remaining workspace group as a valid branch root', () => {
+    const api = createApi();
+    api.addPanel({
+      id: 'welcome',
+      component: 'welcome',
+      title: 'Welcome',
+    });
+
+    const transformed = arrangeSerializedLayout(
+      api.toJSON(),
+      DEFAULT_LAYOUT_ARRANGEMENT,
+      { ensureSessionPanel: false }
+    );
+
+    expect(transformed.grid.root.type).toBe('branch');
+    expect(() => api.fromJSON(transformed)).not.toThrow();
+    expect(api.panels.map((panel) => panel.id)).toEqual(['welcome']);
+    api.dispose();
+  });
+
+  it('removes a stale maximized location when arrangement changes', () => {
+    const api = buildDefaultLayout(createApi());
+    const serialized = api.toJSON();
+    Object.assign(serialized.grid, { maximizedNode: { location: [99] } });
+
+    const transformed = arrangeSerializedLayout(
+      serialized,
+      DEFAULT_LAYOUT_ARRANGEMENT
+    );
+
+    expect(transformed.grid).not.toHaveProperty('maximizedNode');
+    expect(() => api.fromJSON(transformed)).not.toThrow();
+    api.dispose();
+  });
+
+  it('restores a lone session group with mixed tabs in their saved order', () => {
+    const api = createApi();
+    const session = api.addGroup({ id: 'group-right', direction: 'right' });
+    for (const id of ['ai-chat:1', 'preview:recent.ts']) {
+      api.addPanel({
+        id,
+        component: id.split(':')[0],
+        position: { referenceGroup: session, direction: 'within' },
+      });
+    }
+    const { matches, restored } = restoreLikeStartup(api.toJSON());
+    expect(matches).toBe(true);
+    expect(restored.groups).toHaveLength(1);
+    expect(restored.groups[0].panels.map((p) => p.id)).toEqual([
+      'ai-chat:1',
+      'preview:recent.ts',
+    ]);
+    expect(restored.activePanel?.id).toBe('preview:recent.ts');
+    restored.dispose();
+    api.dispose();
+  });
+
   it('supports every zone permutation without throwing', () => {
     const zones = ['dock', 'workspace', 'session', 'terminal'] as const;
     const permutations: (typeof zones)[number][][] = [];
