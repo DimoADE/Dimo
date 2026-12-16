@@ -480,7 +480,10 @@ export interface AttachDockviewWorkspaceListenersOptions {
     api: DockviewApi,
     nextArrangement: LayoutArrangement
   ) => void;
-  setSerializedLayout: (layout: SerializedDockview | null) => void;
+  setSerializedLayout: (
+    layout: SerializedDockview | null,
+    projectKey: string
+  ) => void;
   setRightPanelWidth: (width: number) => void;
 }
 
@@ -501,6 +504,7 @@ export function attachDockviewWorkspaceListeners(
     setSerializedLayout,
     setRightPanelWidth,
   } = options;
+  const projectKey = useLayoutStore.getState().currentProjectKey;
 
   let resizeFrame: number | null = null;
   const dockviewResizeObserver = new ResizeObserver((entries) => {
@@ -568,10 +572,7 @@ export function attachDockviewWorkspaceListeners(
 
   const removePanelDisposable = api.onDidRemovePanel((panel) => {
     if (isResettingRef.current) return;
-    closeRemovedDockviewBrowserPanel(
-      useLayoutStore.getState().currentProjectKey,
-      panel.id
-    );
+    closeRemovedDockviewBrowserPanel(projectKey, panel.id);
 
     const sessionGroupsHavePanels = listSessionGroups(api.groups).some(
       (group) => group.panels.length > 0
@@ -706,7 +707,13 @@ export function attachDockviewWorkspaceListeners(
     }
     lastDropTargetZoneRef.current = null;
 
-    if (getEditorGroups(api).length === 0 && !isCollapsedRef.current) {
+    if (
+      getEditorGroups(api).length === 0 &&
+      !isCollapsedRef.current &&
+      !listSessionGroups(api.groups).some(
+        (group) => group.api.isVisible && group.panels.length > 0
+      )
+    ) {
       recreateWelcomeEditorGroup(api);
     }
 
@@ -770,6 +777,17 @@ export function attachDockviewWorkspaceListeners(
     }
     layoutPersistIdleHandle = null;
   };
+  const saveLayout = () => {
+    if (isResettingRef.current || isDockviewApiDisposed(api)) return;
+    try {
+      const layout = api.toJSON();
+      if (Object.keys(layout.panels).length > 0) {
+        setSerializedLayout(layout, projectKey);
+      }
+    } catch {
+      // Keep the last valid snapshot during transient Dockview changes.
+    }
+  };
 
   const layoutDisposable = api.onDidLayoutChange(() => {
     if (isResettingRef.current) return;
@@ -784,6 +802,7 @@ export function attachDockviewWorkspaceListeners(
       if (
         isResettingRef.current ||
         apiRef.current !== api ||
+        useLayoutStore.getState().currentProjectKey !== projectKey ||
         isDockviewApiDisposed(api)
       ) {
         return;
@@ -822,16 +841,13 @@ export function attachDockviewWorkspaceListeners(
         if (
           isResettingRef.current ||
           apiRef.current !== api ||
+          useLayoutStore.getState().currentProjectKey !== projectKey ||
           isDockviewApiDisposed(api)
         ) {
           return;
         }
 
-        try {
-          setSerializedLayout(api.toJSON());
-        } catch {
-          // Ignore serialization failures during transient layout states.
-        }
+        saveLayout();
 
         // Keep the stored session width in sync so default rebuilds and
         // cross-slot moves reuse the user's last column width. Center and
@@ -868,6 +884,15 @@ export function attachDockviewWorkspaceListeners(
   });
 
   return () => {
+    if (layoutChangeTimerRef.current) {
+      clearTimeout(layoutChangeTimerRef.current);
+      layoutChangeTimerRef.current = null;
+    }
+    // Dockview buffers change notifications in a microtask. Detach can
+    // happen before even the first debounce timer has been scheduled.
+    cancelPendingIdlePersist();
+    saveLayout();
+
     dockviewResizeObserver.disconnect();
     if (resizeFrame !== null) {
       cancelAnimationFrame(resizeFrame);
@@ -883,12 +908,6 @@ export function attachDockviewWorkspaceListeners(
     removeGroupDisposable.dispose();
     columnWidthRebalance.dispose();
     layoutDisposable.dispose();
-
-    if (layoutChangeTimerRef.current) {
-      clearTimeout(layoutChangeTimerRef.current);
-      layoutChangeTimerRef.current = null;
-    }
-    cancelPendingIdlePersist();
   };
 }
 

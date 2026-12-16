@@ -309,6 +309,43 @@ describe('empty tab bar prevention', () => {
     api.dispose();
   });
 
+  it('keeps the last editor tab in the session group without opening Welcome', () => {
+    useLayoutStore.getState().resetLayout();
+    useLayoutStore.getState().setRightPanelVisible(true);
+    const api = createApi();
+    const preview = api.addPanel({ id: 'preview:a.ts', component: 'preview' });
+    (preview.group as { id: string }).id = 'group-editor-1';
+    const session = api.addGroup({
+      id: 'group-right',
+      direction: 'right',
+      referencePanel: preview,
+    });
+    api.addPanel({
+      id: 'ai-chat:1',
+      component: 'ai-chat',
+      position: { referenceGroup: session, direction: 'within' },
+    });
+    syncDockviewGroupRegistry(api);
+    const cleanup = attachDockviewWorkspaceListeners(api, {
+      apiRef: { current: api },
+      dockviewRootEl: null,
+      isResettingRef: { current: false },
+      isCollapsedRef: { current: false },
+      lastDropTargetZoneRef: { current: null },
+      layoutChangeTimerRef: { current: null },
+      lastSelfHealAtRef: { current: 0 },
+      registerDndGuard: () => ({ dispose: vi.fn() }),
+      applyArrangement: vi.fn(),
+      setSerializedLayout: vi.fn(),
+      setRightPanelWidth: vi.fn(),
+    });
+    preview.api.moveTo({ group: session, position: 'center' });
+    expect(preview.group).toBe(session);
+    expect(api.getPanel('welcome')).toBeUndefined();
+    cleanup();
+    api.dispose();
+  });
+
   it('removes redundant empty split groups via closeEmptyTabBarGroups', () => {
     useLayoutStore.getState().resetLayout();
     useLayoutStore.getState().setRightPanelVisible(true);
@@ -426,4 +463,67 @@ describe('empty tab bar prevention', () => {
     cleanup();
     api.dispose();
   });
+
+  it.each(['immediate', 'debounce', 'idle', 'late'])(
+    'keeps recent tabs in their original project on %s detach',
+    async (phase) => {
+      const { setCurrentProject, setSerializedLayout } =
+        useLayoutStore.getState();
+      setCurrentProject('project-a');
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        'requestIdleCallback',
+        vi.fn(() => 42)
+      );
+      vi.stubGlobal('cancelIdleCallback', vi.fn());
+      try {
+        useLayoutStore.getState().resetLayout();
+        const api = createApi();
+        const { welcome } = buildWelcomeAndSessionGroup(api);
+        setSerializedLayout(api.toJSON());
+        const lastDropTargetZoneRef: { current: DropTargetZone } = {
+          current: null,
+        };
+        const cleanup = attachDockviewWorkspaceListeners(api, {
+          apiRef: { current: api },
+          dockviewRootEl: null,
+          isResettingRef: { current: false },
+          isCollapsedRef: { current: false },
+          lastDropTargetZoneRef,
+          layoutChangeTimerRef: { current: null },
+          lastSelfHealAtRef: { current: 0 },
+          registerDndGuard: (dockApi) =>
+            registerDockviewOverlayDropGuard(dockApi, lastDropTargetZoneRef),
+          applyArrangement: vi.fn(),
+          setSerializedLayout,
+          setRightPanelWidth: vi.fn(),
+        });
+
+        api.addPanel({
+          id: 'preview:recent.ts',
+          component: 'preview',
+          title: 'recent.ts',
+          position: { referenceGroup: welcome.group, direction: 'within' },
+        });
+        if (phase !== 'immediate') await Promise.resolve();
+        if (phase === 'idle') {
+          await vi.advanceTimersByTimeAsync(550);
+          expect(requestIdleCallback).toHaveBeenCalled();
+        }
+        if (phase === 'late') setCurrentProject('project-b');
+        cleanup();
+        api.dispose();
+        setCurrentProject('project-b');
+        expect(useLayoutStore.getState().serializedLayout).toBeNull();
+        setCurrentProject('project-a');
+        const restored = createApi();
+        restored.fromJSON(useLayoutStore.getState().serializedLayout!);
+        expect(restored.getPanel('preview:recent.ts')).toBeDefined();
+        restored.dispose();
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 });

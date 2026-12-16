@@ -53,7 +53,7 @@ import { MobileDeviceConnectBanner } from '@/components/layout/MobileDeviceConne
 import { StatusBar } from '@/components/layout/StatusBar';
 import { WorkspaceZeroProjectStage } from '@/components/layout/WorkspaceZeroProjectStage';
 import { ProjectLayoutScope, useProject } from '@/contexts/ProjectContext';
-import { useLayoutStore } from '@/stores/useLayoutStore';
+import { PANEL_IDS, useLayoutStore } from '@/stores/useLayoutStore';
 import {
   RightPanelSlotContext,
   type SessionPanelPlacement,
@@ -234,8 +234,24 @@ export function IDELayout({
   const { worktrees } = useProjectWorktrees(projectId);
   const serializedLayout = useLayoutStore((state) => state.serializedLayout);
   const isFileTreeVisible = useLayoutStore((state) => state.isFileTreeVisible);
-  const setSerializedLayout = useLayoutStore(
-    (state) => state.setSerializedLayout
+  const fallbackApiRef = useRef<DockviewApi | null>(null);
+  const setSerializedLayout = useCallback(
+    (layout: ReturnType<DockviewApi['toJSON']> | null, owner = projectKey) => {
+      if (fallbackApiRef.current && layout) {
+        // Resizing or detaching the recovery screen must not replace the
+        // saved tabs. Resume saving once the user opens real content.
+        if (
+          Object.keys(layout.panels).every(
+            (id) => id === PANEL_IDS.WELCOME || id === PANEL_IDS.AI_CHAT
+          )
+        ) {
+          return;
+        }
+        fallbackApiRef.current = null;
+      }
+      useLayoutStore.getState().setSerializedLayout(layout, owner);
+    },
+    [projectKey]
   );
   const setFileTreeVisible = useLayoutStore(
     (state) => state.setFileTreeVisible
@@ -382,20 +398,16 @@ export function IDELayout({
     handleSidebarResizeMove,
     handleSidebarResizeEnd,
   } = useWorkspaceSidebarControllerState({
-    projectKey,
+    projectKey: currentLayoutProject,
     hasProject,
     isFileTreeVisible,
     serializedLayout,
-    readyDockviewApi,
+    readyDockviewApi: isLayoutScopeReady ? readyDockviewApi : null,
     setFileTreeVisible,
     setSerializedLayout,
     setSidebarDockviewApi,
     setWorkspaceSidebarController,
   });
-
-  if (!isLayoutScopeReady && apiRef.current !== null) {
-    apiRef.current = null;
-  }
 
   const autoOpenCreatedPreviews = useAutoOpenCreatedPreviews();
   useAutoOpenCreatedFilePreviews({
@@ -468,34 +480,39 @@ export function IDELayout({
   // component (tab visibility enforcement, full rebuild fallback) without
   // dependency-order gymnastics.
   const enforceTabVisibilityRef = useRef<(api: DockviewApi) => void>(() => {});
-  const rebuildDefaultLayoutRef = useRef<(api: DockviewApi) => void>(() => {});
+  const rebuildDefaultLayoutRef = useRef<
+    (api: DockviewApi, persist: boolean) => void
+  >(() => {});
 
   /** Re-shape the live dockview grid to match the configured arrangement. */
   const applyArrangement = useCallback(
     (api: DockviewApi, nextArrangement: LayoutArrangement) => {
       appliedArrangementRef.current = nextArrangement;
+      let previous: ReturnType<DockviewApi['toJSON']> | undefined;
       isResettingRef.current = true;
       try {
         // Renamed group ids must be re-synced into dockview's registry or
         // fromJSON() on a populated instance throws while clearing.
         syncDockviewGroupRegistry(api);
+        previous = api.toJSON();
         const next = arrangeSerializedLayout(
-          api.toJSON(),
+          previous,
           nextArrangement,
           buildArrangeOptions()
         );
         api.fromJSON(next);
         normalizeGroupIds(api);
       } catch (error) {
-        console.warn(
-          'Failed to apply layout arrangement, rebuilding default.',
-          error
-        );
-        // fromJSON can fail mid-clear and leave a partial grid — recover
-        // with a clean rebuild instead of persisting the broken state.
-        rebuildDefaultLayoutRef.current(api);
-        isResettingRef.current = false;
-        return;
+        console.warn('Failed to apply layout arrangement.', error);
+        if (!previous) return;
+        try {
+          api.fromJSON(previous);
+          normalizeGroupIds(api);
+        } catch {
+          setSerializedLayout(previous);
+          rebuildDefaultLayoutRef.current(api, false);
+          return;
+        }
       } finally {
         isResettingRef.current = false;
       }
@@ -516,6 +533,7 @@ export function IDELayout({
   const rebuildDefaultLayout = useCallback(
     (api: DockviewApi, persistAfterBuild: boolean = true) => {
       isResettingRef.current = true;
+      fallbackApiRef.current = persistAfterBuild ? null : api;
 
       if (layoutChangeTimerRef.current) {
         clearTimeout(layoutChangeTimerRef.current);
@@ -693,6 +711,7 @@ export function IDELayout({
       if (node !== null) return;
       dockviewListenersCleanupRef.current?.();
       dockviewListenersCleanupRef.current = null;
+      fallbackApiRef.current = null;
       apiRef.current = null;
       setDockviewApi(null);
       setReadyDockviewApi((prev) => (prev === null ? prev : null));
@@ -724,6 +743,7 @@ export function IDELayout({
       }
       const currentArrangement = getLayoutArrangement();
       appliedArrangementRef.current = currentArrangement;
+      fallbackApiRef.current = null;
       if (workspaceLayout) {
         try {
           // A layout already matching the arrangement restores VERBATIM — the
@@ -785,10 +805,12 @@ export function IDELayout({
 
       enforceTabVisibilityRef.current(api);
       closeEmptyTabBarGroups(api);
-      try {
-        setSerializedLayout(api.toJSON());
-      } catch {
-        // Ignore serialization failures during initial restore.
+      if (!fallbackApiRef.current) {
+        try {
+          setSerializedLayout(api.toJSON());
+        } catch {
+          // Ignore serialization failures during initial restore.
+        }
       }
       setReadyDockviewApi(api);
 
@@ -870,7 +892,7 @@ export function IDELayout({
         error
       );
       if (!isDockviewApiDisposed(api)) {
-        rebuildDefaultLayout(api);
+        rebuildDefaultLayout(api, false);
       }
     }
   }, [
@@ -956,7 +978,7 @@ export function IDELayout({
         error
       );
       if (!isDockviewApiDisposed(api)) {
-        rebuildDefaultLayout(api);
+        rebuildDefaultLayout(api, false);
       }
     }
   }, [

@@ -1,4 +1,5 @@
 import type { SerializedDockview } from 'dockview-core';
+import { sanitizeSerializedDockview } from '@/stores/useLayoutStore';
 import { LEFT_PANEL_IDS } from '@/utils/dockviewGroupPolicy';
 import {
   MIN_LEFT_PANEL_HEIGHT,
@@ -98,7 +99,6 @@ function filterNode(
     .map((child) => filterNode(child, shouldInclude))
     .filter((child): child is SerializedNode => child !== null);
   if (children.length === 0) return null;
-  if (children.length === 1) return children[0];
   return { ...node, data: children };
 }
 
@@ -107,6 +107,13 @@ function filterLayoutByPredicate(
   shouldInclude: (panelId: string) => boolean
 ): SerializedDockview | null {
   if (!layout?.grid?.root) return null;
+  if (
+    layout.grid.root.type === 'branch' &&
+    Object.keys(layout.panels).length > 0 &&
+    Object.keys(layout.panels).every(shouldInclude)
+  ) {
+    return layout;
+  }
   const root = filterNode(
     layout.grid.root as unknown as SerializedNode,
     shouldInclude
@@ -116,32 +123,18 @@ function filterLayoutByPredicate(
   const panels = Object.fromEntries(
     Object.entries(layout.panels).filter(([panelId]) => shouldInclude(panelId))
   );
-  const rootGroupIds = new Set<string>();
-  const collectGroupIds = (node: SerializedNode) => {
-    if (isLeaf(node)) {
-      rootGroupIds.add(node.data.id);
-      return;
-    }
-    if (isBranch(node)) node.data.forEach(collectGroupIds);
-  };
-  collectGroupIds(root);
-
-  const activeGroup =
-    layout.activeGroup && rootGroupIds.has(layout.activeGroup)
-      ? layout.activeGroup
-      : undefined;
-  const { activeGroup: _ignoredActiveGroup, ...layoutWithoutActiveGroup } =
-    layout;
-
-  return {
-    ...layoutWithoutActiveGroup,
+  // Reuse the store's axis-aware branch reduction. Filtering changes
+  // grid paths, so discard any old maximized location.
+  return sanitizeSerializedDockview({
+    ...layout,
     grid: {
-      ...layout.grid,
+      width: layout.grid.width,
+      height: layout.grid.height,
+      orientation: layout.grid.orientation,
       root: root as SerializedDockview['grid']['root'],
     },
     panels,
-    ...(activeGroup ? { activeGroup } : {}),
-  };
+  });
 }
 
 export function extractSidebarLayout(
@@ -153,7 +146,10 @@ export function extractSidebarLayout(
 export function removeSidebarPanels(
   layout: SerializedDockview | null
 ): SerializedDockview | null {
-  return filterLayoutByPredicate(layout, (panelId) => !isSidebarPanelId(panelId));
+  return filterLayoutByPredicate(
+    layout,
+    (panelId) => !isSidebarPanelId(panelId)
+  );
 }
 
 export function removePanelsFromLayout(
@@ -172,10 +168,7 @@ export function clampWorkspaceSidebarWidth(
     MAX_SIDEBAR_WIDTH,
     Math.max(MIN_SIDEBAR_WIDTH, Math.round(minWidth))
   );
-  return Math.min(
-    MAX_SIDEBAR_WIDTH,
-    Math.max(effectiveMin, Math.round(width))
-  );
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(effectiveMin, Math.round(width)));
 }
 
 function clampWidth(width: unknown, fallback: number): number {
@@ -207,7 +200,7 @@ export function readWorkspaceSidebarState(
       visible: parsed.visible !== false,
       leftWidth: clampWidth(parsed.leftWidth, fallback.leftWidth),
       rightWidth: clampWidth(parsed.rightWidth, fallback.rightWidth),
-      layout: parsed.layout ?? null,
+      layout: sanitizeSerializedDockview(parsed.layout ?? null),
     };
   } catch {
     return fallback;

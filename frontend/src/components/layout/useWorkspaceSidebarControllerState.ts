@@ -42,12 +42,16 @@ export function useWorkspaceSidebarControllerState({
   setSidebarDockviewApi,
   setWorkspaceSidebarController,
 }: UseWorkspaceSidebarControllerStateOptions) {
-  const [workspaceSidebarState, setWorkspaceSidebarState] =
-    useState<WorkspaceSidebarState>(() =>
-      readWorkspaceSidebarState(projectKey, isFileTreeVisible)
-    );
-  const workspaceSidebarStateRef = useRef(workspaceSidebarState);
-  workspaceSidebarStateRef.current = workspaceSidebarState;
+  function loadSidebar() {
+    const state = readWorkspaceSidebarState(projectKey, isFileTreeVisible);
+    return { projectKey, state, ref: { current: state } };
+  }
+  const [sidebar, setSidebar] = useState(loadSidebar);
+  if (sidebar.projectKey !== projectKey) {
+    setSidebar(loadSidebar());
+  }
+  const { state: workspaceSidebarState, ref: workspaceSidebarStateRef } =
+    sidebar;
 
   const legacySidebarLayout = useMemo(
     () => extractSidebarLayout(serializedLayout),
@@ -61,9 +65,11 @@ export function useWorkspaceSidebarControllerState({
       const next = { ...workspaceSidebarStateRef.current, ...patch };
       workspaceSidebarStateRef.current = next;
       writeWorkspaceSidebarState(projectKey, next);
-      setWorkspaceSidebarState(next);
+      setSidebar((prev) =>
+        prev.ref === workspaceSidebarStateRef ? { ...prev, state: next } : prev
+      );
     },
-    [projectKey]
+    [projectKey, workspaceSidebarStateRef]
   );
 
   const sidebarApiRef = useRef<DockviewApi | null>(null);
@@ -94,12 +100,16 @@ export function useWorkspaceSidebarControllerState({
       if (options?.persist === false) {
         const next = { ...workspaceSidebarStateRef.current, [key]: clamped };
         workspaceSidebarStateRef.current = next;
-        setWorkspaceSidebarState(next);
+        setSidebar((prev) =>
+          prev.ref === workspaceSidebarStateRef
+            ? { ...prev, state: next }
+            : prev
+        );
         return;
       }
       updateWorkspaceSidebarState({ [key]: clamped });
     },
-    [updateWorkspaceSidebarState]
+    [workspaceSidebarStateRef, updateWorkspaceSidebarState]
   );
 
   const handleSidebarResizeStart = useCallback(() => {
@@ -141,7 +151,7 @@ export function useWorkspaceSidebarControllerState({
       }
       updateWorkspaceSidebarState({ [key]: clamped, layout: latestLayout });
     },
-    [updateWorkspaceSidebarState]
+    [workspaceSidebarStateRef, updateWorkspaceSidebarState]
   );
 
   const handleSidebarLayoutChange = useCallback(
@@ -150,15 +160,6 @@ export function useWorkspaceSidebarControllerState({
     },
     [updateWorkspaceSidebarState]
   );
-
-  const lastLoadedSidebarProjectKeyRef = useRef(projectKey);
-  useEffect(() => {
-    if (lastLoadedSidebarProjectKeyRef.current === projectKey) return;
-    lastLoadedSidebarProjectKeyRef.current = projectKey;
-    const next = readWorkspaceSidebarState(projectKey, isFileTreeVisible);
-    workspaceSidebarStateRef.current = next;
-    setWorkspaceSidebarState(next);
-  }, [isFileTreeVisible, projectKey]);
 
   const handleSidebarReady = useCallback(
     (api: DockviewApi) => {
@@ -197,7 +198,7 @@ export function useWorkspaceSidebarControllerState({
         [targetKey]: nextTargetWidth,
       });
     },
-    [updateWorkspaceSidebarState]
+    [workspaceSidebarStateRef, updateWorkspaceSidebarState]
   );
 
   useEffect(() => {
@@ -226,6 +227,7 @@ export function useWorkspaceSidebarControllerState({
     switchWorkspaceSidebarSide,
     updateWorkspaceSidebarState,
     updateWorkspaceSidebarWidth,
+    workspaceSidebarStateRef,
   ]);
 
   // Self-heal legacy layouts where a shell-nav panel remained in stageApi on
@@ -262,6 +264,7 @@ export function useWorkspaceSidebarControllerState({
     setSerializedLayout,
     updateWorkspaceSidebarState,
     updateWorkspaceSidebarWidth,
+    workspaceSidebarStateRef,
   ]);
 
   useEffect(() => {

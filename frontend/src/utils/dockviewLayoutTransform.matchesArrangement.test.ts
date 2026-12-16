@@ -171,6 +171,20 @@ describe('serializedLayoutMatchesArrangement', () => {
     ).toBe(true);
   });
 
+  it('matches a workspace and session column after sidebar extraction', () => {
+    const api = createApi();
+    buildDefaultLayout(api);
+    api.removeGroup(findGroupByPanel(api, 'file-tree'));
+    api.removeGroup(findGroupByPanel(api, 'terminal'));
+    expect(
+      serializedLayoutMatchesArrangement(
+        api.toJSON(),
+        DEFAULT_LAYOUT_ARRANGEMENT
+      )
+    ).toBe(true);
+    api.dispose();
+  });
+
   it('rejects a layout without a session group (legacy migration path)', () => {
     const api = createApi();
     buildDefaultLayout(api);
