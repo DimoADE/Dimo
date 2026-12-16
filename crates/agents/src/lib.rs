@@ -98,24 +98,26 @@ pub mod user_definition;
 pub mod user_environment;
 
 pub use account_session::{
-    AccountSessionConfirmation, account_evidence_is_sole_store,
-    account_label_from_antigravity_token, account_label_from_codex_auth,
-    account_label_from_document, account_session_from_codex_http, account_session_from_http,
-    account_still_present, antigravity_token_path_with_env, authentication_from_account_command,
+    AccountSessionConfirmation, account_label_from_antigravity_token,
+    account_label_from_codex_auth, account_label_from_document, account_session_from_codex_http,
+    account_session_from_http, account_still_present, antigravity_cli_token_path,
+    antigravity_token_path_with_env, authentication_from_account_command,
     authentication_with_bound_provider, clear_antigravity_account_token,
     extract_codex_access_token, jwt_identity, official_account_present,
     prefer_recorded_account_over_residue, resolve_account_label, resolve_account_label_with_env,
     resolve_antigravity_account_label_with_env, resolve_observed_authentication,
 };
 pub use antigravity_auth::{
-    AntigravitySyncReport, AntigravitySyncStatus, apply_antigravity_env_policy,
+    ANTIGRAVITY_PROVIDER_CONFIG, ANTIGRAVITY_PROVIDER_SETTINGS, AntigravitySyncReport,
+    AntigravitySyncStatus, antigravity_native_auth_mode, apply_antigravity_env_policy,
     apply_antigravity_launch_env, recorded_auth_method, resolve_gemini_home,
     resolve_gemini_home_from, sync_antigravity_settings,
 };
 pub use antigravity_login::{
-    LOGIN_TIMEOUT as ANTIGRAVITY_LOGIN_TIMEOUT, run_antigravity_login,
-    run_antigravity_login_with_progress,
+    AntigravityAccountAction, LOGIN_TIMEOUT as ANTIGRAVITY_LOGIN_TIMEOUT,
+    antigravity_account_action, run_antigravity_login, run_antigravity_login_with_progress,
 };
+pub use antigravity_plan::standard_agy_candidates;
 pub use api_types::{
     AgentAuthenticationStatus, AgentId, AgentKind, AgentLifecycleState, UserAgentDistributionKind,
 };
@@ -179,7 +181,7 @@ pub use conversation::{
     InternalPromptBlock, MAX_INTERNAL_PROMPT_CONTRIBUTIONS_BYTES, MAX_TIMELINE_PREVIEW_BYTES,
     MessageTurn, SessionLoadFailureReason, SessionRecoveryStrategy, SessionStats, SubAgentToolCall,
     TimelineRow, TimelineTextStream, TurnBlockedReason, TurnRole, TurnUsage, cap_content_blocks,
-    cap_json_value, cap_preview_bytes, cap_timeline_preview_fields,
+    cap_json_value, cap_preview_bytes, cap_timeline_preview_fields, cap_timeline_row_for_storage,
     cap_timeline_row_preview_fields, extract_and_strip_internal_messages,
     format_internal_prompt_contributions,
 };
@@ -264,6 +266,7 @@ pub use launch_gate::{
     missing_launch_program_error, prefer_path_launch_program, probe_launch_candidate_executable,
     probe_output_indicates_broken_executable, runtime_executable_env_key,
     sanitize_runtime_executable_env, sanitize_runtime_executable_lock_env,
+    validate_antigravity_version,
 };
 pub use lifecycle::{
     BUSY_LIFECYCLE_MESSAGE, ComponentOwnership, LifecycleAction, LifecycleBlockReason,

@@ -1,7 +1,5 @@
-//! Antigravity ACP auth: the server reads `auth.type` from
-//! `$GEMINI_HOME/antigravity-acp/settings.json`, not from the process
-//! environment. Dimo records the panel choice as `AGY_AUTH_METHOD` and
-//! projects it into that file on save and launch.
+//! The CLI owns its login and user settings. Dimo keeps previously saved panel
+//! credentials under antigravity-acp and scopes managed gateway files separately.
 
 use std::{
     collections::HashMap,
@@ -14,6 +12,17 @@ use std::{
 
 const AUTH_METHOD_ENV: &str = "AGY_AUTH_METHOD";
 const ACP_SUBDIR: &str = "antigravity-acp";
+pub const ANTIGRAVITY_PROVIDER_CONFIG: &str = "dimo-antigravity/config/config.json";
+pub const ANTIGRAVITY_PROVIDER_SETTINGS: &str = "dimo-antigravity/antigravity-cli/settings.json";
+
+const ROUTING_KEYS: &[&str] = &[
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_HEADERS",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GEMINI_MODEL",
+    "AGY_ADC_AUTH",
+];
 
 static ANTIGRAVITY_SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -67,6 +76,7 @@ pub fn recorded_auth_method(env: &HashMap<String, String>) -> Option<&str> {
 fn credential_env_for_method(method: &str) -> &'static [&'static str] {
     match method {
         "gemini-api-key" => &["GEMINI_API_KEY"],
+        "oauth-business" => &["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
         "agent-platform" => &[
             "GOOGLE_API_KEY",
             "GOOGLE_CLOUD_PROJECT",
@@ -78,12 +88,25 @@ fn credential_env_for_method(method: &str) -> &'static [&'static str] {
 
 /// Clear inherited credential vars the chosen method does not consume.
 pub fn apply_antigravity_env_policy(env: &mut HashMap<String, String>) {
-    env.remove("GOOGLE_GEMINI_BASE_URL");
-    env.remove("GEMINI_MODEL");
-    let Some(method) = recorded_auth_method(env) else {
+    let Some(method) = env.get(AUTH_METHOD_ENV).cloned() else {
         return;
     };
-    let keep = credential_env_for_method(method);
+    if !AUTH_METHODS.contains(&method.as_str()) && method != "model_provider" {
+        return;
+    }
+    env.retain(|key, _| {
+        !ROUTING_KEYS
+            .iter()
+            .any(|routing| key.eq_ignore_ascii_case(routing))
+    });
+    let keep = credential_env_for_method(&method);
+    if cfg!(windows) {
+        env.retain(|key, _| {
+            !CREDENTIAL_ENV_VARS
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(key) && key != name)
+        });
+    }
     for key in CREDENTIAL_ENV_VARS {
         let kept =
             keep.contains(key) && env.get(*key).is_some_and(|value| !value.trim().is_empty());
@@ -98,8 +121,10 @@ pub fn resolve_gemini_home(
     env: &HashMap<String, String>,
     process_home: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    let inherited = std::env::var("GEMINI_HOME").ok();
     let configured = env
         .get("GEMINI_HOME")
+        .or(inherited.as_ref())
         .map(String::as_str)
         .filter(|value| !value.is_empty());
     let needs_home = configured
@@ -110,7 +135,13 @@ pub fn resolve_gemini_home(
                 .to_string(),
         );
     }
-    Ok(resolve_gemini_home_from(configured, process_home))
+    let path = resolve_gemini_home_from(configured, process_home);
+    if path.is_relative()
+        && let Some(home) = process_home
+    {
+        return Ok(home.join(path));
+    }
+    Ok(path)
 }
 
 pub fn resolve_gemini_home_from(configured: Option<&str>, home: Option<&Path>) -> PathBuf {
@@ -251,12 +282,15 @@ fn inject_stored_antigravity_env(env: &mut HashMap<String, String>, acp_dir: &Pa
     }
 }
 
-fn migrate_legacy_settings_env_to_dotenv(acp_dir: &Path, existing: Option<&serde_json::Value>) {
+fn migrate_legacy_settings_env_to_dotenv(
+    acp_dir: &Path,
+    existing: Option<&serde_json::Value>,
+) -> Result<(), String> {
     let Some(legacy_env) = existing
         .and_then(|root| root.get("env"))
         .and_then(serde_json::Value::as_object)
     else {
-        return;
+        return Ok(());
     };
     let env_path = acp_dir.join(".env");
     let mut entries = read_dotenv_entries(&env_path);
@@ -278,8 +312,9 @@ fn migrate_legacy_settings_env_to_dotenv(acp_dir: &Path, existing: Option<&serde
         }
     }
     if changed {
-        let _ = write_dotenv_entries(acp_dir, &env_path, &entries);
+        write_dotenv_entries(acp_dir, &env_path, &entries)?;
     }
+    Ok(())
 }
 
 pub fn sync_antigravity_settings(
@@ -315,8 +350,14 @@ pub fn sync_antigravity_settings(
         .as_ref()
         .and_then(serde_json::Value::as_object)
         .is_some_and(|obj| obj.contains_key("env"));
-    if has_stale_env {
-        migrate_legacy_settings_env_to_dotenv(&acp_dir, existing.as_ref());
+    if has_stale_env
+        && let Err(reason) = migrate_legacy_settings_env_to_dotenv(&acp_dir, existing.as_ref())
+    {
+        return AntigravitySyncReport {
+            path,
+            status: AntigravitySyncStatus::Skipped,
+            reason: Some(reason),
+        };
     }
     let existing_auth_type = existing
         .as_ref()
@@ -371,37 +412,340 @@ pub fn sync_antigravity_settings(
     }
 }
 
-/// Loads stored Antigravity `.env` (with legacy `settings.json["env"]`
-/// fallback), applies the launch env policy, and projects the chosen method
-/// into `settings.json` while stripping any stale `"env"` key that
-/// `agy_acp_server` rejects.
 pub fn apply_antigravity_launch_env(env: &mut HashMap<String, String>) -> AntigravitySyncReport {
     let home = env
         .get("HOME")
         .or_else(|| env.get("USERPROFILE"))
         .map(PathBuf::from)
         .or_else(dirs::home_dir);
-    if let Ok(acp_dir) = antigravity_acp_dir(env, home.as_deref()) {
-        inject_stored_antigravity_env(env, &acp_dir);
+    env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
+    if let Ok(dir) = antigravity_acp_dir(env, home.as_deref()) {
+        if !env.contains_key(AUTH_METHOD_ENV)
+            && antigravity_native_auth_mode(home.as_deref(), env).is_none()
+            && let Ok(Some(settings)) = read_settings(&dir.join("settings.json"))
+            && let Some(method @ ("gemini-api-key" | "agent-platform")) = settings
+                .pointer("/auth/type")
+                .and_then(serde_json::Value::as_str)
+        {
+            env.insert(AUTH_METHOD_ENV.to_string(), method.to_owned());
+        }
+        if matches!(
+            recorded_auth_method(env),
+            Some("gemini-api-key" | "agent-platform" | "oauth-business")
+        ) {
+            inject_stored_antigravity_env(env, &dir);
+            if let Ok(Some(settings)) = read_settings(&dir.join("settings.json")) {
+                for (field, key) in [
+                    ("/gcp/project", "GOOGLE_CLOUD_PROJECT"),
+                    ("/gcp/location", "GOOGLE_CLOUD_LOCATION"),
+                ] {
+                    if let Some(value) = settings.pointer(field).and_then(serde_json::Value::as_str)
+                    {
+                        env.entry(key.to_owned())
+                            .or_insert_with(|| value.to_owned());
+                    }
+                }
+            }
+        }
     }
     apply_antigravity_env_policy(env);
-    env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_string(), "1".to_string());
-    env.insert(
-        "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
-        "true".to_string(),
-    );
-    env.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
+    if recorded_auth_method(env).is_none() {
+        return AntigravitySyncReport {
+            path: PathBuf::new(),
+            status: AntigravitySyncStatus::AlreadyCurrent,
+            reason: None,
+        };
+    }
     sync_antigravity_settings(env, home.as_deref())
 }
+
+fn gateway_url(document: &serde_json::Value) -> Option<&str> {
+    let gateway = document.get("gateway")?;
+    ["url", "baseUrl"].iter().find_map(|key| {
+        gateway
+            .get(key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+fn admin_settings_path() -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| "C:/ProgramData".into()))
+            .join("Antigravity/admin_settings.json")
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/Antigravity/admin_settings.json")
+    } else {
+        PathBuf::from("/etc/antigravity/admin_settings.json")
+    }
+}
+
+/// Detect routes selected by agy itself. Keep the CLI's own home and
+/// environment for these routes, including when a legacy ACP file exists.
+pub fn antigravity_native_auth_mode(
+    home: Option<&Path>,
+    env: &HashMap<String, String>,
+) -> Option<&'static str> {
+    let root = resolve_gemini_home(env, home).ok()?;
+    let value = |key: &str| {
+        let configured = env.iter().find(|(name, _)| {
+            name.as_str() == key || (cfg!(windows) && name.eq_ignore_ascii_case(key))
+        });
+        let raw = match configured {
+            Some((_, value)) => value.clone(),
+            None if env.contains_key("DIMO_ISOLATE_PROVIDER_PROFILE") => return None,
+            None => std::env::var(key).ok()?,
+        };
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    if value("AGY_LLM_GATEWAY_URL").is_some() {
+        return Some("model_provider");
+    }
+    let read = |path: &Path| read_settings(path).ok().flatten().unwrap_or_default();
+    let admin = read(&admin_settings_path());
+    let user = read(&root.join("config/config.json"));
+    let enabled = admin
+        .pointer("/gateway/enabled")
+        .or_else(|| user.pointer("/gateway/enabled"))
+        .and_then(serde_json::Value::as_bool);
+    if enabled != Some(false) && (gateway_url(&admin).is_some() || gateway_url(&user).is_some()) {
+        return Some("model_provider");
+    }
+    let settings = read(&root.join("antigravity-cli/settings.json"));
+    let method = settings
+        .pointer("/auth/type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let provider = settings.get("modelProvider").is_some_and(|p| match p {
+        serde_json::Value::String(value) => !value.trim().is_empty(),
+        serde_json::Value::Object(value) => !value.is_empty(),
+        _ => false,
+    });
+    let non_oauth = !matches!(method, "oauth-personal" | "oauth-business" | "");
+    if method.eq_ignore_ascii_case("gateway")
+        || ((provider || non_oauth) && value("GOOGLE_GEMINI_BASE_URL").is_some())
+    {
+        return Some("model_provider");
+    }
+    if value("AGY_ADC_AUTH").is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+        || method == "agent-platform"
+    {
+        return Some("agent-platform");
+    }
+    if method == "gemini-api-key" || (provider && value("GEMINI_API_KEY").is_some()) {
+        return Some("gemini-api-key");
+    }
+    None
+}
+
+pub(crate) fn separate_google_home(root: &Path) -> bool {
+    let cli = read_settings(&root.join("antigravity-cli/settings.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let user = read_settings(&root.join("config/config.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let provider = cli
+        .get("modelProvider")
+        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()) || v.is_object());
+    let non_oauth = cli
+        .pointer("/auth/type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|method| !matches!(method, "oauth-personal" | "oauth-business" | ""));
+    provider
+        || non_oauth
+        || (gateway_url(&user).is_some()
+            && user
+                .pointer("/gateway/enabled")
+                .and_then(serde_json::Value::as_bool)
+                != Some(false))
+}
+
+/// Resolve the same agy home for login, probes and chat. A missing managed
+/// gateway must never silently send the next prompt to a Google account.
+pub(crate) fn antigravity_acp_args(
+    env: &HashMap<String, String>,
+    args: &mut Vec<String>,
+) -> Result<(), String> {
+    let home = env
+        .get("HOME")
+        .or_else(|| env.get("USERPROFILE"))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir);
+    let root = resolve_gemini_home(env, home.as_deref())?;
+    let method = env.get(AUTH_METHOD_ENV).map(String::as_str);
+    if method.is_some_and(|mode| mode != "model_provider" && !AUTH_METHODS.contains(&mode)) {
+        return Err("Select a supported Antigravity authentication method in Settings.".into());
+    }
+    let original_root = root.clone();
+    if method.is_some() {
+        let admin = read_settings(&admin_settings_path())?.unwrap_or_default();
+        let enforced = gateway_url(&admin).is_some()
+            && admin
+                .pointer("/gateway/enabled")
+                .and_then(serde_json::Value::as_bool)
+                != Some(false);
+        if enforced
+            || (method == Some("model_provider")
+                && admin
+                    .pointer("/gateway/enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false))
+        {
+            return Err(
+                "Antigravity Gateway routing is controlled by this host's administrator.".into(),
+            );
+        }
+    }
+    let root = match method {
+        Some("model_provider") => {
+            let config = read_settings(&root.join(ANTIGRAVITY_PROVIDER_CONFIG))?;
+            if !config.as_ref().is_some_and(|doc| {
+                gateway_url(doc).is_some()
+                    && doc
+                        .pointer("/gateway/apiKey")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|key| !key.trim().is_empty())
+                    && doc
+                        .pointer("/gateway/enabled")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(false)
+            }) {
+                return Err(
+                    "Antigravity Gateway is missing or disabled. Bind a provider in Settings."
+                        .into(),
+                );
+            }
+            root.join("dimo-antigravity")
+        }
+        Some("gemini-api-key" | "agent-platform") => root.join("dimo-antigravity-api"),
+        Some("oauth-personal" | "oauth-business") if separate_google_home(&root) => {
+            root.join("dimo-antigravity-account")
+        }
+        _ => root,
+    };
+    if !root.is_absolute() {
+        return Err("Antigravity requires an absolute GEMINI_HOME".into());
+    }
+    if root != original_root {
+        let source = original_root.join("antigravity-cli/settings.json");
+        sync_cli_preferences(&source, &root.join("antigravity-cli"))?;
+    }
+    args.retain(|arg| arg != "--uid=");
+    if args.first().is_none_or(|arg| arg != "acp") {
+        args.insert(0, "acp".into());
+    }
+    args.extend([
+        "--gemini-dir".into(),
+        root.to_string_lossy().into_owned(),
+        "--app-data-dir".into(),
+        "antigravity-cli".into(),
+    ]);
+    Ok(())
+}
+
+pub(crate) fn isolate_antigravity_environment(
+    command: &mut tokio::process::Command,
+    env: &HashMap<String, String>,
+) {
+    if env.contains_key("GEMINI_HOME") {
+        command.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+    }
+    let isolated = env.contains_key("DIMO_ISOLATE_PROVIDER_PROFILE");
+    if isolated && !env.contains_key("GOOGLE_APPLICATION_CREDENTIALS") {
+        command.env_remove("GOOGLE_APPLICATION_CREDENTIALS");
+    }
+    if !env.contains_key(AUTH_METHOD_ENV) {
+        if isolated {
+            for key in ROUTING_KEYS.iter().chain(CREDENTIAL_ENV_VARS) {
+                if !env.contains_key(*key) {
+                    command.env_remove(key);
+                }
+            }
+        }
+        return;
+    }
+    for key in ROUTING_KEYS.iter().chain(CREDENTIAL_ENV_VARS) {
+        command.env_remove(key);
+    }
+    if recorded_auth_method(env) != Some("agent-platform") {
+        command.env_remove("GOOGLE_APPLICATION_CREDENTIALS");
+    }
+    for key in credential_env_for_method(recorded_auth_method(env).unwrap_or_default()) {
+        if let Some(value) = env.get(*key) {
+            command.env(key, value);
+        }
+    }
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+}
+
+/// Keep permission, sandbox and telemetry preferences in isolated CLI homes.
+/// The original settings and credentials remain owned by the user's CLI.
+fn sync_cli_preferences(source: &Path, target: &Path) -> Result<(), String> {
+    let _guard = settings_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let source = read_settings(source)?.unwrap_or_default();
+    let path = target.join("settings.json");
+    let mut settings = read_settings(&path)?.unwrap_or_else(|| serde_json::json!({}));
+    let before = settings.clone();
+    let fields = settings.as_object_mut().ok_or("Invalid agy CLI settings")?;
+    for key in [
+        "toolPermission",
+        "agentMode",
+        "permissions",
+        "enableTerminalSandbox",
+        "enableTelemetry",
+    ] {
+        if let Some(value) = source.get(key) {
+            fields.insert(key.into(), value.clone());
+        } else {
+            fields.remove(key);
+        }
+    }
+    if settings != before {
+        write_settings(target, &path, &settings)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn configured_agy_model(env: &HashMap<String, String>) -> Option<String> {
+    let root = resolve_gemini_home(env, dirs::home_dir().as_deref()).ok()?;
+    let path = match env.get(AUTH_METHOD_ENV).map(String::as_str) {
+        Some("model_provider") => ANTIGRAVITY_PROVIDER_SETTINGS,
+        Some("agent-platform" | "gemini-api-key") => return None,
+        Some("oauth-personal" | "oauth-business") if separate_google_home(&root) => return None,
+        _ => "antigravity-cli/settings.json",
+    };
+    let settings = read_settings(&root.join(path)).ok()??;
+    settings
+        .get("model")?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
 fn read_settings(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    if let Ok(metadata) = std::fs::metadata(path)
+        && (!metadata.is_file() || metadata.len() > 4 * 1024 * 1024)
+    {
+        return Err("Antigravity settings must be a regular JSON file up to 4 MiB".into());
+    }
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("could not read it ({err})")),
     };
-    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
-        format!("it is not strict JSON and cannot be rewritten without losing content ({err})")
-    })?;
+    let parsed: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|err| {
+            format!("it is not strict JSON and cannot be rewritten without losing content ({err})")
+        })?;
     if !parsed.is_object() {
         return Err("it does not hold a JSON object".to_string());
     }
@@ -479,6 +823,74 @@ mod tests {
 
     fn env(method: &str) -> HashMap<String, String> {
         HashMap::from([(AUTH_METHOD_ENV.to_string(), method.to_string())])
+    }
+
+    #[test]
+    fn native_cli_routing_takes_priority_over_legacy_acp_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut runtime = HashMap::from([
+            ("GEMINI_HOME".into(), root.display().to_string()),
+            ("DIMO_ISOLATE_PROVIDER_PROFILE".into(), "1".into()),
+            ("GEMINI_API_KEY".into(), "mock-key".into()),
+        ]);
+        std::fs::create_dir_all(root.join("antigravity-cli")).unwrap();
+        std::fs::create_dir_all(root.join(ACP_SUBDIR)).unwrap();
+        std::fs::write(
+            root.join("antigravity-cli/settings.json"),
+            r#"{"modelProvider":"gemini"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(ACP_SUBDIR).join("settings.json"),
+            r#"{"auth":{"type":"agent-platform"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(antigravity_native_auth_mode(None, &runtime), Some("gemini-api-key"));
+        runtime.insert("AGY_ADC_AUTH".into(), "true".into());
+        assert_eq!(antigravity_native_auth_mode(None, &runtime), Some("agent-platform"));
+        runtime.insert("AGY_ADC_AUTH".into(), "false".into());
+        runtime.insert("GOOGLE_GEMINI_BASE_URL".into(), "https://gateway.test".into());
+        assert_eq!(antigravity_native_auth_mode(None, &runtime), Some("model_provider"));
+        apply_antigravity_launch_env(&mut runtime);
+        assert!(!runtime.contains_key(AUTH_METHOD_ENV));
+        assert_eq!(runtime["GOOGLE_GEMINI_BASE_URL"], "https://gateway.test");
+    }
+
+    #[test]
+    fn managed_gateway_is_scoped_and_never_falls_back_to_google() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut runtime = env("model_provider");
+        runtime.insert("GEMINI_HOME".into(), temp.path().display().to_string());
+        runtime.insert("GEMINI_API_KEY".into(), "unused".into());
+        runtime.insert("agy_llm_gateway_headers".into(), "unused".into());
+        apply_antigravity_launch_env(&mut runtime);
+        assert!(!runtime.contains_key("GEMINI_API_KEY"));
+        assert!(!runtime.contains_key("agy_llm_gateway_headers"));
+        assert!(antigravity_acp_args(&runtime, &mut Vec::new()).is_err());
+        let config = temp.path().join(ANTIGRAVITY_PROVIDER_CONFIG);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config,
+            r#"{"gateway":{"url":"https://gateway.test","enabled":false}}"#,
+        )
+        .unwrap();
+        assert!(antigravity_acp_args(&runtime, &mut Vec::new()).is_err());
+        std::fs::write(
+            config,
+            r#"{"gateway":{"url":"https://gateway.test","apiKey":"secret"}}"#,
+        )
+        .unwrap();
+        let mut args = vec!["acp".to_owned()];
+        antigravity_acp_args(&runtime, &mut args).unwrap();
+        assert_eq!(
+            args[2],
+            temp.path().join("dimo-antigravity").display().to_string()
+        );
+        assert_eq!(&args[3..], ["--app-data-dir", "antigravity-cli"]);
+        assert!(!args.join(" ").contains("secret"));
+        assert!(!temp.path().join("antigravity-acp/settings.json").exists());
     }
 
     #[test]

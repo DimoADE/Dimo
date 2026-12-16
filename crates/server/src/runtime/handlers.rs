@@ -1,5 +1,38 @@
 use super::*;
 
+// Remote windows display the Host owner, while account authorization and
+// automatic pairing settings belong to the Host's own desktop.
+fn filter_remote_preferences(value: &mut serde_json::Value, writing: bool) {
+    let Some(prefs) = value.as_object_mut() else { return };
+    prefs.remove("__account_token_v1");
+    if writing {
+        prefs.remove("__account_owner_v1");
+        prefs.remove("__same_account_auto_connect_v1");
+    } else if let Some(owner) = prefs.get_mut("__account_owner_v1") {
+        if let Some(fields) = owner.as_object_mut() {
+            fields.retain(|key, _| matches!(key.as_str(), "username" | "displayName" | "avatarUrl"));
+        } else {
+            *owner = serde_json::Value::Null;
+        }
+    }
+}
+
+#[test]
+fn remote_preferences_keep_display_fields_and_protect_local_account() {
+    let mut prefs = json!({
+        "__account_token_v1": "test",
+        "__account_owner_v1": {"username":"a","displayName":"A","userId":"private"},
+        "__same_account_auto_connect_v1": true,
+        "theme":"dark"
+    });
+    let mut update = prefs.clone();
+    filter_remote_preferences(&mut prefs, false);
+    assert!(prefs.get("__account_token_v1").is_none());
+    assert_eq!(prefs["__account_owner_v1"], json!({"username":"a","displayName":"A"}));
+    filter_remote_preferences(&mut update, true);
+    assert_eq!(update, json!({"theme":"dark"}));
+}
+
 /// Unified command dispatch handling principal authorization and write-command idempotency
 /// across all authenticated callers with zero drift.
 pub(crate) async fn execute_authenticated_command<R>(
@@ -21,11 +54,20 @@ where
         return Ok(cached);
     }
 
+    let remote_preferences = !credential.is_host_console_owner()
+        && matches!(command, "get_frontend_preferences" | "update_frontend_preferences");
+    let mut args = args;
+    if remote_preferences && let Some(prefs) = args.get_mut("preferences") {
+        filter_remote_preferences(prefs, true);
+    }
     let principal = credential.principal();
-    let response = state
+    let mut response = state
         .commands
         .execute_name(&principal, command, operation_id, args)
         .await?;
+    if remote_preferences {
+        filter_remote_preferences(&mut response.data, false);
+    }
 
     if crate::SqliteIdempotencyLedger::is_write_command(command)
         && let Some(ledger) = state.idempotency_ledger.as_ref()

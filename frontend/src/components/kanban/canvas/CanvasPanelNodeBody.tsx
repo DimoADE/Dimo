@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
 import { panelComponents } from '@/components/layout/panels/PanelRegistry';
 import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { useSessionCanvasView } from './CanvasViewContext';
@@ -37,6 +38,7 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
   const updateMetaRef = useRef(updatePanelNodeMeta);
   updateMetaRef.current = updatePanelNodeMeta;
 
+  const surfaceVisible = useSurfaceVisible();
   const containerRef = useRef<HTMLDivElement>(null);
   const isVisibleRef = useRef(true);
   const visibilityListenersRef = useRef(
@@ -55,7 +57,7 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
     const el = containerRef.current;
     if (!el) return;
 
-    let intersecting = true;
+    let intersecting = surfaceVisible;
     const syncVisibility = () => {
       const next =
         intersecting &&
@@ -69,8 +71,9 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
       }
     };
 
+    syncVisibility();
     let observer: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== 'undefined') {
+    if (surfaceVisible && typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver(
         (entries) => {
           const latest = entries[entries.length - 1];
@@ -91,7 +94,7 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
       observer?.disconnect();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [PanelComponent]);
+  }, [PanelComponent, surfaceVisible]);
 
   useEffect(() => {
     for (const listener of titleListenersRef.current) {

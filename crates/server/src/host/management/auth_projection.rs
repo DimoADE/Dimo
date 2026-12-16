@@ -85,27 +85,41 @@ pub(super) async fn project_auth_mode_view_at(
     let policy = built_in_auth_mode_policy(&agent_id)
         .ok_or_else(|| ApplicationError::bad_request("此 Agent 没有独立鉴权模式"))?;
     let snapshot = read_native_auth_snapshot(home, env, &agent_id).await;
-    let native_custom = snapshot
-        .as_ref()
-        .is_some_and(|snapshot| native_uses_custom_endpoint(&agent_id, snapshot));
-    let mode = resolve_built_in_auth_mode(
-        &agent_id,
-        policy,
-        env,
-        bound,
-        native_custom,
-        snapshot.as_ref(),
-    );
-    let credential_env =
-        auth_mode_credential_env(&agent_id, &mode).unwrap_or(policy.credential_env);
-    let credential_present = credential_present_for_mode(
-        &agent_id,
-        &mode,
-        env,
-        credential_env,
-        &providers,
-        snapshot.as_ref(),
-    );
+    let cli_mode = if !bound
+        && agent_id.as_str() == "antigravity"
+        && !env.contains_key("AGY_AUTH_METHOD")
+    {
+        agents::antigravity_native_auth_mode(Some(home), env)
+    } else {
+        None
+    };
+    let mode = match cli_mode {
+        Some(mode) => mode.to_owned(),
+        None => resolve_built_in_auth_mode(
+            &agent_id,
+            policy,
+            env,
+            bound,
+            snapshot
+                .as_ref()
+                .is_some_and(|snapshot| native_uses_custom_endpoint(&agent_id, snapshot)),
+            snapshot.as_ref(),
+        ),
+    };
+    let credential_env = if agent_id.as_str() == "antigravity" && mode == "model_provider" {
+        "AGY_LLM_GATEWAY_API_KEY"
+    } else {
+        auth_mode_credential_env(&agent_id, &mode).unwrap_or(policy.credential_env)
+    };
+    let credential_present = cli_mode.is_some()
+        || credential_present_for_mode(
+            &agent_id,
+            &mode,
+            env,
+            credential_env,
+            &providers,
+            snapshot.as_ref(),
+        );
     let headless_account_env = headless_account_env(&agent_id).map(str::to_string);
     Ok(AgentAuthModeView {
         options: project_auth_mode_options(&agent_id, policy.modes),
@@ -123,6 +137,18 @@ pub(super) async fn project_auth_mode_view_at(
     })
 }
 
+pub(super) fn antigravity_native_api_ready(snapshot: &NativeConfigSnapshot, mode: &str) -> bool {
+    match mode {
+        "gemini-api-key" => snapshot.field_present("antigravity_api_key"),
+        "agent-platform" => {
+            snapshot.field_present("antigravity_google_api_key")
+                || (snapshot.field_text("antigravity_cloud_project").is_some()
+                    && snapshot.field_text("antigravity_cloud_location").is_some())
+        }
+        _ => false,
+    }
+}
+
 fn credential_present_for_mode(
     agent_id: &AgentId,
     mode: &str,
@@ -132,6 +158,10 @@ fn credential_present_for_mode(
     snapshot: Option<&NativeConfigSnapshot>,
 ) -> bool {
     match (agent_id.as_str(), mode) {
+        ("antigravity", "model_provider") => providers
+            .providers
+            .iter()
+            .any(|p| p.bound && p.credential_present),
         (_, "model_provider") => model_provider_credential_present(providers, snapshot),
         ("claude_code", "official_api" | "custom") => {
             env.get(credential_env)
@@ -141,25 +171,10 @@ fn credential_present_for_mode(
         ("grok", "api_key" | "custom") => {
             snapshot.is_some_and(|snapshot| snapshot.field_present("grok_api_key"))
         }
-        ("antigravity" | "gemini", "gemini-api-key") => {
+        ("antigravity" | "gemini", "gemini-api-key" | "agent-platform") => {
             env.get(credential_env)
                 .is_some_and(|value| !value.trim().is_empty())
-                || env
-                    .get("GEMINI_API_KEY")
-                    .is_some_and(|value| !value.trim().is_empty())
-                || snapshot.is_some_and(|snapshot| snapshot.field_present("antigravity_api_key"))
-        }
-        ("antigravity" | "gemini", "agent-platform") => {
-            env.get(credential_env)
-                .is_some_and(|value| !value.trim().is_empty())
-                || env
-                    .get("GOOGLE_API_KEY")
-                    .is_some_and(|value| !value.trim().is_empty())
-                || snapshot.is_some_and(|snapshot| {
-                    snapshot.field_present("antigravity_google_api_key")
-                        || (snapshot.field_text("antigravity_cloud_project").is_some()
-                            && snapshot.field_text("antigravity_cloud_location").is_some())
-                })
+                || snapshot.is_some_and(|snapshot| antigravity_native_api_ready(snapshot, mode))
         }
         (_, "official_subscription" | "subscription") => {
             headless_account_env(agent_id)
@@ -333,9 +348,16 @@ pub(super) async fn with_account_label(
     view: AgentAuthModeView,
     env: &HashMap<String, String>,
 ) -> Result<AgentAuthModeView, ApplicationError> {
+    if view.agent_id.as_str() == "antigravity" && !view.mode.starts_with("oauth-") {
+        return Ok(view);
+    }
     Ok(AgentAuthModeView {
-        account_label: resolve_account_label_with_env(dirs::home_dir().as_deref(), &view.agent_id, env)
-            .await,
+        account_label: resolve_account_label_with_env(
+            dirs::home_dir().as_deref(),
+            &view.agent_id,
+            env,
+        )
+        .await,
         ..view
     })
 }
@@ -345,6 +367,9 @@ pub(super) async fn with_account_label_env(
     home: &Path,
     env: &HashMap<String, String>,
 ) -> Result<AgentAuthModeView, ApplicationError> {
+    if view.agent_id.as_str() == "antigravity" && !view.mode.starts_with("oauth-") {
+        return Ok(view);
+    }
     Ok(AgentAuthModeView {
         account_label: resolve_account_label_with_env(Some(home), &view.agent_id, env).await,
         ..view
@@ -433,6 +458,10 @@ fn auth_mode_translation_keys(agent_id: &AgentId, mode: &str) -> (&'static str, 
         ("claude_code", "model_provider") => {
             ("agents.authModeProvider", "agents.authDescClaudeProvider")
         }
+        ("antigravity", "model_provider") => (
+            "agents.authModeProvider",
+            "agents.authDescAntigravityProvider",
+        ),
         ("antigravity" | "gemini", "oauth-personal") => (
             "agents.authModeGoogleLogin",
             "agents.authDescAntigravityOauthPersonal",
@@ -1201,6 +1230,39 @@ mod tests {
         .unwrap();
         assert_eq!(view.mode, "model_provider");
         assert!(view.credential_present);
+    }
+
+    #[tokio::test]
+    async fn antigravity_native_gateway_respects_explicit_official_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".gemini/config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"gateway":{"enabled":true,"url":"https://gateway.example"}}"#,
+        )
+        .unwrap();
+        let store = temp.path().join("providers.json");
+        let agent = AgentId::parse("antigravity").unwrap();
+        let mut env = HashMap::from([(
+            "GEMINI_HOME".into(),
+            temp.path().join(".gemini").display().to_string(),
+        )]);
+        let view = project_auth_mode_view_at(temp.path(), &store, agent.clone(), &env)
+            .await
+            .unwrap();
+        assert_eq!(view.mode, "model_provider");
+        assert!(view.credential_present);
+        assert!(
+            view.options
+                .iter()
+                .any(|option| option.kind == AgentAuthModeKind::Provider)
+        );
+        env.insert("AGY_AUTH_METHOD".into(), "oauth-personal".into());
+        let view = project_auth_mode_view_at(temp.path(), &store, agent, &env)
+            .await
+            .unwrap();
+        assert_eq!(view.mode, "oauth-personal");
     }
 
     #[tokio::test]

@@ -5,8 +5,9 @@ import {
   webServiceApi,
   type SyncableHostProfile,
 } from '@/lib/api';
-import { isLocalDesktopHost, isTauriClient } from '@/lib/desktopShell';
+import { isTauriClient } from '@/lib/desktopShell';
 import {
+  ownsLocalDesktopPreferences,
   readDesktopSharedPreferenceSection,
   writeDesktopSharedPreferenceSection,
 } from '@/lib/frontendPreferences';
@@ -501,10 +502,10 @@ export const accountApi = {
   async signOut(): Promise<void> {
     const token = accountToken();
     storeToken(null);
-    void hostTunnelApi.setAccountLease(null).catch(() => null);
-    if (isTauriClient()) {
+    if (ownsLocalDesktopPreferences()) {
+      void hostTunnelApi.setAccountLease(null).catch(() => null);
       void hostClientApi.setSyncAccount(null).catch(() => null);
-    } else {
+    } else if (!isTauriClient()) {
       void import('@/lib/connectivity/webHostStore')
         .then(async (mod) => {
           const saved = await mod.listSavedWebHosts();
@@ -560,7 +561,7 @@ export const accountApi = {
         })
         .catch(() => null);
     }
-    if (isLocalDesktopHost()) {
+    if (ownsLocalDesktopPreferences()) {
       // Phones were admitted because they share this account; signing out ends that trust.
       void webServiceApi.revokeAccountLinkedDevices().catch(() => null);
     }

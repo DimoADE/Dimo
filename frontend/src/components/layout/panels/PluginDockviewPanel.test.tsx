@@ -3,6 +3,7 @@ import type { IDockviewPanelProps } from 'dockview-react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SurfaceVisibilityProvider } from '@/contexts/SurfaceVisibilityContext';
 import { useLayoutStore } from '@/stores/useLayoutStore';
 
 vi.mock('@/features/host-browser/HostBrowserPanel', () => ({
@@ -67,6 +68,28 @@ describe('PluginDockviewPanel', () => {
       'data-visible',
       'true'
     );
+  });
+
+  it('restores inline kanban browsers when the kept-alive canvas becomes visible', () => {
+    useLayoutStore.setState({ activeTab: 'kanban' });
+    const props = panelProps();
+    props.containerApi = {
+      id: 'canvas-container',
+    } as IDockviewPanelProps['containerApi'];
+    const canvas = (visible: boolean) => (
+      <MemoryRouter>
+        <SurfaceVisibilityProvider visible={visible}>
+          <PluginDockviewPanel {...props} />
+        </SurfaceVisibilityProvider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(canvas(true));
+    const browser = screen.getByTestId('host-browser');
+    expect(browser).toHaveAttribute('data-visible', 'true');
+    rerender(canvas(false));
+    expect(browser).toHaveAttribute('data-visible', 'false');
+    rerender(canvas(true));
+    expect(browser).toHaveAttribute('data-visible', 'true');
   });
 
   it('hides the native browser when the kanban page is active', () => {

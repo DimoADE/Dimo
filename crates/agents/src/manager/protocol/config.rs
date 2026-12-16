@@ -19,6 +19,24 @@ pub(in crate::manager) fn is_model_config_option(option: &AcpSessionConfigOption
         || option.id.0.as_ref() == "model"
 }
 
+pub(in crate::manager) fn has_model_choices(option: &AcpSessionConfigOption) -> bool {
+    if !is_model_config_option(option) {
+        return false;
+    }
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return false;
+    };
+    let valid = |choice: &SessionConfigSelectOption| !choice.value.0.trim().is_empty();
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(choices) => choices.iter().any(valid),
+        SessionConfigSelectOptions::Grouped(groups) => {
+            groups.iter().any(|group| group.options.iter().any(valid))
+        }
+        #[allow(unreachable_patterns)]
+        _ => false,
+    }
+}
+
 /// Whether the option's OWN advertisement proves `value` is not selectable, so
 /// replaying a saved preference for it at connect is a guaranteed error.
 ///
@@ -214,6 +232,12 @@ pub(in crate::manager) fn find_config_override_selection_for_agent(
     session_model_ids: &[String],
 ) -> Option<ConfigOverrideSelection> {
     for option in options {
+        if agent_kind == Some(AgentKind::Antigravity)
+            && key == "mode"
+            && is_model_config_option(option)
+        {
+            continue;
+        }
         if !config_option_matches(option, key) {
             continue;
         }
@@ -232,6 +256,13 @@ pub(in crate::manager) fn find_config_override_selection_for_agent(
                         event_value: serde_json::Value::String(requested.to_string()),
                         already_selected: select.current_value.0.as_ref() == requested,
                     });
+                }
+                // A gateway prefix or effort suffix is part of the wire identity.
+                if agent_kind == Some(AgentKind::Antigravity)
+                    && is_model_config_option(option)
+                    && config_option_rejects_value(option, requested)
+                {
+                    continue;
                 }
                 if let Some(choice) = find_select_choice(select, key, requested) {
                     let value_id = choice.value.0.to_string();
@@ -259,6 +290,27 @@ pub(in crate::manager) fn find_config_override_selection_for_agent(
         }
     }
     None
+}
+
+pub(in crate::manager) fn antigravity_variant_applied(
+    options: &[AgentSessionConfigOption],
+    family: &str,
+    requested: &str,
+) -> bool {
+    let model = requested.rsplit('/').next().unwrap_or(requested);
+    let Some(level) = requested
+        .strip_prefix(family)
+        .or_else(|| model.strip_prefix(family))
+        .and_then(|suffix| suffix.strip_prefix(['-', ':']))
+    else {
+        return false;
+    };
+    options.iter().any(|option| {
+        matches!(
+            option.key.as_str(),
+            "thought_level" | "thinking_level" | "effort" | "reasoning_effort"
+        ) && option.value.as_ref().and_then(serde_json::Value::as_str) == Some(level)
+    })
 }
 
 pub(in crate::manager) fn advertised_option_is_mode(

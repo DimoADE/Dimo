@@ -3,7 +3,11 @@ import {
   formatQuoteToken,
   quoteTokenChipLabel,
 } from '@/components/tasks/follow-up/sessionComposerStructuredTokens';
-import { backendCall, backendStream } from '@/lib/backendTransport';
+import {
+  backendCall,
+  backendStream,
+  configuredBackendTransport,
+} from '@/lib/backendTransport';
 
 export interface SideChatContextTurn {
   turnNumber: number;
@@ -265,8 +269,9 @@ export function createSideChatClient(): SideChatClient {
         const msg =
           ipcError instanceof Error ? ipcError.message : String(ipcError);
         const shouldTryHttpFallback =
+          configuredBackendTransport.environment === 'web' &&
           typeof fetch === 'function' &&
-          /unknown\s+command|not\s*found|unimplemented/i.test(msg);
+          /unknown\s+command|unimplemented/i.test(msg);
 
         if (!shouldTryHttpFallback) {
           throw ipcError;

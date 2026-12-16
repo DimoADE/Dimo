@@ -8,7 +8,8 @@ import {
   type SyncableHostProfile,
 } from '@/lib/api';
 import { backendListen } from '@/lib/backendTransport';
-import { getDesktopWindowLabel, isTauriClient } from '@/lib/desktopShell';
+import { getDesktopWindowLabel } from '@/lib/desktopShell';
+import { ownsLocalDesktopPreferences } from '@/lib/frontendPreferences';
 import {
   savedHostAddress,
   savedHostSource,
@@ -427,7 +428,7 @@ export async function syncAccountSavedHosts(
   const accountKey = resolveAccountStorageKey(user);
   if (!accountKey) return [];
 
-  if (!isTauriClient()) {
+  if (!ownsLocalDesktopPreferences()) {
     try {
       emitStore({ accountKey, isSyncing: true, error: null });
       const remote = await accountApi.listSavedHosts();
@@ -545,7 +546,7 @@ export async function pushLocalSavedHostChanges(
   user: RouterOverview['user'] | null | undefined
 ): Promise<void> {
   const accountKey = resolveAccountStorageKey(user);
-  if (!accountKey || !isTauriClient()) return;
+  if (!accountKey || !ownsLocalDesktopPreferences()) return;
 
   await enqueueSyncTask(async () => {
     try {
@@ -598,7 +599,7 @@ export async function isolateSavedHostsOnSignOut(): Promise<void> {
     lastSyncedAt: null,
     error: null,
   });
-  if (!isTauriClient()) return;
+  if (!ownsLocalDesktopPreferences()) return;
   await enqueueSyncTask(async () => {
     await runWithEchoSuppressed(() => hostClientApi.setSyncAccount(null)).catch(
       () => undefined
@@ -631,7 +632,7 @@ export function useAccountSavedHosts() {
 
   useEffect(() => {
     if (!accountKey || !user) return;
-    if (isTauriClient()) {
+    if (ownsLocalDesktopPreferences()) {
       void refreshStoreFromLocalStatus(accountKey);
       let cancelled = false;
       let stop: (() => void) | undefined;
@@ -685,7 +686,8 @@ export function AccountSavedHostsSyncBridge(): null {
   const pushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isTauriClient() || !isPrimarySyncCoordinatorWindow()) return;
+    if (!ownsLocalDesktopPreferences() || !isPrimarySyncCoordinatorWindow())
+      return;
 
     if (!isSignedIn) {
       if (pushTimerRef.current !== null) {
@@ -716,7 +718,7 @@ export function AccountSavedHostsSyncBridge(): null {
 
   useEffect(() => {
     if (
-      !isTauriClient() ||
+      !ownsLocalDesktopPreferences() ||
       !isPrimarySyncCoordinatorWindow() ||
       !isSignedIn ||
       !accountKey ||

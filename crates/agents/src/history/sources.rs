@@ -36,10 +36,8 @@ pub fn default_history_sources(agent_type: AgentKind) -> Vec<AgentHistorySource>
             .collect(),
         AgentKind::Antigravity => env_or_home_sources(agent_type, "GEMINI_HOME", ".gemini")
             .into_iter()
-            .map(|source| AgentHistorySource {
-                path: source.path.join("antigravity-acp").join("conversations"),
-                ..source
-            })
+            .flat_map(|source| antigravity_history_roots(source.path))
+            .map(|path| AgentHistorySource { agent_type, path })
             .collect(),
         AgentKind::Openclaw => env_or_home_sources(agent_type, "OPENCLAW_HOME", ".openclaw")
             .into_iter()
@@ -129,8 +127,7 @@ pub fn configured_history_sources(
                 .map(|path| path.join("muse").join("sessions")),
             AgentKind::Opencode => configured_root(configured_env, "XDG_DATA_HOME")
                 .map(|path| path.join("opencode").join("opencode.db")),
-            AgentKind::Antigravity => configured_root(configured_env, "GEMINI_HOME")
-                .map(|path| path.join("antigravity-acp").join("conversations")),
+            AgentKind::Antigravity => configured_root(configured_env, "GEMINI_HOME"),
             AgentKind::Openclaw => {
                 configured_root(configured_env, "OPENCLAW_HOME").map(|path| path.join("agents"))
             }
@@ -172,7 +169,12 @@ pub fn configured_history_sources(
         .into_iter()
         .collect::<Vec<_>>();
 
-    let configured = if agent_type == AgentKind::Codex {
+    let configured = if agent_type == AgentKind::Antigravity {
+        configured
+            .into_iter()
+            .flat_map(antigravity_history_roots)
+            .collect()
+    } else if agent_type == AgentKind::Codex {
         configured_root(configured_env, "CODEX_HOME")
             .map(|path| {
                 codex_history_roots(path, agent_type)
@@ -192,6 +194,18 @@ pub fn configured_history_sources(
         .chain(default_history_sources(agent_type))
         .filter(|source| seen.insert(source.path.clone()))
         .collect()
+}
+
+fn antigravity_history_roots(root: PathBuf) -> impl Iterator<Item = PathBuf> {
+    [
+        "antigravity-cli",
+        "dimo-antigravity/antigravity-cli",
+        "dimo-antigravity-api/antigravity-cli",
+        "dimo-antigravity-account/antigravity-cli",
+        "antigravity-acp",
+    ]
+    .into_iter()
+    .map(move |folder| root.join(folder).join("conversations"))
 }
 
 fn codex_history_roots(home: PathBuf, agent_type: AgentKind) -> Vec<AgentHistorySource> {

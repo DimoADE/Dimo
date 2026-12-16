@@ -10,7 +10,7 @@
     "build": "tsup",
     "dev:watch": "tsup --watch",
     "check": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude release/**",
     "start": "electron .",
     "package:dir": "electron-builder --dir --config electron-builder.yml --publish never",
     "package": "electron-builder --config electron-builder.yml --publish never"

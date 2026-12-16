@@ -969,9 +969,6 @@ impl SshHostRuntime {
                 return Err(message);
             }
         };
-        let _ = host_client
-            .bind_saved_profile_window(registry, &connected.profile.id)
-            .await;
         self.emit_step_done(job_id, "connect", &origin, events)
             .await;
 

@@ -66,6 +66,7 @@ pub fn isolated_instance_native_dir(
     {
         Some("claude_code") => Some(("CLAUDE_CONFIG_DIR", instance_dir.join("claude-config"))),
         Some("codex") => Some(("CODEX_HOME", instance_dir.join("codex-home"))),
+        Some("antigravity") => Some(("GEMINI_HOME", instance_dir.join("gemini-home"))),
         _ => None,
     }
 }
@@ -73,6 +74,20 @@ pub fn isolated_instance_native_dir(
 /// Remove local-instance auth, provider-routing, and directory-override env vars
 /// before assembling a custom isolated instance's launch environment.
 pub(crate) fn scrub_local_auth_and_dir_env(agent_id: &AgentId, env: &mut HashMap<String, String>) {
+    if agent_id.as_str() == "antigravity" {
+        for key in [
+            "AGY_AUTH_METHOD",
+            "AGY_LLM_GATEWAY_URL",
+            "AGY_LLM_GATEWAY_API_KEY",
+            "AGY_LLM_GATEWAY_HEADERS",
+            "GOOGLE_GEMINI_BASE_URL",
+            "GEMINI_HOME",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "AGY_ADC_AUTH",
+        ] {
+            env.remove(key);
+        }
+    }
     for key in AMBIENT_PROVIDER_CREDENTIAL_ENV_KEYS {
         env.remove(*key);
     }
@@ -375,6 +390,14 @@ pub(crate) async fn apply_provider_instance_launch_env(
 
     if let Some(kind) = agent_kind
         && let Ok(parsed_mode) = serde_json::from_value::<ProviderAuthMode>(auth_json.clone())
+        // A managed agy instance holds its credential in its own native
+        // gateway file or the instance environment, not a second keychain entry.
+        && !(kind == AgentKind::Antigravity
+            && matches!(parsed_mode, ProviderAuthMode::ApiKey { key_ref: None })
+            && matches!(
+                env.get("AGY_AUTH_METHOD").map(String::as_str),
+                Some("model_provider" | "gemini-api-key" | "agent-platform")
+            ))
     {
         let cfg = ProviderInstanceConfig {
             id: None,
@@ -603,6 +626,56 @@ mod tests {
         );
         let config_dir = env.get("CLAUDE_CONFIG_DIR").expect("CLAUDE_CONFIG_DIR");
         assert!(Path::new(config_dir).is_dir() && config_dir.contains("work-oauth"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_gateway_instance_uses_its_own_home_and_auth_overlay() {
+        let pool = test_pool().await;
+        let temp = tempfile::tempdir().unwrap();
+        let agent = AgentId::parse("antigravity").unwrap();
+        ProviderInstanceRecord::create(
+            &pool,
+            CreateProviderInstanceInput {
+                id: None,
+                agent_id: "antigravity",
+                instance_id: "work-agy",
+                display_name: "Work Gateway",
+                auth_mode: r#"{"mode":"ApiKey"}"#,
+                is_default: false,
+            },
+        )
+        .await
+        .unwrap();
+        let dir = isolated_instance_root(&agent, "work-agy", Some(temp.path())).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("instance-env.json"),
+            r#"{"AGY_AUTH_METHOD":"model_provider"}"#,
+        )
+        .unwrap();
+        let mut env = HashMap::from([
+            (
+                "DIMO_PROVIDER_INSTANCES_ROOT".into(),
+                temp.path().display().to_string(),
+            ),
+            ("GEMINI_HOME".into(), "local".into()),
+            ("AGY_AUTH_METHOD".into(), "oauth-personal".into()),
+            ("AGY_LLM_GATEWAY_URL".into(), "https://local.test".into()),
+            ("GEMINI_API_KEY".into(), "unused".into()),
+        ]);
+        apply_provider_instance_launch_env(
+            &pool,
+            &agent,
+            &mut env,
+            Some("work-agy"),
+            &SecretResolver::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(Path::new(&env["GEMINI_HOME"]), dir.join("gemini-home"));
+        assert_eq!(env["AGY_AUTH_METHOD"], "model_provider");
+        assert!(!env.contains_key("GEMINI_API_KEY"));
+        assert!(!env.contains_key("AGY_LLM_GATEWAY_URL"));
     }
 
     #[tokio::test]

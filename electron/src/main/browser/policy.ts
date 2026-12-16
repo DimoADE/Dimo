@@ -90,6 +90,8 @@ export type HostBrowserShortcutAction =
   | 'find'
   | 'focus-address'
   | 'reload'
+  | 'hard-reload'
+  | 'history'
   | 'close-tab'
   | 'zoom-in'
   | 'zoom-out'
@@ -113,7 +115,8 @@ export function matchHostBrowserShortcut(input: {
   const key = (input.key ?? '').toLowerCase();
   if (key === 'f' && !input.shift) return 'find';
   if (key === 'l' && !input.shift) return 'focus-address';
-  if (key === 'r' && !input.shift) return 'reload';
+  if (key === 'r') return input.shift ? 'hard-reload' : 'reload';
+  if (key === 'h' && !input.shift && input.control) return 'history';
   if (key === 'w' && !input.shift) return 'close-tab';
   if (key === '=' || key === '+') return 'zoom-in';
   if (key === '-' || key === '_') return 'zoom-out';

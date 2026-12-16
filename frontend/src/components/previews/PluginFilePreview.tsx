@@ -47,7 +47,10 @@ export function PluginFilePreview({ filePath }: { filePath: string }) {
                 loopbackPort: result.port,
               }) ?? null)
             : null;
-        let resolvedPreviewUrl = result.previewUrl ?? leasedUrl;
+        let resolvedPreviewUrl =
+          configuredBackendTransport.environment === 'remote-desktop'
+            ? (leasedUrl ?? result.previewUrl)
+            : (result.previewUrl ?? leasedUrl);
         if (resolvedPreviewUrl && resolvedPreviewUrl.startsWith('/')) {
           if (leasedUrl && /^https?:\/\//i.test(leasedUrl)) {
             resolvedPreviewUrl = leasedUrl;
@@ -59,7 +62,7 @@ export function PluginFilePreview({ filePath }: { filePath: string }) {
             }
           }
         }
-        setPreviewUrl(resolvedPreviewUrl);
+        setPreviewUrl(resolvedPreviewUrl ?? null);
         setError(result.errorMessage ?? result.errorCode);
         if (acquired && result.leaseId) {
           const leaseId = result.leaseId;

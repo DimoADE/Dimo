@@ -8,11 +8,13 @@ import { toast } from '@/components/ui/toast';
 
 export function ProviderSecretField({
   agentId,
+  keepStoredKey = false,
   value,
   disabled,
   onChange,
 }: {
   agentId: AgentId;
+  keepStoredKey?: boolean;
   value: string;
   disabled: boolean;
   onChange: (value: string) => void;
@@ -37,7 +39,11 @@ export function ProviderSecretField({
           autoComplete="new-password"
           disabled={disabled}
           name={`${agentId}_model_provider_api_key`}
-          placeholder={t('settings:agents.providerKeyPlaceholder')}
+          placeholder={t(
+            keepStoredKey
+              ? 'settings:agents.providerKeepStoredKey'
+              : 'settings:agents.providerKeyPlaceholder'
+          )}
           spellCheck={false}
           type={revealed ? 'text' : 'password'}
           value={value}

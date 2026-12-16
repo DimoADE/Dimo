@@ -126,7 +126,7 @@ const RESERVED_INSTANCE_IDS: &[&str] = &[
     "hasOwnProperty",
 ];
 
-/// Canonicalizes supported multi-instance agent IDs (`claude_code` and `codex`).
+/// Canonicalizes agent IDs with isolated provider profiles.
 pub fn canonical_provider_agent_id(raw: &str) -> Result<String, ProviderInstanceStoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -138,8 +138,9 @@ pub fn canonical_provider_agent_id(raw: &str) -> Result<String, ProviderInstance
     match normalized.as_str() {
         "claude" | "claude_code" | "claudecode" | "claude_native" => Ok("claude_code".to_string()),
         "codex" | "codex_cli" | "openai_codex" | "codex_native" => Ok("codex".to_string()),
+        "antigravity" => Ok("antigravity".to_string()),
         _ => Err(ProviderInstanceStoreError::InvalidInput(format!(
-            "multi-instance providers are currently only supported for claude_code and codex (got '{trimmed}')"
+            "Agent '{trimmed}' does not support multiple provider instances"
         ))),
     }
 }

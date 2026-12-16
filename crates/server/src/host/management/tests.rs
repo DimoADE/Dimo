@@ -177,9 +177,9 @@ async fn antigravity_missing_acp_token_clears_stale_recorded_account() {
 async fn antigravity_logout_removes_acp_token_and_marks_signed_out() {
     let pool = probe_pool("antigravity", "ready", "account", 1).await;
     let temp = tempfile::tempdir().unwrap();
-    let acp_dir = temp.path().join("antigravity-acp");
+    let acp_dir = temp.path().join("antigravity-cli");
     std::fs::create_dir_all(&acp_dir).unwrap();
-    let token_path = acp_dir.join("acp_token.json");
+    let token_path = acp_dir.join("antigravity-oauth-token");
     std::fs::write(
         &token_path,
         r#"{"email":"old@gmail.com","refresh_token":"tok"}"#,
@@ -238,10 +238,10 @@ async fn antigravity_login_finalization_replaces_stale_catalog_with_new_account_
     let pool = db_service.pool.clone();
 
     let temp = tempfile::tempdir().unwrap();
-    let acp_dir = temp.path().join("antigravity-acp");
+    let acp_dir = temp.path().join("antigravity-cli");
     std::fs::create_dir_all(&acp_dir).unwrap();
     std::fs::write(
-        acp_dir.join("acp_token.json"),
+        acp_dir.join("antigravity-oauth-token"),
         r#"{"email":"ultra@gmail.com","project_id":"aicode-consumers","refresh_token":"tok"}"#,
     )
     .unwrap();

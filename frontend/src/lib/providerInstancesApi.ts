@@ -32,7 +32,10 @@ export const LOCAL_PROVIDER_INSTANCE_ID = 'local';
 export const PROVIDER_INSTANCES_CHANGED_EVENT =
   'dimo:provider-instances-changed';
 
-export type SupportedMultiInstanceAgentId = 'claude_code' | 'codex';
+export type SupportedMultiInstanceAgentId =
+  | 'claude_code'
+  | 'codex'
+  | 'antigravity';
 
 export interface ProviderInstanceConfig {
   id?: string;
@@ -104,6 +107,7 @@ export const DEFAULT_PROVIDER_AGENTS: ReadonlyArray<{
 }> = [
   { agentId: 'claude-code', label: 'Claude Code' },
   { agentId: 'codex', label: 'Codex' },
+  { agentId: 'antigravity', label: 'Antigravity' },
 ];
 
 export function canonicalProviderAgentId(
@@ -111,6 +115,7 @@ export function canonicalProviderAgentId(
 ): SupportedMultiInstanceAgentId | null {
   if (typeof agentId !== 'string') return null;
   const normalized = agentId.trim().toLowerCase().replace(/-/g, '_');
+  if (normalized === 'antigravity') return 'antigravity';
   if (
     normalized === 'claude' ||
     normalized === 'claude_code' ||

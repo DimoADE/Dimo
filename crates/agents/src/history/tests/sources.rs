@@ -173,7 +173,7 @@ fn configured_codeg_history_roots_keep_each_cli_directory_contract() {
     );
     assert_eq!(
         antigravity[0].path,
-        PathBuf::from("/profiles/google/.gemini/antigravity-acp/conversations")
+        PathBuf::from("/profiles/google/.gemini/antigravity-cli/conversations")
     );
 
     let cline = configured_history_sources(

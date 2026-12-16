@@ -170,10 +170,17 @@ export function installBaseWebContentsNavigationHooks(
   });
 }
 
+export interface ActiveDownload {
+  tabId: string;
+  item: DownloadItem;
+  refresh: () => void;
+}
+
 export interface SessionHooksContext {
   webRequestHookedSessions: WeakSet<Session>;
   tabIdByWebContentsId: Map<number, string>;
   reservedDownloadPaths: Set<string>;
+  activeDownloads: Map<string, ActiveDownload>;
   checkNavigation?: (url: string) => Promise<BrowserNavigationPolicy>;
   getDownloadsDir: () => string | undefined;
   resolveFallbackTabIdForSession: (sess: Session) => string;
@@ -234,7 +241,7 @@ export function installSessionSecurityAndDownloadHooks(
 
   sess.on('will-download', (_event, item: DownloadItem, wc: WebContents) => {
     const tabId =
-      ctx.tabIdByWebContentsId.get(wc.id) ??
+      ctx.tabIdByWebContentsId.get(wc?.id) ??
       (ctx.resolveFallbackTabIdForSession(sess) || undefined);
     const downloadId = crypto.randomUUID();
     const rawFilename = item.getFilename();
@@ -252,57 +259,40 @@ export function installSessionSecurityAndDownloadHooks(
       ctx.reservedDownloadPaths.add(reservedPath);
       item.setSavePath(resolved.savePath);
     }
-    ctx.onEvent({
-      kind: 'download',
-      tabId,
-      id: downloadId,
-      filename,
-      url: item.getURL(),
-      totalBytes: item.getTotalBytes(),
-      receivedBytes: item.getReceivedBytes(),
-      state: 'progressing',
-    });
+    const report = (state: string, path?: string) => {
+      ctx.onEvent({
+        kind: 'download',
+        tabId,
+        id: downloadId,
+        filename,
+        url: item.getURL(),
+        path,
+        totalBytes: item.getTotalBytes(),
+        receivedBytes: item.getReceivedBytes(),
+        state,
+      });
+    };
+    report('progressing');
     let lastUpdateAt = Date.now();
-    let lastState: 'progressing' | 'paused' = 'progressing';
-    item.on('updated', () => {
-      const state: 'progressing' | 'paused' = item.isPaused()
-        ? 'paused'
-        : 'progressing';
+    let lastState = 'progressing';
+    const refresh = (status?: string) => {
+      const state =
+        status === 'interrupted' || item.isPaused() ? 'paused' : 'progressing';
       const now = Date.now();
       if (
         state === lastState &&
         now - lastUpdateAt < DOWNLOAD_PROGRESS_THROTTLE_MS
-      ) {
-        return;
-      }
+      ) return;
       lastUpdateAt = now;
       lastState = state;
-      ctx.onEvent({
-        kind: 'download',
-        tabId,
-        id: downloadId,
-        filename,
-        url: item.getURL(),
-        totalBytes: item.getTotalBytes(),
-        receivedBytes: item.getReceivedBytes(),
-        state,
-      });
-    });
+      report(state);
+    };
+    if (tabId) ctx.activeDownloads.set(downloadId, { tabId, item, refresh });
+    item.on('updated', (_event, status) => refresh(status));
     item.once('done', (_doneEvent, state) => {
-      if (reservedPath) {
-        ctx.reservedDownloadPaths.delete(reservedPath);
-      }
-      ctx.onEvent({
-        kind: 'download',
-        tabId,
-        id: downloadId,
-        filename,
-        path: item.getSavePath(),
-        url: item.getURL(),
-        totalBytes: item.getTotalBytes(),
-        receivedBytes: item.getReceivedBytes(),
-        state,
-      });
+      ctx.activeDownloads.delete(downloadId);
+      if (reservedPath) ctx.reservedDownloadPaths.delete(reservedPath);
+      report(state, item.getSavePath());
     });
   });
 }

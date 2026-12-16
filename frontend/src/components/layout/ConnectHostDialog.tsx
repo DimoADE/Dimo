@@ -155,6 +155,7 @@ export async function connectAccountDirectoryHost(options: {
     });
     const result = await hostClientApi.connectWithGrant({
       hostId: host.hostId,
+      hostIdentityPubkey: host.hostIdentityPubkey ?? undefined,
       name: host.hostName,
       endpoints: host.endpoints,
       grantToken: grant.grantToken,

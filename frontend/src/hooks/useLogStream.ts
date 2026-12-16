@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react';
 import type { PatchType } from 'shared/types';
 import { getBackendTransport } from '@/lib/transport/transportRegistry';
 import type { RemoteEvent } from '@/lib/transport/backendTransport';
+import { STREAM_RECONNECT_EVENT_KIND } from '@/lib/transport/webTransportSupport';
 import { randomUUID } from '@/utils/randomUUID';
 
 type LogEntry = Extract<PatchType, { type: 'STDOUT' } | { type: 'STDERR' }>;
@@ -145,7 +146,12 @@ export const useLogStream = (processId: string): UseLogStreamResult => {
         while (!cancelled) {
           const next = await iterator.next();
           if (next.done || cancelled) break;
-          const payload = (next.value as RemoteEvent).payload;
+          const event = next.value as RemoteEvent;
+          if (event.kind === STREAM_RECONNECT_EVENT_KIND) {
+            setLogs([]);
+            continue;
+          }
+          const payload = event.payload;
           applyMessage(payload);
           if (payload === 'Finished') break;
         }

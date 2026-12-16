@@ -38,6 +38,7 @@ import i18n from '@/i18n';
 import { useEditorSettingsStore } from '@/stores/useEditorSettingsStore';
 import { useKeyBindingOverridesStore } from '@/keyboard/useKeyBindingOverrides';
 import { backendListen } from '@/lib/backendTransport';
+import { useBackendTransport } from '@/lib/transport/BackendTransportProvider';
 import {
   SESSION_WORKSPACE_SWITCHED_EVENT,
   WORKSPACE_SESSIONS_CHANGED_EVENT,
@@ -89,6 +90,7 @@ interface UserSystemProviderProps {
 
 export function UserSystemProvider({ children }: UserSystemProviderProps) {
   const queryClient = useQueryClient();
+  const transport = useBackendTransport();
 
   useEffect(() => {
     let unlisten: () => void = () => undefined;
@@ -138,6 +140,17 @@ export function UserSystemProvider({ children }: UserSystemProviderProps) {
       }
     };
 
+    const stopReconnect = transport.onReconnected?.(() => {
+      void sync();
+      for (const key of [
+        'workspaceSessions',
+        'session',
+        'taskAttemptWithSession',
+        'user-system',
+      ]) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
+    });
     void sync();
     window.addEventListener('focus', sync);
     let unlistenWorkspaceSwitched = () => {};
@@ -177,10 +190,11 @@ export function UserSystemProvider({ children }: UserSystemProviderProps) {
       unlisten();
       unlistenCleared();
       unlistenSessions();
+      stopReconnect?.();
       unlistenWorkspaceSwitched();
       window.removeEventListener('focus', sync);
     };
-  }, [queryClient]);
+  }, [queryClient, transport]);
 
   const { data: userSystemInfo, isLoading } = useQuery({
     queryKey: ['user-system'],

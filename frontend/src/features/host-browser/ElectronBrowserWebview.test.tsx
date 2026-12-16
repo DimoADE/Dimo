@@ -172,6 +172,67 @@ describe('ElectronBrowserWebview', () => {
     });
   });
 
+  it('recovers a refused canvas guest attach on the next dom-ready', async () => {
+    invokeMock.mockResolvedValueOnce({ ok: false });
+    render(
+      <ElectronBrowserWebview
+        tabId="retry"
+        url="https://example.com"
+        profileId="default"
+        surfaceHost="canvas"
+        panelVisible
+      />
+    );
+    const guest = screen.getByTestId(
+      'electron-browser-webview'
+    ) as MockWebviewElement;
+    guest.getWebContentsId = () => 94;
+    await act(async () => {
+      guest.dispatchEvent(new Event('did-attach'));
+    });
+    await act(async () => {
+      guest.dispatchEvent(new Event('dom-ready'));
+    });
+    expect(
+      invokeMock.mock.calls.filter(
+        ([name]) => name === 'electron_browser_attach'
+      )
+    ).toHaveLength(2);
+  });
+
+  it('binds a replacement guest when the kept-alive canvas is revealed', async () => {
+    const canvas = (visible: boolean) => (
+      <ElectronBrowserWebview
+        tabId="kept-alive"
+        url="https://example.com"
+        profileId="default"
+        surfaceHost="canvas"
+        panelVisible={visible}
+      />
+    );
+    const { rerender } = render(canvas(true));
+    const guest = screen.getByTestId(
+      'electron-browser-webview'
+    ) as MockWebviewElement;
+    guest.getWebContentsId = () => 101;
+    await act(async () => {
+      guest.dispatchEvent(new Event('did-attach'));
+    });
+    rerender(canvas(false));
+    expect(guest.style.pointerEvents).toBe('none');
+    guest.getWebContentsId = () => 102;
+    rerender(canvas(true));
+    expect(guest.style.pointerEvents).toBe('auto');
+    expect(invokeMock).toHaveBeenCalledWith(
+      'electron_browser_attach',
+      expect.objectContaining({ tabId: 'kept-alive', webContentsId: 102 })
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      'electron_browser_detach',
+      expect.anything()
+    );
+  });
+
   it('attaches eagerly on did-attach without duplicating attach on dom-ready', () => {
     render(
       <>
@@ -1038,8 +1099,6 @@ describe('ElectronBrowserWebview', () => {
         currentUrl="https://web.example.com"
         devtoolsEnabled={false}
         picking={false}
-        zoom={1}
-        device="desktop"
         suggestions={[]}
         suggestOpen={false}
         suggestIndex={0}
@@ -1066,9 +1125,6 @@ describe('ElectronBrowserWebview', () => {
         onOpenDevtools={vi.fn()}
         onTogglePick={vi.fn()}
         onShareGrant={vi.fn()}
-        onApplyZoom={vi.fn()}
-        onApplyDevice={vi.fn()}
-        onCopyRequestInfo={vi.fn()}
       />
     );
     expect(screen.queryByTestId('browser-toolbar-keep-awake')).toBeNull();

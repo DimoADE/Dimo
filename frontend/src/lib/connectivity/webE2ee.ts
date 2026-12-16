@@ -311,16 +311,25 @@ export async function handshakeWebE2ee(
   const clientPubB64 = bytesToBase64(clientPubRaw);
 
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
-  const response = await fetchFn(`${cleanBase}/api/v1/e2ee/handshake`, {
+  let handshakeUrl = `${cleanBase}/api/v1/e2ee/handshake`;
+  const request = {
     method: 'GET',
-    headers: {
-      [HEADER_E2EE_CLIENT_PUB]: clientPubB64,
-    },
+    headers: { [HEADER_E2EE_CLIENT_PUB]: clientPubB64 },
     signal: options?.signal,
-  });
+    cache: 'no-store' as const,
+  };
+  let response = await fetchFn(handshakeUrl, request);
+
+  // Older Hosts and reverse proxies may expose handshake headers on /health.
+  if (response.status === 404 || response.status === 405) {
+    handshakeUrl = `${cleanBase}/health`;
+    response = await fetchFn(handshakeUrl, request);
+  }
 
   if (!response.ok) {
-    throw new Error(`E2EE handshake returned HTTP ${response.status}`);
+    throw new Error(
+      `E2EE handshake returned HTTP ${response.status} at ${handshakeUrl}`
+    );
   }
 
   const sessionId = response.headers.get(HEADER_E2EE_SESSION)?.trim() ?? '';

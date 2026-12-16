@@ -296,6 +296,44 @@ pub(crate) async fn sync_catalog_after_explicit_change(
     }
 }
 
+/// Commit the switch only after agy has established an OAuth session. A later
+/// provider choice made while the browser was open takes precedence.
+pub(super) async fn activate_antigravity_login(
+    pool: &SqlitePool,
+    agent_id: &AgentId,
+    scope: &ManagementInstanceScope,
+    original_revision: &str,
+    original_provider: Option<String>,
+    method: &str,
+) -> Result<(), ApplicationError> {
+    use super::instance_scope::{persist_scoped_environment, scoped_store_path};
+    use crate::{domains::internal_error, host::native::model_providers};
+
+    let mut env = scoped_environment(pool, scope, agent_id).await?;
+    let store = scoped_store_path(scope)?;
+    let current = model_providers::list(&store, agent_id.clone())
+        .await
+        .map_err(internal_error)?;
+    if super::diagnostics_and_env::environment_revision(&env) != original_revision
+        || current.bound_provider_id != original_provider
+    {
+        return Err(ApplicationError::conflict("登录期间鉴权设置已更改，请重新登录"));
+    }
+    let home = dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
+    env.insert("AGY_AUTH_METHOD".to_string(), method.to_owned());
+    agents::apply_built_in_auth_mode_policy(agent_id, &mut env);
+    super::release_provider_projection(&home, &store, agent_id, &env).await?;
+    if let Err(error) = persist_scoped_environment(pool, scope, agent_id, &env).await {
+        if original_provider.is_some() {
+            model_providers::bind(&store, &home, &env, agent_id.clone(), original_provider)
+                .await
+                .map_err(internal_error)?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(super) async fn finalize_antigravity_login_success(
     pool: &SqlitePool,
     agent_runtime: Option<&Arc<AgentRuntime>>,
@@ -305,8 +343,7 @@ pub(super) async fn finalize_antigravity_login_success(
     home: &Path,
     captured_controls: Option<AgentSessionControlsSnapshot>,
 ) {
-    // Populate `email` in `acp_token.json` before fingerprinting so the
-    // recorded catalog matches subsequent reads without an extra probe.
+    // Resolve the account label from the same CLI slot that opened the session.
     let account_email =
         agents::resolve_antigravity_account_label_with_env(Some(home), environment).await;
 

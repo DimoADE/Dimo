@@ -53,6 +53,7 @@ describe('RemoteHostEventBridge', () => {
   it('subscribes to remote event channels and forwards targeted envelopes only', async () => {
     FakeWebSocket.instances = [];
     const dispatchToLabels = vi.fn();
+    const onRestored = vi.fn();
     const fetchImpl = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -66,6 +67,7 @@ describe('RemoteHostEventBridge', () => {
         port: 43210,
       }),
       dispatchToLabels,
+      onRestored,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     });
@@ -140,6 +142,19 @@ describe('RemoteHostEventBridge', () => {
       subPayload
     );
 
+    bridge.stop();
+    bridge.start();
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+    const next = FakeWebSocket.instances[1];
+    next.emit('open', {});
+    const ready = (subscription_id: string) => next.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id }),
+    });
+    ready(hostSubId);
+    expect(onRestored).not.toHaveBeenCalled();
+    ready(subSubId);
+    ready(subSubId);
+    expect(onRestored).toHaveBeenCalledOnce();
     bridge.stop();
   });
 });

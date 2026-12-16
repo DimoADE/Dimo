@@ -30,6 +30,7 @@ describe('RemoteDesktopTransport', () => {
       disconnect: vi.fn().mockResolvedValue(undefined),
       listen: vi.fn().mockResolvedValue(() => undefined),
       subscribe: vi.fn(),
+      requestJson: vi.fn().mockResolvedValue([]),
       capabilities: vi.fn().mockResolvedValue({
         server_version: '1',
         protocol_version: '1.0',
@@ -77,6 +78,12 @@ describe('RemoteDesktopTransport', () => {
         ['profile-a', 'conversation_list'],
         ['profile-b', 'conversation_list'],
       ])
+    );
+    await windowA.requestJson('/api/v1/mcp-oauth/grants');
+    expect(bridge.requestJson).toHaveBeenCalledWith(
+      'profile-a',
+      '/api/v1/mcp-oauth/grants',
+      undefined
     );
     expect(JSON.stringify(windowA)).not.toContain('token-a');
     expect(JSON.stringify(windowB)).not.toContain('token-b');
@@ -222,12 +229,14 @@ describe('RemoteDesktopTransport', () => {
       sidecarStatus: 'running',
       invoke: shellInvoke,
       events: {
-        listen: vi.fn(async (event: string, handler: (payload: unknown) => void) => {
-          channelHandlers.set(event, handler);
-          return () => {
-            channelHandlers.delete(event);
-          };
-        }),
+        listen: vi.fn(
+          async (event: string, handler: (payload: unknown) => void) => {
+            channelHandlers.set(event, handler);
+            return () => {
+              channelHandlers.delete(event);
+            };
+          }
+        ),
         emit: vi.fn(),
       },
       window: {},
@@ -245,9 +254,12 @@ describe('RemoteDesktopTransport', () => {
     });
 
     const received: unknown[] = [];
-    const unlisten = await transport.listen('conversation-events:c1', (payload) => {
-      received.push(payload);
-    });
+    const unlisten = await transport.listen(
+      'conversation-events:c1',
+      (payload) => {
+        received.push(payload);
+      }
+    );
     const reconnected: number[] = [];
     const unsubReconnect = transport.onReconnected((gen) => {
       reconnected.push(gen);
@@ -271,10 +283,88 @@ describe('RemoteDesktopTransport', () => {
     });
 
     expect(received).toEqual([{ kind: 'turn_completed' }]);
+    channelHandlers.get('dimo://remote-host-event')?.({
+      targets: ['host-remote-1'],
+      channel: 'remote-desktop:active-host-client:__route_changed__',
+      payload: { baseUrl: 'https://relay.example/t/host-1' },
+    });
+    expect(
+      transport.artifactPreviewUrl({ leaseId: 'p', capabilityToken: 'c' })
+    ).toBe('https://relay.example/t/host-1/api/v1/previews/p/c/c/');
     expect(reconnected).toEqual([1]);
 
     unlisten();
     unsubReconnect();
     transport.detach();
+  });
+
+  it('shares a host-event subscription between listeners for the same profile and event', async () => {
+    const channelHandlers = new Map<string, (payload: unknown) => void>();
+    const shellInvoke = vi.fn(
+      async (_command: string, _args: { subscriptionId: string }) =>
+        'sub-shared'
+    );
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'host-shared',
+      getAppVersion: async () => '0.5.2',
+      sidecarStatus: 'running',
+      invoke: shellInvoke,
+      events: {
+        listen: vi.fn(
+          async (event: string, handler: (payload: unknown) => void) => {
+            channelHandlers.set(event, handler);
+            return () => channelHandlers.delete(event);
+          }
+        ),
+        emit: vi.fn(),
+      },
+      window: {},
+      dialog: {},
+      fs: {},
+      path: {},
+      shell: {},
+      assets: { convertFileSrc: (path: string) => path },
+      updater: {},
+    };
+
+    const firstEvents: unknown[] = [];
+    const secondEvents: unknown[] = [];
+    const [stopFirst, stopSecond] = await Promise.all(
+      [firstEvents, secondEvents].map((events) =>
+        electronRemoteDesktopBridge.listen(
+          'profile-shared',
+          'conversation-events:c1',
+          (payload) => events.push(payload)
+        )
+      )
+    );
+
+    const listenCalls = shellInvoke.mock.calls.filter(
+      (call) => call[0] === 'remote_desktop_listen'
+    );
+    expect(listenCalls).toHaveLength(1);
+    const subscriptionId = listenCalls[0][1].subscriptionId;
+    channelHandlers.get('dimo://remote-host-event')?.({
+      windowLabel: 'host-shared',
+      targets: ['host-shared'],
+      channel: 'remote-desktop:profile-shared:conversation-events:c1',
+      payload: { kind: 'turn_completed' },
+    });
+    expect(firstEvents).toEqual([{ kind: 'turn_completed' }]);
+    expect(secondEvents).toEqual([{ kind: 'turn_completed' }]);
+
+    stopFirst();
+    stopFirst();
+    expect(shellInvoke).not.toHaveBeenCalledWith(
+      'remote_desktop_cancel_subscription',
+      expect.anything()
+    );
+    stopSecond();
+    expect(shellInvoke).toHaveBeenCalledWith(
+      'remote_desktop_cancel_subscription',
+      { subscriptionId }
+    );
   });
 });

@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EditorType,
@@ -12,6 +14,7 @@ import { agentManagementApi } from '@/features/agent-management';
 import {
   configApi,
   frontendPreferencesApi,
+  hostClientApi,
   hostTunnelApi,
   webServiceApi,
 } from '@/lib/api';
@@ -27,6 +30,7 @@ import {
 } from './account';
 import {
   ACCOUNT_HOST_CONFIGS_STORAGE_KEY,
+  AccountHostConfigSyncBridge,
   extractPortableUserConfig,
   importHostConfigToCurrentHost,
   mergePortableUserConfigOntoTarget,
@@ -37,6 +41,10 @@ import {
   syncCurrentHostRelayLease,
   type AccountHostConfigSnapshot,
 } from './accountHostConfigs';
+
+vi.mock('@/components/ConfigProvider', () => ({
+  useUserSystem: () => ({ config: null, loading: true }),
+}));
 
 vi.mock('@/lib/transport', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/transport')>();
@@ -497,84 +505,119 @@ describe('accountHostConfigs', () => {
     expect(reorderSpy).toHaveBeenCalledWith(['CODEX', 'CLAUDE_CODE', 'GEMINI']);
   });
 
-  it('syncs current account to an unauthenticated remote Host when connected, and preserves another user account without overwriting', async () => {
-    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'vbx_user_token_1');
-    vi.spyOn(accountApi, 'overview').mockResolvedValue({
-      user: {
-        displayName: '谢麟阁',
-        username: 'xielinge',
-        email: 'xielinge@vibex.dev',
-        avatarUrl: 'https://vibex.dev/xielinge.png',
-        tier: 'subscriber',
-      },
-      balanceMicro: 1000,
-      models: [],
-      tasks: [],
-      agents: [],
-    });
-
-    const getPrefsSpy = vi
-      .spyOn(frontendPreferencesApi, 'get')
-      .mockResolvedValue({});
-    const updatePrefsSpy = vi
-      .spyOn(frontendPreferencesApi, 'update')
-      .mockResolvedValue({});
-
-    // Case 1: Remote Host has no logged-in account -> auto-syncs current user's account
-    const unauthOutcome = await reconcileRemoteHostAccount({
-      id: 'prof-unauth',
-      host_id: 'host-unauth',
-      origin: 'http://192.168.1.50:17891',
-    });
-    expect(unauthOutcome).toEqual({
-      syncedToRemote: true,
-      differentAccount: null,
-    });
-    expect(updatePrefsSpy).toHaveBeenCalledWith({
-      [DESKTOP_SHARED_ACCOUNT_TOKEN_KEY]: 'vbx_user_token_1',
-      [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: {
-        username: 'xielinge',
-        displayName: '谢麟阁',
-        avatarUrl: 'https://vibex.dev/xielinge.png',
-      },
-    });
-
-    // Case 2: Remote Host is already logged into another user's account -> does not overwrite, records boundAccount
-    updatePrefsSpy.mockClear();
-    getPrefsSpy.mockResolvedValue({
-      [DESKTOP_SHARED_ACCOUNT_TOKEN_KEY]: 'vbx_other_token_2',
-      [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: {
-        username: 'bob',
-        displayName: 'Bob Smith',
-        avatarUrl: 'https://vibex.dev/bob.png',
-      },
-    });
-
-    const otherUserOutcome = await reconcileRemoteHostAccount({
+  it('only refreshes owner details for the current bound Host and never copies a token', async () => {
+    const profile = {
       id: 'prof-bob',
       host_id: 'host-bob',
-      origin: 'http://192.168.1.60:17891',
+      origin: 'https://bob.test',
+    };
+    const get = vi.spyOn(frontendPreferencesApi, 'get').mockResolvedValue({});
+    const update = vi
+      .spyOn(frontendPreferencesApi, 'update')
+      .mockResolvedValue({});
+    const overview = vi.spyOn(accountApi, 'overviewWithToken');
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'local-token');
+    await reconcileRemoteHostAccount(profile);
+    expect(get).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+
+    vi.mocked(getBackendTransport).mockReturnValue({
+      environment: 'remote-desktop',
+      origin: profile.origin,
+      call: vi.fn(),
     });
-    expect(otherUserOutcome).toEqual({
-      syncedToRemote: false,
-      differentAccount: {
-        username: 'bob',
-        displayName: 'Bob Smith',
-        avatarUrl: 'https://vibex.dev/bob.png',
+    vi.spyOn(hostClientApi, 'status').mockResolvedValue({
+      connected: true,
+      profile: {
+        ...profile,
+        connected: true,
+        name: 'Bob',
+        last_connected_at: null,
+        needs_token: false,
+        has_credential: true,
+      },
+      profiles: [],
+    });
+    const owner = { username: 'bob', displayName: 'Bob', avatarUrl: null };
+    get.mockResolvedValue({
+      [DESKTOP_SHARED_ACCOUNT_TOKEN_KEY]: 'other-token',
+      [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: { ...owner, userId: 'private-id' },
+    });
+    await reconcileRemoteHostAccount({ ...profile, id: 'other' });
+    expect(get).not.toHaveBeenCalled();
+    await reconcileRemoteHostAccount(profile);
+    expect(resolveProfileBoundAccount(profile)).toEqual(owner);
+    expect(overview).not.toHaveBeenCalled();
+    expect(localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY)).toBe('local-token');
+    get.mockRejectedValueOnce(new Error('offline'));
+    await reconcileRemoteHostAccount(profile);
+    expect(resolveProfileBoundAccount(profile)).toEqual(owner);
+    get.mockResolvedValue({});
+    await reconcileRemoteHostAccount(profile);
+    expect(resolveProfileBoundAccount(profile)).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+    expect(await syncCurrentHostRelayLease()).toBe(false);
+    const list = vi.spyOn(accountApi, 'listHostConfigs');
+    await syncAccountHostConfigs(testUser);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('refreshes only the bound account display on remote changes and reconnects while signed out locally', async () => {
+    let reconnected: ((generation: number) => void) | undefined;
+    const stop = vi.fn();
+    vi.mocked(getBackendTransport).mockReturnValue({
+      environment: 'remote-desktop',
+      call: vi.fn(),
+      onReconnected: (callback) => {
+        reconnected = callback;
+        return stop;
       },
     });
-    expect(updatePrefsSpy).not.toHaveBeenCalled();
-    expect(
-      resolveProfileBoundAccount({
-        id: 'prof-bob',
-        host_id: 'host-bob',
-        origin: 'http://192.168.1.60:17891',
-      })
-    ).toEqual({
-      username: 'bob',
-      displayName: 'Bob Smith',
-      avatarUrl: 'https://vibex.dev/bob.png',
+    const profile = {
+      id: 'profile-b',
+      host_id: 'node-b',
+      name: 'B',
+      origin: 'https://b.test',
+      connected: true,
+      last_connected_at: null,
+      needs_token: false,
+      has_credential: true,
+    };
+    vi.spyOn(hostClientApi, 'status').mockResolvedValue({
+      connected: true,
+      profile,
+      profiles: [profile],
     });
+    const lease = vi
+      .spyOn(hostTunnelApi, 'setAccountLease')
+      .mockRejectedValue(new Error('unexpected local lease call'));
+    const prefs = vi
+      .spyOn(frontendPreferencesApi, 'get')
+      .mockResolvedValue({
+        [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: { username: 'alice' },
+      });
+    const view = render(createElement(AccountHostConfigSyncBridge));
+    try {
+      await waitFor(() =>
+        expect(resolveProfileBoundAccount(profile)?.username).toBe('alice')
+      );
+      prefs.mockResolvedValue({
+        [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: { username: 'bob' },
+      });
+      window.dispatchEvent(new Event('dimo://settings-file-changed'));
+      await waitFor(() =>
+        expect(resolveProfileBoundAccount(profile)?.username).toBe('bob')
+      );
+      prefs.mockResolvedValue({});
+      reconnected?.(2);
+      await waitFor(() =>
+        expect(resolveProfileBoundAccount(profile)).toBeNull()
+      );
+      expect(lease).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it('skips redundant relay lease minting on repeated syncs while >15m remain and renews on explicit syncCurrentHostRelayLease or near-expiry', async () => {

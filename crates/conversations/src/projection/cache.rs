@@ -6,7 +6,7 @@ use std::{
 use agents::conversation::{
     ContentBlock, ConversationEvent, ConversationRowOp, ConversationSessionNotice,
     ConversationTimelineRow, SessionStats, TimelineRow, TimelineTextStream, TurnRole, TurnUsage,
-    cap_content_blocks, cap_timeline_row_preview_fields,
+    cap_content_blocks, cap_timeline_row_for_storage, cap_timeline_row_preview_fields,
     extract_and_strip_internal_messages_incremental,
 };
 use db::models::{
@@ -1016,7 +1016,7 @@ impl ConversationProjector {
 
         let mut turn_ordinals = load_turn_ordinals_on_conn(&mut *conn, conversation_id).await?;
         for mut row in fold.timeline_rows() {
-            cap_timeline_row_preview_fields(&mut row);
+            cap_timeline_row_for_storage(&mut row);
             let turn_ordinal = row_turn_ordinal_on_conn(
                 &mut *conn,
                 conversation_id,

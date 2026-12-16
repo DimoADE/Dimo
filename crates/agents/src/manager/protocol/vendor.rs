@@ -65,23 +65,23 @@ pub(in crate::manager) fn session_controls_with_models_and_vendor_fallback(
 ) {
     let (mut modes, mut config_options, mut vendor_config) =
         session_controls_with_vendor_fallback(modes, config_options, meta);
-    // Kiro publishes its catalog only in top-level `models`. Other agents may
-    // still send that field (Antigravity 1.4+ keeps variant ids next to a
-    // standard family `model` selector). Synthesizing a Kiro wire surface for
-    // them would send `session/set_model` with a family id the variant list
-    // does not contain.
-    if AgentKind::Kiro.matches_id(agent_id) {
-        if let Some(kiro_model) = synthesize_kiro_model_option(raw_models) {
-            let mut options = config_options.unwrap_or_default();
-            if !options.iter().any(|opt| {
-                opt.id.0.as_ref() == KIRO_MODEL_OPTION_ID
-                    || opt.category.as_ref() == Some(&SessionConfigOptionCategory::Model)
-            }) {
-                options.push(kiro_model);
-            }
-            config_options = Some(options);
+    if AgentKind::Antigravity.matches_id(agent_id)
+        && let Some(options) = config_options.as_mut()
+    {
+        options.retain(|option| !is_model_config_option(option) || has_model_choices(option));
+    }
+    // Both runtimes can send only a flat catalog. Only Kiro uses set_model.
+    if AgentKind::Kiro.matches_id(agent_id) || AgentKind::Antigravity.matches_id(agent_id) {
+        if !config_options
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(is_model_config_option)
+            && let Some(model) = synthesize_flat_model_option(raw_models)
+        {
+            config_options.get_or_insert_with(Vec::new).push(model);
         }
-        if vendor_config.is_none() {
+        if AgentKind::Kiro.matches_id(agent_id) && vendor_config.is_none() {
             vendor_config = Some(VendorConfigWire::KiroSessionConfig);
         }
     }
@@ -241,9 +241,9 @@ pub(in crate::manager) fn session_model_list_offers(
         && session_model_ids.iter().any(|id| id == value)
 }
 
-/// Kiro CLI publishes its models in the session reply's top-level `models`
+/// Build a standard model selector from the session reply’s top-level `models`
 /// (`{"currentModelId": "auto", "availableModels": [{"modelId", "name", "description"}]}`).
-pub(in crate::manager) fn synthesize_kiro_model_option(
+pub(in crate::manager) fn synthesize_flat_model_option(
     models: Option<&serde_json::Value>,
 ) -> Option<AcpSessionConfigOption> {
     let models = models?;

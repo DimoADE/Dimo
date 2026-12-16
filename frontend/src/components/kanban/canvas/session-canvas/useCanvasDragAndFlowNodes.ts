@@ -9,6 +9,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
 import { useStoreApi, type Node, type NodeChange } from '@xyflow/react';
 import {
   notifyCanvasBrowserViewportChange,
@@ -86,7 +87,7 @@ interface UseCanvasDragAndFlowNodesOptions {
   setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
   updateNodes: UpdateCanvasNodesFn;
   expandCard: (instanceId: string) => void;
-  resetPanState: () => void;
+  resetPanState: (includeMinimap?: boolean) => void;
 }
 
 export function useCanvasDragAndFlowNodes({
@@ -269,26 +270,6 @@ export function useCanvasDragAndFlowNodes({
     [cancelPendingDragFrame, notifyDragActive]
   );
 
-  useEffect(() => {
-    const sync = (event: KeyboardEvent) => {
-      altHeldRef.current = event.altKey;
-    };
-    const clear = () => {
-      altHeldRef.current = false;
-      resetPanState();
-      surfaceRef.current?.removeAttribute('data-canvas-dragging');
-      notifyDragActive(false);
-    };
-    window.addEventListener('keydown', sync);
-    window.addEventListener('keyup', sync);
-    window.addEventListener('blur', clear);
-    return () => {
-      window.removeEventListener('keydown', sync);
-      window.removeEventListener('keyup', sync);
-      window.removeEventListener('blur', clear);
-    };
-  }, [notifyDragActive, resetPanState, surfaceRef]);
-
   const isDragActive = useCallback(
     () =>
       Boolean(
@@ -301,6 +282,11 @@ export function useCanvasDragAndFlowNodes({
 
   const resetDragState = useCallback(() => {
     cancelPendingDragFrame();
+    marqueeSelectingRef.current = false;
+    alignPrimaryRef.current = null;
+    alignCandidatesRef.current = [];
+    resetPanState(true);
+    notifyCanvasBrowserViewportChange(zoomRef.current);
     setDropHint(null);
     setDraggedId(null);
     updateDragOverlay(new Map());
@@ -313,10 +299,45 @@ export function useCanvasDragAndFlowNodes({
   }, [
     cancelPendingDragFrame,
     notifyDragActive,
+    marqueeSelectingRef,
+    resetPanState,
+    zoomRef,
     surfaceRef,
     updateAlignGuides,
     updateDragOverlay,
   ]);
+
+  const surfaceVisible = useSurfaceVisible();
+  const wasVisible = useRef(surfaceVisible);
+  useEffect(() => {
+    if (wasVisible.current && !surfaceVisible) resetDragState();
+    wasVisible.current = surfaceVisible;
+  }, [surfaceVisible, resetDragState]);
+
+  useEffect(() => {
+    const sync = (event: KeyboardEvent) => {
+      altHeldRef.current = event.altKey;
+    };
+    const clear = () => {
+      altHeldRef.current = false;
+      resetDragState();
+    };
+    const onVisibility = () => {
+      if (document.hidden) clear();
+    };
+    window.addEventListener('keydown', sync);
+    window.addEventListener('keyup', sync);
+    window.addEventListener('blur', clear);
+    window.addEventListener('pointercancel', clear, true);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', sync);
+      window.removeEventListener('keyup', sync);
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('pointercancel', clear, true);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [resetDragState]);
 
   const layoutNodes = useMemo(
     () => previewCanvasDrop(nodes, draggedId, dropHint),

@@ -15,6 +15,26 @@ export const CONNECTED_CHROME_BG =
 export const ZOOM_PRESETS = [0.3, 0.5, 0.75, 1, 1.25, 1.5] as const;
 export const DEFAULT_ZOOM = 0.75;
 
+export function stepZoom(
+  current: number,
+  direction: 'zoom-in' | 'zoom-out' | 'zoom-reset'
+): number {
+  if (direction === 'zoom-reset') return 1;
+  if (direction === 'zoom-in')
+    return ZOOM_PRESETS.find((factor) => factor > current + 0.01) ?? current;
+  return (
+    [...ZOOM_PRESETS].reverse().find((factor) => factor < current - 0.01) ??
+    current
+  );
+}
+
+export type ViewportSize = { width: number; height: number };
+export interface BrowserDisplay {
+  fitWidth: boolean;
+  scheme: 'system' | 'light' | 'dark';
+  viewport: ViewportSize | null;
+}
+
 export const DEVICE_PRESETS = ['desktop', 'tablet', 'phone'] as const;
 export type BrowserDevice = (typeof DEVICE_PRESETS)[number];
 export const DEFAULT_DEVICE: BrowserDevice = 'desktop';
@@ -102,6 +122,7 @@ export interface HostBrowserPanelProps {
   surfaceHost?: BrowserSurfaceHost;
   requestedUrl?: string | null;
   nativeTabId?: string | null;
+  browserProfileId?: string;
   panelApi?: HostBrowserPanelApi;
   containerApi?: DockviewContainerApiLike;
 }

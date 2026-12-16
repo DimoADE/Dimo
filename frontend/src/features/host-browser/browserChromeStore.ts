@@ -15,7 +15,15 @@ export type BrowserDownload = {
   id: string;
   fileName: string;
   path?: string | null;
-  state: 'started' | 'completed' | 'failed' | string;
+  state:
+    | 'progressing'
+    | 'paused'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'interrupted';
+  receivedBytes: number;
+  totalBytes: number;
 };
 
 export type EvalRequest = {
@@ -101,12 +109,17 @@ export function recordBrowserDownload(
   tabId: string,
   item: BrowserDownload
 ): void {
-  const list = downloads.get(tabId) ?? [];
+  const list = [...getBrowserDownloads(tabId)];
   const index = list.findIndex((entry) => entry.id === item.id);
   if (index >= 0) list[index] = item;
   else list.unshift(item);
-  if (list.length > 8) list.length = 8;
-  downloads.set(tabId, list);
+  let finished = 0;
+  const retained = list.filter((row) => {
+    if (row.state === 'progressing' || row.state === 'paused') return true;
+    finished += 1;
+    return finished <= 8;
+  });
+  downloads.set(tabId, retained);
   emit();
 }
 
@@ -119,6 +132,24 @@ export function dismissBrowserDownload(tabId: string, id: string): void {
 export function setEvalRequest(next: EvalRequest | null): void {
   evalRequest = next;
   emit();
+}
+
+function downloadState(state?: string): BrowserDownload['state'] {
+  switch (state) {
+    case undefined:
+    case 'started':
+      return 'progressing';
+    case 'canceled':
+      return 'cancelled';
+    case 'paused':
+    case 'progressing':
+    case 'completed':
+    case 'interrupted':
+    case 'cancelled':
+      return state;
+    default:
+      return 'failed';
+  }
 }
 
 export function applyBrowserHostEvent(payload: {
@@ -137,7 +168,11 @@ export function applyBrowserHostEvent(payload: {
   code?: string;
   expiresAt?: number;
   state?: string;
+  id?: string;
+  filename?: string;
   fileName?: string;
+  receivedBytes?: number;
+  totalBytes?: number;
   path?: string | null;
 }): void {
   const tabId = payload.tabId || payload.sourceTabId;
@@ -177,12 +212,15 @@ export function applyBrowserHostEvent(payload: {
     });
     return;
   }
-  if (payload.kind === 'download' && tabId && payload.fileName) {
+  const fileName = payload.filename || payload.fileName;
+  if (payload.kind === 'download' && tabId && fileName) {
     recordBrowserDownload(tabId, {
-      id: payload.path || `${payload.fileName}:${payload.url || ''}`,
-      fileName: payload.fileName,
+      id: payload.id || `${fileName}:${payload.url || ''}`,
+      fileName,
       path: payload.path,
-      state: payload.state || 'started',
+      receivedBytes: Math.max(0, payload.receivedBytes ?? 0),
+      totalBytes: Math.max(0, payload.totalBytes ?? 0),
+      state: downloadState(payload.state),
     });
   }
 }

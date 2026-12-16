@@ -286,6 +286,7 @@ if (!gotLock) {
     ? candidateGuestPreload
     : undefined;
   const browser = new ElectronBrowserController({
+    userDataDir: app.getPath('userData'),
     onEvent: (payload) => {
       browserRpc?.sendEvent(payload);
     },
@@ -309,6 +310,17 @@ if (!gotLock) {
   let powerBridge: PowerResumeBridge | null = null;
   const remoteHostEvents = new RemoteHostEventBridge({
     getConnection: () => sidecar.getInternalHttpConnection(),
+    onRestored: () => {
+      for (const label of windows?.openHostLabels() ?? []) {
+        const original = windows?.getWindow(label);
+        void sidecar.invokeDesktopCommand('restore_host_window', {}, label)
+          .then(() => {
+            if (!original || windows?.getWindow(label) !== original) return;
+            windows?.sendEventToLabels([label, `settings-${label}`], 'sidecar-host-restored', {});
+          })
+          .catch((error) => console.warn('[electron:main] Host window recovery failed', error));
+      }
+    },
     dispatchToLabels: (labels, event, payload) => {
       windows?.sendEventToLabels(labels, event, payload);
     },

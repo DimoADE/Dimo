@@ -369,7 +369,10 @@ export function useProviderFormActions(
           name: name.trim(),
           agent_id: agentId,
           api_url: apiUrl.trim(),
-          api_key: apiKey.trim(),
+          api_key:
+            agentId === 'antigravity' && id && !apiKey.trim()
+              ? null
+              : apiKey.trim(),
           model: model.trim(),
           ...(providerInstanceId ? { providerInstanceId } : {}),
         })

@@ -665,6 +665,7 @@ describe('HostSelector', () => {
       await waitFor(() => {
         expect(mocks.connectWithGrant).toHaveBeenCalledWith({
           hostId: 'remote-workstation',
+          hostIdentityPubkey: 'ed25519-pub-123',
           name: 'Studio Workstation',
           endpoints: [
             { origin: 'http://192.168.1.42:17891', kind: 'lan' },

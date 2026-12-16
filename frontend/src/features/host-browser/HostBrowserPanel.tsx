@@ -1,9 +1,12 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCanvasNodeSurfaceInfo } from '@/components/kanban/canvas/CanvasNodeSurfaceContext';
 import { toast } from '@/components/ui/toast';
 import { backendCall } from '@/lib/backendTransport';
-import { hasElectronDesktopRuntime } from '@/lib/desktopShell';
+import {
+  hasElectronDesktopRuntime,
+  isLocalDesktopHost,
+} from '@/lib/desktopShell';
 import { cn } from '@/lib/utils';
 import { useLayoutStore } from '@/stores/useLayoutStore';
 import {
@@ -12,6 +15,7 @@ import {
   type BrowserAddressHistoryEntry,
   type BrowserAddressSuggestion,
 } from './addressSuggestions';
+import { updateElectronBrowserTab } from './electronBrowserSurfaceStore';
 import { BrowserFindBar } from './BrowserFindBar';
 import { BROWSER_HOST_EVENT } from './browserHostEvent';
 import { BUILTIN_BROWSER_PLUGIN_ID } from './hostBrowserEngine';
@@ -20,6 +24,7 @@ import { useBrowserPrefs } from './browserPrefsStore';
 import { BrowserDownloadBar, BrowserNoticeBar } from './BrowserStatusLayer';
 import { completeBrowserAddress } from './completeAddress';
 import { BrowserSurfaceViewport } from './panel/BrowserSurfaceViewport';
+import { BrowserMoreMenu } from './panel/BrowserMoreMenu';
 import { BrowserToolbar } from './panel/BrowserToolbar';
 import {
   CONNECTED_CHROME_BG,
@@ -37,7 +42,10 @@ import { useBrowserSurfaceOcclusion } from './panel/useBrowserSurfaceOcclusion';
 import { useBrowserTabNavigation } from './panel/useBrowserTabNavigation';
 import { useBrowserUserData } from './panel/useBrowserUserData';
 
-export { elementChipLabel, tabStateClearsLoading } from './panel/browserHelpers';
+export {
+  elementChipLabel,
+  tabStateClearsLoading,
+} from './panel/browserHelpers';
 
 export function HostBrowserPanel({
   pluginId = BUILTIN_BROWSER_PLUGIN_ID,
@@ -45,6 +53,7 @@ export function HostBrowserPanel({
   surfaceHost = 'dockview',
   requestedUrl,
   nativeTabId,
+  browserProfileId,
   panelApi,
   containerApi,
 }: HostBrowserPanelProps) {
@@ -71,12 +80,17 @@ export function HostBrowserPanel({
   const [tab, setTab] = useState<BrowserTab | null>(null);
   const [address, setAddress] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findToken, setFindToken] = useState(0);
   const [canGoBack, setCanGoBack] = useState(false);
   const [loading, setLoading] = useState(false);
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [device, setDevice] = useState<BrowserDevice>(DEFAULT_DEVICE);
+  const currentTabId = tab?.tabId;
+  useLayoutEffect(() => {
+    if (currentTabId) updateElectronBrowserTab(currentTabId, { zoom, device });
+  }, [currentTabId, zoom, device]);
   const [addressHistory, setAddressHistory] = useState<
     BrowserAddressHistoryEntry[]
   >(() => loadBrowserAddressHistory());
@@ -93,7 +107,18 @@ export function HostBrowserPanel({
   const pendingEventsRef = useRef<BrowserHostEvent[]>([]);
 
   const activeProfileId =
-    tab?.profileId || browserPrefs.settings.newTabProfile || 'default';
+    tab?.profileId ||
+    browserProfileId ||
+    browserPrefs.settings.newTabProfile ||
+    'default';
+  useLayoutEffect(() => {
+    const reload = () =>
+      setAddressHistory(loadBrowserAddressHistory(undefined, activeProfileId));
+    reload();
+    window.addEventListener('dimo:browser-userdata-changed', reload);
+    return () =>
+      window.removeEventListener('dimo:browser-userdata-changed', reload);
+  }, [activeProfileId]);
   const activeProfileIdRef = useRef(activeProfileId);
   activeProfileIdRef.current = activeProfileId;
 
@@ -109,7 +134,8 @@ export function HostBrowserPanel({
   const dispatchRef = useRef<BrowserDispatchFn>(dispatch);
   dispatchRef.current = dispatch;
 
-  const isElectronSurface = hasElectronDesktopRuntime();
+  const isElectronSurface =
+    hasElectronDesktopRuntime() && isLocalDesktopHost();
   const currentUrl = tab?.url || address;
   const retryUrl = completeBrowserAddress(currentUrl || requestedUrl || '');
 
@@ -181,6 +207,9 @@ export function HostBrowserPanel({
     setTab,
     setError,
     setLoading,
+    onHistory: () => {
+      if (activeProfileId !== 'ephemeral') setHistoryOpen(true);
+    },
     setFindOpen,
     setFindToken,
     setZoom,
@@ -193,6 +222,7 @@ export function HostBrowserPanel({
     surfaceHost,
     requestedUrl,
     nativeTabId,
+    browserProfileId,
     isElectronSurface,
     loading,
     tab,
@@ -204,6 +234,7 @@ export function HostBrowserPanel({
     surfaceHostRef,
     projectKeyRef,
     browserSettingsRef,
+    activeProfileIdRef,
     hostRef,
     tabIdRef,
     mountedRef,
@@ -270,10 +301,20 @@ export function HostBrowserPanel({
         CONNECTED_CHROME_BG
       )}
       onKeyDown={(event) => {
+        if ((!event.metaKey && !event.ctrlKey) || event.altKey) return;
+        const key = event.key.toLowerCase();
         if (
-          (event.metaKey || event.ctrlKey) &&
-          event.key.toLowerCase() === 'f'
+          key === 'h' &&
+          event.ctrlKey &&
+          !event.shiftKey &&
+          activeProfileId !== 'ephemeral'
         ) {
+          event.preventDefault();
+          setHistoryOpen(true);
+        } else if (key === 'r' && event.shiftKey && tab) {
+          event.preventDefault();
+          navigation.runTab('tab.reload', { ignoreCache: true });
+        } else if (key === 'f' && !event.shiftKey) {
           event.preventDefault();
           setFindOpen(true);
           setFindToken((token) => token + 1);
@@ -289,8 +330,6 @@ export function HostBrowserPanel({
         currentUrl={currentUrl}
         devtoolsEnabled={browserPrefs.settings.devtools}
         picking={picker.picking}
-        zoom={zoom}
-        device={device}
         suggestions={suggestions}
         suggestOpen={suggestOpen}
         suggestIndex={suggestIndex}
@@ -323,9 +362,29 @@ export function HostBrowserPanel({
         onOpenDevtools={() => navigation.runTab('tab.devtools')}
         onTogglePick={picker.togglePick}
         onShareGrant={navigation.handleShareGrant}
-        onApplyZoom={navigation.applyZoom}
-        onApplyDevice={navigation.applyDevice}
-        onCopyRequestInfo={navigation.copyRequestInfo}
+        moreMenu={
+          <BrowserMoreMenu
+            key={tab?.tabId}
+            tab={tab}
+            currentUrl={currentUrl}
+            profileId={activeProfileId}
+            zoom={zoom}
+            device={device}
+            historyOpen={historyOpen}
+            setHistoryOpen={setHistoryOpen}
+            onFind={() => {
+              setFindOpen(true);
+              setFindToken((token) => token + 1);
+            }}
+            onTogglePick={picker.togglePick}
+            onNavigate={navigation.goToUrl}
+            onSwitchProfile={navigation.switchProfile}
+            onApplyZoom={navigation.applyZoom}
+            onApplyDevice={navigation.applyDevice}
+            onCopyRequestInfo={navigation.copyRequestInfo}
+            runTab={navigation.runTab}
+          />
+        }
       />
       <BrowserFindBar
         open={findOpen}

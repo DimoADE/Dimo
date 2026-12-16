@@ -298,12 +298,11 @@ Read-Host "Press Enter to exit"
 }
 
 #[test]
-fn antigravity_component_version_args_remain_empty_so_install_does_not_spawn_blocking_version_probe()
- {
+fn antigravity_component_probes_the_cli_version() {
     let antigravity = AgentId::parse("antigravity").unwrap();
-    assert!(
-        component_version_args(&antigravity, "combined_runtime", "").is_empty(),
-        "Antigravity blocks on --version and must not be spawned for version probing"
+    assert_eq!(
+        component_version_args(&antigravity, "combined_runtime", "agy"),
+        ["--version"]
     );
 }
 

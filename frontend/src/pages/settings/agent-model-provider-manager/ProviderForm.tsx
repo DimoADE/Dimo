@@ -163,12 +163,19 @@ export function ProviderForm({
           />
         </label>
         <label>
-          <span>API URL</span>
+          <span>
+            {agentId === 'antigravity' ? 'LLM Gateway URL' : 'API URL'}
+          </span>
           <input
             aria-label="Provider API URL"
             autoComplete="off"
             disabled={busy}
             name={`${agentId}_model_provider_url`}
+            placeholder={
+              agentId === 'antigravity'
+                ? 'https://gateway.example.com'
+                : undefined
+            }
             spellCheck={false}
             type="url"
             value={apiUrl}
@@ -181,6 +188,7 @@ export function ProviderForm({
         </label>
         <ProviderSecretField
           key={id ?? 'create'}
+          keepStoredKey={agentId === 'antigravity' && Boolean(id)}
           agentId={agentId}
           disabled={busy}
           value={apiKey}

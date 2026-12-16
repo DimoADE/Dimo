@@ -1,4 +1,4 @@
-import type { MutableRefObject, RefObject } from 'react';
+import type { MutableRefObject, ReactNode, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ArrowRight, Pin, PinOff, RotateCw, X } from 'lucide-react';
 import { hasElectronDesktopRuntime } from '@/lib/desktopShell';
@@ -14,13 +14,7 @@ import {
   wakeElectronBrowserTab,
 } from '../electronBrowserSurfaceStore';
 import { BrowserAddressBar } from './BrowserAddressBar';
-import { BrowserMoreMenu } from './BrowserMoreMenu';
-import {
-  CONNECTED_CHROME_BG,
-  ICON_BTN,
-  type BrowserDevice,
-  type BrowserTab,
-} from './types';
+import { CONNECTED_CHROME_BG, ICON_BTN, type BrowserTab } from './types';
 
 interface BrowserToolbarProps {
   tab: BrowserTab | null;
@@ -31,8 +25,6 @@ interface BrowserToolbarProps {
   currentUrl: string;
   devtoolsEnabled: boolean;
   picking: boolean;
-  zoom: number;
-  device: BrowserDevice;
   suggestions: BrowserAddressSuggestion[];
   suggestOpen: boolean;
   suggestIndex: number;
@@ -59,9 +51,7 @@ interface BrowserToolbarProps {
   onOpenDevtools: () => void;
   onTogglePick: () => void;
   onShareGrant: (level: 'none' | 'read' | 'control') => void;
-  onApplyZoom: (factor: number) => void;
-  onApplyDevice: (device: BrowserDevice) => void;
-  onCopyRequestInfo: () => void;
+  moreMenu?: ReactNode;
 }
 
 export function BrowserToolbar({
@@ -73,8 +63,6 @@ export function BrowserToolbar({
   currentUrl,
   devtoolsEnabled,
   picking,
-  zoom,
-  device,
   suggestions,
   suggestOpen,
   suggestIndex,
@@ -101,9 +89,7 @@ export function BrowserToolbar({
   onOpenDevtools,
   onTogglePick,
   onShareGrant,
-  onApplyZoom,
-  onApplyDevice,
-  onCopyRequestInfo,
+  moreMenu,
 }: BrowserToolbarProps) {
   const { t } = useTranslation('panels');
   const isElectronSurface = hasElectronDesktopRuntime();
@@ -169,11 +155,7 @@ export function BrowserToolbar({
           onReloadOrRetry();
         }}
       >
-        {loading ? (
-          <X className="h-4 w-4" />
-        ) : (
-          <RotateCw className="h-4 w-4" />
-        )}
+        {loading ? <X className="h-4 w-4" /> : <RotateCw className="h-4 w-4" />}
       </button>
       <BrowserAddressBar
         address={address}
@@ -240,15 +222,7 @@ export function BrowserToolbar({
           )}
         </button>
       ) : null}
-      <BrowserMoreMenu
-        disabled={!tab}
-        currentUrl={currentUrl}
-        zoom={zoom}
-        device={device}
-        onApplyZoom={onApplyZoom}
-        onApplyDevice={onApplyDevice}
-        onCopyRequestInfo={onCopyRequestInfo}
-      />
+      {moreMenu}
       {loading ? (
         <div
           aria-hidden

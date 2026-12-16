@@ -148,6 +148,11 @@ pub async fn probe_launch_candidate_executable(
         executable,
         version_args.iter().copied(),
     );
+    let is_agy = crate::profiles::candidate_command_matches("agy", executable)
+        && version_args == ["--version"];
+    if is_agy {
+        command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    }
     if std::env::var_os("HERMES_NPM_AUTO_SETUP").is_none() {
         command.env("HERMES_NPM_AUTO_SETUP", "0");
     }
@@ -158,10 +163,17 @@ pub async fn probe_launch_candidate_executable(
     .await
     {
         Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return Ok(()),
+        Err(error) if !is_agy && error.kind() == std::io::ErrorKind::TimedOut => return Ok(()),
         Err(error) => return Err(error.to_string()),
     };
-    let result = if output.status.success() {
+    let result = if is_agy {
+        if !output.status.success() {
+            return Err("Unable to run agy --version".into());
+        }
+        validate_antigravity_version(&workspace_utils::process::decode_process_output(
+            &output.stdout,
+        ))
+    } else if output.status.success() {
         Ok(())
     } else {
         let stdout = workspace_utils::process::decode_process_output(&output.stdout);
@@ -195,6 +207,9 @@ pub async fn discover_path_acp_launch_lock(agent_id: &AgentId) -> Option<Session
     }) {
         let mut executables =
             workspace_utils::shell::resolve_executable_paths(candidate.executable).await;
+        if agent_id.as_str() == "antigravity" {
+            executables.extend(crate::antigravity_plan::standard_agy_candidates());
+        }
         if matches!(profile.topology, crate::ProfileTopology::NativeEngine(_))
             && let Some(extra) = dirs::home_dir()
                 .and_then(|home| crate::resolve_native_engine_cli(agent_id.as_str(), &home))
@@ -334,6 +349,9 @@ pub fn launch_program_is_legacy_acp_shim(agent_id: &AgentId, program: &Path) -> 
     let Some(profile) = catalog.profile(agent_id) else {
         return false;
     };
+    if agent_id.as_str() == "antigravity" {
+        return crate::profiles::candidate_command_matches("agy_acp_server", program);
+    }
     let mode_env = std::env::var("DIMO_ENGINE_MODE").ok();
     let effective = profile.effective_topology(
         crate::engine::EngineRuntimePreference::NativeFirst,
@@ -562,6 +580,14 @@ impl LaunchGate {
             }
         }
         Ok(())
+    }
+}
+
+pub fn validate_antigravity_version(version: &str) -> Result<(), String> {
+    if crate::antigravity_plan::parse_semver(version).is_some_and(|version| version >= (1, 5, 5)) {
+        Ok(())
+    } else {
+        Err("Antigravity requires agy >= 1.5.5. Run agy update or reinstall Antigravity in Settings.".into())
     }
 }
 

@@ -32,9 +32,16 @@ Hermes 按各自原生存储投影。不搬协议转换代理、不搬 ChatGPT�
 
 ## 组合由档案声明
 
-DeepSeek Harness 没有官方订阅，只出现官方 API 与供应商。Cursor 与 Antigravity
-官方运行时均不接受自定义 Base URL / 第三方供应商，因此只保留官方订阅与官方 API，
-没有供应商模式。OpenClaw 没有独立的第一方模型套餐，鉴权落在
+DeepSeek Harness 没有官方订阅，只出现官方 API 与供应商。Cursor 支持官方订阅与官方 API。
+
+Antigravity 使用 `agy acp`（最低 1.5.5）。官方订阅复用 CLI 登录，官方 API
+在会话创建前选择 Gemini API Key 或 Agent Platform。供应商支持兼容 Antigravity
+的 LLM Gateway，使用网关根地址、Bearer 密钥和 Gemini 协议的 `/v1beta/models`。
+Dimo 将绑定投影到独立的 Gemini 配置目录。每个自定义实例使用独立的 `GEMINI_HOME`。
+未指定鉴权模式时沿用 CLI 原生配置。
+模型及推理等级以当前 ACP 会话公布的 ID 为准，旧版 ACP 登录凭据保留供恢复。
+
+OpenClaw 没有独立的第一方模型套餐，鉴权落在
 Gateway 供应商上。缺能力不能用邻近模式顶上。
 
 ## 为何分开官方 API 与供应商

@@ -25,6 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { resolveHostOrigin } from '@/lib/api/hostHttp';
 import type {
   EventSourceKind,
   PulseSourceTestResult,
@@ -318,10 +319,7 @@ export function AutomationSourcesTab({
     ? null
     : (connectedSources.find((item) => item.id === selectedSourceId) ?? null);
 
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'http://127.0.0.1:3000';
+  const origin = resolveHostOrigin();
   const resolvedSourceSlug = selectedSource?.id ?? `src-${kind}`;
   const webhookUrl = `${origin}${
     selectedSource?.publicWebhookPath ??

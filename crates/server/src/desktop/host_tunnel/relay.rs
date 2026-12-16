@@ -424,7 +424,7 @@ async fn run_quick_tunnel_supervisor(local_port: u16) {
 
 pub(super) async fn start_relay(host: String, port: u16, token: String, local_port: u16) {
     let _lifecycle = RELAY_LIFECYCLE.lock().await;
-    let key = format!("{host}:{port}:{token}");
+    let key = format!("{host}:{port}:{token}:{local_port}");
     {
         let current = RELAY.lock().await;
         if let Some(runtime) = current.as_ref()

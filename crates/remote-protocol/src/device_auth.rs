@@ -102,6 +102,7 @@ impl DevicePermissionPreset {
             "plugin.read",
             "plugin.write",
             "plugin.surface",
+            "plugin.cli",
             "artifact.read",
             "artifact.preview",
             "automation.read",

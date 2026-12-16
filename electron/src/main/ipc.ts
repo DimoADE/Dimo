@@ -91,6 +91,7 @@ const LOCAL_HOST_ONLY_SHELL_COMMANDS = new Set<string>([
   'update_tray_badge',
   'electron_browser_attach',
   'electron_browser_detach',
+  'electron_browser_extensions',
   'electron_browser_capture_thumbnail',
   'electron_browser_bridge_status',
 ]);
@@ -571,6 +572,9 @@ export function registerIpcHandlers(context: IpcContext): void {
         );
       }
 
+      if (cmd === 'restore_host_window') {
+        throw new Error('Host window recovery is owned by Electron main');
+      }
       if (SERVER_DESKTOP_COMMANDS.has(cmd)) {
         const result = await sidecar.invokeDesktopCommand(
           cmd,
@@ -827,6 +831,9 @@ export function registerIpcHandlers(context: IpcContext): void {
           chrome.setAppIcon(callerLabel, style, theme);
           return null;
         }
+        case 'electron_browser_extensions':
+          if (!browser.extensions) throw new Error('Extension management unavailable');
+          return browser.extensions.manage(args ?? {});
         case 'electron_browser_attach': {
           const tabId = typeof args?.tabId === 'string' ? args.tabId : '';
           const webContentsId =

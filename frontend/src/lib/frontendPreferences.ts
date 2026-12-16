@@ -2,6 +2,18 @@ import type { JsonValue } from 'shared/types';
 
 import { frontendPreferencesApi } from '@/lib/api/config';
 import { configuredBackendTransport } from '@/lib/backendTransport';
+import { getDesktopWindowLabel } from '@/lib/desktopShell';
+import { isHostBoundWindowLabel } from '@/lib/hostBoundWindow';
+
+// A disconnected Host window can temporarily expose the desktop fallback transport.
+export function ownsLocalDesktopPreferences(
+  environment = configuredBackendTransport.environment
+): boolean {
+  return (
+    environment === 'desktop' &&
+    !isHostBoundWindowLabel(getDesktopWindowLabel())
+  );
+}
 
 export const SETTINGS_CHANGED_EVENT = 'dimo://settings-file-changed';
 export const LOCAL_APP_DATA_CLEARED_EVENT = 'dimo://local-app-data-cleared';
@@ -177,7 +189,9 @@ export async function syncFrontendPreferences(
   if (configuredBackendTransport.environment === 'web') return false;
   const remote = await api.get();
   const allowLocalMigration =
-    (options?.allowLocalMigration ?? true) && !isWithinLocalResetWindow();
+    ownsLocalDesktopPreferences() &&
+    (options?.allowLocalMigration ?? true) &&
+    !isWithinLocalResetWindow();
   const local = allowLocalMigration ? collectLocalPreferences() : {};
   const updates: Record<string, JsonValue> = allowLocalMigration
     ? Object.fromEntries(
@@ -271,7 +285,7 @@ export async function readDesktopSharedPreferenceSection<T>(
   sectionKey: string
 ): Promise<T | null> {
   const { isDesktopShell } = await import('@/utils/platform');
-  if (!isDesktopShell()) return null;
+  if (!isDesktopShell() || !ownsLocalDesktopPreferences()) return null;
   try {
     const { getLocalDesktopTransport } = await import('@/lib/transport');
     const all = (await getLocalDesktopTransport().call(
@@ -292,7 +306,7 @@ export async function writeDesktopSharedPreferenceSection(
 ): Promise<boolean> {
   if (isWithinLocalResetWindow()) return false;
   const { isDesktopShell } = await import('@/utils/platform');
-  if (!isDesktopShell()) return false;
+  if (!isDesktopShell() || !ownsLocalDesktopPreferences()) return false;
   inFlightPreferenceWrites += 1;
   lastLocalPreferenceWriteAt = Date.now();
   try {

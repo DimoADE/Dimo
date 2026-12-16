@@ -297,6 +297,7 @@ export function RemoteClientSettings() {
         });
         const result = await hostClientApi.connectWithGrant({
           hostId: host.hostId,
+          hostIdentityPubkey: host.hostIdentityPubkey ?? undefined,
           name: host.hostName,
           endpoints: host.endpoints,
           grantToken: grant.grantToken,
@@ -580,10 +581,16 @@ export function RemoteClientSettings() {
           return;
         }
       }
-      const profileEndpoints =
-        profile.endpoints && profile.endpoints.length > 0
-          ? profile.endpoints
+      const onlineHost =
+        source !== 'ssh' && source !== 'other'
+          ? accountHosts.find(
+              (host) =>
+                host.hostId === profile.host_id &&
+                host.online &&
+                host.endpoints.length > 0
+            )
           : undefined;
+      const profileEndpoints = onlineHost?.endpoints ?? profile.endpoints;
       if (
         profile.has_credential &&
         !profile.needs_token &&
@@ -610,7 +617,7 @@ export function RemoteClientSettings() {
         key: profile.id,
       });
     },
-    [connect, provisioners, t, token, tokenFor]
+    [accountHosts, connect, provisioners, t, token, tokenFor]
   );
 
   const connectManual = useCallback(async () => {

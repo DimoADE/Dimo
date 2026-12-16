@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -157,6 +157,33 @@ describe('DesktopHostBootstrap', () => {
       profileId: 'active-host-client',
       baseUrl: 'http://127.0.0.1:61091',
     });
+  });
+
+  it('rebinds the same origin after a sidecar restart and never mounts local data while waiting', async () => {
+    getCurrentWindow.mockReturnValue({ label: 'host-recovery' });
+    const attach = vi.spyOn(RemoteDesktopTransport, 'attach');
+    hostClientStatus
+      .mockRejectedValueOnce(new Error('starting'))
+      .mockResolvedValue({
+        connected: true,
+        profile: { origin: 'https://remote.example' },
+        profiles: [],
+      });
+    renderBootstrap();
+    await waitFor(() => expect(hostClientStatus).toHaveBeenCalledOnce());
+    expect(screen.queryByText('env:desktop')).toBeNull();
+    const calls = vi.mocked(tauriListen).mock.calls as unknown as [
+      string,
+      () => void,
+    ][];
+    const recover = calls.find(
+      ([event]) => event === 'sidecar-host-restored'
+    )?.[1];
+    expect(recover).toBeDefined();
+    await act(async () => recover?.());
+    expect(await screen.findByText('env:remote-desktop')).toBeInTheDocument();
+    await act(async () => recover?.());
+    expect(attach).toHaveBeenCalledTimes(2);
   });
 
   it('stays on the local Host when nothing is connected', async () => {

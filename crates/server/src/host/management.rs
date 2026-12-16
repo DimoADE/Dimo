@@ -230,9 +230,23 @@ pub async fn dispatch_auth_mode(pool: &DbPool, args: Value) -> Result<Value, App
     }
 }
 
+// Keep gateway projection, the provider binding and the active auth overlay
+// in one order even when two settings windows make changes at the same time.
+pub(super) async fn antigravity_auth_write_guard(
+    agent_id: &AgentId,
+) -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if agent_id.as_str() == "antigravity" {
+        Some(LOCK.lock().await)
+    } else {
+        None
+    }
+}
+
 pub async fn dispatch_auth_mode_set(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let instance_id = instance_scope::extract_provider_instance_id(&args);
     let args: AuthModeSetArgs = parse(args)?;
+    let _guard = antigravity_auth_write_guard(&args.agent_id).await;
     match instance_scope::resolve_management_instance_scope(
         pool,
         &args.agent_id,
@@ -887,12 +901,7 @@ async fn run_action_with_runtime(
             if let Some(pending) = account_flow::take_account_flow(&agent_id) {
                 let _ = tokio::fs::remove_file(&pending.result_path).await;
             }
-            if let Err(error) =
-                agents::clear_antigravity_account_token(dirs::home_dir().as_deref(), &environment)
-                    .await
-            {
-                tracing::warn!(%error, "Failed to remove local Antigravity token during logout");
-            }
+            logout_antigravity(pool, &agent_id, &environment).await?;
         }
         let service = AgentManagementApplicationService::new(pool.clone());
         let recorded = recorded_authentication(pool, &agent_id).await;
@@ -1007,6 +1016,25 @@ async fn account_flow_status_with_runtime(
     })
 }
 
+async fn logout_antigravity(
+    pool: &DbPool,
+    agent_id: &AgentId,
+    env: &HashMap<String, String>,
+) -> Result<(), ApplicationError> {
+    if env.contains_key("GEMINI_HOME") {
+        return agents::clear_antigravity_account_token(dirs::home_dir().as_deref(), env)
+            .await
+            .map_err(internal_error);
+    }
+    let program = resolve_management_program(pool, agent_id, "agy", env)
+        .await
+        .ok_or_else(|| ApplicationError::bad_request("找不到 agy，请先修复 Antigravity 安装"))?;
+    agents::antigravity_account_action(&program, env, agents::AntigravityAccountAction::Logout)
+        .await
+        .map_err(ApplicationError::bad_request)?;
+    Ok(())
+}
+
 pub async fn auth_mode(
     pool: &DbPool,
     agent_id: AgentId,
@@ -1032,32 +1060,47 @@ pub async fn auth_mode_set(
         )));
     }
     let mut env = read_agent_environment(pool, &agent_id).await?;
+    if agent_id.as_str() == "antigravity"
+        && mode == "model_provider"
+        && bound_provider_id_for_env(&agent_id, &env).await?.is_none()
+    {
+        return Err(ApplicationError::bad_request("请先绑定 Antigravity 供应商"));
+    }
     env.insert(policy.mode_env.to_string(), mode.clone());
+    let credential_env = if agent_id.as_str() == "antigravity" {
+        agents::auth_mode_credential_env(&agent_id, &mode).unwrap_or(policy.credential_env)
+    } else {
+        policy.credential_env
+    };
     if policy.credential_modes.contains(&mode.as_str()) {
         if let Some(api_key) = api_key
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            env.insert(policy.credential_env.to_string(), api_key.to_string());
+            env.insert(credential_env.to_string(), api_key.to_string());
         }
-        if env
-            .get(policy.credential_env)
-            .is_none_or(|value| value.trim().is_empty())
+        let native_ready = agent_id.as_str() == "antigravity"
+            && agents::NativeConfigProvider::with_environment(
+                Arc::new(TokioNativeFileSystem),
+                dirs::home_dir()
+                    .ok_or_else(|| ApplicationError::internal("home directory missing"))?,
+                env.clone().into_iter().collect(),
+            )
+            .read(&agent_id, false)
+            .await
+            .is_ok_and(|snapshot| auth_projection::antigravity_native_api_ready(&snapshot, &mode));
+        if !native_ready
+            && env
+                .get(credential_env)
+                .is_none_or(|value| value.trim().is_empty())
         {
             return Err(ApplicationError::bad_request(format!(
                 "{} 模式需要 {}",
-                mode, policy.credential_env
+                mode, credential_env
             )));
         }
     }
-    if mode != "model_provider" {
-        let home =
-            dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
-        release_provider_projection(&home, &provider_store_path(), &agent_id, &env).await?;
-    }
-    apply_built_in_auth_mode_policy(&agent_id, &mut env);
-    persist_agent_environment(pool, &agent_id, &env).await?;
     if agents::AgentKind::Antigravity.matches_id(agent_id.as_str()) {
         let report = agents::apply_antigravity_launch_env(&mut env.clone());
         if let (agents::AntigravitySyncStatus::Skipped, Some(reason)) =
@@ -1068,6 +1111,13 @@ pub async fn auth_mode_set(
             )));
         }
     }
+    if mode != "model_provider" {
+        let home =
+            dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
+        release_provider_projection(&home, &provider_store_path(), &agent_id, &env).await?;
+    }
+    apply_built_in_auth_mode_policy(&agent_id, &mut env);
+    persist_agent_environment(pool, &agent_id, &env).await?;
     let _ = persist_observed_authentication(pool, &agent_id).await;
     with_account_label(project_auth_mode_view(agent_id, &env).await?, &env).await
 }
@@ -1219,16 +1269,45 @@ async fn observed_authentication(
         Some(home) => home,
         None => return recorded,
     };
-    let account_logged_in =
-        official_account_present(&home, agent_id, env).await || headless_present;
-    let effective_recorded = if matches!(recorded, AgentAuthenticationStatus::Account)
-        && !account_logged_in
-        && agents::account_evidence_is_sole_store(agent_id)
+    if agent_id.as_str() == "antigravity"
+        && let Ok(view) = auth_projection::project_auth_mode_view_at(
+            &home,
+            &provider_store_path(),
+            agent_id.clone(),
+            env,
+        )
+        .await
+        && !view.mode.starts_with("oauth-")
     {
-        AgentAuthenticationStatus::NotLoggedIn
-    } else {
-        recorded
-    };
+        return if view.credential_present {
+            AgentAuthenticationStatus::ApiKey
+        } else {
+            AgentAuthenticationStatus::NotLoggedIn
+        };
+    }
+    let mut account_logged_in =
+        official_account_present(&home, agent_id, env).await || headless_present;
+    if agent_id.as_str() == "antigravity"
+        && !account_logged_in
+        && !env.contains_key("GEMINI_HOME")
+        && !account_signed_out
+        && let Some(program) = resolve_management_program(pool, agent_id, "agy", env).await
+    {
+        account_logged_in = agents::antigravity_account_action(
+            &program,
+            env,
+            agents::AntigravityAccountAction::Check,
+        )
+        .await
+        .unwrap_or(recorded == AgentAuthenticationStatus::Account);
+    }
+    if agent_id.as_str() == "antigravity" {
+        return if account_logged_in && !account_signed_out {
+            AgentAuthenticationStatus::Account
+        } else {
+            AgentAuthenticationStatus::NotLoggedIn
+        };
+    }
     let provider = NativeConfigProvider::with_environment(
         Arc::new(TokioNativeFileSystem),
         home,
@@ -1262,10 +1341,10 @@ async fn observed_authentication(
                 AgentAuthenticationStatus::NotLoggedIn
             }
         }
-        Err(_) => effective_recorded,
+        Err(_) => recorded,
     };
     resolve_observed_authentication(
-        effective_recorded,
+        recorded,
         native,
         bound_provider_has_credentials(agent_id, env).await,
         account_signed_out,

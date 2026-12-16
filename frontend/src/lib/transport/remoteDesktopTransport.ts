@@ -128,9 +128,21 @@ const remoteSubscriptionEventMux =
     REMOTE_SUBSCRIPTION_EVENT_CHANNEL
   );
 
+type SharedHostEventSubscription = {
+  ready: Promise<unknown>;
+  subscriptionId: string;
+  refs: number;
+};
+
+const sharedHostEventSubscriptions = new Map<
+  string,
+  SharedHostEventSubscription
+>();
+
 export function resetRemoteDesktopMultiplexersForTests(): void {
   remoteHostEventMux.resetForTests();
   remoteSubscriptionEventMux.resetForTests();
+  sharedHostEventSubscriptions.clear();
 }
 
 export type RemoteDesktopProfile = {
@@ -149,6 +161,11 @@ export interface RemoteDesktopBridge {
     operationId?: string
   ): Promise<unknown>;
   capabilities(profileId: string): Promise<ServerCapabilities>;
+  requestJson<T>(
+    profileId: string,
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ): Promise<T>;
   listen(
     profileId: string,
     event: string,
@@ -181,13 +198,24 @@ export const electronRemoteDesktopBridge: RemoteDesktopBridge = {
       { profileId }
     );
   },
+  async requestJson<T>(
+    profileId: string,
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ) {
+    return getDesktopShell().invoke<T>('remote_desktop_request_json', {
+      profileId,
+      path,
+      method: init?.method,
+      body: init?.body,
+      timeoutMs: init?.timeoutMs,
+    });
+  },
   async listen(profileId, event, handler) {
     const expectedChannel = `remote-desktop:${profileId}:${event}`;
     const currentLabel = getDesktopShell().getWindowLabel();
     const unlisten = await remoteHostEventMux.subscribe((envelope) => {
-      if (!envelope || envelope.channel !== expectedChannel) {
-        return;
-      }
+      if (!envelope || envelope.channel !== expectedChannel) return;
       if (
         Array.isArray(envelope.targets) &&
         envelope.targets.length > 0 &&
@@ -198,22 +226,48 @@ export const electronRemoteDesktopBridge: RemoteDesktopBridge = {
       }
       handler(envelope.payload);
     });
-    const subscriptionId = randomUUID();
-    try {
-      await getDesktopShell().invoke('remote_desktop_listen', {
-        profileId,
-        event,
+
+    const key = JSON.stringify([currentLabel, profileId, event]);
+    let shared = sharedHostEventSubscriptions.get(key);
+    if (!shared) {
+      const subscriptionId = randomUUID();
+      shared = {
         subscriptionId,
-      });
+        refs: 0,
+        ready: getDesktopShell().invoke('remote_desktop_listen', {
+          profileId,
+          event,
+          subscriptionId,
+        }),
+      };
+      sharedHostEventSubscriptions.set(key, shared);
+    }
+    const subscription = shared;
+    subscription.refs += 1;
+    try {
+      await subscription.ready;
     } catch (error) {
       unlisten();
+      if (sharedHostEventSubscriptions.get(key) === subscription) {
+        sharedHostEventSubscriptions.delete(key);
+      }
       throw error;
     }
+    let removed = false;
     return () => {
+      if (removed) return;
+      removed = true;
       unlisten();
-      void getDesktopShell().invoke('remote_desktop_cancel_subscription', {
-        subscriptionId,
-      });
+      subscription.refs -= 1;
+      if (subscription.refs > 0) return;
+      if (sharedHostEventSubscriptions.get(key) === subscription) {
+        sharedHostEventSubscriptions.delete(key);
+      }
+      void getDesktopShell()
+        .invoke('remote_desktop_cancel_subscription', {
+          subscriptionId: subscription.subscriptionId,
+        })
+        .catch(() => undefined);
     };
   },
   subscribe(profileId, request) {
@@ -328,14 +382,21 @@ function subscribeRemoteDesktopViaElectron(
                   }
                   if (rawEvent.kind === 'subscription_error') {
                     const payload = rawEvent.payload as
-                      | { message?: unknown; code?: unknown }
+                      | {
+                          message?: unknown;
+                          code?: string;
+                          retryable?: boolean;
+                        }
                       | undefined;
                     const message =
                       typeof payload?.message === 'string' &&
                       payload.message.trim().length > 0
                         ? payload.message
                         : 'Remote subscription failed';
-                    failure = new Error(message);
+                    failure = Object.assign(new Error(message), {
+                      code: payload?.code,
+                      retryable: payload?.retryable ?? true,
+                    });
                     closed = true;
                     wakeConsumer();
                     return;
@@ -419,9 +480,10 @@ function subscribeRemoteDesktopViaElectron(
 export class RemoteDesktopTransport implements BackendTransport {
   readonly environment = 'remote-desktop' as const;
   readonly profileId: string;
-  private readonly baseUrl: string;
+  private baseUrl: string;
   private readonly bridge: RemoteDesktopBridge;
   private destroyed = false;
+  private readonly activeListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<(generation: number) => void>();
   private reconnectGeneration = 0;
   private reconnectUnlisten: (() => void) | null = null;
@@ -435,6 +497,9 @@ export class RemoteDesktopTransport implements BackendTransport {
     this.profileId = profileId;
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.bridge = bridge;
+    if (bridge === electronRemoteDesktopBridge) {
+      this.ensureReconnectSubscription();
+    }
   }
 
   get origin(): string {
@@ -498,13 +563,42 @@ export class RemoteDesktopTransport implements BackendTransport {
     return this.bridge.capabilities(this.profileId);
   }
 
-  listen<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  requestJson<T>(
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ): Promise<T> {
+    return this.bridge.requestJson<T>(this.profileId, path, init);
+  }
+
+  async listen<T>(
+    event: string,
+    handler: (payload: T) => void
+  ): Promise<() => void> {
     if (this.destroyed) {
-      return Promise.resolve(() => undefined);
+      return () => undefined;
     }
-    return this.bridge.listen(this.profileId, event, (payload) =>
-      handler(payload as T)
+    const rawUnlisten = await this.bridge.listen(
+      this.profileId,
+      event,
+      (payload) => {
+        if (!this.destroyed) {
+          handler(payload as T);
+        }
+      }
     );
+    if (this.destroyed) {
+      rawUnlisten();
+      return () => undefined;
+    }
+    let released = false;
+    const wrappedUnlisten = () => {
+      if (released) return;
+      released = true;
+      this.activeListeners.delete(wrappedUnlisten);
+      rawUnlisten();
+    };
+    this.activeListeners.add(wrappedUnlisten);
+    return wrappedUnlisten;
   }
 
   onReconnected(listener: (generation: number) => void): () => void {
@@ -515,9 +609,6 @@ export class RemoteDesktopTransport implements BackendTransport {
     this.ensureReconnectSubscription();
     return () => {
       this.reconnectListeners.delete(listener);
-      if (this.reconnectListeners.size === 0) {
-        this.teardownReconnectSubscription();
-      }
     };
   }
 
@@ -527,10 +618,15 @@ export class RemoteDesktopTransport implements BackendTransport {
     }
     this.reconnectSubscribing = true;
     const expectedChannel = `remote-desktop:${this.profileId}:${REMOTE_RECONNECTED_EVENT_SUFFIX}`;
+    const routeChannel = `remote-desktop:${this.profileId}:__route_changed__`;
     const currentLabel = getDesktopShell().getWindowLabel();
     void remoteHostEventMux
       .subscribe((envelope) => {
-        if (!envelope || envelope.channel !== expectedChannel) {
+        if (
+          !envelope ||
+          (envelope.channel !== expectedChannel &&
+            envelope.channel !== routeChannel)
+        ) {
           return;
         }
         if (
@@ -539,6 +635,13 @@ export class RemoteDesktopTransport implements BackendTransport {
           !envelope.targets.includes(currentLabel) &&
           envelope.windowLabel !== currentLabel
         ) {
+          return;
+        }
+        if (envelope.channel === routeChannel) {
+          const origin = (envelope.payload as { baseUrl?: string } | null)
+            ?.baseUrl;
+          if (origin && /^https?:\/\//i.test(origin))
+            this.baseUrl = origin.replace(/\/+$/, '');
           return;
         }
         this.reconnectGeneration += 1;
@@ -555,7 +658,7 @@ export class RemoteDesktopTransport implements BackendTransport {
       })
       .then((unlisten) => {
         this.reconnectSubscribing = false;
-        if (this.destroyed || this.reconnectListeners.size === 0) {
+        if (this.destroyed) {
           unlisten();
           return;
         }
@@ -588,6 +691,10 @@ export class RemoteDesktopTransport implements BackendTransport {
 
   detach(): void {
     this.destroyed = true;
+    for (const cleanup of Array.from(this.activeListeners)) {
+      cleanup();
+    }
+    this.activeListeners.clear();
     this.reconnectListeners.clear();
     this.teardownReconnectSubscription();
   }
@@ -595,6 +702,10 @@ export class RemoteDesktopTransport implements BackendTransport {
   async destroy(): Promise<void> {
     if (this.destroyed) return;
     this.destroyed = true;
+    for (const cleanup of Array.from(this.activeListeners)) {
+      cleanup();
+    }
+    this.activeListeners.clear();
     this.reconnectListeners.clear();
     this.teardownReconnectSubscription();
     await this.bridge.disconnect(this.profileId);

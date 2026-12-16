@@ -481,7 +481,7 @@ pub(crate) async fn resolve_agent_runtime_launch_settings_with_resolver(
         }
         _ => None,
     };
-    if native_engine
+    if (native_engine || agent_id.as_str() == "antigravity")
         && let Some(ref lock) = current_lock
         && (launch_program_is_legacy_acp_shim(agent_id, &lock.absolute_acp_program)
             || !agents::launch_program_available(&agents::prefer_path_launch_program(

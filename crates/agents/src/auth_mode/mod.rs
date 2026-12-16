@@ -45,6 +45,7 @@ const ANTIGRAVITY_MODES: &[&str] = &[
     "oauth-business",
     "gemini-api-key",
     "agent-platform",
+    "model_provider",
 ];
 const ANTIGRAVITY_CREDENTIAL_MODES: &[&str] = &["gemini-api-key", "agent-platform"];
 const ANTIGRAVITY_ALL_AUTH_ENV: &[&str] = &[
@@ -337,6 +338,13 @@ pub fn resolve_built_in_auth_mode(
         }
         return "official_subscription".to_string();
     }
+    if agent_id.as_str() == "antigravity"
+        && let Some(method) = snapshot.and_then(|snapshot| snapshot.field_text("antigravity_auth"))
+        && ANTIGRAVITY_MODES.contains(&method)
+        && method != "model_provider"
+    {
+        return method.to_owned();
+    }
     if snapshot.is_some_and(|snapshot| snapshot.field_present("antigravity_api_key")) {
         return "gemini-api-key".to_string();
     }
@@ -471,6 +479,9 @@ pub fn apply_built_in_auth_mode_policy(agent_id: &AgentId, env: &mut HashMap<Str
         return;
     };
     migrate_legacy_antigravity_auth_mode(agent_id, env);
+    if agent_id.as_str() == "antigravity" && !env.contains_key("AGY_AUTH_METHOD") {
+        return;
+    }
     let mode = resolved_auth_mode(agent_id, policy, env).to_string();
     let preserve_deepseek_anthropic_url = agent_id.as_str() == "deepseek_harness"
         && mode == "deepseek"
@@ -510,8 +521,7 @@ pub fn apply_built_in_auth_mode_policy(agent_id: &AgentId, env: &mut HashMap<Str
         env.remove("CURSOR_API_BASE_URL");
     }
     if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
-        env.remove("GOOGLE_GEMINI_BASE_URL");
-        env.remove("GEMINI_MODEL");
+        crate::apply_antigravity_env_policy(env);
     }
     if mode == "official_api" {
         match agent_id.as_str() {
@@ -564,6 +574,9 @@ pub fn built_in_auth_mode_scrubbed_env_keys(
     let Some(policy) = built_in_auth_mode_policy(agent_id) else {
         return &[];
     };
+    if agent_id.as_str() == "antigravity" && !env.contains_key("AGY_AUTH_METHOD") {
+        return &[];
+    }
     let mode = resolved_auth_mode(agent_id, policy, env);
     if agent_id.as_str() == "deepseek_harness"
         && mode == "deepseek"
@@ -619,8 +632,11 @@ fn auth_mode_scrubbed_env_keys(agent_id: &AgentId, mode: &str) -> &'static [&'st
     match (agent_id.as_str(), mode) {
         ("claude_code", "official_subscription" | "model_provider") => CLAUDE_SCRUB_ENV,
         ("muse_code", "official_subscription" | "model_provider") => MUSE_SCRUB_ENV,
-        (id, "oauth-personal" | "oauth-business") if AgentKind::Antigravity.matches_id(id) => {
+        (id, "oauth-personal" | "model_provider") if AgentKind::Antigravity.matches_id(id) => {
             ANTIGRAVITY_ALL_AUTH_ENV
+        }
+        (id, "oauth-business") if AgentKind::Antigravity.matches_id(id) => {
+            &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
         }
         (id, "gemini-api-key") if AgentKind::Antigravity.matches_id(id) => &[
             "GOOGLE_API_KEY",

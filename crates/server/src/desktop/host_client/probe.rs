@@ -30,6 +30,7 @@ pub(super) struct HostRequestSecurity {
     pub expected_host_id: Option<String>,
     pub expected_host_pubkey: Option<String>,
     pub security_floor: SecurityFloor,
+    verified_route: Option<(String, E2eeClientSession)>,
 }
 
 impl HostRequestSecurity {
@@ -61,6 +62,15 @@ impl HostRequestSecurity {
             expected_host_id,
             expected_host_pubkey,
             security_floor,
+            verified_route: None,
+        }
+    }
+
+    fn handshake_options(&self) -> E2eeHandshakeOptions {
+        E2eeHandshakeOptions {
+            expected_host_id: self.expected_host_id.clone(),
+            expected_host_pubkey: self.expected_host_pubkey.clone(),
+            now_unix_sec: None,
         }
     }
 }
@@ -197,7 +207,7 @@ fn tier_delay(kind: &str, is_last_good: bool) -> Duration {
         return Duration::ZERO;
     }
     match kind {
-        "lan" => Duration::ZERO,
+        "lan" | "direct" => Duration::ZERO,
         "custom_public" | "custom_relay" | "published" => Duration::from_millis(250),
         "official_relay" => Duration::from_millis(500),
         _ => Duration::from_millis(250),
@@ -254,18 +264,25 @@ pub(super) async fn select_best_endpoint(
     client: &reqwest::Client,
     candidates: &[ReachabilityOrigin],
     last_good_origin: Option<&str>,
-    expected_host_id: Option<&str>,
+    security: &mut HostRequestSecurity,
     is_ssh: bool,
-) -> Option<(String, HealthBody)> {
-    let normalized = prepare_probe_candidates(candidates, last_good_origin, expected_host_id, is_ssh);
-    if normalized.is_empty() {
-        return None;
-    }
+) -> Result<(String, HealthBody), DesktopError> {
+    let normalized = prepare_probe_candidates(
+        candidates,
+        last_good_origin,
+        security.expected_host_id.as_deref(),
+        is_ssh,
+    );
 
     let mut set = tokio::task::JoinSet::new();
     for (origin, delay) in normalized {
         let http = client.clone();
-        let expected = expected_host_id.map(ToOwned::to_owned);
+        let options = security.handshake_options();
+        let must_encrypt = requires_e2ee(
+            &origin,
+            security.security_floor,
+            security.expected_host_pubkey.as_deref(),
+        );
         set.spawn(async move {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
@@ -285,22 +302,45 @@ pub(super) async fn select_best_endpoint(
             if !ok {
                 return None;
             }
-            if let Some(ref want) = expected
+            if let Some(ref want) = options.expected_host_id
                 && body.host_id.as_deref().map(str::trim) != Some(want.as_str())
             {
                 return None;
             }
-            Some((origin, body))
+            // Only race idempotent probes. The winning route alone may redeem a grant.
+            let session = if must_encrypt {
+                match tokio::time::timeout(
+                    Duration::from_secs(6),
+                    e2ee_client::handshake_with_options(&http, &origin, options),
+                )
+                .await
+                {
+                    Ok(Ok(session)) => Some(session),
+                    Ok(Err(error)) => return Some(Err(error)),
+                    Err(_) => return Some(Err(format!("E2EE handshake timed out at {origin}"))),
+                }
+            } else {
+                None
+            };
+            Some(Ok((origin, body, session)))
         });
     }
 
+    let mut handshake_error = None;
     while let Some(joined) = set.join_next().await {
-        if let Ok(Some(found)) = joined {
-            set.abort_all();
-            return Some(found);
+        match joined {
+            Ok(Some(Ok((origin, body, session)))) => {
+                security.verified_route = session.map(|s| (origin.clone(), s));
+                return Ok((origin, body));
+            }
+            Ok(Some(Err(error))) => handshake_error = Some(error),
+            _ => {}
         }
     }
-    None
+    Err(DesktopError::BadRequest(match handshake_error {
+        Some(error) => format!("E2EE handshake required and failed closed: {error}"),
+        None => "could not reach Host on any advertised endpoint".to_string(),
+    }))
 }
 
 pub async fn lookup_relay_beacon(
@@ -403,21 +443,22 @@ pub(super) async fn send_host_http_request_with_security(
     }
 
     for attempt in 0..2 {
-        let handshake_opts = E2eeHandshakeOptions {
-            expected_host_id: security.expected_host_id.clone(),
-            expected_host_pubkey: security.expected_host_pubkey.clone(),
-            now_unix_sec: None,
-        };
-        let session = match e2ee_client::handshake_with_options(client, origin, handshake_opts).await
+        let session = if attempt == 0
+            && let Some((verified_origin, session)) = &security.verified_route
+            && verified_origin == origin
         {
-            Ok(session) => Some(session),
-            Err(error) => {
-                if must_encrypt {
+            Some(session.clone())
+        } else {
+            match e2ee_client::handshake_with_options(client, origin, security.handshake_options())
+                .await
+            {
+                Ok(session) => Some(session),
+                Err(error) if must_encrypt => {
                     return Err(DesktopError::BadRequest(format!(
                         "E2EE handshake required and failed closed: {error}"
                     )));
                 }
-                None
+                Err(_) => None,
             }
         };
 
@@ -727,6 +768,7 @@ impl super::HostClientRuntime {
         request: &super::ConnectHostRequest,
         selected: Option<&super::StoredProfile>,
         parsed_pairing: Option<&ParsedPairingInput>,
+        security: &mut HostRequestSecurity,
     ) -> Result<String, DesktopError> {
         let mut candidates: Vec<ReachabilityOrigin> = Vec::new();
         let mut push_origin = |origin: &str, kind: &str| {
@@ -745,7 +787,8 @@ impl super::HostClientRuntime {
         };
 
         if let Some(explicit) = request.origin.as_deref() {
-            push_origin(explicit, "lan");
+            let kind = infer_origin_kind(explicit);
+            push_origin(explicit, &kind);
         }
         for ep in &request.endpoints {
             push_origin(&ep.origin, &ep.kind);
@@ -758,38 +801,25 @@ impl super::HostClientRuntime {
         if let Some(profile) = selected {
             let advertised =
                 super::advertised_connect_origin(&profile.origin, profile.provision.as_ref());
-            push_origin(&advertised, "lan");
+            let kind = infer_origin_kind(&advertised);
+            push_origin(&advertised, &kind);
             for ep in &profile.endpoints {
                 push_origin(&ep.origin, &ep.kind);
             }
         }
 
         let is_ssh = selected.and_then(|p| p.provision_kind.as_deref()) == Some("ssh");
-        let expected_host_id = parsed_pairing
-            .and_then(|p| p.host_id.as_deref())
-            .or_else(|| selected.and_then(|p| p.host_id.as_deref()));
-
         if candidates.len() > 1 {
             let last_good = selected.and_then(|p| p.last_good_origin.as_deref());
-            if let Some((best, _)) = select_best_endpoint(
+            let (best, _) = select_best_endpoint(
                 &self.client,
                 &candidates,
                 last_good,
-                expected_host_id,
+                security,
                 is_ssh,
             )
-            .await
-            {
-                return Ok(best);
-            }
-            if !is_ssh
-                && expected_host_id.is_some()
-                && let Some(non_loopback) = candidates
-                    .iter()
-                    .find(|c| !super::is_loopback_http_origin(&c.origin))
-            {
-                return Ok(non_loopback.origin.clone());
-            }
+            .await?;
+            return Ok(best);
         }
 
         if let Some(first) = candidates.first() {
@@ -839,23 +869,22 @@ impl super::HostClientRuntime {
             .and_then(|p| p.provision_kind.as_deref())
             == Some("ssh");
 
-        let (origin, health) = select_best_endpoint(
-            &self.client,
-            &request.endpoints,
-            last_good,
-            Some(host_id),
-            is_ssh,
-        )
-        .await
-        .ok_or_else(|| {
-            DesktopError::BadRequest("could not reach Host on any advertised endpoint".into())
-        })?;
-
-        let security = HostRequestSecurity::from_profile(
+        let mut security = HostRequestSecurity::from_profile(
             selected.as_ref(),
             Some(host_id),
             request.host_identity_pubkey.as_deref(),
         );
+        if security.expected_host_id.as_deref() != Some(host_id) {
+            return Err(DesktopError::BadRequest("Host ID mismatch".into()));
+        }
+        let (origin, health) = select_best_endpoint(
+            &self.client,
+            &request.endpoints,
+            last_good,
+            &mut security,
+            is_ssh,
+        )
+        .await?;
         let device_name = super::local_device_name();
         let (credential, grant_e2ee) = exchange_host_access_grant(
             &self.client,
@@ -963,6 +992,47 @@ pub(super) async fn fetch_latest_host_version(client: &reqwest::Client) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_healthy_relay_with_no_handshake_does_not_win_the_route_race() {
+        use axum::{Json, Router, routing::get};
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let health = get(|| async {
+            Json(serde_json::json!({ "status": "ok", "host_id": "studio" }))
+        });
+        let router = Router::new()
+            .route("/t/studio/health", health.clone())
+            .route("/health", health);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
+        let broken = format!("{origin}/t/studio");
+        let candidates = vec![
+            ReachabilityOrigin {
+                origin: broken.clone(),
+                kind: "official_relay".into(),
+            },
+            ReachabilityOrigin {
+                origin: origin.clone(),
+                kind: "direct".into(),
+            },
+        ];
+        let mut security = HostRequestSecurity::from_profile(None, Some("studio"), None);
+        let client = reqwest::Client::new();
+        let (selected, _) =
+            select_best_endpoint(&client, &candidates, Some(&broken), &mut security, true)
+                .await
+                .expect("the live SSH route is available");
+        assert_eq!(selected, origin);
+        security.security_floor = SecurityFloor::E2eeRequired;
+        assert!(
+            select_best_endpoint(&client, &candidates, Some(&broken), &mut security, true)
+                .await
+                .is_err()
+        );
+        task.abort();
+    }
 
     #[test]
     fn non_ssh_remote_probe_filters_loopback_endpoints() {

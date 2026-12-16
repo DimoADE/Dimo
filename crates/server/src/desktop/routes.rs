@@ -371,6 +371,19 @@ struct RemoteCallArg {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RemoteRequestJsonArg {
+    profile_id: String,
+    path: String,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    body: Option<Value>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RemoteListenArg {
     profile_id: String,
     event: String,
@@ -762,6 +775,18 @@ async fn invoke_desktop_command(
                 )
                 .await?
         }
+        "remote_desktop_request_json" => {
+            let parsed: RemoteRequestJsonArg = parse_args(args)?;
+            let request = state.remote_desktop.request_json(
+                &caller, &parsed.profile_id, &parsed.path, parsed.method.as_deref(), parsed.body,
+            );
+            match parsed.timeout_ms.filter(|ms| *ms > 0) {
+                Some(ms) => tokio::time::timeout(std::time::Duration::from_millis(ms), request)
+                    .await
+                    .map_err(|_| DesktopError::Internal("remote JSON request timed out".into()))??,
+                None => request.await?,
+            }
+        }
         "remote_desktop_capabilities" => {
             let parsed: RemoteProfileIdArg = parse_args(args)?;
             to_json(
@@ -859,6 +884,20 @@ async fn invoke_desktop_command(
         }
 
         // Host client
+        // Invoked only by Electron main for windows surviving a sidecar restart.
+        "restore_host_window" => {
+            if !super::host_windows::is_host_window(&caller) {
+                return Err(DesktopError::BadRequest("expected a Host window".into()));
+            }
+            let runtime = host_client::runtime();
+            let profile = runtime.list_profiles().await?.into_iter()
+                .find(|p| host_client::host_window_label(&p.id) == caller)
+                .ok_or_else(|| DesktopError::NotFound("saved Host was not found".into()))?;
+            if runtime.windows_bound_to(&profile.id).await.is_empty() {
+                runtime.bind_saved_profile_window(&state.remote_desktop, &profile.id).await?;
+            }
+            Value::Null
+        }
         "host_client_status" => {
             host_client::runtime()
                 .set_local_host_id(local_host_id().await)
@@ -909,9 +948,6 @@ async fn invoke_desktop_command(
             let result = host_client::runtime()
                 .connect(&caller, &state.remote_desktop, parsed.request)
                 .await?;
-            host_client::runtime()
-                .bind_saved_profile_window(&state.remote_desktop, &result.profile.id)
-                .await?;
             state.events.emit(HOST_CLIENT_CHANGED, ());
             to_json(result)?
         }
@@ -923,9 +959,6 @@ async fn invoke_desktop_command(
                 .await;
             let result = host_client::runtime()
                 .connect_with_grant(&caller, &state.remote_desktop, parsed.request)
-                .await?;
-            host_client::runtime()
-                .bind_saved_profile_window(&state.remote_desktop, &result.profile.id)
                 .await?;
             state.events.emit(HOST_CLIENT_CHANGED, ());
             to_json(result)?

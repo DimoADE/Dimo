@@ -359,10 +359,13 @@ export function BrowserElementRackOverlay({
     };
   }, [hostRef, isInline, items.length, panelVisible, syncLayout]);
 
-  // Safety cleanup if unmounted mid-drag.
+  const endDragRef = useRef<(() => void) | null>(null);
   useEffect(() => {
+    const cancel = () => endDragRef.current?.();
+    window.addEventListener('blur', cancel);
     return () => {
-      setBrowserOverlayDragging(false);
+      window.removeEventListener('blur', cancel);
+      cancel();
       clearBrowserElementDrag();
     };
   }, []);
@@ -508,11 +511,13 @@ export function BrowserElementRackOverlay({
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onEnd);
         window.removeEventListener('pointercancel', onEnd);
+        endDragRef.current = null;
       };
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onEnd);
       window.addEventListener('pointercancel', onEnd);
+      endDragRef.current = onEnd;
     },
     [resolveSurfaceBounds]
   );
@@ -565,13 +570,14 @@ export function BrowserElementRackOverlay({
         setLayout(nextLayout);
       };
 
-      const onEnd = (endEvent: PointerEvent) => {
+      const onEnd = (endEvent?: PointerEvent) => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onEnd);
         window.removeEventListener('pointercancel', onEnd);
+        endDragRef.current = null;
         setIsMovingRack(false);
         setBrowserOverlayDragging(false);
-        if (!moved && endEvent.type === 'pointerup') {
+        if (!moved && endEvent?.type === 'pointerup') {
           handleExpandFromBall();
         }
       };
@@ -579,6 +585,7 @@ export function BrowserElementRackOverlay({
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onEnd);
       window.addEventListener('pointercancel', onEnd);
+      endDragRef.current = onEnd;
     },
     [handleExpandFromBall, resolveSurfaceBounds]
   );
@@ -640,11 +647,13 @@ export function BrowserElementRackOverlay({
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onEnd);
         window.removeEventListener('pointercancel', onEnd);
+        endDragRef.current = null;
       };
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onEnd);
       window.addEventListener('pointercancel', onEnd);
+      endDragRef.current = onEnd;
     },
     [resolveSurfaceBounds]
   );
@@ -699,15 +708,16 @@ export function BrowserElementRackOverlay({
         });
       };
 
-      const onEnd = (endEvent: PointerEvent) => {
+      const onEnd = (endEvent?: PointerEvent) => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onEnd);
         window.removeEventListener('pointercancel', onEnd);
+        endDragRef.current = null;
 
         setDraggingChip(null);
         setBrowserOverlayDragging(false);
 
-        if (active && endEvent.type === 'pointerup') {
+        if (active && endEvent?.type === 'pointerup') {
           const rackNode = rackRef.current;
           const prevPointerEvents = rackNode?.style.pointerEvents ?? '';
           if (rackNode) rackNode.style.pointerEvents = 'none';
@@ -727,6 +737,7 @@ export function BrowserElementRackOverlay({
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onEnd);
       window.addEventListener('pointercancel', onEnd);
+      endDragRef.current = onEnd;
     },
     []
   );

@@ -905,6 +905,7 @@ describe('ElectronBrowserController concurrency, security & lifecycle hardening'
     controller.attachWebContents({ tabId: 'tab-throttle', webContentsId: 808 });
 
     let updatedCb: (() => void) | undefined;
+    let done: ((event: unknown, state: string) => void) | undefined;
     let paused = false;
     let receivedBytes = 0;
     const fakeItem = {
@@ -913,12 +914,18 @@ describe('ElectronBrowserController concurrency, security & lifecycle hardening'
       getTotalBytes: () => 1000,
       getReceivedBytes: () => receivedBytes,
       isPaused: () => paused,
+      canResume: () => paused,
+      pause: () => { paused = true; },
+      resume: () => { paused = false; },
+      cancel: () => done?.({}, 'cancelled'),
       setSavePath: vi.fn(),
       getSavePath: () => '',
       on: vi.fn((ev: string, cb: () => void) => {
         if (ev === 'updated') updatedCb = cb;
       }),
-      once: vi.fn(),
+      once: (event: string, cb: typeof done) => {
+        if (event === 'done') done = cb;
+      },
     };
 
     willDownloadHandler!({}, fakeItem, fakeWc);
@@ -947,6 +954,18 @@ describe('ElectronBrowserController concurrency, security & lifecycle hardening'
     receivedBytes = 400;
     updatedCb!();
     expect(events.filter((e) => e.kind === 'download')).toHaveLength(3);
+
+    const id = events.at(-1)?.id;
+    const control = (action: string, tabId = 'tab-throttle') =>
+      controller.handleRpc('control_download', { tabId, id, action });
+    await expect(control('cancel', 'other-tab')).rejects.toThrow(/active/);
+    await control('resume');
+    expect(events.at(-1)).toMatchObject({ state: 'progressing', id });
+    await control('pause');
+    expect(events.at(-1)).toMatchObject({ state: 'paused', id });
+    await control('cancel');
+    expect(events.at(-1)).toMatchObject({ state: 'cancelled', id });
+    await expect(control('resume')).rejects.toThrow(/active/);
   });
 });
 
@@ -1022,6 +1041,23 @@ describe('CDP refcounting, timeout rejection handling & picker queue cap', () =>
     expect(dbg.attach).not.toHaveBeenCalled();
     expect(dbg.sendCommand).not.toHaveBeenCalled();
     expect(throttled).toBe(true);
+  });
+
+  it('allows hibernation when a hidden guest stops delivering frames', async () => {
+    vi.useFakeTimers();
+    try {
+      const { wc, dbg } = makeMockCdpWebContents();
+      vi.mocked(wc.capturePage).mockReturnValue(new Promise(() => {}));
+      wc.getBackgroundThrottling = () => true;
+      wc.setBackgroundThrottling = vi.fn();
+      const pending = captureFreezeFrame(wc, { thumbnail: true });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toBeNull();
+      expect(wc.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+      expect(dbg.attach).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refcounts overlapping CDP fallback calls so debugger is never detached while another call is in-flight', async () => {
@@ -1323,6 +1359,8 @@ describe('Electron browser host-slot lifecycle, security, and navigation hardeni
     expect(
       matchHostBrowserShortcut({ type: 'keyDown', key: 'r', control: true })
     ).toBe('reload');
+    expect(matchHostBrowserShortcut({ type: 'keyDown', key: 'r', control: true, shift: true })).toBe('hard-reload');
+    expect(matchHostBrowserShortcut({ type: 'keyDown', key: 'h', control: true })).toBe('history');
     expect(
       matchHostBrowserShortcut({ type: 'keyDown', key: 'w', meta: true })
     ).toBe('close-tab');

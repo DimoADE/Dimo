@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { saveBrowserAddressHistory } from '@/features/host-browser/addressSuggestions';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -69,12 +77,10 @@ function notifyUserDataChanged(profileId: string) {
 export interface BrowserUserDataImportProps {
   profiles: ProfileOption[];
   defaultTargetProfileId?: string;
-  summaries: Record<string, ProfileUserDataSummary>;
   dispatch: <T = unknown>(
     operation: string,
     input?: Record<string, unknown>
   ) => Promise<T>;
-  onSummariesRefresh: () => Promise<void>;
   onStatus: (tone: 'success' | 'danger' | 'neutral', message: string) => void;
   /** Omit outer top divider and header when rendered inside a Dialog. */
   embedded?: boolean;
@@ -83,9 +89,7 @@ export interface BrowserUserDataImportProps {
 export function BrowserUserDataImport({
   profiles,
   defaultTargetProfileId,
-  summaries,
   dispatch,
-  onSummariesRefresh,
   onStatus,
   embedded = false,
 }: BrowserUserDataImportProps) {
@@ -129,6 +133,24 @@ export function BrowserUserDataImport({
       setTargetProfileId(usableProfiles[0].id);
     }
   }, [usableProfiles, targetProfileId]);
+
+  const [summaries, setSummaries] = useState<
+    Record<string, ProfileUserDataSummary>
+  >({});
+  const refreshSummaries = useCallback(async () => {
+    try {
+      const data = await dispatch<{
+        summaries: Record<string, ProfileUserDataSummary>;
+      }>('userdata.summaries', {});
+      setSummaries(data?.summaries ?? {});
+    } catch {
+      // A failed count refresh should not turn a completed import into an error.
+    }
+  }, [dispatch]);
+
+  useEffect(() => {
+    void refreshSummaries();
+  }, [refreshSummaries]);
 
   const activeSummary: ProfileUserDataSummary = summaries[targetProfileId] ?? {
     profileId: targetProfileId,
@@ -197,7 +219,7 @@ export function BrowserUserDataImport({
         includeBookmarks,
         includeHistory,
       });
-      await onSummariesRefresh();
+      await refreshSummaries();
       notifyUserDataChanged(targetProfileId);
       const parts: string[] = [];
       if (includeBookmarks) {
@@ -243,7 +265,7 @@ export function BrowserUserDataImport({
         targetProfileId,
         bookmarkHtml,
       });
-      await onSummariesRefresh();
+      await refreshSummaries();
       notifyUserDataChanged(targetProfileId);
       onStatus(
         'success',
@@ -271,7 +293,7 @@ export function BrowserUserDataImport({
         passwordCsv,
         passwordSource: file.name || 'csv',
       });
-      await onSummariesRefresh();
+      await refreshSummaries();
       if (showCredentials) {
         await loadCredentials(targetProfileId);
       }
@@ -301,10 +323,7 @@ export function BrowserUserDataImport({
         profileId: targetProfileId,
         credentialId,
       });
-      await Promise.all([
-        onSummariesRefresh(),
-        loadCredentials(targetProfileId),
-      ]);
+      await Promise.all([refreshSummaries(), loadCredentials(targetProfileId)]);
       notifyUserDataChanged(targetProfileId);
     } catch (err) {
       onStatus(
@@ -322,7 +341,10 @@ export function BrowserUserDataImport({
     setBusyKey(`clear:${kind}`);
     try {
       await dispatch(`userdata.${kind}.clear`, { profileId: targetProfileId });
-      await onSummariesRefresh();
+      if (kind === 'history') {
+        saveBrowserAddressHistory([], undefined, targetProfileId);
+      }
+      await refreshSummaries();
       if (kind === 'credentials' && showCredentials) {
         setCredentials([]);
       }

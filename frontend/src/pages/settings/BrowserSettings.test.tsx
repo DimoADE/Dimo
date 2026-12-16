@@ -93,16 +93,16 @@ describe('BrowserSettings', () => {
           ],
         };
       }
-      if (operation === 'userdata.summary.all') {
+      if (operation === 'userdata.summaries') {
         return {
-          summaries: [
-            {
+          summaries: {
+            default: {
               profileId: 'default',
               bookmarksCount: 12,
               historyCount: 34,
               credentialsCount: 2,
             },
-          ],
+          },
         };
       }
       if (operation === 'userdata.import.detect') {
@@ -175,6 +175,8 @@ describe('BrowserSettings', () => {
 
     await waitFor(() => {
       expect(within(dialog).getByText('Google Chrome')).toBeInTheDocument();
+      expect(within(dialog).getByText('12')).toBeInTheDocument();
+      expect(within(dialog).getByText('34')).toBeInTheDocument();
     });
 
     expect(dialog.querySelectorAll('select')).toHaveLength(0);

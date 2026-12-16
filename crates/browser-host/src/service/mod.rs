@@ -47,6 +47,29 @@ pub trait NativeTabs: Send + Sync {
     async fn go_back(&self, tab_id: &str) -> Result<(), BrowserHostError>;
     async fn go_forward(&self, tab_id: &str) -> Result<(), BrowserHostError>;
     async fn reload(&self, tab_id: &str) -> Result<(), BrowserHostError>;
+    async fn hard_reload(&self, _tab_id: &str) -> Result<(), BrowserHostError> {
+        Err(BrowserHostError::new(
+            "browser_unavailable",
+            "hard reload unavailable",
+        ))
+    }
+    async fn set_display(&self, _tab_id: &str, _display: Value) -> Result<(), BrowserHostError> {
+        Err(BrowserHostError::new(
+            "browser_unavailable",
+            "page display unavailable",
+        ))
+    }
+    async fn control_download(
+        &self,
+        _tab_id: &str,
+        _id: &str,
+        _action: &str,
+    ) -> Result<(), BrowserHostError> {
+        Err(BrowserHostError::new(
+            "browser_unavailable",
+            "download controls unavailable",
+        ))
+    }
     async fn set_zoom(&self, tab_id: &str, factor: f64) -> Result<(), BrowserHostError>;
     async fn open_devtools(&self, tab_id: &str) -> Result<(), BrowserHostError>;
     async fn set_device(&self, tab_id: &str, device: &str) -> Result<(), BrowserHostError>;

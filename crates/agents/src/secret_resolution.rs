@@ -907,6 +907,10 @@ fn insert_agent_api_key(env: &mut HashMap<String, String>, agent: AgentKind, key
         AgentKind::Codex => {
             env.insert("OPENAI_API_KEY".to_string(), key);
         }
+        AgentKind::Antigravity => {
+            env.insert("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string());
+            env.insert("GEMINI_API_KEY".to_string(), key);
+        }
         _ => {
             env.insert("API_KEY".to_string(), key);
         }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ACCOUNT_TOKEN_STORAGE_KEY,
@@ -6,6 +6,9 @@ import {
   modelMarketplacePath,
   openModelMarketplace,
 } from './account';
+import { hostClientApi, hostTunnelApi } from '@/lib/api';
+import { configureBackendTransport } from '@/lib/backendTransport';
+import { fallbackDesktopTransport } from '@/lib/transport/transportRegistry';
 
 const openExternal = vi.hoisted(() => vi.fn());
 
@@ -66,6 +69,34 @@ describe('accountApi & Model Marketplace helpers', () => {
     localStorage.clear();
     openExternal.mockReset();
     vi.restoreAllMocks();
+    configureBackendTransport(fallbackDesktopTransport);
+  });
+
+  afterEach(() => {
+    configureBackendTransport(fallbackDesktopTransport);
+  });
+
+  it('does not clear the local relay lease or host sync account from a remote Host window', async () => {
+    const setAccountLease = vi
+      .spyOn(hostTunnelApi, 'setAccountLease')
+      .mockRejectedValue(new Error('unexpected lease update'));
+    const setSyncAccount = vi
+      .spyOn(hostClientApi, 'setSyncAccount')
+      .mockResolvedValue(true);
+    configureBackendTransport({
+      environment: 'remote-desktop',
+      call: vi.fn().mockResolvedValue(undefined),
+    });
+    localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'remote-window-token');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+
+    await accountApi.signOut();
+
+    expect(localStorage.getItem(ACCOUNT_TOKEN_STORAGE_KEY)).toBeNull();
+    expect(setAccountLease).not.toHaveBeenCalled();
+    expect(setSyncAccount).not.toHaveBeenCalled();
   });
 
   it('passes nextPath (/account by default or custom target) when starting desktop login', async () => {

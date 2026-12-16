@@ -88,13 +88,23 @@ function normalizeHistory(value: unknown): BrowserAddressHistoryEntry[] {
   return out.slice(0, ADDRESS_HISTORY_LIMIT);
 }
 
+function historyKey(profileId: string) {
+  return profileId === 'default'
+    ? ADDRESS_HISTORY_KEY
+    : `${ADDRESS_HISTORY_KEY}:${profileId}`;
+}
+
 export function loadBrowserAddressHistory(
-  storage: Pick<Storage, 'getItem'> | null | undefined = globalThis.localStorage
+  storage:
+    | Pick<Storage, 'getItem'>
+    | null
+    | undefined = globalThis.localStorage,
+  profileId = 'default'
 ): BrowserAddressHistoryEntry[] {
-  if (!storage) return [];
+  if (!storage || profileId === 'ephemeral') return [];
   try {
     return normalizeHistory(
-      JSON.parse(storage.getItem(ADDRESS_HISTORY_KEY) ?? '[]')
+      JSON.parse(storage.getItem(historyKey(profileId)) ?? '[]')
     );
   } catch {
     return [];
@@ -103,12 +113,16 @@ export function loadBrowserAddressHistory(
 
 export function saveBrowserAddressHistory(
   history: BrowserAddressHistoryEntry[],
-  storage: Pick<Storage, 'setItem'> | null | undefined = globalThis.localStorage
+  storage:
+    | Pick<Storage, 'setItem'>
+    | null
+    | undefined = globalThis.localStorage,
+  profileId = 'default'
 ): void {
-  if (!storage) return;
+  if (!storage || profileId === 'ephemeral') return;
   try {
     storage.setItem(
-      ADDRESS_HISTORY_KEY,
+      historyKey(profileId),
       JSON.stringify(history.slice(0, ADDRESS_HISTORY_LIMIT))
     );
   } catch {

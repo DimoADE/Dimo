@@ -251,7 +251,31 @@ pub async fn dispatch(
                     record.console.clear();
                 }
             }
-            service.native.reload(&tab_id).await?;
+            if input.get("ignoreCache").and_then(Value::as_bool) == Some(true) {
+                service.native.hard_reload(&tab_id).await?;
+            } else {
+                service.native.reload(&tab_id).await?;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "tab.display" => {
+            let tab_id = required_string(&input, "tabId")?;
+            service.tab(&tab_id)?;
+            service
+                .native
+                .set_display(&tab_id, input["display"].clone())
+                .await?;
+            Ok(json!({ "ok": true }))
+        }
+        "download.control" => {
+            let tab_id = required_string(&input, "tabId")?;
+            let id = required_string(&input, "id")?;
+            let action = required_string(&input, "action")?;
+            service.tab(&tab_id)?;
+            service
+                .native
+                .control_download(&tab_id, &id, &action)
+                .await?;
             Ok(json!({ "ok": true }))
         }
         "tab.stop" => {

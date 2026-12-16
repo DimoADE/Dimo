@@ -8,7 +8,7 @@ use futures::{SinkExt, StreamExt};
 use remote_protocol::{CommandResponse, ErrorEnvelope, OperationId, ServerCapabilities};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
@@ -98,10 +98,24 @@ enum SubscriptionDelivery {
 struct SubscriptionEntry {
     subscription_id: Uuid,
     after_sequence: i64,
+    ready: Option<oneshot::Sender<Result<(), String>>>,
     delivery: SubscriptionDelivery,
 }
 
 impl SubscriptionEntry {
+    fn prepare_reconnect(&mut self) {
+        if let SubscriptionDelivery::EventStream { request, on_event } = &self.delivery
+            && request["resource"] == "patch_stream"
+        {
+            self.after_sequence = 0;
+            on_event(serde_json::json!({
+                "kind": "reconnect",
+                "sequence": 0,
+                "payload": null,
+            }));
+        }
+    }
+
     fn build_attach_frame(&self) -> Value {
         match &self.delivery {
             SubscriptionDelivery::HostEvent { event_name, .. } => serde_json::json!({
@@ -120,7 +134,9 @@ impl SubscriptionEntry {
                         "subscription_id".to_string(),
                         serde_json::json!(self.subscription_id),
                     );
-                    if self.after_sequence > 0 || object.contains_key("after_sequence") {
+                    if request["resource"] == "patch_stream" {
+                        object.remove("after_sequence");
+                    } else if self.after_sequence > 0 || object.contains_key("after_sequence") {
                         object.insert(
                             "after_sequence".to_string(),
                             serde_json::json!(self.after_sequence),
@@ -226,6 +242,7 @@ struct RemoteProfile {
     token: RemoteCredential,
     state: Arc<RwLock<RemoteConnectionState>>,
     mux: Arc<MultiplexedConnection>,
+    route_probe: Arc<Mutex<()>>,
 }
 
 pub type RemoteEventSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -382,6 +399,7 @@ impl RemoteDesktopRegistry {
             subscription_owners: Arc::new(RwLock::new(HashMap::new())),
             events: Arc::new(StdRwLock::new(None)),
             client: crate::http_client::configured_client_builder()
+                .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(60))
                 .build()
                 .map_err(internal)?,
@@ -483,6 +501,7 @@ impl RemoteDesktopRegistry {
                     connection_epoch: 0,
                 })),
                 mux: Arc::new(MultiplexedConnection::new()),
+                route_probe: Arc::new(Mutex::new(())),
             },
         );
         if let Some(old_profile) = previous {
@@ -598,7 +617,7 @@ impl RemoteDesktopRegistry {
         body_json: Option<&Value>,
     ) -> Result<(reqwest::StatusCode, Vec<u8>), DesktopError> {
         let (status, bytes, _) =
-            send_authed_request_with_client(&self.client, profile, method, path, body_json).await?;
+            send_authed_request_with_client(&self.client, profile, method, path, body_json, &self.events).await?;
         Ok((status, bytes))
     }
 
@@ -652,6 +671,28 @@ impl RemoteDesktopRegistry {
         Err(remote_error_from_bytes(status, &body))
     }
 
+    pub async fn request_json(
+        &self,
+        window_label: &str,
+        profile_id: &str,
+        path: &str,
+        method: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value, DesktopError> {
+        let method = remote_json_method(path, method)?;
+        let profile = self.profile(window_label, profile_id).await?;
+        let (status, bytes) = self
+            .send_authed_request(&profile, method, path, body.as_ref())
+            .await?;
+        if !status.is_success() {
+            return Err(remote_error_from_bytes(status, &bytes));
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(internal)
+    }
+
     pub async fn listen_host_event(
         &self,
         emitter: HostFamilyEventEmitter,
@@ -662,6 +703,7 @@ impl RemoteDesktopRegistry {
     ) -> Result<Uuid, DesktopError> {
         let profile = self.profile(window_label, profile_id).await?;
         let channel = format!("remote-desktop:{profile_id}:{event}");
+        let (ready, acknowledged) = oneshot::channel();
         let owner = (profile.window_label.clone(), profile.profile_id.clone());
         self.subscription_owners
             .write()
@@ -670,6 +712,7 @@ impl RemoteDesktopRegistry {
         let entry = SubscriptionEntry {
             subscription_id,
             after_sequence: 0,
+            ready: Some(ready),
             delivery: SubscriptionDelivery::HostEvent {
                 emitter,
                 window_label: window_label.to_string(),
@@ -681,7 +724,14 @@ impl RemoteDesktopRegistry {
             .mux
             .register_and_attach(entry, self.client.clone(), profile.clone(), self.events.clone())
             .await;
-        Ok(subscription_id)
+        let error = match tokio::time::timeout(Duration::from_secs(15), acknowledged).await {
+            Ok(Ok(Ok(()))) => return Ok(subscription_id),
+            Ok(Ok(Err(message))) => message,
+            Ok(Err(_)) => "remote event subscription closed before ready".to_string(),
+            Err(_) => "timed out waiting for remote event subscription".to_string(),
+        };
+        self.cancel_subscription(subscription_id).await;
+        Err(DesktopError::Internal(error))
     }
 
     pub async fn subscribe_events(
@@ -705,6 +755,7 @@ impl RemoteDesktopRegistry {
         let entry = SubscriptionEntry {
             subscription_id,
             after_sequence: initial_after,
+            ready: None,
             delivery: SubscriptionDelivery::EventStream { on_event, request },
         };
         profile
@@ -715,25 +766,65 @@ impl RemoteDesktopRegistry {
     }
 }
 
+fn remote_json_method(path: &str, method: Option<&str>) -> Result<reqwest::Method, DesktopError> {
+    let valid_id = |id: &str| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let parts: Vec<_> = route.split('/').collect();
+    match (method.unwrap_or("GET"), parts.as_slice()) {
+        ("GET", ["", "api", "v1", "secrets", "pending"])
+            if query.is_empty() || query.strip_prefix("conversation_id=").is_some_and(valid_id) =>
+            Ok(reqwest::Method::GET),
+        ("GET", ["", "api", "v1", "mcp-oauth", "grants"]) if query.is_empty() =>
+            Ok(reqwest::Method::GET),
+        ("POST", ["", "api", "v1", "secrets", id, "submit" | "decline"])
+            if query.is_empty() && valid_id(id) => Ok(reqwest::Method::POST),
+        ("DELETE", ["", "api", "v1", "mcp-oauth", "grants", id])
+            if query.is_empty() && valid_id(id) => Ok(reqwest::Method::DELETE),
+        _ => Err(DesktopError::BadRequest("unsupported remote JSON request".to_string())),
+    }
+}
+
 async fn send_authed_request_with_client(
     client: &reqwest::Client,
     profile: &RemoteProfile,
     method: reqwest::Method,
     path: &str,
     body_json: Option<&Value>,
+    events: &Arc<StdRwLock<Option<Arc<crate::HostEventBus>>>>,
 ) -> Result<(reqwest::StatusCode, Vec<u8>, Option<E2eeClientSession>), DesktopError> {
     let plain_body = body_json
         .map(serde_json::to_vec)
         .transpose()
         .map_err(internal)?;
 
-    for attempt in 0..2 {
-        let (base_url, session) = ensure_profile_e2ee(client, profile, attempt > 0).await?;
+    let mut switched = false;
+    let mut rekeyed = false;
+    loop {
+        let origin = profile.state.read().await.active_base_url.clone();
+        let (base_url, session) = match ensure_profile_e2ee(client, profile, false).await {
+            Ok(route) => route,
+            Err(error) => {
+                if !switched && switch_http_route(client, profile, events, &origin).await {
+                    switched = true;
+                    continue;
+                }
+                return Err(error);
+            }
+        };
         let url = format!("{base_url}{path}");
         let mut req = client
             .request(method.clone(), &url)
             .header("x-dimo-protocol-version", remote_protocol::PROTOCOL_VERSION);
 
+        if matches!(path.strip_prefix("/api/v1/call/"),
+            Some("agent_new_session" | "agent_connect" | "conversation_create"
+                | "conversation_start_turn" | "create_session" | "create_project_session"
+                | "create_workspace" | "apply_host_upgrade"))
+        {
+            req = req.timeout(Duration::from_secs(240));
+        }
         if let Some(ref session) = session {
             let enc_headers = crate::host::connectivity::e2ee_client::build_encrypted_headers(
                 session,
@@ -756,13 +847,30 @@ async fn send_authed_request_with_client(
             }
         }
 
-        let response = req.send().await.map_err(internal)?;
+        let response = match req.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                // A write may already have reached the Host. Only retry before
+                // connection establishment, or for a read-only request.
+                if !switched && (error.is_connect() || method == reqwest::Method::GET)
+                    && switch_http_route(client, profile, events, &base_url).await
+                {
+                    switched = true;
+                    continue;
+                }
+                return Err(internal(error.without_url()));
+            }
+        };
         let status = response.status();
         if status == reqwest::StatusCode::PRECONDITION_FAILED
-            && attempt == 0
+            && !rekeyed
             && session.is_some()
         {
-            profile.state.write().await.e2ee = None;
+            rekeyed = true;
+            let mut state = profile.state.write().await;
+            if state.active_base_url == base_url {
+                state.e2ee = None;
+            }
             continue;
         }
         let resp_headers = response.headers().clone();
@@ -779,10 +887,6 @@ async fn send_authed_request_with_client(
         };
         return Ok((status, decoded, session));
     }
-
-    Err(DesktopError::Internal(
-        "remote Server E2EE session re-key failed".to_string(),
-    ))
 }
 
 mod ws_mux;

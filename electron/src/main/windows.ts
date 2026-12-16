@@ -819,6 +819,12 @@ export class WindowManager {
     this.bringWindowToFront(win);
   }
 
+  openHostLabels(): string[] {
+    return Array.from(this.windows.keys()).filter(
+      (label) => isHostWindowLabel(label) && this.getWindow(label)
+    );
+  }
+
   closeWindowsByLabels(labels: readonly string[]): void {
     for (const label of labels) {
       this.clearHiddenIdleTimer(label);

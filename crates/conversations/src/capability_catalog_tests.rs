@@ -987,9 +987,9 @@ async fn antigravity_fingerprint_tracks_account_identity_without_token_churn() {
     let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
     sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
     let gemini_home = tempfile::tempdir().unwrap();
-    let acp_dir = gemini_home.path().join("antigravity-acp");
+    let acp_dir = gemini_home.path().join("antigravity-cli");
     std::fs::create_dir_all(&acp_dir).unwrap();
-    let token_path = acp_dir.join("acp_token.json");
+    let token_path = acp_dir.join("antigravity-oauth-token");
 
     let mut launch = launch();
     launch.launch_lock.agent_id = AgentId::parse("antigravity").unwrap();

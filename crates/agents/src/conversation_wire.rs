@@ -422,6 +422,10 @@ fn cap_tool_preview_fields(block: &mut ContentBlock) {
 /// Tool previews and thinking yield first so a short reply still fits beside
 /// its user row inside the 1 MiB page.
 const WINDOW_ROW_TARGET_BYTES: usize = 256 * 1024;
+/// Serialized size ceiling for a single persisted `conversation_timeline_rows.row_json` entry.
+/// Keeps long multi-hundred-tool-call assistant turns from writing 5-15 MiB JSON blobs on every
+/// streaming upsert (which blasts SQLite WAL and stalls the Electron renderer/WS queue).
+pub const PERSISTED_TIMELINE_ROW_TARGET_BYTES: usize = 512 * 1024;
 const WINDOW_TOOL_PREVIEW_TIGHT_BYTES: usize = 1024;
 const WINDOW_THINKING_TIGHT_BYTES: usize = 2 * 1024;
 const WINDOW_THINKING_MIN_BYTES: usize = 256;
@@ -430,24 +434,37 @@ const WINDOW_THINKING_MIN_BYTES: usize = 256;
 /// near [`WINDOW_ROW_TARGET_BYTES`]. Text blocks are never truncated: the open
 /// window would otherwise keep a later notice and hide the reply.
 pub fn shrink_timeline_row_for_window(row: &mut TimelineRow) -> usize {
+    shrink_timeline_row_to_budget(row, WINDOW_ROW_TARGET_BYTES)
+}
+
+/// Cap a timeline row before persisting it to `conversation_timeline_rows`.
+///
+/// For normal turns (`<= 512 KiB`) this is identical to [`cap_timeline_row_preview_fields`].
+/// For extreme turns with hundreds of tool calls it progressively trims non-question tool
+/// previews/payloads and thinking blocks while keeping assistant text blocks intact.
+pub fn cap_timeline_row_for_storage(row: &mut TimelineRow) -> usize {
+    shrink_timeline_row_to_budget(row, PERSISTED_TIMELINE_ROW_TARGET_BYTES)
+}
+
+fn shrink_timeline_row_to_budget(row: &mut TimelineRow, target_bytes: usize) -> usize {
     cap_timeline_row_preview_fields(row);
     let mut size = timeline_row_serialized_len(row);
-    if size <= WINDOW_ROW_TARGET_BYTES {
+    if size <= target_bytes {
         return size;
     }
     tighten_message_tool_previews(row, WINDOW_TOOL_PREVIEW_TIGHT_BYTES);
     size = timeline_row_serialized_len(row);
-    if size <= WINDOW_ROW_TARGET_BYTES {
+    if size <= target_bytes {
         return size;
     }
     clear_message_tool_payloads(row);
     size = timeline_row_serialized_len(row);
-    if size <= WINDOW_ROW_TARGET_BYTES {
+    if size <= target_bytes {
         return size;
     }
     truncate_thinking_blocks(row, WINDOW_THINKING_TIGHT_BYTES);
     size = timeline_row_serialized_len(row);
-    if size <= WINDOW_ROW_TARGET_BYTES {
+    if size <= target_bytes {
         return size;
     }
     truncate_thinking_blocks(row, WINDOW_THINKING_MIN_BYTES);

@@ -491,10 +491,15 @@ fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(10))
-        .pragma("cache_size", "-16000")
+        // Match Orca's 64 MiB page cache on the single writer connection to avoid
+        // repeated disk re-reads on large DBs (especially on Windows where mmap_size=0).
+        // `WalCheckpointOwner` executes `PRAGMA shrink_memory` after 30s idle.
+        .pragma("cache_size", "-65536")
         .pragma("temp_store", "MEMORY")
         .pragma("journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)
-        .pragma("wal_autocheckpoint", "1000");
+        // Disable inline synchronous checkpoints on interactive commits; `WalCheckpointOwner`
+        // performs non-blocking PASSIVE checkpoints on a dedicated maintenance connection.
+        .pragma("wal_autocheckpoint", "0");
     #[cfg(any(target_pointer_width = "64", windows))]
     let options = options.pragma("mmap_size", SQLITE_MMAP_SIZE_BYTES);
     options
@@ -580,11 +585,12 @@ impl DBService {
         self.wal_owner.as_ref().map(|owner| owner.snapshot())
     }
 
-    /// Close the read-only pool so idle reader connections no longer block
-    /// `PRAGMA wal_checkpoint(TRUNCATE)` during graceful shutdown.
+    /// Close the read-only pool and stop the background WAL owner so neither idle reader
+    /// connections nor the dedicated maintenance connection block `PRAGMA wal_checkpoint(TRUNCATE)`
+    /// during graceful shutdown.
     pub async fn close_reader(&self) {
         if let Some(owner) = self.wal_owner.as_ref() {
-            owner.cancel();
+            owner.shutdown().await;
         }
         self.reader.close().await;
     }

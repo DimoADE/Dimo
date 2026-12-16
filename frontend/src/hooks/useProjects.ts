@@ -20,7 +20,9 @@ export interface UseProjectsResult {
 
 export function useProjects(): UseProjectsResult {
   const transport = useBackendTransport();
-  const remote = transport.environment !== 'desktop';
+  const useSnapshot =
+    transport.environment === 'web' ||
+    (transport.environment === 'remote-desktop' && !transport.subscribe);
   const initialData = useCallback((): ProjectsState => ({ projects: {} }), []);
 
   const { data, isConnected, isInitialized, isRetrying, retryCount, error } =
@@ -28,7 +30,7 @@ export function useProjects(): UseProjectsResult {
       subscribeCommand: 'subscribe_projects_stream',
       eventChannel: 'projects-stream',
       initialData,
-      enabled: !remote,
+      enabled: !useSnapshot,
       shared: true,
     });
   const remoteProjects = useQuery({
@@ -37,11 +39,11 @@ export function useProjects(): UseProjectsResult {
       const value = await transport.call('get_projects');
       return Array.isArray(value) ? (value as Project[]) : [];
     },
-    enabled: remote,
+    enabled: useSnapshot,
   });
 
   const projectsById = useMemo(() => {
-    const source = remote
+    const source = useSnapshot
       ? Object.fromEntries(
           (remoteProjects.data ?? []).map((project) => [project.id, project])
         )
@@ -52,7 +54,7 @@ export function useProjects(): UseProjectsResult {
         project,
       ])
     );
-  }, [data, remote, remoteProjects.data]);
+  }, [data, useSnapshot, remoteProjects.data]);
 
   const projects = useMemo(() => {
     return Object.values(projectsById).sort(
@@ -60,32 +62,29 @@ export function useProjects(): UseProjectsResult {
     );
   }, [projectsById]);
 
-  const projectsData =
-    (remote && remoteProjects.data !== undefined) || (!remote && data)
-      ? projects
-      : undefined;
+  const projectsData = useSnapshot ? remoteProjects.data : data;
   const waitingForInitialRetry =
     !isInitialized && isRetrying && retryCount <= 2;
   const errorObj = useMemo(
     () =>
-      remote
+      useSnapshot
         ? remoteProjects.error instanceof Error
           ? remoteProjects.error
           : null
         : error && !waitingForInitialRetry
           ? new Error(error)
           : null,
-    [error, remote, remoteProjects.error, waitingForInitialRetry]
+    [error, useSnapshot, remoteProjects.error, waitingForInitialRetry]
   );
 
   return {
-    projects: projectsData ?? [],
+    projects: projectsData ? projects : [],
     projectsById,
-    isLoading: remote
+    isLoading: useSnapshot
       ? remoteProjects.isLoading
       : (!error || waitingForInitialRetry) &&
         (data === undefined || !isInitialized),
-    isConnected: remote ? remoteProjects.isSuccess : isConnected,
+    isConnected: useSnapshot ? remoteProjects.isSuccess : isConnected,
     error: errorObj,
   };
 }

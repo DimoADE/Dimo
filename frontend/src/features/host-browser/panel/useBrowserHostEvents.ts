@@ -9,11 +9,11 @@ import {
 } from 'react';
 import { backendListen } from '@/lib/backendTransport';
 import {
+  loadBrowserAddressHistory,
   recordBrowserAddressVisit,
   saveBrowserAddressHistory,
   type BrowserAddressHistoryEntry,
 } from '../addressSuggestions';
-import { applyBrowserHostEvent } from '../browserChromeStore';
 import {
   browserPanelSurfaceKey,
   rememberBrowserSurface,
@@ -28,8 +28,7 @@ import {
   tabStateClearsLoading,
 } from './browserHelpers';
 import {
-  DEFAULT_ZOOM,
-  ZOOM_PRESETS,
+  stepZoom,
   type BrowserDispatchFn,
   type BrowserHostEvent,
   type BrowserTab,
@@ -67,6 +66,7 @@ interface UseBrowserHostEventsOptions {
   setTab: Dispatch<SetStateAction<BrowserTab | null>>;
   setError: Dispatch<SetStateAction<string | null>>;
   setLoading: Dispatch<SetStateAction<boolean>>;
+  onHistory: () => void;
   setFindOpen: Dispatch<SetStateAction<boolean>>;
   setFindToken: Dispatch<SetStateAction<number>>;
   setZoom: Dispatch<SetStateAction<number>>;
@@ -103,6 +103,7 @@ export function useBrowserHostEvents({
   setTab,
   setError,
   setLoading,
+  onHistory,
   setFindOpen,
   setFindToken,
   setZoom,
@@ -125,11 +126,16 @@ export function useBrowserHostEvents({
           input.focus();
           input.select();
         }
-      } else if (action === 'reload') {
+      } else if (action === 'history') {
+        onHistory();
+      } else if (action === 'reload' || action === 'hard-reload') {
         const tabId = tabIdRef.current;
         if (tabId) {
           void dispatchRef
-            .current('tab.reload', { tabId })
+            .current('tab.reload', {
+              tabId,
+              ...(action === 'hard-reload' ? { ignoreCache: true } : {}),
+            })
             .catch(() => undefined);
         }
       } else if (action === 'close-tab') {
@@ -139,18 +145,7 @@ export function useBrowserHostEvents({
         action === 'zoom-out' ||
         action === 'zoom-reset'
       ) {
-        const current = zoomRef.current;
-        let next: number = DEFAULT_ZOOM;
-        if (action === 'zoom-in') {
-          next =
-            ZOOM_PRESETS.find((preset) => preset > current + 0.01) ??
-            ZOOM_PRESETS[ZOOM_PRESETS.length - 1];
-        } else if (action === 'zoom-out') {
-          next =
-            [...ZOOM_PRESETS]
-              .reverse()
-              .find((preset) => preset < current - 0.01) ?? ZOOM_PRESETS[0];
-        }
+        const next = stepZoom(zoomRef.current, action);
         setZoom(next);
         const tabId = tabIdRef.current;
         if (tabId) {
@@ -216,28 +211,22 @@ export function useBrowserHostEvents({
           setAddress(payload.url);
           addressDirtyRef.current = false;
         }
-        if (payload.kind === 'tab.state' && payload.loading === false) {
-          setAddressHistory((current) => {
-            const next = recordBrowserAddressVisit(
-              {
-                url: payload.url || '',
-                title: payload.title,
-                favicon: icon,
-              },
-              current
-            );
-            saveBrowserAddressHistory(next);
-            return next;
-          });
-          if (
-            tabId &&
-            payload.url &&
-            activeProfileIdRef.current &&
-            activeProfileIdRef.current !== 'ephemeral'
-          ) {
+        const profileId = activeProfileIdRef.current;
+        if (
+          payload.kind === 'tab.state' &&
+          payload.loading === false &&
+          profileId !== 'ephemeral'
+        ) {
+          const next = recordBrowserAddressVisit(
+            { url: payload.url, title: payload.title, favicon: icon },
+            loadBrowserAddressHistory(undefined, profileId)
+          );
+          saveBrowserAddressHistory(next, undefined, profileId);
+          setAddressHistory(next);
+          if (tabId && profileId) {
             void dispatchRef
               .current('userdata.history.record', {
-                profileId: activeProfileIdRef.current,
+                profileId,
                 url: payload.url,
                 title: payload.title ?? undefined,
                 favicon: icon ?? undefined,
@@ -276,7 +265,7 @@ export function useBrowserHostEvents({
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void backendListen<BrowserHostEvent>(eventName, (payload) => {
-      applyBrowserHostEvent(payload);
+      if (payload.kind === 'download') return;
       if (payload.kind === 'tab.open') {
         const source = payload.sourceTabId;
         if (source && tabIdRef.current && source !== tabIdRef.current) {
@@ -414,7 +403,14 @@ export function useBrowserHostEvents({
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [isElectronSurface, loading, refreshChrome, tab?.tabId, tab?.url, tabIdRef]);
+  }, [
+    isElectronSurface,
+    loading,
+    refreshChrome,
+    tab?.tabId,
+    tab?.url,
+    tabIdRef,
+  ]);
 
   return {
     applyEventRef,

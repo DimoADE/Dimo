@@ -803,12 +803,7 @@ impl HeadlessServer {
                     },
                 )
                 .await;
-                if desktop_mode {
-                    crate::desktop::startup_hooks::warm_agent_management(&pool, &runtime, &events)
-                        .await;
-                } else {
-                    events.emit("agent-management-snapshot-invalidated", ());
-                }
+                crate::desktop::startup_hooks::warm_agent_management(&pool, &runtime, &events).await;
                 warm_native_capability_catalogs(&pool, &agent_runtime).await;
             })
         };

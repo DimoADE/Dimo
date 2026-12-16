@@ -47,20 +47,8 @@ pub(super) const PI_CANDIDATES: &[ProfileExternalCandidate] = &[
         acp_args: &[],
     },
 ];
-pub(super) const ANTIGRAVITY_CANDIDATES: &[ProfileExternalCandidate] = &[
-    ProfileExternalCandidate {
-        component: ProfileComponent::CombinedRuntime,
-        executable: "agy_acp_server.par",
-        version_args: &[],
-        acp_args: ANTIGRAVITY_LAUNCH_ARGS,
-    },
-    ProfileExternalCandidate {
-        component: ProfileComponent::CombinedRuntime,
-        executable: "agy_acp_server",
-        version_args: &[],
-        acp_args: ANTIGRAVITY_LAUNCH_ARGS,
-    },
-];
+pub(super) const ANTIGRAVITY_CANDIDATES: &[ProfileExternalCandidate] =
+    &[external_acp("agy", ANTIGRAVITY_LAUNCH_ARGS)];
 pub(super) const ANTIGRAVITY_PLATFORMS: &[&str] = &[
     "darwin-aarch64",
     "darwin-x86_64",
@@ -69,11 +57,7 @@ pub(super) const ANTIGRAVITY_PLATFORMS: &[&str] = &[
     "windows-aarch64",
     "windows-x86_64",
 ];
-pub(super) const ANTIGRAVITY_LAUNCH_ARGS: &[&str] = if cfg!(target_os = "linux") {
-    &["--uid="]
-} else {
-    &[]
-};
+pub(super) const ANTIGRAVITY_LAUNCH_ARGS: &[&str] = &["acp"];
 pub(super) const OPENCLAW_ACP_ARGS: &[&str] = &["acp"];
 pub(super) const OPENCLAW_CANDIDATES: &[ProfileExternalCandidate] =
     &[external_acp("openclaw", OPENCLAW_ACP_ARGS)];
@@ -295,22 +279,21 @@ pub(super) const MUSE_ACTIONS: &[ProfileManagementAction] = &[
         "https://dev.meta.ai/docs/muse-code",
     ),
 ];
-// The ACP server owns the browser sign-in, so this action runs the server itself
-// instead of a vendor CLI.
+// Login negotiates the advertised OAuth method over the CLI’s ACP transport.
 pub(super) const ANTIGRAVITY_ACTIONS: &[ProfileManagementAction] = &[
     terminal_action(
         "login",
         "登录",
         "在浏览器中完成 Antigravity 账号登录",
         ProfileManagementActionKind::Login,
-        &[program("agy_acp_server", &[])],
+        &[program("agy", ANTIGRAVITY_LAUNCH_ARGS)],
     ),
     terminal_action(
         "logout",
         "退出 Antigravity",
         "移除 Antigravity 本地账号会话",
         ProfileManagementActionKind::Logout,
-        &[program("agy_acp_server", &[])],
+        &[program("agy", &["logout"])],
     ),
 ];
 pub(super) const OPENCLAW_ACTIONS: &[ProfileManagementAction] = &[terminal_action(

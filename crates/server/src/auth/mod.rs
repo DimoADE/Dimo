@@ -37,6 +37,7 @@ pub(crate) const ADMIN_SCOPES: &[&str] = &[
     "plugin.read",
     "plugin.write",
     "plugin.surface",
+    "plugin.cli",
     "artifact.read",
     "artifact.preview",
     "automation.read",

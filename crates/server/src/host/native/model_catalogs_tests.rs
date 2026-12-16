@@ -478,15 +478,42 @@ async fn cursor_cannot_probe_a_reusable_provider_catalog() {
 }
 
 #[tokio::test]
-async fn antigravity_cannot_probe_a_reusable_provider_catalog() {
-    let error = provider(
+async fn antigravity_probes_the_gateway_with_the_same_protocol_as_agy() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /tenant/v1beta/models "));
+        assert!(request.contains("authorization: bearer gateway-key"));
+        assert!(!request.contains("x-api-key"));
+        let body =
+            r#"{"models":[{"name":"models/acme/claude:high","displayName":"Claude (High)"}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(reply.as_bytes()).await.unwrap();
+    });
+    let result = provider(
         AgentId::parse("antigravity").unwrap(),
-        "https://example.com/v1",
-        "draft-secret",
+        &format!("http://{address}/tenant"),
+        "gateway-key",
     )
     .await
-    .unwrap_err();
-    assert_eq!(error, "该 Agent 不支持 Provider 模型探测");
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(result.models[0].id, "acme/claude:high");
+    assert_eq!(result.models[0].label, "Claude (High)");
 }
 
 #[test]

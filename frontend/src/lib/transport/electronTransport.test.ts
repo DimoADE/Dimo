@@ -167,7 +167,7 @@ describe('ElectronTransport', () => {
     );
     const browserReceived: unknown[] = [];
     const unlistenBrowser = await transport.listen(
-      'plugin:browser:tab',
+      'browser:event',
       (payload) => {
         browserReceived.push(payload);
       }
@@ -187,7 +187,7 @@ describe('ElectronTransport', () => {
       expect.any(Function)
     );
     expect(web.transport.listen).toHaveBeenCalledWith(
-      'plugin:browser:tab',
+      'browser:event',
       expect.any(Function)
     );
     expect(web.transport.listen).toHaveBeenCalledWith(
@@ -214,7 +214,7 @@ describe('ElectronTransport', () => {
 
     web.emitWsEvent('host-client-changed', { source: 'ws' });
     shell.emitIpcEvent('host-client-changed', { source: 'ipc-ignored' });
-    web.emitWsEvent('plugin:browser:tab', { tabId: 't1' });
+    web.emitWsEvent('browser:event', { tabId: 't1' });
     shell.emitIpcEvent('theme-changed', { theme: 'DARK' });
     web.emitWsEvent('theme-changed', { theme: 'LIGHT' });
     shell.emitIpcEvent('desktop-toast', { title: 'Hi' });
@@ -447,14 +447,14 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     );
 
     // Wrong target window is ignored
-    web.emitWsEvent('dimo://remote-host-event', {
+    shell.emitIpcEvent('dimo://remote-host-event', {
       windowLabel: 'host-other',
       targets: ['host-other'],
       channel: 'remote-desktop:profile-1:workspace-updated',
       payload: { ignored: true },
     });
     // Matching target window is delivered
-    web.emitWsEvent('dimo://remote-host-event', {
+    shell.emitIpcEvent('dimo://remote-host-event', {
       windowLabel: 'host-abc',
       targets: ['host-abc', 'settings-host-abc'],
       channel: 'remote-desktop:profile-1:workspace-updated',
@@ -489,7 +489,7 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
       ?.subscriptionId;
     expect(subId).toBeTruthy();
 
-    web.emitWsEvent('dimo://remote-subscription-event', {
+    shell.emitIpcEvent('dimo://remote-subscription-event', {
       subscriptionId: subId,
       event: {
         kind: 'host_event',
@@ -505,7 +505,7 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(await firstPromise).toEqual({ value: expectedEvent, done: false });
 
     const donePromise = iter.next();
-    web.emitWsEvent('dimo://remote-subscription-event', {
+    shell.emitIpcEvent('dimo://remote-subscription-event', {
       subscriptionId: subId,
       event: { kind: 'subscription_closed', payload: null, sequence: 0 },
     });
@@ -532,7 +532,7 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     )[1];
     const errSubId = (errSubCall?.[1] as { subscriptionId: string } | undefined)
       ?.subscriptionId;
-    web.emitWsEvent('dimo://remote-subscription-event', {
+    shell.emitIpcEvent('dimo://remote-subscription-event', {
       subscriptionId: errSubId,
       event: {
         kind: 'subscription_error',
@@ -1074,7 +1074,10 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
       });
 
       // Open a server host event listener so WebTransport creates an active WebSocket
-      const unlisten = await transport.listen('plugin-updates-changed', () => {});
+      const unlisten = await transport.listen(
+        'plugin-updates-changed',
+        () => {}
+      );
       await vi.waitFor(() => {
         expect(wsInstances).toHaveLength(1);
       });
@@ -1108,7 +1111,9 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
       expect(
         (
           window as unknown as {
-            dimoDesktop: { hostRpc: { capabilities: ReturnType<typeof vi.fn> } };
+            dimoDesktop: {
+              hostRpc: { capabilities: ReturnType<typeof vi.fn> };
+            };
           }
         ).dimoDesktop.hostRpc.capabilities
       ).not.toHaveBeenCalled();
@@ -1246,7 +1251,9 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
 
     const p1 = transport.call('plugin_invoke_contribution', { id: 1 });
     const p2 = transport.call('plugin_command_invoke', { id: 2 });
-    const p3 = transport.call('conversation_ensure_session_controls', { id: 3 });
+    const p3 = transport.call('conversation_ensure_session_controls', {
+      id: 3,
+    });
 
     // Only 2 slow isolated commands may run concurrently; the 3rd waits.
     await Promise.resolve();
@@ -1355,7 +1362,12 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(restartSidecar).toHaveBeenCalledTimes(1);
     expect(restarted.baseUrl).toBe('http://127.0.0.1:41999');
     expect(transport.origin).toBe('http://127.0.0.1:41999');
-    expect(statuses).toEqual(['restarting', 'stopped', 'restarting', 'running']);
+    expect(statuses).toEqual([
+      'restarting',
+      'stopped',
+      'restarting',
+      'running',
+    ]);
 
     unsubscribe();
     transport.destroy();

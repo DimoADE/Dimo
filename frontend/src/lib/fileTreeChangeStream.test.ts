@@ -40,7 +40,9 @@ describe('fileTreeChangeStream', () => {
     const stopFirst = subscribeFileTreeChanges('/workspace', first);
     const stopSecond = subscribeFileTreeChanges('/workspace', second);
 
-    expect(transport.backendCall).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(transport.backendCall).toHaveBeenCalledTimes(1)
+    );
     expect(transport.backendListen).toHaveBeenCalledTimes(1);
 
     await vi.waitFor(() => expect(delivered).toHaveLength(1));

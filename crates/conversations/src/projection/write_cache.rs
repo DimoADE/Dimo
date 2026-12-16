@@ -4,7 +4,7 @@ use std::{
 };
 
 use agents::conversation::{
-    ConversationRowOp, ConversationTimelineRow, cap_timeline_row_preview_fields,
+    ConversationRowOp, ConversationTimelineRow, cap_timeline_row_for_storage,
 };
 use db::models::{
     conversation_event::ConversationEventRecord,
@@ -534,7 +534,7 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
                     record_dirty_upsert(dirty, cid, user_row_id, true, None);
                 }
             } else if let Some(mut seeded_user) = find_row_in_fold(&state.fold, &user_row_id) {
-                cap_timeline_row_preview_fields(&mut seeded_user);
+                cap_timeline_row_for_storage(&mut seeded_user);
                 let ord = resolve_turn_ordinal_on_conn(
                     conn,
                     cid,
@@ -641,7 +641,7 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
             ConversationRowOp::Upsert { row } => {
                 let mut full_row =
                     find_row_in_fold(&state.fold, &row.row_id).unwrap_or_else(|| row.clone());
-                cap_timeline_row_preview_fields(&mut full_row);
+                cap_timeline_row_for_storage(&mut full_row);
                 let turn_ordinal = row_turn_ordinal_on_conn(
                     conn,
                     cid,
@@ -671,7 +671,7 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
             ConversationRowOp::AppendText { row_id, .. }
             | ConversationRowOp::PatchBlocks { row_id, .. } => {
                 if let Some(mut full_row) = find_row_in_fold(&state.fold, row_id) {
-                    cap_timeline_row_preview_fields(&mut full_row);
+                    cap_timeline_row_for_storage(&mut full_row);
                     let turn_ordinal = row_turn_ordinal_on_conn(
                         conn,
                         cid,
@@ -727,7 +727,7 @@ pub(crate) async fn flush_dirty_rows_on_conn(
                 else {
                     continue;
                 };
-                cap_timeline_row_preview_fields(&mut full_row);
+                cap_timeline_row_for_storage(&mut full_row);
                 let turn_ordinal = row_turn_ordinal_on_conn(
                     conn,
                     cid,

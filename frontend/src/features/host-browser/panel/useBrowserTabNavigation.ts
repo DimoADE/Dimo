@@ -14,6 +14,7 @@ import { requestComposerImageInsert } from '@/lib/composerInsert';
 import { getInvokeErrorMessage } from '@/lib/errors';
 import { useLayoutStore } from '@/stores/useLayoutStore';
 import { writeClipboardViaBridge } from '@/vscode/bridge';
+import { useElectronBrowserSurfaceStore } from '../electronBrowserSurfaceStore';
 import { clearAgentActivity } from '../browserChromeStore';
 import { clearStagedBrowserElements } from '../browserElementRack';
 import {
@@ -59,6 +60,7 @@ interface UseBrowserTabNavigationOptions {
   surfaceHost: BrowserSurfaceHost;
   requestedUrl?: string | null;
   nativeTabId?: string | null;
+  browserProfileId?: string;
   isElectronSurface: boolean;
   loading: boolean;
   tab: BrowserTab | null;
@@ -70,6 +72,7 @@ interface UseBrowserTabNavigationOptions {
   surfaceHostRef: MutableRefObject<BrowserSurfaceHost>;
   projectKeyRef: MutableRefObject<string>;
   browserSettingsRef: MutableRefObject<BrowserSettings>;
+  activeProfileIdRef: MutableRefObject<string>;
   hostRef: RefObject<HTMLDivElement | null>;
   tabIdRef: MutableRefObject<string | null>;
   mountedRef: MutableRefObject<boolean>;
@@ -110,6 +113,7 @@ export function useBrowserTabNavigation({
   surfaceHost,
   requestedUrl,
   nativeTabId,
+  browserProfileId,
   isElectronSurface,
   loading,
   tab,
@@ -121,6 +125,7 @@ export function useBrowserTabNavigation({
   surfaceHostRef,
   projectKeyRef,
   browserSettingsRef,
+  activeProfileIdRef,
   hostRef,
   tabIdRef,
   mountedRef,
@@ -198,7 +203,7 @@ export function useBrowserTabNavigation({
   );
 
   const openTab = useCallback(
-    async (url: string) => {
+    async (url: string, profileId = browserProfileId) => {
       if (stopForSiteRule(url)) return;
       const openSeq = ++openSeqRef.current;
       const previousTabId = tabIdRef.current;
@@ -241,8 +246,8 @@ export function useBrowserTabNavigation({
           url,
           openInUi: false,
           grant: initialGrant,
-          ...(currentSettings.newTabProfile !== 'default'
-            ? { profileId: currentSettings.newTabProfile }
+          ...(profileId || currentSettings.newTabProfile !== 'default'
+            ? { profileId: profileId || currentSettings.newTabProfile }
             : {}),
           ...(createBounds ? { bounds: createBounds } : {}),
         })) as BrowserTab;
@@ -259,9 +264,13 @@ export function useBrowserTabNavigation({
         markBrowserTabOpen(created.tabId);
         tabIdRef.current = created.tabId;
         setCanGoBack(false);
+        const nextProfile =
+          created.profileId ?? profileId ?? currentSettings.newTabProfile;
+        activeProfileIdRef.current = nextProfile;
         setTab(created);
         panelApiRef.current?.updateParameters({
           requestedUrl: url,
+          browserProfileId: nextProfile,
           ...(surfaceHostRef.current === 'dockview'
             ? { nativeTabId: created.tabId }
             : {}),
@@ -305,7 +314,9 @@ export function useBrowserTabNavigation({
     [
       addressDirtyRef,
       applyEventRef,
+      activeProfileIdRef,
       browserSettingsRef,
+      browserProfileId,
       dispatch,
       dispatchRef,
       explainSiteRuleError,
@@ -455,6 +466,10 @@ export function useBrowserTabNavigation({
           }
           tabIdRef.current = existingId;
           markBrowserTabOpen(existingId);
+          const liveTab =
+            useElectronBrowserSurfaceStore.getState().tabs[existingId];
+          setZoom(liveTab?.zoom ?? DEFAULT_ZOOM);
+          setDevice(liveTab?.device ?? DEFAULT_DEVICE);
           setTab(restored);
           if (restored.url) setAddress(restored.url);
           if (key) {
@@ -525,6 +540,8 @@ export function useBrowserTabNavigation({
     projectKey,
     requestedUrl,
     setAddress,
+    setDevice,
+    setZoom,
     setTab,
     surfaceHost,
     tabIdRef,
@@ -629,9 +646,9 @@ export function useBrowserTabNavigation({
       }) as Promise<FreezePayload | null>
     ).then(async (frame) => {
       if (!frame?.mime || !frame.data) return;
-      const blob = await fetch(
-        `data:${frame.mime};base64,${frame.data}`
-      ).then((response) => response.blob());
+      const blob = await fetch(`data:${frame.mime};base64,${frame.data}`).then(
+        (response) => response.blob()
+      );
       requestComposerImageInsert(
         new File([blob], 'page.jpg', { type: frame.mime })
       );
@@ -671,6 +688,9 @@ export function useBrowserTabNavigation({
 
   return {
     goToUrl,
+    switchProfile: (id: string) => {
+      if (tab && tab.profileId !== id) void openTab(tab.url, id);
+    },
     runTab,
     reloadOrRetry,
     applyZoom,

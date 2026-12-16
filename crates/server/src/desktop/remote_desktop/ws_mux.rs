@@ -205,9 +205,33 @@ pub(super) async fn try_failover_route(
     profile: &RemoteProfile,
     events: &Arc<StdRwLock<Option<Arc<crate::HostEventBus>>>>,
 ) -> bool {
+    if profile.state.read().await.consecutive_ws_failures < FAILOVER_TRIGGER_FAILURES {
+        return false;
+    }
+    probe_routes(client, profile, events, None).await
+}
+
+pub(super) async fn switch_http_route(
+    client: &reqwest::Client,
+    profile: &RemoteProfile,
+    events: &Arc<StdRwLock<Option<Arc<crate::HostEventBus>>>>,
+    failed_origin: &str,
+) -> bool {
+    probe_routes(client, profile, events, Some(failed_origin)).await
+}
+
+async fn probe_routes(
+    client: &reqwest::Client,
+    profile: &RemoteProfile,
+    events: &Arc<StdRwLock<Option<Arc<crate::HostEventBus>>>>,
+    failed_origin: Option<&str>,
+) -> bool {
+    let _probe = profile.route_probe.lock().await;
     let snapshot = profile.state.read().await.clone();
-    if snapshot.consecutive_ws_failures < FAILOVER_TRIGGER_FAILURES
-        || snapshot.candidate_endpoints.len() <= 1
+    if failed_origin.is_some_and(|origin| origin != snapshot.active_base_url) {
+        return true;
+    }
+    if snapshot.candidate_endpoints.len() <= 1
     {
         return false;
     }
@@ -223,6 +247,9 @@ pub(super) async fn try_failover_route(
 
     let mut set = tokio::task::JoinSet::new();
     for origin in candidates {
+        if failed_origin == Some(&origin) {
+            continue;
+        }
         let http = client.clone();
         let delay = failover_probe_delay(&origin, &snapshot.active_base_url);
         let expected_host_id = snapshot.expected_host_id.clone();
@@ -349,6 +376,15 @@ pub(super) fn emit_route_changed(
                 "connectionEpoch": connection_epoch,
             }),
         );
+        bus.emit(
+            "dimo://remote-host-event",
+            serde_json::json!({
+                "windowLabel": window_label,
+                "targets": crate::desktop::host_windows::host_family_event_labels(window_label),
+                "channel": format!("remote-desktop:{profile_id}:__route_changed__"),
+                "payload": { "baseUrl": base_url },
+            }),
+        );
     }
 }
 
@@ -435,7 +471,12 @@ pub(super) async fn run_multiplexed_ws_loop(
 
         let mut attached_ids = HashSet::new();
         let initial_attaches: Vec<(Uuid, Value)> = {
-            let guard = subscriptions.read().await;
+            let mut guard = subscriptions.write().await;
+            if connection_epoch > 1 {
+                for entry in guard.values_mut() {
+                    entry.prepare_reconnect();
+                }
+            }
             guard
                 .values()
                 .map(|entry| (entry.subscription_id, entry.build_attach_frame()))
@@ -472,7 +513,7 @@ pub(super) async fn run_multiplexed_ws_loop(
             continue;
         }
 
-        if connection_epoch > 1 || !attached_ids.is_empty() {
+        if connection_epoch > 1 {
             emit_remote_reconnected(&events, &profile, connection_epoch);
         }
 
@@ -673,84 +714,53 @@ pub(super) async fn dispatch_incoming_frame(
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok());
 
+    if matches!(msg_type, "ready" | "live")
+        && let Some(id) = subscription_id
+        && let Some(entry) = subscriptions.write().await.get_mut(&id)
+        && let Some(ready) = entry.ready.take()
+    {
+        let _ = ready.send(Ok(()));
+    }
     match msg_type {
-        "event" => {
+        "event" | "snapshot" => {
             let Some(id) = subscription_id else {
                 return IncomingFrameAction::Continue;
             };
-            let seq = value.pointer("/event/sequence").and_then(Value::as_i64);
-            let delivery = {
-                let mut guard = subscriptions.write().await;
-                if let Some(entry) = guard.get_mut(&id) {
-                    if let Some(seq) = seq {
-                        entry.after_sequence = entry.after_sequence.max(seq);
-                    }
-                    Some(entry.delivery.clone())
-                } else {
-                    None
-                }
-            };
-            if let Some(delivery) = delivery {
-                match delivery {
-                    SubscriptionDelivery::HostEvent {
-                        emitter,
-                        window_label,
-                        channel,
-                        ..
-                    } => {
-                        if let Some(payload) = value.pointer("/event/payload") {
-                            emitter(&window_label, &channel, payload);
-                        }
-                    }
-                    SubscriptionDelivery::EventStream { on_event, .. } => {
-                        if let Some(event) = value.get("event") {
-                            on_event(event.clone());
-                        }
-                    }
-                }
+            let is_snapshot = msg_type == "snapshot";
+            let seq = if is_snapshot {
+                value.pointer("/snapshot/through_sequence")
+            } else {
+                value.pointer("/event/sequence")
             }
-            IncomingFrameAction::Continue
-        }
-        "snapshot" => {
-            let Some(id) = subscription_id else {
-                return IncomingFrameAction::Continue;
-            };
-            let seq = value
-                .pointer("/snapshot/through_sequence")
-                .and_then(Value::as_i64);
+            .and_then(Value::as_i64);
             let delivery = {
                 let mut guard = subscriptions.write().await;
-                if let Some(entry) = guard.get_mut(&id) {
-                    if let Some(seq) = seq {
-                        entry.after_sequence = entry.after_sequence.max(seq);
-                    }
-                    Some(entry.delivery.clone())
-                } else {
-                    None
+                let Some(entry) = guard.get_mut(&id) else {
+                    return IncomingFrameAction::Continue;
+                };
+                if let Some(ready) = entry.ready.take() {
+                    let _ = ready.send(Ok(()));
                 }
+                if let Some(seq) = seq {
+                    entry.after_sequence = entry.after_sequence.max(seq);
+                }
+                entry.delivery.clone()
             };
-            if let Some(delivery) = delivery {
-                match delivery {
-                    SubscriptionDelivery::HostEvent {
-                        emitter,
-                        window_label,
-                        channel,
-                        ..
-                    } => {
-                        if let Some(payload) = value.pointer("/snapshot/payload") {
-                            emitter(&window_label, &channel, payload);
-                        }
-                    }
-                    SubscriptionDelivery::EventStream { on_event, .. } => {
-                        if let Some(snapshot) = value.get("snapshot") {
-                            on_event(serde_json::json!({
-                                "kind": "subscription_snapshot",
-                                "payload": snapshot.get("payload"),
-                                "sequence": snapshot.get("through_sequence"),
-                            }));
-                        }
+            let message = &value[msg_type];
+            match delivery {
+                SubscriptionDelivery::HostEvent { emitter, window_label, channel, .. } => {
+                    if let Some(payload) = message.get("payload") {
+                        emitter(&window_label, &channel, payload);
                     }
                 }
+                SubscriptionDelivery::EventStream { on_event, .. } if is_snapshot => {
+                    on_event(serde_json::json!({
+                        "kind": "subscription_snapshot",
+                        "payload": message.get("payload"),
+                        "sequence": message.get("through_sequence"),
+                    }));
+                }
+                SubscriptionDelivery::EventStream { on_event, .. } => on_event(message.clone()),
             }
             IncomingFrameAction::Continue
         }
@@ -759,41 +769,30 @@ pub(super) async fn dispatch_incoming_frame(
                 .pointer("/error/code")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let non_retriable = matches!(
-                code,
-                "unauthorized" | "forbidden" | "not_found" | "bad_request"
-            );
             let Some(id) = subscription_id else {
                 if code == "unauthorized" {
                     return IncomingFrameAction::AuthRevoked;
                 }
                 return IncomingFrameAction::Continue;
             };
-            let delivery = {
-                let mut guard = subscriptions.write().await;
-                if non_retriable {
-                    guard.remove(&id).map(|e| e.delivery)
-                } else {
-                    guard.get(&id).map(|e| e.delivery.clone())
-                }
-            };
-            if let Some(SubscriptionDelivery::EventStream { on_event, .. }) = delivery {
-                if let Some(error) = value.get("error") {
+            if let Some(entry) = subscriptions.write().await.remove(&id) {
+                if let SubscriptionDelivery::EventStream { on_event, .. } = entry.delivery {
                     on_event(serde_json::json!({
                         "kind": "subscription_error",
-                        "payload": error,
+                        "payload": value.get("error"),
                         "sequence": 0,
                     }));
-                }
-                if non_retriable {
-                    emit_subscription_closed(&on_event);
+                } else {
+                    tracing::warn!(%id, %code, "remote host event subscription failed");
+                    if let Some(ready) = entry.ready {
+                        let message = value.pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("remote event subscription rejected");
+                        let _ = ready.send(Err(format!("{code}: {message}")));
+                    }
                 }
             }
-            if non_retriable {
-                IncomingFrameAction::RemovedSubscription(id)
-            } else {
-                IncomingFrameAction::Continue
-            }
+            IncomingFrameAction::RemovedSubscription(id)
         }
         "detached" => {
             let Some(id) = subscription_id else {
@@ -818,7 +817,15 @@ pub(super) async fn dispatch_incoming_frame(
                 ..
             }) = removed
             {
-                emit_subscription_closed(&on_event);
+                on_event(serde_json::json!({
+                    "kind": "subscription_error",
+                    "payload": {
+                        "message": "Remote subscription detached",
+                        "code": "subscription_detached",
+                        "retryable": true,
+                    },
+                    "sequence": 0,
+                }));
             }
             IncomingFrameAction::RemovedSubscription(id)
         }

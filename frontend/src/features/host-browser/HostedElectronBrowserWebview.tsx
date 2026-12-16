@@ -182,6 +182,7 @@ export const HostedElectronBrowserWebview = memo(
 
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const webviewRef = useRef<ElectronWebviewElement | null>(null);
+    const checkAttachmentRef = useRef<(() => void) | null>(null);
     const attachedWcIdRef = useRef<number | null>(null);
     const hasAttachedRef = useRef(false);
     const lastUrlRef = useRef<string>(tabUrl || 'about:blank');
@@ -297,6 +298,8 @@ export const HostedElectronBrowserWebview = memo(
         }
       });
 
+      let retryTimer: number | undefined;
+      let attempts = 0;
       const attach = () => {
         if (disposed || typeof el.getWebContentsId !== 'function') {
           return;
@@ -314,23 +317,37 @@ export const HostedElectronBrowserWebview = memo(
         ) {
           return;
         }
+        window.clearTimeout(retryTimer);
         attachedWcIdRef.current = wcId;
-        if (!hasAttachedRef.current) {
-          hasAttachedRef.current = true;
-          setHasAttached(true);
+        const retry = () => {
+          if (disposed || attachedWcIdRef.current !== wcId) return;
+          attachedWcIdRef.current = null;
+          hasAttachedRef.current = false;
+          setHasAttached(false);
+          if (attempts < 3) {
+            retryTimer = window.setTimeout(attach, 100 * 2 ** attempts++);
+          }
+        };
+        let currentUrl = lastUrlRef.current;
+        try {
+          currentUrl = el.getURL?.() || currentUrl;
+        } catch {
+          // did-attach can precede the first committed navigation.
         }
-        const currentUrl =
-          (typeof el.getURL === 'function' ? el.getURL() : '') ||
-          lastUrlRef.current ||
-          'about:blank';
         void getDesktopShell()
-          .invoke('electron_browser_attach', {
+          .invoke<{ ok: boolean }>('electron_browser_attach', {
             tabId,
             webContentsId: wcId,
             profileId,
             url: currentUrl,
           })
-          .catch(() => undefined);
+          .then((result) => {
+            if (disposed || attachedWcIdRef.current !== wcId) return;
+            if (!result?.ok) return retry();
+            attempts = 0;
+            hasAttachedRef.current = true;
+            setHasAttached(true);
+          }, retry);
       };
 
       const syncHistory = () => {
@@ -464,6 +481,13 @@ export const HostedElectronBrowserWebview = memo(
         setGeneration((prev) => prev + 1);
       };
 
+      // A moved inline guest may receive a new WebContents without a React remount.
+      const onReveal = () => {
+        if (!document.hidden && el.isConnected) attach();
+      };
+      checkAttachmentRef.current = onReveal;
+      window.addEventListener('focus', onReveal);
+      document.addEventListener('visibilitychange', onReveal);
       el.addEventListener('did-attach', onDidAttach);
       el.addEventListener('dom-ready', onDomReady);
       el.addEventListener('did-navigate', onDidNavigate);
@@ -481,7 +505,11 @@ export const HostedElectronBrowserWebview = memo(
 
       return () => {
         disposed = true;
+        window.clearTimeout(retryTimer);
+        checkAttachmentRef.current = null;
         unregisterAudibleProbe();
+        window.removeEventListener('focus', onReveal);
+        document.removeEventListener('visibilitychange', onReveal);
         el.removeEventListener('did-attach', onDidAttach);
         el.removeEventListener('dom-ready', onDomReady);
         el.removeEventListener('did-navigate', onDidNavigate);
@@ -508,6 +536,11 @@ export const HostedElectronBrowserWebview = memo(
         }
       };
     }, [generation, hasTab, hibernated, inlineFallback, profileId, tabId]);
+
+    const visible = inlineFallback ? panelVisible : presentation?.visible;
+    useEffect(() => {
+      if (visible) checkAttachmentRef.current?.();
+    }, [visible]);
 
     if (!tab || hibernated) {
       return null;

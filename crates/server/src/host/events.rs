@@ -50,6 +50,7 @@ impl EventLane {
 }
 
 const CONTROL_BEST_EFFORT_PREFIXES: &[&str] = &[
+    "dimo://remote-host-event",
     "workbench-ui-intent",
     "provider-bind-confirm",
     "plugin-confirm-request",

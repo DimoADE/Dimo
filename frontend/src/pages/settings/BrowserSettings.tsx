@@ -43,10 +43,7 @@ import {
   type EvalApprovalMode,
   type HostRuleAction,
 } from '@/features/host-browser/browserPrefsStore';
-import {
-  BrowserUserDataImport,
-  type ProfileUserDataSummary,
-} from './BrowserUserDataImport';
+import { BrowserUserDataImport } from './BrowserUserDataImport';
 import { SettingsSection } from './SettingsUi';
 
 interface BrowserTabItem {
@@ -73,9 +70,6 @@ export function BrowserSettings() {
   const [profileBusy, setProfileBusy] = useState(false);
   const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [summaries, setSummaries] = useState<
-    Record<string, ProfileUserDataSummary>
-  >({});
 
   const refreshTabs = useCallback(async () => {
     setTabsLoading(true);
@@ -92,26 +86,10 @@ export function BrowserSettings() {
     }
   }, []);
 
-  const refreshSummaries = useCallback(async () => {
-    try {
-      const res = await dispatchHostBrowser<{
-        summaries?: ProfileUserDataSummary[];
-      }>('userdata.summary.all', {});
-      const map: Record<string, ProfileUserDataSummary> = {};
-      for (const item of res?.summaries ?? []) {
-        if (item?.profileId) map[item.profileId] = item;
-      }
-      setSummaries(map);
-    } catch {
-      /* ignore when backend userdata unavailable */
-    }
-  }, []);
-
   useEffect(() => {
     void loadBrowserPrefs(null, { force: true });
     void refreshTabs();
-    void refreshSummaries();
-  }, [refreshSummaries, refreshTabs]);
+  }, [refreshTabs]);
 
   const defaultLinkOpener: 'builtin' | 'system' =
     settings.defaultTarget.transcript === 'system' ? 'system' : 'builtin';
@@ -189,7 +167,6 @@ export function BrowserSettings() {
       await createBrowserProfile(trimmed);
       setNewProfileName('');
       toast.success(t('browser.profiles.created', { name: trimmed }));
-      await refreshSummaries();
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -208,7 +185,6 @@ export function BrowserSettings() {
       setConfirmClearId(null);
       toast.success(t('browser.profiles.cleared', { name: profile.label }));
       await refreshTabs();
-      await refreshSummaries();
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -225,7 +201,6 @@ export function BrowserSettings() {
     try {
       await removeBrowserProfile(profile.id);
       toast.success(t('browser.profiles.removed', { name: profile.label }));
-      await refreshSummaries();
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -846,9 +821,7 @@ export function BrowserSettings() {
             embedded
             profiles={profileOptions}
             defaultTargetProfileId={settings.newTabProfile}
-            summaries={summaries}
             dispatch={dispatchHostBrowser}
-            onSummariesRefresh={refreshSummaries}
             onStatus={(tone, text) => {
               if (tone === 'danger') toast.error(text);
               else if (tone === 'success') toast.success(text);
