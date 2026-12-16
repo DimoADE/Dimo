@@ -45,4 +45,16 @@ describe('nextSurfaceActive', () => {
       })
     ).toEqual({ active: true, seenVisible: true });
   });
+
+  it('deactivates an off-screen surface on initial mount once it has real layout', () => {
+    expect(
+      nextSurfaceActive({
+        active: true,
+        intersecting: false,
+        visibilityState: 'visible',
+        seenVisible: false,
+        hasLayout: true,
+      })
+    ).toEqual({ active: false, seenVisible: false });
+  });
 });

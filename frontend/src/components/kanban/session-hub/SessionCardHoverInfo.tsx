@@ -3,6 +3,7 @@ import {
   isValidElement,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FocusEvent,
@@ -290,7 +291,39 @@ export function useSessionCardHoverDetails(
   name: string
 ): SessionCardHoverDetails {
   const project = useOptionalProject()?.project;
-  return sessionCardHoverDetails(session, name, project ?? null);
+  const { agentId, executor, model, workspaceName, branch } = session;
+  const containerRef = session.workspace.container_ref;
+  const agentWorkingDir = session.workspace.agent_working_dir;
+  const projectName = project?.name;
+  const projectRootPath = project?.root_path;
+
+  return useMemo(() => {
+    const agentKey = sessionListAgentKey({ agentId, executor });
+    return {
+      name,
+      agentKey,
+      agentName: getExecutorDisplayName(agentKey),
+      model: model?.trim() || null,
+      projectName: projectName?.trim() || '',
+      workspaceLabel: workspaceName?.trim() || branch?.trim() || '',
+      path:
+        containerRef?.trim() ||
+        agentWorkingDir?.trim() ||
+        projectRootPath?.trim() ||
+        '',
+    };
+  }, [
+    agentId,
+    agentWorkingDir,
+    branch,
+    containerRef,
+    executor,
+    model,
+    name,
+    projectName,
+    projectRootPath,
+    workspaceName,
+  ]);
 }
 
 function HoverCopyField({

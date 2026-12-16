@@ -21,7 +21,12 @@ export interface CanvasDotBackgroundProps {
 }
 
 export interface CanvasDotBackgroundHandle {
-  applyTransform: (x: number, y: number, zoom: number) => void;
+  applyTransform: (
+    x: number,
+    y: number,
+    zoom: number,
+    isInteractive?: boolean
+  ) => void;
 }
 
 function wrapTileOffset(offset: number, period: number): number {
@@ -29,15 +34,24 @@ function wrapTileOffset(offset: number, period: number): number {
   return mod - period;
 }
 
+function quantizeOctaveZoom(zoom: number): number {
+  return 2 ** Math.floor(Math.log2(zoom));
+}
+
+function sanitizeZoom(rawZoom: number): number {
+  return Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+}
+
 /**
  * GPU-composited dot grid for React Flow canvases.
  *
  * Unlike `@xyflow/react`'s `<Background>`, this subscribes imperatively to the
- * flow store (zero React re-renders during pan/zoom) and keeps `<pattern>`
- * fixed at `(0, 0)` while panning by translating an oversized SVG layer with
- * `translate3d`, avoiding full-viewport SVG pattern re-rasterization on every
- * frame. Also exposes an imperative `applyTransform` handle so active drag-pan
- * gestures can update the grid directly without mutating the React Flow store.
+ * flow store (zero React re-renders during pan/zoom). Panning translates an
+ * oversized SVG layer with `translate3d`, and fractional zoom ticks scale the
+ * same SVG layer on the GPU relative to a power-of-2 octave base zoom so
+ * `<pattern>` / `svg.style.width` / `svg.style.height` never thrash layout at
+ * 60fps. Crossing an octave boundary or passing `isInteractive === false` on
+ * zoom settle re-snaps the pattern cleanly.
  */
 export const CanvasDotBackground = memo(
   forwardRef<CanvasDotBackgroundHandle, CanvasDotBackgroundProps>(
@@ -53,22 +67,48 @@ export const CanvasDotBackground = memo(
         y: number;
         zoom: number;
       }>({ x: Number.NaN, y: Number.NaN, zoom: Number.NaN });
+      const patternZoomRef = useRef<number>(Number.NaN);
 
       const initialTransform = store?.getState?.()?.transform ?? [0, 0, 1];
-      const initialZoom = initialTransform[2] || 1;
-      const initialGap = gap * initialZoom || 1;
-      const initialPad = Math.ceil(initialGap);
-      const initialRadius = (size * initialZoom) / 2;
-      const initialModX = wrapTileOffset(initialTransform[0] ?? 0, initialGap);
-      const initialModY = wrapTileOffset(initialTransform[1] ?? 0, initialGap);
+      const initialZoom = sanitizeZoom(initialTransform[2] ?? 1);
+      const initialPatternZoom = quantizeOctaveZoom(initialZoom);
+      const initialPatternGap = gap * initialPatternZoom || 1;
+      const initialScaledGap = gap * initialZoom || 1;
+      const initialPad = Math.ceil(initialPatternGap);
+      const initialRadius = (size * initialPatternZoom) / 2;
+      const initialModX = wrapTileOffset(
+        initialTransform[0] ?? 0,
+        initialScaledGap
+      );
+      const initialModY = wrapTileOffset(
+        initialTransform[1] ?? 0,
+        initialScaledGap
+      );
+      const initialScale = initialZoom / initialPatternZoom;
+      const initialSvgTransform =
+        Math.abs(initialScale - 1) < 1e-6
+          ? `translate3d(${initialModX}px, ${initialModY}px, 0)`
+          : `translate3d(${initialModX}px, ${initialModY}px, 0) scale(${initialScale})`;
 
       const applyTransformValues = useCallback(
-        (tx: number, ty: number, rawZoom: number) => {
-          const zoom = rawZoom || 1;
+        (tx: number, ty: number, rawZoom: number, isInteractive?: boolean) => {
+          const zoom = sanitizeZoom(rawZoom);
           const prev = prevTransformRef.current;
-          if (tx === prev.x && ty === prev.y && zoom === prev.zoom) return;
+          const currentPatternZoom = patternZoomRef.current;
+          const needsSettle =
+            isInteractive === false &&
+            (!Number.isFinite(currentPatternZoom) ||
+              Math.abs(currentPatternZoom - zoom) > 1e-6);
 
-          const zoomChanged = zoom !== prev.zoom;
+          if (
+            !needsSettle &&
+            tx === prev.x &&
+            ty === prev.y &&
+            zoom === prev.zoom
+          ) {
+            return;
+          }
+
           prev.x = tx;
           prev.y = ty;
           prev.zoom = zoom;
@@ -76,15 +116,27 @@ export const CanvasDotBackground = memo(
           const svg = svgRef.current;
           if (!svg) return;
 
-          const scaledGap = gap * zoom || 1;
-          if (zoomChanged) {
-            const pad = Math.ceil(scaledGap);
-            const radius = (size * zoom) / 2;
-            const halfGap = scaledGap / 2;
+          let targetPatternZoom = currentPatternZoom;
+          if (needsSettle) {
+            targetPatternZoom = zoom;
+          } else if (
+            !Number.isFinite(currentPatternZoom) ||
+            zoom < currentPatternZoom - 1e-9 ||
+            zoom >= currentPatternZoom * 2 - 1e-9
+          ) {
+            targetPatternZoom = quantizeOctaveZoom(zoom);
+          }
+
+          if (targetPatternZoom !== currentPatternZoom) {
+            patternZoomRef.current = targetPatternZoom;
+            const patternGap = gap * targetPatternZoom || 1;
+            const pad = Math.ceil(patternGap);
+            const radius = (size * targetPatternZoom) / 2;
+            const halfGap = patternGap / 2;
             const pattern = patternRef.current;
             if (pattern) {
-              pattern.setAttribute('width', String(scaledGap));
-              pattern.setAttribute('height', String(scaledGap));
+              pattern.setAttribute('width', String(patternGap));
+              pattern.setAttribute('height', String(patternGap));
               pattern.setAttribute(
                 'patternTransform',
                 `translate(-${halfGap},-${halfGap})`
@@ -101,9 +153,14 @@ export const CanvasDotBackground = memo(
             svg.style.height = `calc(100% + ${pad}px)`;
           }
 
+          const scaledGap = gap * zoom || 1;
           const modX = wrapTileOffset(tx, scaledGap);
           const modY = wrapTileOffset(ty, scaledGap);
-          svg.style.transform = `translate3d(${modX}px, ${modY}px, 0)`;
+          const scale = zoom / patternZoomRef.current;
+          svg.style.transform =
+            Math.abs(scale - 1) < 1e-6
+              ? `translate3d(${modX}px, ${modY}px, 0)`
+              : `translate3d(${modX}px, ${modY}px, 0) scale(${scale})`;
         },
         [gap, size]
       );
@@ -122,6 +179,7 @@ export const CanvasDotBackground = memo(
           y: Number.NaN,
           zoom: Number.NaN,
         };
+        patternZoomRef.current = Number.NaN;
 
         const applyFromStore = () => {
           const transform = store?.getState?.()?.transform;
@@ -154,8 +212,9 @@ export const CanvasDotBackground = memo(
               left: 0,
               width: `calc(100% + ${initialPad}px)`,
               height: `calc(100% + ${initialPad}px)`,
+              transformOrigin: '0 0',
               willChange: 'transform',
-              transform: `translate3d(${initialModX}px, ${initialModY}px, 0)`,
+              transform: initialSvgTransform,
             }}
           >
             <pattern
@@ -163,10 +222,10 @@ export const CanvasDotBackground = memo(
               id={patternId}
               x="0"
               y="0"
-              width={initialGap}
-              height={initialGap}
+              width={initialPatternGap}
+              height={initialPatternGap}
               patternUnits="userSpaceOnUse"
-              patternTransform={`translate(-${initialGap / 2},-${initialGap / 2})`}
+              patternTransform={`translate(-${initialPatternGap / 2},-${initialPatternGap / 2})`}
             >
               <circle
                 ref={circleRef}

@@ -6,11 +6,13 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
+import { useStoreApi } from '@xyflow/react';
 import type { TFunction } from 'i18next';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import {
   closeSessionWindow,
   collectSelectionForRemoval,
+  computeOverflowHiddenIds,
   createEmptyGroup,
   emptyGroupFootprint,
   findEmptyCanvasPlacement,
@@ -20,6 +22,7 @@ import {
   isSessionNode,
   nodeById,
   openSessionWindow,
+  planSessionGrid,
   previewGroupFrame,
   renameGroup as renameCanvasGroup,
   resizeGroupFrame,
@@ -32,8 +35,10 @@ import {
   canvasNodeId,
   createCanvasNode,
   createCanvasPanelNode,
+  flowNodeBox,
   isPanelCanvasNode,
   packLayout,
+  parseCanvasNodeId,
   removeCanvasNode,
   resetNodeSize,
   resizeNode,
@@ -44,6 +49,7 @@ import {
 } from '../canvasModel';
 import type { SessionCanvasDocument } from '../canvasStorage';
 import { childPlacementNearParent, sortCanvasNodesList } from './flowHelpers';
+import type { UpdateCanvasNodesFn } from './useCanvasWorkspaceState';
 
 export interface UseCanvasNodeMutationsOptions {
   sessionsByIdRef: MutableRefObject<
@@ -52,10 +58,7 @@ export interface UseCanvasNodeMutationsOptions {
   documentRef: MutableRefObject<SessionCanvasDocument>;
   selectedIds: ReadonlySet<string>;
   setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
-  updateNodes: (
-    mutate: (current: SessionCanvasNode[]) => SessionCanvasNode[],
-    persistToDisk?: boolean
-  ) => void;
+  updateNodes: UpdateCanvasNodesFn;
   addLinkToDocument: (
     sourceId: string,
     targetId: string,
@@ -93,6 +96,12 @@ export function useCanvasNodeMutations({
   setCenter,
   t,
 }: UseCanvasNodeMutationsOptions) {
+  const flowStore = useStoreApi();
+  const flowStoreRef = useRef(flowStore);
+  flowStoreRef.current = flowStore;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
   const groupResizeOriginRef = useRef<
     (GroupResizeOrigin & { id: string }) | null
   >(null);
@@ -117,23 +126,96 @@ export function useCanvasNodeMutations({
     const pending = pendingResizePreviewRef.current;
     pendingResizePreviewRef.current = null;
     if (!pending) return;
+
+    const state = flowStoreRef.current.getState();
+    if (!state?.setNodes || !state.nodes || state.nodes.length === 0) return;
+
     if (pending.kind === 'card') {
       const { id, geometry } = pending;
-      updateNodes(
-        (items) =>
-          items.map((node) =>
-            node.id === id ? resizeNode(node, geometry) : node
-          ),
-        false
-      );
+      const target = nodeById(documentRef.current.nodes, id);
+      if (!target || !target.expanded) return;
+      const resized = resizeNode(target, geometry);
+      const nextSize = sizeForNode(resized);
+      const targetFlowId = canvasNodeId(id);
+      let changed = false;
+      const nextFlowNodes = state.nodes.map((node) => {
+        if (node.id !== targetFlowId) return node;
+        if (
+          node.position.x === resized.x &&
+          node.position.y === resized.y &&
+          node.width === nextSize.width &&
+          node.height === nextSize.height
+        ) {
+          return node;
+        }
+        changed = true;
+        return {
+          ...node,
+          position: { x: resized.x, y: resized.y },
+          ...flowNodeBox(nextSize),
+        };
+      });
+      if (changed) state.setNodes(nextFlowNodes);
       return;
     }
+
     const { id, geometry, origin } = pending;
-    updateNodes(
-      (items) => previewGroupFrame(items, id, geometry, origin),
-      false
+    const previewNodes = previewGroupFrame(
+      documentRef.current.nodes,
+      id,
+      geometry,
+      origin
     );
-  }, [updateNodes]);
+    const previewById = new Map<string, SessionCanvasNode>();
+    for (const item of previewNodes) {
+      previewById.set(item.id, item);
+    }
+    const hiddenIds = computeOverflowHiddenIds(previewNodes);
+
+    let changed = false;
+    const nextFlowNodes = state.nodes.map((flowNode) => {
+      const instanceId = parseCanvasNodeId(flowNode.id);
+      if (!instanceId) return flowNode;
+      const model = previewById.get(instanceId);
+      if (!model) return flowNode;
+      const size = sizeForNode(model);
+      const isGroup = isGroupNode(model);
+      const nextHidden = isGroup ? flowNode.hidden : hiddenIds.has(model.id);
+      let nextOverflow: number | undefined;
+      let overflowUnchanged = true;
+      if (isGroup) {
+        const count =
+          typeof flowNode.data?.count === 'number' ? flowNode.data.count : 0;
+        nextOverflow = planSessionGrid(count, model).overflow;
+        overflowUnchanged = flowNode.data?.overflow === nextOverflow;
+      }
+      const posUnchanged =
+        flowNode.position.x === model.x && flowNode.position.y === model.y;
+      const sizeUnchanged =
+        flowNode.width === size.width && flowNode.height === size.height;
+      const hiddenUnchanged = flowNode.hidden === nextHidden;
+
+      if (
+        posUnchanged &&
+        sizeUnchanged &&
+        hiddenUnchanged &&
+        overflowUnchanged
+      ) {
+        return flowNode;
+      }
+      changed = true;
+      return {
+        ...flowNode,
+        ...(posUnchanged ? {} : { position: { x: model.x, y: model.y } }),
+        ...(sizeUnchanged ? {} : flowNodeBox(size)),
+        ...(hiddenUnchanged ? {} : { hidden: nextHidden }),
+        ...(overflowUnchanged
+          ? {}
+          : { data: { ...flowNode.data, overflow: nextOverflow } }),
+      };
+    });
+    if (changed) state.setNodes(nextFlowNodes);
+  }, [documentRef]);
 
   const scheduleResizePreview = useCallback(() => {
     if (resizePreviewRafRef.current !== null) return;
@@ -497,35 +579,40 @@ export function useCanvasNodeMutations({
   ]);
 
   const deleteSelection = useCallback(() => {
-    if (selectedIds.size === 0) return;
+    const selected = selectedIdsRef.current;
+    if (selected.size === 0) return;
     updateNodes((items) => {
-      const ids = collectSelectionForRemoval(items, selectedIds);
+      const ids = collectSelectionForRemoval(items, selected);
       return items.filter((node) => !ids.has(node.id));
     });
     setSelectedIds(new Set());
-  }, [selectedIds, setSelectedIds, updateNodes]);
+  }, [setSelectedIds, updateNodes]);
 
   const expandSelection = useCallback(() => {
+    const selected = selectedIdsRef.current;
+    if (selected.size === 0) return;
     updateNodes((items) => {
       let next = items;
-      for (const id of selectedIds) {
+      for (const id of selected) {
         const node = nodeById(next, id);
         if (!node || isGroupNode(node) || node.expanded) continue;
         next = openSessionWindow(next, id);
       }
       return next;
     });
-  }, [selectedIds, updateNodes]);
+  }, [updateNodes]);
 
   const collapseSelection = useCallback(() => {
+    const selected = selectedIdsRef.current;
+    if (selected.size === 0) return;
     updateNodes((items) => {
       let next = items;
-      for (const id of selectedIds) {
+      for (const id of selected) {
         next = closeSessionWindow(next, id);
       }
       return next;
     });
-  }, [selectedIds, updateNodes]);
+  }, [updateNodes]);
 
   return {
     expandCard,

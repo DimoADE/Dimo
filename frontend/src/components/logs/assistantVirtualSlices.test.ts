@@ -323,4 +323,85 @@ describe('virtualRowFoldEdge', () => {
     );
     expect(coveredIndices).toEqual(items.map((_, index) => index));
   });
+
+  it('preserves slice object identity for unchanged turns across streaming deltas', () => {
+    const settledTurn = {
+      key: 'row-settled',
+      phase: 'persisted' as const,
+      revision: 1n,
+      turn: {
+        id: 'turn-settled',
+        role: 'assistant' as const,
+        blocks: [
+          {
+            type: 'tool_use' as const,
+            tool_name: 'Read',
+            tool_use_id: 'call-1',
+            input_preview: '{}',
+            meta: null,
+          },
+          { type: 'text' as const, text: 'Completed reply' },
+        ],
+      },
+    };
+    const streamingTurnV1 = {
+      key: 'row-live',
+      phase: 'streaming' as const,
+      revision: 2n,
+      turn: {
+        id: 'turn-live',
+        role: 'assistant' as const,
+        blocks: [{ type: 'text' as const, text: 'Hello' }],
+      },
+    };
+    const streamingTurnV2 = {
+      key: 'row-live',
+      phase: 'streaming' as const,
+      revision: 3n,
+      turn: {
+        id: 'turn-live',
+        role: 'assistant' as const,
+        blocks: [{ type: 'text' as const, text: 'Hello world' }],
+      },
+    };
+
+    let foldExpanded = false;
+    const before = buildTimelineVirtualEntries({
+      items: [
+        { kind: 'message', revision: 1n, item: settledTurn },
+        { kind: 'message', revision: 2n, item: streamingTurnV1 },
+      ] as never,
+      collapseProcess: true,
+      hideThinking: false,
+      processExpanded: () => foldExpanded,
+      isContextCompact: () => false,
+    });
+    const after = buildTimelineVirtualEntries({
+      items: [
+        { kind: 'message', revision: 1n, item: settledTurn },
+        { kind: 'message', revision: 3n, item: streamingTurnV2 },
+      ] as never,
+      collapseProcess: true,
+      hideThinking: false,
+      processExpanded: () => foldExpanded,
+      isContextCompact: () => false,
+    });
+
+    expect(after[0]?.slice).toBe(before[0]?.slice);
+    expect(after[1]?.slice).toBe(before[1]?.slice);
+
+    // Expanding the fold invalidates the cached slices for that turn.
+    foldExpanded = true;
+    const expanded = buildTimelineVirtualEntries({
+      items: [
+        { kind: 'message', revision: 1n, item: settledTurn },
+        { kind: 'message', revision: 3n, item: streamingTurnV2 },
+      ] as never,
+      collapseProcess: true,
+      hideThinking: false,
+      processExpanded: () => foldExpanded,
+      isContextCompact: () => false,
+    });
+    expect(expanded.length).toBeGreaterThan(after.length);
+  });
 });

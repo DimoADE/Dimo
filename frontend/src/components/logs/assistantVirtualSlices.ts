@@ -1,4 +1,7 @@
-import type { ConversationTimelineItem } from '@/features/conversation/conversationStore';
+import type {
+  ConversationTimelineItem,
+  ConversationTimelineTurn,
+} from '@/features/conversation/conversationStore';
 import {
   planTurnBlocks,
   type TurnRenderItem,
@@ -161,6 +164,108 @@ export function assistantBlockSlices(input: {
   return slices;
 }
 
+type CachedSliceTemplate = {
+  key: string;
+  slice: AssistantBlockSlice | null;
+  isLast: boolean;
+};
+
+type CachedAssistantTurnSlices = {
+  blocks: ConversationTimelineTurn['turn']['blocks'];
+  isStreaming: boolean;
+  collapseProcess: boolean;
+  hideThinking: boolean;
+  isCompact: boolean;
+  queriedFolds: Array<{ startIndex: number; expanded: boolean }>;
+  templates: CachedSliceTemplate[];
+};
+
+const assistantTurnSlicesCache = new WeakMap<
+  ConversationTimelineTurn,
+  CachedAssistantTurnSlices
+>();
+
+function cachedAssistantTurnTemplates(
+  row: ConversationTimelineTurn,
+  input: {
+    collapseProcess: boolean;
+    hideThinking: boolean;
+    processExpanded: (turnId: string, foldStartIndex: number) => boolean;
+    isContextCompact: (rowKey: string) => boolean;
+  }
+): CachedSliceTemplate[] {
+  const isStreaming = row.phase === 'streaming';
+  const isCompact = input.isContextCompact(row.key);
+  const cached = assistantTurnSlicesCache.get(row);
+  if (
+    cached &&
+    cached.blocks === row.turn.blocks &&
+    cached.isStreaming === isStreaming &&
+    cached.collapseProcess === input.collapseProcess &&
+    cached.hideThinking === input.hideThinking &&
+    cached.isCompact === isCompact &&
+    cached.queriedFolds.every(
+      (fold) =>
+        input.processExpanded(row.turn.id, fold.startIndex) === fold.expanded
+    )
+  ) {
+    return cached.templates;
+  }
+
+  let templates: CachedSliceTemplate[];
+  const queriedFolds: Array<{ startIndex: number; expanded: boolean }> = [];
+  if (isCompact) {
+    templates = [{ key: `turn:${row.key}`, slice: null, isLast: true }];
+  } else {
+    const planned = planTurnBlocks(row.turn.blocks);
+    const blocks = input.hideThinking
+      ? planned.filter((block) => block.kind !== 'thinking')
+      : planned;
+    const slices = assistantBlockSlices({
+      items: blocks,
+      isStreaming,
+      collapseProcess: input.collapseProcess,
+      processExpanded: (foldStartIndex) => {
+        const expanded = input.processExpanded(row.turn.id, foldStartIndex);
+        queriedFolds.push({ startIndex: foldStartIndex, expanded });
+        return expanded;
+      },
+    });
+    if (slices.length === 0) {
+      templates = [{ key: `turn:${row.key}`, slice: null, isLast: true }];
+    } else {
+      const blockKeys = uniqueBlockVirtualKeys(blocks);
+      templates = slices.map((slice, sliceIndex) => {
+        const suffix =
+          slice.kind === 'process-fold'
+            ? `fold:${blockKeys[slice.startIndex] ?? slice.startIndex}`
+            : slice.kind === 'status'
+              ? 'status'
+              : slice.kind === 'activity-group'
+                ? (blockKeys[slice.itemIndices[0] ?? 0] ??
+                  `b:${slice.itemIndices[0] ?? 0}`)
+                : (blockKeys[slice.itemIndex] ?? `b:${slice.itemIndex}`);
+        return {
+          key: `turn:${row.key}:${suffix}`,
+          slice,
+          isLast: sliceIndex === slices.length - 1,
+        };
+      });
+    }
+  }
+
+  assistantTurnSlicesCache.set(row, {
+    blocks: row.turn.blocks,
+    isStreaming,
+    collapseProcess: input.collapseProcess,
+    hideThinking: input.hideThinking,
+    isCompact,
+    queriedFolds,
+    templates,
+  });
+  return templates;
+}
+
 export function buildTimelineVirtualEntries(input: {
   items: ConversationTimelineItem[];
   collapseProcess: boolean;
@@ -183,55 +288,15 @@ export function buildTimelineVirtualEntries(input: {
       return;
     }
 
-    const row = item.item;
-    if (input.isContextCompact(row.key)) {
+    const templates = cachedAssistantTurnTemplates(item.item, input);
+    for (const template of templates) {
       entries.push({
-        key: `turn:${row.key}`,
+        key: template.key,
         timelineIndex,
-        slice: null,
-        isLast: true,
+        slice: template.slice,
+        isLast: template.isLast,
       });
-      return;
     }
-
-    const planned = planTurnBlocks(row.turn.blocks);
-    const blocks = input.hideThinking
-      ? planned.filter((block) => block.kind !== 'thinking')
-      : planned;
-    const slices = assistantBlockSlices({
-      items: blocks,
-      isStreaming: row.phase === 'streaming',
-      collapseProcess: input.collapseProcess,
-      processExpanded: (foldStartIndex) =>
-        input.processExpanded(row.turn.id, foldStartIndex),
-    });
-    if (slices.length === 0) {
-      entries.push({
-        key: `turn:${row.key}`,
-        timelineIndex,
-        slice: null,
-        isLast: true,
-      });
-      return;
-    }
-    const blockKeys = uniqueBlockVirtualKeys(blocks);
-    slices.forEach((slice, sliceIndex) => {
-      const suffix =
-        slice.kind === 'process-fold'
-          ? `fold:${blockKeys[slice.startIndex] ?? slice.startIndex}`
-          : slice.kind === 'status'
-            ? 'status'
-            : slice.kind === 'activity-group'
-              ? (blockKeys[slice.itemIndices[0] ?? 0] ??
-                `b:${slice.itemIndices[0] ?? 0}`)
-              : (blockKeys[slice.itemIndex] ?? `b:${slice.itemIndex}`);
-      entries.push({
-        key: `turn:${row.key}:${suffix}`,
-        timelineIndex,
-        slice,
-        isLast: sliceIndex === slices.length - 1,
-      });
-    });
   });
   return entries;
 }

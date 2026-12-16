@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NormalizedEntryType } from 'shared/types';
 import type { PatchTypeWithKey } from '@/hooks/conversationEntries';
+import { SurfaceVisibilityProvider } from '@/contexts/SurfaceVisibilityContext';
 import { LiveTurnStats } from './LiveTurnStats';
 import { formatCompletionTime, TurnStats } from './TurnStats';
 import { buildTurnStatsByAssistantKey, turnTokenTotal } from './turnStatsModel';
@@ -273,6 +274,33 @@ describe('TurnStats', () => {
     expect(screen.queryByText('请求重试中')).not.toBeInTheDocument();
     expect(screen.queryByText('状态')).not.toBeInTheDocument();
     expect(screen.getByText('5s')).toBeInTheDocument();
+  });
+
+  it('pauses the 1Hz elapsed timer while surface is offscreen and refreshes on reveal', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-22T00:00:05.000Z'));
+
+    const { rerender } = render(
+      <SurfaceVisibilityProvider visible={false}>
+        <LiveTurnStats startedAt="2026-03-22T00:00:00.000Z" />
+      </SurfaceVisibilityProvider>
+    );
+
+    expect(screen.getByText('5s')).toBeInTheDocument();
+
+    vi.setSystemTime(new Date('2026-03-22T00:00:15.000Z'));
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    // Still 5s because interval is not running while surface is offscreen.
+    expect(screen.getByText('5s')).toBeInTheDocument();
+
+    rerender(
+      <SurfaceVisibilityProvider visible={true}>
+        <LiveTurnStats startedAt="2026-03-22T00:00:00.000Z" />
+      </SurfaceVisibilityProvider>
+    );
+    expect(screen.getByText('20s')).toBeInTheDocument();
   });
 });
 

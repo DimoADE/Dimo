@@ -7,6 +7,8 @@ type ExecutionProcessState = {
   execution_processes: Record<string, ExecutionProcess>;
 };
 
+const EMPTY_EXECUTION_PROCESSES_BY_ID: Record<string, ExecutionProcess> = {};
+
 interface UseExecutionProcessesResult {
   executionProcesses: ExecutionProcess[];
   executionProcessesById: Record<string, ExecutionProcess>;
@@ -52,18 +54,28 @@ export const useExecutionProcesses = (
       eventChannel: `execution-processes-stream:${sessionId}`,
       initialData,
       enabled: !!sessionId,
+      shared: true,
     });
 
-  const executionProcessesById = data?.execution_processes ?? {};
-  const executionProcesses = Object.values(executionProcessesById).sort(
-    (a, b) => dateTimestamp(a.created_at) - dateTimestamp(b.created_at)
+  const executionProcessesById =
+    data?.execution_processes ?? EMPTY_EXECUTION_PROCESSES_BY_ID;
+  const executionProcesses = useMemo(
+    () =>
+      Object.values(executionProcessesById).sort(
+        (a, b) => dateTimestamp(a.created_at) - dateTimestamp(b.created_at)
+      ),
+    [executionProcessesById]
   );
-  const isAttemptRunning = executionProcesses.some(
-    (process) =>
-      (process.run_reason === 'setupscript' ||
-        process.run_reason === 'cleanupscript' ||
-        process.run_reason === 'archivescript') &&
-      process.status === 'running'
+  const isAttemptRunning = useMemo(
+    () =>
+      executionProcesses.some(
+        (process) =>
+          (process.run_reason === 'setupscript' ||
+            process.run_reason === 'cleanupscript' ||
+            process.run_reason === 'archivescript') &&
+          process.status === 'running'
+      ),
+    [executionProcesses]
   );
   const isLoading = !!sessionId && !isInitialized && !error; // until first snapshot
 

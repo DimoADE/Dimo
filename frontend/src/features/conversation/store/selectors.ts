@@ -153,6 +153,49 @@ export function timelineTurnsForEntry(
 
 const EPOCH_MILLIS_REVISION_FLOOR = 1_000_000_000_000n;
 
+type MessageTimelineItem = Extract<
+  ConversationTimelineItem,
+  { kind: 'message' }
+>;
+type SideTimelineItem = Extract<ConversationTimelineItem, { kind: 'side' }>;
+
+const messageTimelineItemCache = new WeakMap<
+  ConversationTimelineTurn,
+  MessageTimelineItem
+>();
+const sideTimelineItemCache = new WeakMap<TimelineRow, SideTimelineItem>();
+
+function cachedMessageTimelineItem(
+  item: ConversationTimelineTurn
+): MessageTimelineItem {
+  const cached = messageTimelineItemCache.get(item);
+  if (cached && cached.revision === item.revision) {
+    return cached;
+  }
+  const wrapped: MessageTimelineItem = {
+    kind: 'message',
+    revision: item.revision,
+    item,
+  };
+  messageTimelineItemCache.set(item, wrapped);
+  return wrapped;
+}
+
+function cachedSideTimelineItem(row: TimelineRow): SideTimelineItem {
+  const revision = toBigInt(row.revision);
+  const cached = sideTimelineItemCache.get(row);
+  if (cached && cached.revision === revision) {
+    return cached;
+  }
+  const wrapped: SideTimelineItem = {
+    kind: 'side',
+    revision,
+    row,
+  };
+  sideTimelineItemCache.set(row, wrapped);
+  return wrapped;
+}
+
 /** Message turns and inlined side rows, ordered by revision to match the event log. */
 export function timelineItemsForEntry(
   entry: ConversationStoreEntry | null,
@@ -161,21 +204,13 @@ export function timelineItemsForEntry(
   precomputedSideRows?: TimelineRow[]
 ): ConversationTimelineItem[] {
   const turns = precomputedTurns ?? timelineTurnsForEntry(entry);
-  const messages = turns.map((item) => ({
-    kind: 'message' as const,
-    revision: item.revision,
-    item,
-  }));
+  const messages = turns.map(cachedMessageTimelineItem);
   const sideRows = precomputedSideRows ?? sideRowsForEntry(entry);
   const sortedSides = sideRows
     .filter(shouldInline)
     .map((row, index) => ({
       index,
-      item: {
-        kind: 'side' as const,
-        revision: toBigInt(row.revision),
-        row,
-      },
+      item: cachedSideTimelineItem(row),
     }))
     .sort((left, right) => {
       if (left.item.revision !== right.item.revision) {

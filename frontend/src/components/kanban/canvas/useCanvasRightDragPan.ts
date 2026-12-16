@@ -96,6 +96,10 @@ export function useCanvasRightDragPan(
       panning: boolean;
       lastEmittedX: number;
       lastEmittedY: number;
+      pendingX: number;
+      pendingY: number;
+      hasPending: boolean;
+      rafId: number | null;
     } | null = null;
 
     const onContextMenu = (event: MouseEvent) => {
@@ -185,10 +189,49 @@ export function useCanvasRightDragPan(
       });
     };
 
+    const flushPendingPanDelta = (
+      session: NonNullable<typeof rightSession>
+    ) => {
+      if (!session.hasPending) return;
+      session.hasPending = false;
+      emitPanDelta(session, session.pendingX, session.pendingY);
+    };
+
+    const schedulePanDelta = (
+      session: NonNullable<typeof rightSession>,
+      dx: number,
+      dy: number
+    ) => {
+      if (
+        session.rafId === null &&
+        dx === session.lastEmittedX &&
+        dy === session.lastEmittedY
+      ) {
+        return;
+      }
+      session.pendingX = dx;
+      session.pendingY = dy;
+      session.hasPending = true;
+      if (session.rafId === null) {
+        session.rafId = window.requestAnimationFrame(() => {
+          if (rightSession !== session) return;
+          session.rafId = null;
+          flushPendingPanDelta(session);
+        });
+      }
+    };
+
     const endRight = () => {
       const session = rightSession;
       if (!session) return;
+      if (session.rafId !== null) {
+        window.cancelAnimationFrame(session.rafId);
+        session.rafId = null;
+      }
       const wasPanning = session.panning;
+      if (wasPanning) {
+        flushPendingPanDelta(session);
+      }
       releaseRightPointer();
       rightSession = null;
       if (wasPanning) {
@@ -215,6 +258,10 @@ export function useCanvasRightDragPan(
         panning: false,
         lastEmittedX: Number.NaN,
         lastEmittedY: Number.NaN,
+        pendingX: 0,
+        pendingY: 0,
+        hasPending: false,
+        rafId: null,
       };
       captureRightPointer(event);
     };
@@ -248,7 +295,7 @@ export function useCanvasRightDragPan(
         onRightPanStateChangeRef.current?.(true);
       }
       event.preventDefault();
-      emitPanDelta(session, dx, dy);
+      schedulePanDelta(session, dx, dy);
     };
 
     const finishRight = (event: PointerEvent | MouseEvent) => {

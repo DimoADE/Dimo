@@ -42,6 +42,7 @@ import {
   type OpenCanvasSessionRequest,
 } from '../canvasWorkspaceBridge';
 import { childPlacementNearParent } from './flowHelpers';
+import type { UpdateCanvasNodesFn } from './useCanvasWorkspaceState';
 
 export interface UseCanvasPlacementActionsOptions {
   projectId: string;
@@ -49,10 +50,7 @@ export interface UseCanvasPlacementActionsOptions {
   sessionsById: ReadonlyMap<string, KanbanProjectSessionRecord>;
   documentRef: MutableRefObject<SessionCanvasDocument>;
   setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
-  updateNodes: (
-    mutate: (current: SessionCanvasNode[]) => SessionCanvasNode[],
-    persistToDisk?: boolean
-  ) => void;
+  updateNodes: UpdateCanvasNodesFn;
   holdSessionId: (sessionId: string) => void;
   addLinkToDocument: (
     sourceId: string,
@@ -269,25 +267,41 @@ export function useCanvasPlacementActions({
         params?: Record<string, unknown>;
       }
     ) => {
-      updateNodes((items) =>
-        items.map((node) => {
-          if (node.id !== instanceId) return node;
-          const nextTitle = patch.title ?? node.panelTitle;
-          const nextParams = patch.params
-            ? { ...(node.panelParams ?? {}), ...patch.params }
-            : node.panelParams;
-          if (
-            nextTitle === node.panelTitle &&
-            nextParams === node.panelParams
-          ) {
-            return node;
-          }
-          return {
-            ...node,
-            panelTitle: nextTitle,
-            panelParams: nextParams,
-          };
-        })
+      updateNodes(
+        (items) => {
+          let changed = false;
+          const next = items.map((node) => {
+            if (node.id !== instanceId) return node;
+            const nextTitle = patch.title ?? node.panelTitle;
+            let paramsChanged = false;
+            if (patch.params) {
+              const existingParams = node.panelParams ?? {};
+              for (const [key, value] of Object.entries(patch.params)) {
+                if (!Object.is(existingParams[key], value)) {
+                  paramsChanged = true;
+                  break;
+                }
+              }
+            }
+            const nextParams = paramsChanged
+              ? { ...(node.panelParams ?? {}), ...patch.params }
+              : node.panelParams;
+            if (
+              nextTitle === node.panelTitle &&
+              nextParams === node.panelParams
+            ) {
+              return node;
+            }
+            changed = true;
+            return {
+              ...node,
+              panelTitle: nextTitle,
+              panelParams: nextParams,
+            };
+          });
+          return changed ? next : items;
+        },
+        { persistToDisk: true, recordHistory: false }
       );
     },
     [updateNodes]

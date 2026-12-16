@@ -524,14 +524,6 @@ export function resetNodeSize(node: SessionCanvasNode): SessionCanvasNode {
   };
 }
 
-function edgesX(rect: CanvasRect): number[] {
-  return [rect.x, rect.x + rect.width / 2, rect.x + rect.width];
-}
-
-function edgesY(rect: CanvasRect): number[] {
-  return [rect.y, rect.y + rect.height / 2, rect.y + rect.height];
-}
-
 function snapToLattice(value: number, gap: number, tolerance: number): number {
   if (!(tolerance > 0)) return 0;
   const delta = Math.round(value / gap) * gap - value;
@@ -570,64 +562,107 @@ export function computeAlignment(
   if (!(tolerance > 0)) return NO_ALIGNMENT;
   if (others.length === 0 && !(gridGap && gridGap > 0)) return NO_ALIGNMENT;
 
-  let bestX: { delta: number; at: number; other: CanvasRect } | null = null;
-  let bestY: { delta: number; at: number; other: CanvasRect } | null = null;
+  const mLeft = moving.x;
+  const mCenterX = moving.x + moving.width / 2;
+  const mRight = moving.x + moving.width;
+  const mTop = moving.y;
+  const mMiddleY = moving.y + moving.height / 2;
+  const mBottom = moving.y + moving.height;
 
-  for (const other of others) {
-    for (const from of edgesX(moving)) {
-      for (const to of edgesX(other)) {
-        const delta = to - from;
-        if (Math.abs(delta) > tolerance) continue;
-        if (!bestX || Math.abs(delta) < Math.abs(bestX.delta)) {
-          bestX = { delta, at: to, other };
-        }
-      }
+  let bestXDelta = 0;
+  let bestXAbs = Number.POSITIVE_INFINITY;
+  let bestXAt = 0;
+  let bestXOther: CanvasRect | null = null;
+
+  let bestYDelta = 0;
+  let bestYAbs = Number.POSITIVE_INFINITY;
+  let bestYAt = 0;
+  let bestYOther: CanvasRect | null = null;
+
+  const testX = (from: number, to: number, other: CanvasRect) => {
+    const delta = to - from;
+    const abs = Math.abs(delta);
+    if (abs <= tolerance && abs < bestXAbs) {
+      bestXDelta = delta;
+      bestXAbs = abs;
+      bestXAt = to;
+      bestXOther = other;
     }
-    for (const from of edgesY(moving)) {
-      for (const to of edgesY(other)) {
-        const delta = to - from;
-        if (Math.abs(delta) > tolerance) continue;
-        if (!bestY || Math.abs(delta) < Math.abs(bestY.delta)) {
-          bestY = { delta, at: to, other };
-        }
-      }
+  };
+
+  const testY = (from: number, to: number, other: CanvasRect) => {
+    const delta = to - from;
+    const abs = Math.abs(delta);
+    if (abs <= tolerance && abs < bestYAbs) {
+      bestYDelta = delta;
+      bestYAbs = abs;
+      bestYAt = to;
+      bestYOther = other;
     }
+  };
+
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i]!;
+    const oLeft = other.x;
+    const oCenterX = other.x + other.width / 2;
+    const oRight = other.x + other.width;
+
+    testX(mLeft, oLeft, other);
+    testX(mLeft, oCenterX, other);
+    testX(mLeft, oRight, other);
+    testX(mCenterX, oLeft, other);
+    testX(mCenterX, oCenterX, other);
+    testX(mCenterX, oRight, other);
+    testX(mRight, oLeft, other);
+    testX(mRight, oCenterX, other);
+    testX(mRight, oRight, other);
+
+    const oTop = other.y;
+    const oMiddleY = other.y + other.height / 2;
+    const oBottom = other.y + other.height;
+
+    testY(mTop, oTop, other);
+    testY(mTop, oMiddleY, other);
+    testY(mTop, oBottom, other);
+    testY(mMiddleY, oTop, other);
+    testY(mMiddleY, oMiddleY, other);
+    testY(mMiddleY, oBottom, other);
+    testY(mBottom, oTop, other);
+    testY(mBottom, oMiddleY, other);
+    testY(mBottom, oBottom, other);
   }
 
   const gridDx =
-    gridGap && gridGap > 0 && !bestX
+    gridGap && gridGap > 0 && !bestXOther
       ? snapToLattice(moving.x, gridGap, Math.min(tolerance, gridGap / 4))
       : 0;
   const gridDy =
-    gridGap && gridGap > 0 && !bestY
+    gridGap && gridGap > 0 && !bestYOther
       ? snapToLattice(moving.y, gridGap, Math.min(tolerance, gridGap / 4))
       : 0;
 
-  const dx = bestX?.delta ?? gridDx;
-  const dy = bestY?.delta ?? gridDy;
+  const dx = bestXOther ? bestXDelta : gridDx;
+  const dy = bestYOther ? bestYDelta : gridDy;
 
-  const snapped: CanvasRect = { ...moving, x: moving.x + dx, y: moving.y + dy };
+  const snappedX = moving.x + dx;
+  const snappedY = moving.y + dy;
   const guides: AlignmentGuide[] = [];
-  if (bestX) {
+  if (bestXOther) {
+    const otherX: CanvasRect = bestXOther;
     guides.push({
       axis: 'x',
-      at: bestX.at,
-      from: Math.min(snapped.y, bestX.other.y),
-      to: Math.max(
-        snapped.y + snapped.height,
-        bestX.other.y + bestX.other.height
-      ),
+      at: bestXAt,
+      from: Math.min(snappedY, otherX.y),
+      to: Math.max(snappedY + moving.height, otherX.y + otherX.height),
     });
   }
-  if (bestY) {
+  if (bestYOther) {
+    const otherY: CanvasRect = bestYOther;
     guides.push({
       axis: 'y',
-      at: bestY.at,
-      from: Math.min(snapped.x, bestY.other.x),
-      to: Math.max(
-        snapped.x + snapped.width,
-        bestY.other.x + bestY.other.width
-      ),
+      at: bestYAt,
+      from: Math.min(snappedX, otherY.x),
+      to: Math.max(snappedX + moving.width, otherY.x + otherY.width),
     });
   }
   return { dx, dy, guides };

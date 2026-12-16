@@ -1,4 +1,10 @@
-import { memo, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { ViewportPortal } from '@xyflow/react';
 import { Map as MapIcon, Wand2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -10,21 +16,42 @@ import type { OpenCanvasPanelRequest } from '../canvasWorkspaceBridge';
 import { SessionCanvasDock } from '../SessionCanvasDock';
 import { SessionCanvasHistoryDock } from '../SessionCanvasHistoryDock';
 import type { CanvasImportMode } from './types';
+import type { CanvasAlignGuidesStore } from './useCanvasDragAndFlowNodes';
+
+const EMPTY_ALIGN_GUIDES: readonly AlignmentGuide[] = [];
+const NOOP_ALIGN_GUIDES_STORE: CanvasAlignGuidesStore = {
+  getSnapshot: () => EMPTY_ALIGN_GUIDES,
+  subscribe: () => () => {},
+};
 
 interface CanvasAlignGuidesPortalProps {
-  alignGuides: readonly AlignmentGuide[];
-  zoom: number;
+  alignGuides?: readonly AlignmentGuide[];
+  alignGuidesStore?: CanvasAlignGuidesStore;
+  zoom?: number;
+  zoomRef?: { readonly current: number };
 }
 
-export function CanvasAlignGuidesPortal({
+export const CanvasAlignGuidesPortal = memo(function CanvasAlignGuidesPortal({
   alignGuides,
+  alignGuidesStore,
   zoom,
+  zoomRef,
 }: CanvasAlignGuidesPortalProps) {
-  if (alignGuides.length === 0) return null;
-  const hair = 1 / Math.max(zoom, 0.01);
+  const store = alignGuidesStore ?? NOOP_ALIGN_GUIDES_STORE;
+  const storeGuides = useSyncExternalStore(
+    store.subscribe,
+    store.getSnapshot,
+    store.getSnapshot
+  );
+  const activeGuides = alignGuidesStore
+    ? storeGuides
+    : (alignGuides ?? EMPTY_ALIGN_GUIDES);
+  if (activeGuides.length === 0) return null;
+  const activeZoom = zoomRef ? zoomRef.current : (zoom ?? 1);
+  const hair = 1 / Math.max(activeZoom, 0.01);
   return (
     <ViewportPortal>
-      {alignGuides.map((guide) => (
+      {activeGuides.map((guide) => (
         <div
           key={`${guide.axis}-${guide.at}-${guide.from}`}
           className="pointer-events-none absolute bg-primary/70"
@@ -45,7 +72,7 @@ export function CanvasAlignGuidesPortal({
       ))}
     </ViewportPortal>
   );
-}
+});
 
 interface CanvasMergeDropHintPortalProps {
   dropHint: CanvasDropHint | null;
@@ -124,6 +151,30 @@ export const CanvasDockControls = memo(function CanvasDockControls({
       ? selectedNodes[0]
       : null;
 
+  const selectedNodesRef = useRef(selectedNodes);
+  selectedNodesRef.current = selectedNodes;
+
+  const handleToggleGroupCollapse = useCallback(() => {
+    const group = selectedNodesRef.current.find(isGroupNode);
+    if (group) onCollapseGroup(group.id);
+  }, [onCollapseGroup]);
+
+  const handleCreateSession = useCallback(() => {
+    onCreateSession?.();
+  }, [onCreateSession]);
+
+  const handleImportByProject = useCallback(() => {
+    onSelectImportMode('project');
+  }, [onSelectImportMode]);
+
+  const handleImportByRecent = useCallback(() => {
+    onSelectImportMode('recent');
+  }, [onSelectImportMode]);
+
+  const handleImportByAgent = useCallback(() => {
+    onSelectImportMode('agent');
+  }, [onSelectImportMode]);
+
   return (
     <>
       <SessionCanvasHistoryDock
@@ -140,17 +191,14 @@ export const CanvasDockControls = memo(function CanvasDockControls({
         menuSide={menuSide}
         selectedGroupCollapsed={singleGroup?.collapsed === true}
         selectedIsGroup={singleGroup != null}
-        onToggleGroupCollapse={() => {
-          const group = selectedNodes.find(isGroupNode);
-          if (group) onCollapseGroup(group.id);
-        }}
+        onToggleGroupCollapse={handleToggleGroupCollapse}
         onCreateGroup={onCreateGroup}
-        onCreateSession={() => onCreateSession?.()}
+        onCreateSession={handleCreateSession}
         onCreateSessionWithExecutor={onCreateSessionWithExecutor}
         onCreatePanelNode={onCreatePanelNode}
-        onImportByProject={() => onSelectImportMode('project')}
-        onImportByRecent={() => onSelectImportMode('recent')}
-        onImportByAgent={() => onSelectImportMode('agent')}
+        onImportByProject={handleImportByProject}
+        onImportByRecent={handleImportByRecent}
+        onImportByAgent={handleImportByAgent}
         onFitView={onFitView}
         onAutoArrange={onAutoArrange}
         onExpandSelection={onExpandSelection}

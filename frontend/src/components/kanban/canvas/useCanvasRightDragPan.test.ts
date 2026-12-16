@@ -21,6 +21,43 @@ function mountSurface() {
   return { surface, overlay, ref: { current: surface } };
 }
 
+function installManualRaf() {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  const rafSpy = vi
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation((cb: FrameRequestCallback) => {
+      const id = nextId;
+      nextId += 1;
+      callbacks.set(id, cb);
+      return id;
+    });
+  const cafSpy = vi
+    .spyOn(window, 'cancelAnimationFrame')
+    .mockImplementation((id: number) => {
+      callbacks.delete(id);
+    });
+
+  const flush = () => {
+    const queued = [...callbacks.entries()];
+    callbacks.clear();
+    for (const [, cb] of queued) {
+      cb(performance.now());
+    }
+  };
+
+  return {
+    rafSpy,
+    cafSpy,
+    flush,
+    pendingCount: () => callbacks.size,
+    restore: () => {
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+    },
+  };
+}
+
 describe('useCanvasRightDragPan', () => {
   it.each(['canvas-card-drag-handle', 'canvas-node-context-menu'])(
     'lets a %s receive right-clicks without starting canvas pan',
@@ -253,8 +290,8 @@ describe('useCanvasRightDragPan', () => {
     surface.remove();
   });
 
-  it('pans immediately with zero-frame latency once right-button drag crosses the 3px slop', () => {
-    const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+  it('coalesces right-button pointermove deltas per animation frame once drag crosses the 3px slop', () => {
+    const raf = installManualRaf();
 
     try {
       const { surface, ref } = mountSurface();
@@ -274,30 +311,46 @@ describe('useCanvasRightDragPan', () => {
       );
       expect(surface.hasAttribute('data-canvas-panning')).toBe(false);
       expect(onRightPan).not.toHaveBeenCalled();
+      expect(raf.rafSpy).not.toHaveBeenCalled();
 
-      // Past 3px slop (hypot(4, 0) === 4): emits synchronously on pointermove
+      // Past 3px slop (hypot(4, 0) === 4): marks panning and coalesces moves in rAF
       window.dispatchEvent(
         pointer('pointermove', { buttons: 2, clientX: 44, clientY: 40 })
       );
       expect(surface.hasAttribute('data-canvas-panning')).toBe(true);
       expect(surface.hasAttribute('data-canvas-drag-panning')).toBe(true);
       expect(onStateChange).toHaveBeenCalledWith(true);
+      expect(onRightPan).not.toHaveBeenCalled();
+
+      // Additional moves within the same frame overwrite pending delta without scheduling extra rAFs
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 52, clientY: 45 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 60, clientY: 48 })
+      );
+      expect(raf.rafSpy).toHaveBeenCalledTimes(1);
+      expect(onRightPan).not.toHaveBeenCalled();
+
+      raf.flush();
       expect(onRightPan).toHaveBeenCalledTimes(1);
       expect(onRightPan.mock.calls[0]?.[0]).toMatchObject({
-        x: 4,
-        y: 0,
+        x: 20,
+        y: 8,
       });
 
-      // Duplicate coordinate sample is deduped
+      // Duplicate coordinate sample after flush does not schedule another rAF
       window.dispatchEvent(
-        pointer('pointermove', { buttons: 2, clientX: 44, clientY: 40 })
+        pointer('pointermove', { buttons: 2, clientX: 60, clientY: 48 })
       );
+      expect(raf.rafSpy).toHaveBeenCalledTimes(1);
       expect(onRightPan).toHaveBeenCalledTimes(1);
 
-      // Subsequent move emits immediately with same gestureId
+      // Subsequent move emits on the next rAF with same gestureId
       window.dispatchEvent(
         pointer('pointermove', { buttons: 2, clientX: 90, clientY: 52 })
       );
+      raf.flush();
       expect(onRightPan).toHaveBeenCalledTimes(2);
       expect(onRightPan.mock.calls[1]?.[0]).toMatchObject({
         x: 50,
@@ -306,7 +359,6 @@ describe('useCanvasRightDragPan', () => {
       expect(onRightPan.mock.calls[0]?.[0].gestureId).toBe(
         onRightPan.mock.calls[1]?.[0].gestureId
       );
-      expect(rafSpy).not.toHaveBeenCalled();
 
       window.dispatchEvent(
         pointer('pointerup', { button: 2, clientX: 90, clientY: 52 })
@@ -316,58 +368,106 @@ describe('useCanvasRightDragPan', () => {
       expect(onStateChange).toHaveBeenLastCalledWith(false);
       surface.remove();
     } finally {
-      rafSpy.mockRestore();
+      raf.restore();
+    }
+  });
+
+  it('flushes pending rAF delta synchronously on pointerup before ending pan state', () => {
+    const raf = installManualRaf();
+
+    try {
+      const { surface, ref } = mountSurface();
+      const events: string[] = [];
+      const onRightPan = vi.fn((delta: { x: number; y: number }) => {
+        events.push(`pan:${delta.x},${delta.y}`);
+      });
+      const onStateChange = vi.fn((panning: boolean) => {
+        events.push(`state:${panning}`);
+      });
+      renderHook(() =>
+        useCanvasRightDragPan(ref, undefined, onRightPan, onStateChange)
+      );
+
+      surface.dispatchEvent(
+        pointer('pointerdown', { button: 2, clientX: 50, clientY: 50 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 70, clientY: 60 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 95, clientY: 75 })
+      );
+      expect(onRightPan).not.toHaveBeenCalled();
+      expect(raf.pendingCount()).toBe(1);
+
+      // pointerup before rAF runs must flush pixel-exact final delta and cancel pending rAF
+      window.dispatchEvent(
+        pointer('pointerup', { button: 2, clientX: 95, clientY: 75 })
+      );
+      expect(raf.pendingCount()).toBe(0);
+      expect(events).toEqual(['state:true', 'pan:45,25', 'state:false']);
+      expect(surface.hasAttribute('data-canvas-panning')).toBe(false);
+      surface.remove();
+    } finally {
+      raf.restore();
     }
   });
 
   it('ignores paired mousemove events and deduplicates identical pointermove deltas', () => {
-    const { surface, ref } = mountSurface();
-    const onRightPan = vi.fn();
-    renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+    const raf = installManualRaf();
 
-    surface.dispatchEvent(
-      pointer('pointerdown', { button: 2, clientX: 100, clientY: 100 })
-    );
-    // First move past slop emits immediately
-    window.dispatchEvent(
-      pointer('pointermove', { buttons: 2, clientX: 120, clientY: 100 })
-    );
-    // Duplicate mousemove fired by browser for same hardware sample is ignored
-    window.dispatchEvent(
-      new MouseEvent('mousemove', {
-        bubbles: true,
-        cancelable: true,
-        buttons: 2,
-        clientX: 125,
-        clientY: 100,
-      })
-    );
-    expect(onRightPan).toHaveBeenCalledTimes(1);
-    expect(onRightPan).toHaveBeenLastCalledWith(
-      expect.objectContaining({ x: 20, y: 0 })
-    );
+    try {
+      const { surface, ref } = mountSurface();
+      const onRightPan = vi.fn();
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
 
-    // Distinct pointermove samples emit synchronously; identical delta is skipped
-    window.dispatchEvent(
-      pointer('pointermove', { buttons: 2, clientX: 130, clientY: 105 })
-    );
-    window.dispatchEvent(
-      pointer('pointermove', { buttons: 2, clientX: 130, clientY: 105 })
-    );
-    window.dispatchEvent(
-      pointer('pointermove', { buttons: 2, clientX: 160, clientY: 115 })
-    );
-    expect(onRightPan).toHaveBeenCalledTimes(3);
-    expect(onRightPan).toHaveBeenLastCalledWith(
-      expect.objectContaining({ x: 60, y: 15 })
-    );
+      surface.dispatchEvent(
+        pointer('pointerdown', { button: 2, clientX: 100, clientY: 100 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 120, clientY: 100 })
+      );
+      // Duplicate mousemove fired by browser for same hardware sample is ignored
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {
+          bubbles: true,
+          cancelable: true,
+          buttons: 2,
+          clientX: 125,
+          clientY: 100,
+        })
+      );
+      raf.flush();
+      expect(onRightPan).toHaveBeenCalledTimes(1);
+      expect(onRightPan).toHaveBeenLastCalledWith(
+        expect.objectContaining({ x: 20, y: 0 })
+      );
 
-    window.dispatchEvent(
-      pointer('pointerup', { button: 2, clientX: 160, clientY: 115 })
-    );
-    expect(surface.hasAttribute('data-canvas-panning')).toBe(false);
-    expect(onRightPan).toHaveBeenCalledTimes(3);
-    surface.remove();
+      // Multiple pointermoves within a single frame coalesce to the latest delta
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 130, clientY: 105 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 130, clientY: 105 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 160, clientY: 115 })
+      );
+      raf.flush();
+      expect(onRightPan).toHaveBeenCalledTimes(2);
+      expect(onRightPan).toHaveBeenLastCalledWith(
+        expect.objectContaining({ x: 60, y: 15 })
+      );
+
+      window.dispatchEvent(
+        pointer('pointerup', { button: 2, clientX: 160, clientY: 115 })
+      );
+      expect(surface.hasAttribute('data-canvas-panning')).toBe(false);
+      expect(onRightPan).toHaveBeenCalledTimes(2);
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
   });
 
   it('does not pan on a short right-click', () => {
@@ -398,23 +498,30 @@ describe('useCanvasRightDragPan', () => {
   });
 
   it('pans over a nopan card so right-drag follow stays identical on empty canvas and cards', () => {
-    const { surface, ref } = mountSurface();
-    const onRightPan = vi.fn();
-    const node = document.createElement('div');
-    node.className = 'nopan';
-    surface.appendChild(node);
-    renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+    const raf = installManualRaf();
 
-    node.dispatchEvent(
-      pointer('pointerdown', { button: 2, clientX: 40, clientY: 40 })
-    );
-    window.dispatchEvent(
-      pointer('pointermove', { buttons: 2, clientX: 80, clientY: 80 })
-    );
+    try {
+      const { surface, ref } = mountSurface();
+      const onRightPan = vi.fn();
+      const node = document.createElement('div');
+      node.className = 'nopan';
+      surface.appendChild(node);
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
 
-    expect(onRightPan).toHaveBeenCalledTimes(1);
-    expect(onRightPan.mock.calls[0]?.[0]).toMatchObject({ x: 40, y: 40 });
-    surface.remove();
+      node.dispatchEvent(
+        pointer('pointerdown', { button: 2, clientX: 40, clientY: 40 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 80, clientY: 80 })
+      );
+      raf.flush();
+
+      expect(onRightPan).toHaveBeenCalledTimes(1);
+      expect(onRightPan.mock.calls[0]?.[0]).toMatchObject({ x: 40, y: 40 });
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
   });
 
   it('does not pan from a composer or other interactive control', () => {
@@ -436,19 +543,26 @@ describe('useCanvasRightDragPan', () => {
   });
 
   it('claims the selection overlay so a right drag can pan', () => {
-    const { surface, overlay, ref } = mountSurface();
-    const onRightPan = vi.fn();
-    renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+    const raf = installManualRaf();
 
-    overlay.dispatchEvent(
-      pointer('pointerdown', { button: 2, clientX: 40, clientY: 40 })
-    );
-    window.dispatchEvent(
-      pointer('pointermove', { buttons: 2, clientX: 90, clientY: 40 })
-    );
+    try {
+      const { surface, overlay, ref } = mountSurface();
+      const onRightPan = vi.fn();
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
 
-    expect(onRightPan).toHaveBeenCalledTimes(1);
-    expect(onRightPan.mock.calls[0]?.[0]).toMatchObject({ x: 50, y: 0 });
-    surface.remove();
+      overlay.dispatchEvent(
+        pointer('pointerdown', { button: 2, clientX: 40, clientY: 40 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 90, clientY: 40 })
+      );
+      raf.flush();
+
+      expect(onRightPan).toHaveBeenCalledTimes(1);
+      expect(onRightPan.mock.calls[0]?.[0]).toMatchObject({ x: 50, y: 0 });
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
   });
 });

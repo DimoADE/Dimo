@@ -261,6 +261,12 @@ function SessionCanvasCardNodeContent({
     if (!session || !onDeleteSession) return;
     return onDeleteSession(session);
   }, [onDeleteSession, session]);
+  const handlePointerDownCapture = useCallback(() => {
+    setPendingCanvasParentNode(instanceId, 1500);
+  }, [instanceId]);
+  const handleRemoveCard = useCallback(() => {
+    removeCard(instanceId);
+  }, [instanceId, removeCard]);
 
   if (data.panelComponent) {
     const resolvedTitle = resolveBuiltinPanelTitle(
@@ -279,9 +285,7 @@ function SessionCanvasCardNodeContent({
       <div
         className="group/canvas-node relative h-full w-full"
         data-canvas-node-id={instanceId}
-        onPointerDownCapture={() =>
-          setPendingCanvasParentNode(instanceId, 1500)
-        }
+        onPointerDownCapture={handlePointerDownCapture}
       >
         <CanvasNodeHandles instanceId={instanceId} />
         <div
@@ -422,7 +426,7 @@ function SessionCanvasCardNodeContent({
             <button
               type="button"
               className="nodrag text-[10px] text-muted-foreground transition-colors hover:text-destructive"
-              onClick={() => removeCard(instanceId)}
+              onClick={handleRemoveCard}
             >
               {t('hubCanvas.removeCard')}
             </button>
@@ -439,7 +443,7 @@ function SessionCanvasCardNodeContent({
     <div
       className="group/canvas-node relative h-full w-full"
       data-canvas-node-id={instanceId}
-      onPointerDownCapture={() => setPendingCanvasParentNode(instanceId, 1500)}
+      onPointerDownCapture={handlePointerDownCapture}
     >
       <CanvasNodeHandles instanceId={instanceId} />
       <div

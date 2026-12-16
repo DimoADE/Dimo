@@ -101,7 +101,7 @@ describe('SessionCanvasStageDock & ViewportPanel', () => {
     );
   });
 
-  it('floats non-active canvases horizontally without an outer container, places inverted standalone New Canvas button below the canvas list, and applies Stage Manager 3D inward fold', async () => {
+  it('floats non-active canvases horizontally without an outer container, places inverted standalone New Canvas button below the canvas list, and uses crisp 2D solid-surface elevation without 3D backdrop readback', async () => {
     const user = userEvent.setup();
     const onSelectCanvas = vi.fn();
     const onCreateCanvas = vi.fn();
@@ -168,15 +168,16 @@ describe('SessionCanvasStageDock & ViewportPanel', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
 
-    // 3D Stage Manager inward fold (left side folds inward with positive rotateY; flattens on hover)
-    expect(board2Card.style.transform).toContain('perspective(480px)');
-    expect(board2Card.style.transform).toContain('rotateY(16deg)');
+    // Crisp 2D elevation on solid surface (no heavy 3D perspective/preserve-3d or backdrop-blur-md)
+    expect(board2Card.className).not.toContain('backdrop-blur-md');
+    expect(board2Card.style.transformStyle).toBe('');
+    expect(board2Card.style.transform).toBe('translate3d(0, 0, 0) scale(0.985)');
     expect(board2Card.style.transformOrigin).toBe('left center');
 
     fireEvent.mouseEnter(board2Card);
-    expect(board2Card.style.transform).toContain('rotateY(0deg)');
+    expect(board2Card.style.transform).toBe('translate3d(0, -3px, 0) scale(1.02)');
     fireEvent.mouseLeave(board2Card);
-    expect(board2Card.style.transform).toContain('rotateY(16deg)');
+    expect(board2Card.style.transform).toBe('translate3d(0, 0, 0) scale(0.985)');
 
     // Switch canvas
     await user.click(screen.getByRole('button', { name: '调试画布' }));
@@ -198,7 +199,7 @@ describe('SessionCanvasStageDock & ViewportPanel', () => {
     await user.click(deleteButtons[0]);
     expect(onDeleteCanvas).toHaveBeenCalledWith('board-2');
 
-    // Right-side alignment flips 3D inward fold to negative rotateY with right transform-origin and right-aligned bottom button
+    // Right-side alignment sets right transform-origin and right-aligned bottom button
     rerender(
       <SessionCanvasViewportPanel
         mapVisible
@@ -215,7 +216,9 @@ describe('SessionCanvasStageDock & ViewportPanel', () => {
     expect(screen.getByTestId('canvas-stage-dock')).toHaveClass('items-end');
     const rightAlignedCard = screen.getByTestId('canvas-stage-item-board-2');
     fireEvent.mouseLeave(rightAlignedCard);
-    expect(rightAlignedCard.style.transform).toContain('rotateY(-16deg)');
+    expect(rightAlignedCard.style.transform).toBe(
+      'translate3d(0, 0, 0) scale(0.985)'
+    );
     expect(rightAlignedCard.style.transformOrigin).toBe('right center');
   });
 

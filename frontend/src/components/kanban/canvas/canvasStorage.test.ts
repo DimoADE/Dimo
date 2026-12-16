@@ -525,4 +525,205 @@ describe('canvasStorage', () => {
     localStorage.removeItem(CANVAS_BUNDLE_KEY);
     expect(loadCanvasDocument(projectId).viewport).toBeNull();
   });
+
+  it('serializes multi-board v2 workspaces without duplicating the active board at the top level and reads legacy v1/v2 formats', () => {
+    let ws = loadCanvasWorkspace(projectId);
+    ws = createCanvasBoard(ws, '二号画布');
+    ws = {
+      ...ws,
+      canvases: ws.canvases.map((entry) =>
+        entry.id === ws.activeCanvasId
+          ? {
+              ...entry,
+              document: {
+                ...entry.document,
+                nodes: [
+                  {
+                    id: 'n-active',
+                    kind: 'session',
+                    sessionId: 's-active',
+                    parentId: null,
+                    name: '',
+                    createdAt: 0,
+                    showAll: false,
+                    x: 100,
+                    y: 200,
+                    width: CARD_WIDTH,
+                    height: CARD_HEIGHT,
+                    expanded: false,
+                  },
+                ],
+                viewport: { x: 15, y: 25, zoom: 1.25 },
+              },
+            }
+          : entry
+      ),
+    };
+
+    saveCanvasWorkspace(projectId, ws);
+    flushCanvasDocumentPersist();
+
+    const stored = JSON.parse(
+      localStorage.getItem(canvasDocumentStorageKey(projectId)) ?? '{}'
+    ) as Record<string, unknown>;
+    expect(stored.version).toBe(2);
+    expect(stored.activeCanvasId).toBe(ws.activeCanvasId);
+    expect(Array.isArray(stored.canvases)).toBe(true);
+    // Active board fields must NOT be duplicated at the root of v2 payloads.
+    expect(stored).not.toHaveProperty('nodes');
+    expect(stored).not.toHaveProperty('viewport');
+    expect(stored).not.toHaveProperty('links');
+    expect(stored).not.toHaveProperty('listCollapsed');
+
+    // Reloading the compact v2 payload restores the active board intact.
+    const reloaded = loadCanvasWorkspace(projectId);
+    expect(reloaded.activeCanvasId).toBe(ws.activeCanvasId);
+    expect(getActiveCanvasEntry(reloaded).document.nodes[0]?.id).toBe(
+      'n-active'
+    );
+
+    // Legacy v2 payloads that did duplicate top-level fields remain readable.
+    localStorage.setItem(
+      canvasDocumentStorageKey(projectId),
+      JSON.stringify({
+        nodes: [{ id: 'stale-top-level' }],
+        viewport: { x: 999, y: 999, zoom: 1 },
+        relativeChildren: true,
+        version: 2,
+        activeCanvasId: 'board-legacy',
+        canvases: [
+          {
+            id: 'board-legacy',
+            name: '旧格式',
+            createdAt: 1,
+            updatedAt: 2,
+            document: {
+              nodes: [
+                {
+                  id: 'n-legacy',
+                  kind: 'session',
+                  sessionId: 's-legacy',
+                  parentId: null,
+                  name: '',
+                  createdAt: 0,
+                  showAll: false,
+                  x: 10,
+                  y: 20,
+                  width: CARD_WIDTH,
+                  height: CARD_HEIGHT,
+                  expanded: false,
+                },
+              ],
+              viewport: { x: 5, y: 6, zoom: 0.9 },
+              listCollapsed: false,
+              minimapVisible: true,
+              relativeChildren: true,
+            },
+          },
+        ],
+      })
+    );
+    const legacyV2 = loadCanvasWorkspace(projectId);
+    expect(legacyV2.activeCanvasId).toBe('board-legacy');
+    expect(getActiveCanvasEntry(legacyV2).document.nodes[0]?.id).toBe(
+      'n-legacy'
+    );
+  });
+
+  it('defers per-project localStorage writes via requestIdleCallback and flushes synchronously on flushCanvasDocumentPersist', () => {
+    const idleCallbacks = new Map<number, IdleRequestCallback>();
+    let nextIdleId = 1;
+    const requestIdleMock = vi.fn((cb: IdleRequestCallback) => {
+      const id = nextIdleId++;
+      idleCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelIdleMock = vi.fn((id: number) => {
+      idleCallbacks.delete(id);
+    });
+
+    vi.stubGlobal('requestIdleCallback', requestIdleMock);
+    vi.stubGlobal('cancelIdleCallback', cancelIdleMock);
+    try {
+      const key = canvasDocumentStorageKey(projectId);
+      const setItemSpy = vi.spyOn(localStorage, 'setItem');
+      try {
+        saveCanvasDocument(projectId, {
+          nodes: [],
+          viewport: { x: 11, y: 22, zoom: 1 },
+          listCollapsed: false,
+          minimapVisible: true,
+        });
+        saveCanvasDocument(projectId, {
+          nodes: [],
+          viewport: { x: 33, y: 44, zoom: 1.5 },
+          listCollapsed: false,
+          minimapVisible: true,
+        });
+
+        // Per-project key is NOT written synchronously while idle callback is pending.
+        const perProjectCallsBefore = setItemSpy.mock.calls.filter(
+          ([calledKey]) => calledKey === key
+        );
+        expect(perProjectCallsBefore).toHaveLength(0);
+        expect(localStorage.getItem(key)).toBeNull();
+
+        // In-memory reads still see the latest unsaved document immediately.
+        expect(loadCanvasDocument(projectId).viewport).toEqual({
+          x: 33,
+          y: 44,
+          zoom: 1.5,
+        });
+
+        // Flushing writes the coalesced per-project payload synchronously once.
+        flushCanvasDocumentPersist();
+        const perProjectCallsAfter = setItemSpy.mock.calls.filter(
+          ([calledKey]) => calledKey === key
+        );
+        expect(perProjectCallsAfter).toHaveLength(1);
+        const persisted = JSON.parse(localStorage.getItem(key) ?? '{}') as {
+          viewport?: unknown;
+        };
+        expect(persisted.viewport).toEqual({ x: 33, y: 44, zoom: 1.5 });
+
+        // Running the queued idle callback also persists coalesced updates.
+        setItemSpy.mockClear();
+        saveCanvasDocument(projectId, {
+          nodes: [],
+          viewport: { x: 55, y: 66, zoom: 1.1 },
+          listCollapsed: false,
+          minimapVisible: true,
+        });
+        expect(
+          setItemSpy.mock.calls.filter(([calledKey]) => calledKey === key)
+        ).toHaveLength(0);
+        for (const cb of [...idleCallbacks.values()]) {
+          cb({ didTimeout: false, timeRemaining: () => 50 });
+        }
+        expect(
+          setItemSpy.mock.calls.filter(([calledKey]) => calledKey === key)
+        ).toHaveLength(1);
+        expect(
+          (JSON.parse(localStorage.getItem(key) ?? '{}') as { viewport?: unknown })
+            .viewport
+        ).toEqual({ x: 55, y: 66, zoom: 1.1 });
+
+        // External localStorage.clear() invalidates a newly queued idle write.
+        saveCanvasDocument(projectId, {
+          nodes: [],
+          viewport: { x: 77, y: 88, zoom: 1.2 },
+          listCollapsed: false,
+          minimapVisible: true,
+        });
+        localStorage.clear();
+        expect(loadCanvasDocument(projectId).viewport).toBeNull();
+        flushCanvasDocumentPersist();
+        expect(localStorage.getItem(key)).toBeNull();
+      } finally {
+        setItemSpy.mockRestore();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -1,8 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Layers, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import { usesSolidHostChrome } from '@/utils/platform';
 import { worldRect } from './canvasGrouping';
 import type { SessionCanvasNode } from './canvasModel';
 import type {
@@ -301,7 +300,7 @@ export function SessionCanvasStageTriggerButton({
   );
 }
 
-export function SessionCanvasStageDock({
+export const SessionCanvasStageDock = memo(function SessionCanvasStageDock({
   canvases,
   activeCanvasId,
   align = 'right',
@@ -368,12 +367,7 @@ export function SessionCanvasStageDock({
   };
 
   const canDelete = canvases.length > 1;
-  const solidHostChrome = usesSolidHostChrome();
-  const stageManagerFoldTransform =
-    align === 'left'
-      ? 'perspective(480px) rotateY(16deg) rotateX(3deg) scale(0.965)'
-      : 'perspective(480px) rotateY(-16deg) rotateX(3deg) scale(0.965)';
-  const stageManagerOrigin = align === 'left' ? 'left center' : 'right center';
+  const stageOrigin = align === 'left' ? 'left center' : 'right center';
 
   return (
     <div
@@ -416,16 +410,14 @@ export function SessionCanvasStageDock({
                 style={{
                   transform:
                     isHovered || isEditing
-                      ? 'perspective(480px) rotateY(0deg) rotateX(0deg) translateY(-3px) scale(1.02)'
-                      : stageManagerFoldTransform,
-                  transformOrigin: stageManagerOrigin,
-                  transformStyle: 'preserve-3d',
+                      ? 'translate3d(0, -3px, 0) scale(1.02)'
+                      : 'translate3d(0, 0, 0) scale(0.985)',
+                  transformOrigin: stageOrigin,
                 }}
                 className={cn(
                   'group/stage pointer-events-auto relative w-[184px] shrink-0 rounded-xl border border-border/85 p-1.5',
                   'bg-[var(--surface-card-strong)] shadow-[var(--shadow-popover)]',
-                  !solidHostChrome && 'backdrop-blur-md',
-                  'transition-all duration-200 ease-out will-change-transform hover:border-primary/50 motion-reduce:!transform-none'
+                  'transition-[transform,border-color,box-shadow] duration-150 ease-out hover:border-primary/50 motion-reduce:!transform-none'
                 )}
               >
                 <button
@@ -534,4 +526,4 @@ export function SessionCanvasStageDock({
       </button>
     </div>
   );
-}
+});

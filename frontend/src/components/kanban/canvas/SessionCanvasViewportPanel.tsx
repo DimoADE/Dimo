@@ -1,7 +1,9 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -44,6 +46,10 @@ const NEVER_SUSPENDED_STORE: CanvasBooleanExternalStore = {
   getSnapshot: () => false,
   subscribe: () => () => {},
 };
+
+function stopEventPropagation(event: { stopPropagation: () => void }): void {
+  event.stopPropagation();
+}
 
 function ViewportButton({
   label,
@@ -124,34 +130,109 @@ const CanvasMiniMapSlot = memo(function CanvasMiniMapSlot({
   );
   const mapHeight = Math.round(mapWidth * MINIMAP_ASPECT);
 
+  const containerStyle = useMemo(
+    () => ({
+      width: mapWidth,
+      height: mapHeight,
+      visibility: suspended ? ('hidden' as const) : ('visible' as const),
+      opacity: suspended ? 0 : 1,
+      pointerEvents: suspended ? ('none' as const) : ('auto' as const),
+    }),
+    [mapHeight, mapWidth, suspended]
+  );
+
+  const miniMapStyle = useMemo(
+    () => ({
+      position: 'static' as const,
+      margin: 0,
+      width: mapWidth,
+      height: mapHeight,
+    }),
+    [mapHeight, mapWidth]
+  );
+
   return (
     <div
       className="transition-opacity duration-150"
       aria-hidden={suspended || undefined}
-      style={{
-        width: mapWidth,
-        height: mapHeight,
-        visibility: suspended ? 'hidden' : 'visible',
-        opacity: suspended ? 0 : 1,
-        pointerEvents: suspended ? 'none' : 'auto',
-      }}
-      onPointerDown={(event) => event.stopPropagation()}
-      onMouseDown={(event) => event.stopPropagation()}
+      data-canvas-minimap-suspended={suspended ? 'true' : undefined}
+      style={containerStyle}
+      onPointerDown={suspended ? undefined : stopEventPropagation}
+      onMouseDown={suspended ? undefined : stopEventPropagation}
     >
-      <MiniMap
-        pannable
-        zoomable
-        className="canvas-minimap"
-        style={{
-          position: 'static',
-          margin: 0,
-          width: mapWidth,
-          height: mapHeight,
-        }}
-      />
+      {suspended ? null : (
+        <MiniMap
+          pannable
+          zoomable
+          className="canvas-minimap"
+          style={miniMapStyle}
+        />
+      )}
     </div>
   );
 });
+
+export interface SessionCanvasViewportPanelProps {
+  mapVisible: boolean;
+  onMapVisibleChange: (visible: boolean) => void;
+  suspendMinimapStore?: CanvasBooleanExternalStore;
+  position?: CanvasViewportPosition;
+  leftOffsetPx?: number;
+  canvases?: readonly SessionCanvasBoardEntry[];
+  activeCanvasId?: string;
+  onSelectCanvas?: (canvasId: string) => void;
+  onCreateCanvas?: () => void;
+  onRenameCanvas?: (canvasId: string, name: string) => void;
+  onDeleteCanvas?: (canvasId: string) => void;
+}
+
+function areCanvasesEqualForViewportPanel(
+  prevCanvases: readonly SessionCanvasBoardEntry[] | undefined,
+  nextCanvases: readonly SessionCanvasBoardEntry[] | undefined,
+  activeCanvasId: string | undefined
+): boolean {
+  if (prevCanvases === nextCanvases) return true;
+  if (!prevCanvases || !nextCanvases) return false;
+  if (prevCanvases.length !== nextCanvases.length) return false;
+  for (let i = 0; i < prevCanvases.length; i += 1) {
+    const prev = prevCanvases[i];
+    const next = nextCanvases[i];
+    if (prev === next) continue;
+    if (prev.id !== next.id || prev.name !== next.name) {
+      return false;
+    }
+    // SessionCanvasStageDock only renders inactive canvases' documents, so
+    // node-position/viewport churn inside the active canvas never affects
+    // this panel.
+    if (prev.id !== activeCanvasId && prev.document !== next.document) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areViewportPanelPropsEqual(
+  prev: SessionCanvasViewportPanelProps,
+  next: SessionCanvasViewportPanelProps
+): boolean {
+  return (
+    prev.mapVisible === next.mapVisible &&
+    prev.onMapVisibleChange === next.onMapVisibleChange &&
+    prev.suspendMinimapStore === next.suspendMinimapStore &&
+    prev.position === next.position &&
+    prev.leftOffsetPx === next.leftOffsetPx &&
+    prev.activeCanvasId === next.activeCanvasId &&
+    prev.onSelectCanvas === next.onSelectCanvas &&
+    prev.onCreateCanvas === next.onCreateCanvas &&
+    prev.onRenameCanvas === next.onRenameCanvas &&
+    prev.onDeleteCanvas === next.onDeleteCanvas &&
+    areCanvasesEqualForViewportPanel(
+      prev.canvases,
+      next.canvases,
+      next.activeCanvasId
+    )
+  );
+}
 
 export const SessionCanvasViewportPanel = memo(
   function SessionCanvasViewportPanel({
@@ -166,19 +247,7 @@ export const SessionCanvasViewportPanel = memo(
     onCreateCanvas,
     onRenameCanvas,
     onDeleteCanvas,
-  }: {
-    mapVisible: boolean;
-    onMapVisibleChange: (visible: boolean) => void;
-    suspendMinimapStore?: CanvasBooleanExternalStore;
-    position?: CanvasViewportPosition;
-    leftOffsetPx?: number;
-    canvases?: readonly SessionCanvasBoardEntry[];
-    activeCanvasId?: string;
-    onSelectCanvas?: (canvasId: string) => void;
-    onCreateCanvas?: () => void;
-    onRenameCanvas?: (canvasId: string, name: string) => void;
-    onDeleteCanvas?: (canvasId: string) => void;
-  }) {
+  }: SessionCanvasViewportPanelProps) {
     const { t } = useTranslation(['tasks']);
     const pillRef = useRef<HTMLDivElement | null>(null);
     const [pillWidth, setPillWidth] = useState(0);
@@ -194,8 +263,19 @@ export const SessionCanvasViewportPanel = memo(
       return () => observer.disconnect();
     }, []);
 
+    const handleCloseStageDock = useCallback(() => {
+      setStageOpen(false);
+    }, []);
+
     const mapWidth = pillWidth || MINIMAP_FALLBACK_WIDTH;
     const isLeft = position === 'bottom-left';
+    const panelStyle = useMemo(
+      () =>
+        isLeft && leftOffsetPx != null && leftOffsetPx > 0
+          ? { left: leftOffsetPx }
+          : undefined,
+      [isLeft, leftOffsetPx]
+    );
     const hasStageControls = Boolean(
       canvases &&
         activeCanvasId &&
@@ -211,11 +291,7 @@ export const SessionCanvasViewportPanel = memo(
         className="pointer-events-none z-30"
         data-canvas-export-skip=""
         data-viewport-position={position}
-        style={
-          isLeft && leftOffsetPx != null && leftOffsetPx > 0
-            ? { left: leftOffsetPx }
-            : undefined
-        }
+        style={panelStyle}
       >
         <div
           className={cn(
@@ -238,7 +314,7 @@ export const SessionCanvasViewportPanel = memo(
               onCreateCanvas={onCreateCanvas}
               onRenameCanvas={onRenameCanvas}
               onDeleteCanvas={onDeleteCanvas}
-              onClose={() => setStageOpen(false)}
+              onClose={handleCloseStageDock}
             />
           ) : null}
           {mapVisible ? (
@@ -249,8 +325,8 @@ export const SessionCanvasViewportPanel = memo(
           ) : null}
           <div
             ref={pillRef}
-            onPointerDown={(event) => event.stopPropagation()}
-            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={stopEventPropagation}
+            onMouseDown={stopEventPropagation}
             className={cn(
               'pointer-events-auto flex items-center gap-0.5 rounded-full border border-border',
               'bg-[var(--surface-card-strong)] p-1 shadow-[var(--shadow-popover)]'
@@ -289,5 +365,6 @@ export const SessionCanvasViewportPanel = memo(
         </div>
       </Panel>
     );
-  }
+  },
+  areViewportPanelPropsEqual
 );

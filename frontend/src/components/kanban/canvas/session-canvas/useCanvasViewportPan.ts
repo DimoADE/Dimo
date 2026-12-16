@@ -33,6 +33,9 @@ import type { CanvasSelectionMenuState } from './types';
 const WHEEL_PAN_SPEED = 0.5;
 const WHEEL_PAN_SETTLE_MS = 120;
 const LOW_ZOOM_LOD_THRESHOLD = 0.35;
+const PROGRAMMATIC_SETTLE_GUARD_MS = 300;
+const VIEWPORT_MATCH_EPSILON = 0.01;
+const ZOOM_MATCH_EPSILON = 0.0005;
 const WHEEL_PAN_IGNORE_SELECTOR = `.nowheel, .nopan, .react-flow__panel, .react-flow__minimap, ${CANVAS_DROP_IGNORE_SELECTOR}`;
 
 interface LiveRightPanSession {
@@ -51,7 +54,13 @@ interface LiveWheelPanSession {
   x: number;
   y: number;
   zoom: number;
+  dirty: boolean;
   viewportEl: HTMLElement;
+  selectionEl: HTMLElement | null;
+}
+
+interface CachedCanvasDomElements {
+  viewportEl: HTMLElement | null;
   selectionEl: HTMLElement | null;
 }
 
@@ -119,10 +128,18 @@ export function useCanvasViewportPan({
 
   const liveRightPanRef = useRef<LiveRightPanSession | null>(null);
   const liveWheelPanRef = useRef<LiveWheelPanSession | null>(null);
+  const liveZoomRef = useRef<Viewport | null>(null);
+  const liveZoomDomRef = useRef<CachedCanvasDomElements | null>(null);
   const wheelPanTimerRef = useRef<number | null>(null);
+  const wheelPanRafRef = useRef<number | null>(null);
   const isPanningRef = useRef(false);
   const isRightPanningRef = useRef(false);
   const isWheelPanningRef = useRef(false);
+  const isZoomingRef = useRef(false);
+  const lastProgrammaticSettleRef = useRef<{
+    viewport: Viewport;
+    expiresAt: number;
+  } | null>(null);
 
   const cachedDomRef = useRef<{
     surface: HTMLElement | null;
@@ -130,34 +147,41 @@ export function useCanvasViewportPan({
     selectionEl: HTMLElement | null;
   }>({ surface: null, viewportEl: null, selectionEl: null });
 
-  const resolveCanvasDomElements = useCallback(() => {
-    const surface = surfaceRef.current;
-    const cache = cachedDomRef.current;
-    if (!surface) {
-      cache.surface = null;
-      cache.viewportEl = null;
-      cache.selectionEl = null;
-      return { viewportEl: null, selectionEl: null };
-    }
-    if (cache.surface !== surface) {
-      cache.surface = surface;
-      cache.viewportEl = null;
-      cache.selectionEl = null;
-    }
-    if (!cache.viewportEl || !cache.viewportEl.isConnected) {
-      cache.viewportEl =
-        surface.querySelector<HTMLElement>('.react-flow__viewport') ?? null;
-    }
-    if (!cache.selectionEl || !cache.selectionEl.isConnected) {
-      cache.selectionEl =
-        surface.querySelector<HTMLElement>('.react-flow__nodesselection') ??
-        null;
-    }
-    return {
-      viewportEl: cache.viewportEl,
-      selectionEl: cache.selectionEl,
-    };
-  }, [surfaceRef]);
+  const resolveCanvasDomElements = useCallback(
+    (forceSelectionLookup = false): CachedCanvasDomElements => {
+      const surface = surfaceRef.current;
+      const cache = cachedDomRef.current;
+      if (!surface) {
+        cache.surface = null;
+        cache.viewportEl = null;
+        cache.selectionEl = null;
+        return { viewportEl: null, selectionEl: null };
+      }
+      if (cache.surface !== surface) {
+        cache.surface = surface;
+        cache.viewportEl = null;
+        cache.selectionEl = null;
+      }
+      if (!cache.viewportEl || !cache.viewportEl.isConnected) {
+        cache.viewportEl =
+          surface.querySelector<HTMLElement>('.react-flow__viewport') ?? null;
+      }
+      if (forceSelectionLookup || selectedIdsRef.current.size > 1) {
+        if (!cache.selectionEl || !cache.selectionEl.isConnected) {
+          cache.selectionEl =
+            surface.querySelector<HTMLElement>('.react-flow__nodesselection') ??
+            null;
+        }
+      } else {
+        cache.selectionEl = null;
+      }
+      return {
+        viewportEl: cache.viewportEl,
+        selectionEl: cache.selectionEl,
+      };
+    },
+    [selectedIdsRef, surfaceRef]
+  );
 
   const applyDirectDomTransform = useCallback(
     (
@@ -165,14 +189,15 @@ export function useCanvasViewportPan({
       selectionEl: HTMLElement | null,
       x: number,
       y: number,
-      zoom: number
+      zoom: number,
+      isInteractive = true
     ) => {
       const transformCss = `translate3d(${x}px, ${y}px, 0) scale(${zoom})`;
       viewportEl.style.transform = transformCss;
       if (selectionEl) {
         selectionEl.style.transform = transformCss;
       }
-      dotBackgroundRef.current?.applyTransform(x, y, zoom);
+      dotBackgroundRef.current?.applyTransform(x, y, zoom, isInteractive);
     },
     [dotBackgroundRef]
   );
@@ -203,15 +228,61 @@ export function useCanvasViewportPan({
     [surfaceRef]
   );
 
+  const panMinimapSuspendedRef = useRef(false);
+  const zoomMinimapSuspendedRef = useRef(false);
+  const dragMinimapSuspendedRef = useRef(false);
+  const manualMinimapSuspendedRef = useRef(false);
   const minimapSuspendedRef = useRef(false);
   const minimapSuspendedListenersRef = useRef(new Set<() => void>());
-  const setMinimapSuspended = useCallback((suspended: boolean) => {
-    if (minimapSuspendedRef.current === suspended) return;
-    minimapSuspendedRef.current = suspended;
+
+  const syncMinimapSuspended = useCallback(() => {
+    const next =
+      panMinimapSuspendedRef.current ||
+      zoomMinimapSuspendedRef.current ||
+      dragMinimapSuspendedRef.current ||
+      manualMinimapSuspendedRef.current;
+    if (minimapSuspendedRef.current === next) return;
+    minimapSuspendedRef.current = next;
     for (const listener of minimapSuspendedListenersRef.current) {
       listener();
     }
   }, []);
+
+  const setPanMinimapSuspended = useCallback(
+    (suspended: boolean) => {
+      if (panMinimapSuspendedRef.current === suspended) return;
+      panMinimapSuspendedRef.current = suspended;
+      syncMinimapSuspended();
+    },
+    [syncMinimapSuspended]
+  );
+
+  const setZoomMinimapSuspended = useCallback(
+    (suspended: boolean) => {
+      if (zoomMinimapSuspendedRef.current === suspended) return;
+      zoomMinimapSuspendedRef.current = suspended;
+      syncMinimapSuspended();
+    },
+    [syncMinimapSuspended]
+  );
+
+  const setDragMinimapSuspended = useCallback(
+    (active: boolean) => {
+      if (dragMinimapSuspendedRef.current === active) return;
+      dragMinimapSuspendedRef.current = active;
+      syncMinimapSuspended();
+    },
+    [syncMinimapSuspended]
+  );
+
+  const setMinimapSuspended = useCallback(
+    (suspended: boolean) => {
+      if (manualMinimapSuspendedRef.current === suspended) return;
+      manualMinimapSuspendedRef.current = suspended;
+      syncMinimapSuspended();
+    },
+    [syncMinimapSuspended]
+  );
 
   const suspendMinimapStore = useMemo<CanvasBooleanExternalStore>(
     () => ({
@@ -226,11 +297,208 @@ export function useCanvasViewportPan({
     []
   );
 
+  const markProgrammaticSettle = useCallback((viewport: Viewport) => {
+    lastProgrammaticSettleRef.current = {
+      viewport,
+      expiresAt: Date.now() + PROGRAMMATIC_SETTLE_GUARD_MS,
+    };
+  }, []);
+
+  const isDuplicateProgrammaticMoveEnd = useCallback(
+    (viewport: Viewport): boolean => {
+      const guard = lastProgrammaticSettleRef.current;
+      if (!guard) return false;
+      if (Date.now() > guard.expiresAt) {
+        lastProgrammaticSettleRef.current = null;
+        return false;
+      }
+      const matches =
+        Math.abs(guard.viewport.x - viewport.x) <= VIEWPORT_MATCH_EPSILON &&
+        Math.abs(guard.viewport.y - viewport.y) <= VIEWPORT_MATCH_EPSILON &&
+        Math.abs(guard.viewport.zoom - viewport.zoom) <= ZOOM_MATCH_EPSILON;
+      if (matches) {
+        lastProgrammaticSettleRef.current = null;
+        return true;
+      }
+      return false;
+    },
+    []
+  );
+
+  const getLiveViewport = useCallback((): Viewport => {
+    if (liveZoomRef.current) {
+      return liveZoomRef.current;
+    }
+    const wheelSession = liveWheelPanRef.current;
+    if (wheelSession) {
+      return {
+        x: wheelSession.x,
+        y: wheelSession.y,
+        zoom: wheelSession.zoom,
+      };
+    }
+    const rightSession = liveRightPanRef.current;
+    if (rightSession?.directDom) {
+      return {
+        x: rightSession.x,
+        y: rightSession.y,
+        zoom: rightSession.zoom,
+      };
+    }
+    return getViewport();
+  }, [getViewport]);
+
+  const applyDirectDomZoom = useCallback(
+    (next: Viewport) => {
+      const surface = surfaceRef.current;
+      let dom = liveZoomDomRef.current;
+      if (!dom || !dom.viewportEl?.isConnected) {
+        dom = resolveCanvasDomElements();
+        liveZoomDomRef.current = dom;
+      }
+
+      liveZoomRef.current = next;
+      isZoomingRef.current = true;
+
+      if (dom.viewportEl) {
+        applyDirectDomTransform(
+          dom.viewportEl,
+          dom.selectionEl,
+          next.x,
+          next.y,
+          next.zoom,
+          true
+        );
+      } else {
+        dotBackgroundRef.current?.applyTransform(
+          next.x,
+          next.y,
+          next.zoom,
+          true
+        );
+      }
+
+      surface?.setAttribute('data-canvas-zooming', '');
+      syncCanvasLod(next.zoom);
+      setCanvasBrowserInteracting(true);
+      setZoomMinimapSuspended(true);
+      zoomRef.current = next.zoom;
+      pendingViewport.current = next;
+      pendingViewportDirtyRef.current = true;
+    },
+    [
+      applyDirectDomTransform,
+      dotBackgroundRef,
+      pendingViewport,
+      pendingViewportDirtyRef,
+      resolveCanvasDomElements,
+      setZoomMinimapSuspended,
+      surfaceRef,
+      syncCanvasLod,
+      zoomRef,
+    ]
+  );
+
+  const settleDirectDomZoom = useCallback(
+    (finalViewport: Viewport) => {
+      const dom = liveZoomDomRef.current;
+      liveZoomDomRef.current = null;
+      liveZoomRef.current = null;
+
+      surfaceRef.current?.removeAttribute('data-canvas-zooming');
+
+      if (dom?.viewportEl?.isConnected) {
+        applyDirectDomTransform(
+          dom.viewportEl,
+          dom.selectionEl,
+          finalViewport.x,
+          finalViewport.y,
+          finalViewport.zoom,
+          false
+        );
+      } else {
+        dotBackgroundRef.current?.applyTransform(
+          finalViewport.x,
+          finalViewport.y,
+          finalViewport.zoom,
+          false
+        );
+      }
+
+      markProgrammaticSettle(finalViewport);
+      isZoomingRef.current = true;
+      try {
+        // Commit once while isZoomingRef is true so synchronous
+        // onMoveStart/onMove/onMoveEnd fired by setViewport do not re-toggle
+        // pan attributes or double-settle.
+        void setViewport(finalViewport);
+      } finally {
+        isZoomingRef.current = false;
+      }
+
+      pendingViewport.current = finalViewport;
+      pendingViewportDirtyRef.current = true;
+      zoomRef.current = finalViewport.zoom;
+      syncCanvasLod(finalViewport.zoom);
+      notifyCanvasBrowserViewportChange(finalViewport.zoom);
+      if (
+        !isPanningRef.current &&
+        !isRightPanningRef.current &&
+        !isWheelPanningRef.current
+      ) {
+        setCanvasBrowserInteracting(false);
+      }
+      setZoomMinimapSuspended(false);
+      onViewportSettled?.(finalViewport);
+      scheduleViewportSave();
+    },
+    [
+      applyDirectDomTransform,
+      dotBackgroundRef,
+      markProgrammaticSettle,
+      onViewportSettled,
+      pendingViewport,
+      pendingViewportDirtyRef,
+      scheduleViewportSave,
+      setViewport,
+      setZoomMinimapSuspended,
+      surfaceRef,
+      syncCanvasLod,
+      zoomRef,
+    ]
+  );
+
+  const flushWheelPanFrameRef = useRef<() => void>(() => {});
+  flushWheelPanFrameRef.current = () => {
+    wheelPanRafRef.current = null;
+    const session = liveWheelPanRef.current;
+    if (!session || !session.dirty) return;
+    session.dirty = false;
+    if (!session.viewportEl.isConnected) {
+      const { viewportEl, selectionEl } = resolveCanvasDomElements();
+      if (!viewportEl) return;
+      session.viewportEl = viewportEl;
+      session.selectionEl = selectionEl;
+    }
+    applyDirectDomTransform(
+      session.viewportEl,
+      session.selectionEl,
+      session.x,
+      session.y,
+      session.zoom,
+      true
+    );
+  };
+
   const settleWheelPanRef = useRef<() => Viewport | null>(() => null);
   settleWheelPanRef.current = () => {
     if (wheelPanTimerRef.current !== null) {
       window.clearTimeout(wheelPanTimerRef.current);
       wheelPanTimerRef.current = null;
+    }
+    if (wheelPanRafRef.current !== null) {
+      window.cancelAnimationFrame(wheelPanRafRef.current);
+      wheelPanRafRef.current = null;
     }
     const session = liveWheelPanRef.current;
     if (!session) return null;
@@ -241,17 +509,42 @@ export function useCanvasViewportPan({
       y: session.y,
       zoom: session.zoom,
     };
-    // Commit once while isWheelPanningRef is still true so synchronous
-    // onMoveStart/onMove/onMoveEnd fired by setViewport do not re-toggle pan
-    // attributes or double-settle.
-    void setViewport(finalViewport);
 
-    isWheelPanningRef.current = false;
+    if (session.dirty && session.viewportEl.isConnected) {
+      applyDirectDomTransform(
+        session.viewportEl,
+        session.selectionEl,
+        finalViewport.x,
+        finalViewport.y,
+        finalViewport.zoom,
+        false
+      );
+    } else {
+      dotBackgroundRef.current?.applyTransform(
+        finalViewport.x,
+        finalViewport.y,
+        finalViewport.zoom,
+        false
+      );
+    }
+
+    markProgrammaticSettle(finalViewport);
+    try {
+      // Commit once while isWheelPanningRef is still true so synchronous
+      // onMoveStart/onMove/onMoveEnd fired by setViewport do not re-toggle pan
+      // attributes or double-settle.
+      void setViewport(finalViewport);
+    } finally {
+      isWheelPanningRef.current = false;
+    }
+
     if (!isRightPanningRef.current) {
       isPanningRef.current = false;
       surfaceRef.current?.removeAttribute('data-canvas-panning');
-      setCanvasBrowserInteracting(false);
-      setMinimapSuspended(false);
+      if (!isZoomingRef.current) {
+        setCanvasBrowserInteracting(false);
+      }
+      setPanMinimapSuspended(false);
     }
     pendingViewport.current = finalViewport;
     pendingViewportDirtyRef.current = true;
@@ -287,19 +580,42 @@ export function useCanvasViewportPan({
       return;
     }
 
-    const { viewportEl, selectionEl } = resolveCanvasDomElements();
-    if (!viewportEl) {
-      return;
-    }
-
     if (isRightPanningRef.current) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
     }
 
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    let session = liveWheelPanRef.current;
+    if (!session) {
+      const { viewportEl, selectionEl } = resolveCanvasDomElements();
+      if (!viewportEl) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      flushPendingCanvasModifierZoom(surface);
+      const viewport = getViewport();
+      session = {
+        x: viewport.x,
+        y: viewport.y,
+        zoom: viewport.zoom,
+        dirty: false,
+        viewportEl,
+        selectionEl,
+      };
+      liveWheelPanRef.current = session;
+      isWheelPanningRef.current = true;
+      isPanningRef.current = true;
+      surface.setAttribute('data-canvas-panning', '');
+      setCanvasBrowserInteracting(true);
+      setPanMinimapSuspended(true);
+    } else {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
 
     const deltaNormalize = event.deltaMode === 1 ? 20 : 1;
     let dx = event.deltaX * deltaNormalize;
@@ -309,40 +625,15 @@ export function useCanvasViewportPan({
       dy = 0;
     }
 
-    let session = liveWheelPanRef.current;
-    if (!session) {
-      flushPendingCanvasModifierZoom(surface);
-      const viewport = getViewport();
-      session = {
-        x: viewport.x,
-        y: viewport.y,
-        zoom: viewport.zoom,
-        viewportEl,
-        selectionEl,
-      };
-      liveWheelPanRef.current = session;
-      isWheelPanningRef.current = true;
-      isPanningRef.current = true;
-      surface.setAttribute('data-canvas-panning', '');
-      setCanvasBrowserInteracting(true);
-      setMinimapSuspended(true);
-    } else {
-      session.viewportEl = viewportEl;
-      session.selectionEl = selectionEl;
+    session.x -= dx * WHEEL_PAN_SPEED;
+    session.y -= dy * WHEEL_PAN_SPEED;
+    session.dirty = true;
+
+    if (wheelPanRafRef.current === null) {
+      wheelPanRafRef.current = window.requestAnimationFrame(() => {
+        flushWheelPanFrameRef.current();
+      });
     }
-
-    const nextX = session.x - dx * WHEEL_PAN_SPEED;
-    const nextY = session.y - dy * WHEEL_PAN_SPEED;
-    session.x = nextX;
-    session.y = nextY;
-
-    applyDirectDomTransform(
-      viewportEl,
-      selectionEl,
-      nextX,
-      nextY,
-      session.zoom
-    );
 
     if (wheelPanTimerRef.current !== null) {
       window.clearTimeout(wheelPanTimerRef.current);
@@ -365,6 +656,9 @@ export function useCanvasViewportPan({
     const onPointerDown = () => {
       if (liveWheelPanRef.current) {
         settleWheelPanRef.current();
+      }
+      if (liveZoomRef.current) {
+        flushPendingCanvasModifierZoom(surface);
       }
     };
 
@@ -392,7 +686,7 @@ export function useCanvasViewportPan({
         }
         flushPendingCanvasModifierZoom(surfaceRef.current);
         const viewport = getViewport();
-        const { viewportEl, selectionEl } = resolveCanvasDomElements();
+        const { viewportEl, selectionEl } = resolveCanvasDomElements(true);
         session = {
           gestureId: delta.gestureId,
           originX: viewport.x,
@@ -409,7 +703,7 @@ export function useCanvasViewportPan({
         session.directDom &&
         (!session.viewportEl || !session.viewportEl.isConnected)
       ) {
-        const { viewportEl, selectionEl } = resolveCanvasDomElements();
+        const { viewportEl, selectionEl } = resolveCanvasDomElements(true);
         session.viewportEl = viewportEl;
         session.selectionEl = selectionEl;
         session.directDom = Boolean(viewportEl) && !onlyRenderVisibleRef.current;
@@ -425,7 +719,8 @@ export function useCanvasViewportPan({
           session.selectionEl,
           nextX,
           nextY,
-          session.zoom
+          session.zoom,
+          true
         );
         return;
       }
@@ -461,7 +756,7 @@ export function useCanvasViewportPan({
       flushPendingCanvasModifierZoom(surfaceRef.current);
       setCanvasBrowserInteracting(true);
       if (onlyRenderVisibleRef.current) {
-        setMinimapSuspended(true);
+        setPanMinimapSuspended(true);
       }
       return;
     }
@@ -474,15 +769,29 @@ export function useCanvasViewportPan({
         y: liveSession.y,
         zoom: liveSession.zoom,
       };
-      // Commit once while isRightPanningRef is still true so the synchronous
-      // onMove/onMoveEnd fired by setViewport does not re-toggle pan attributes
-      // or suspend/remount the minimap.
-      void setViewport(finalViewport);
+      dotBackgroundRef.current?.applyTransform(
+        finalViewport.x,
+        finalViewport.y,
+        finalViewport.zoom,
+        false
+      );
+      markProgrammaticSettle(finalViewport);
+      try {
+        // Commit once while isRightPanningRef is still true so the synchronous
+        // onMove/onMoveEnd fired by setViewport does not re-toggle pan
+        // attributes or suspend/remount the minimap.
+        void setViewport(finalViewport);
+      } finally {
+        isRightPanningRef.current = false;
+      }
+    } else {
+      isRightPanningRef.current = false;
     }
-    isRightPanningRef.current = false;
     isPanningRef.current = false;
-    setCanvasBrowserInteracting(false);
-    setMinimapSuspended(false);
+    if (!isZoomingRef.current) {
+      setCanvasBrowserInteracting(false);
+    }
+    setPanMinimapSuspended(false);
     const viewport = finalViewport ?? pendingViewport.current ?? getViewport();
     pendingViewport.current = viewport;
     pendingViewportDirtyRef.current = true;
@@ -507,19 +816,32 @@ export function useCanvasViewportPan({
         window.clearTimeout(wheelPanTimerRef.current);
         wheelPanTimerRef.current = null;
       }
+      if (wheelPanRafRef.current !== null) {
+        window.cancelAnimationFrame(wheelPanRafRef.current);
+        wheelPanRafRef.current = null;
+      }
       liveWheelPanRef.current = null;
       isWheelPanningRef.current = false;
       liveRightPanRef.current = null;
       isRightPanningRef.current = false;
+      liveZoomRef.current = null;
+      liveZoomDomRef.current = null;
+      isZoomingRef.current = false;
       isPanningRef.current = false;
+      lastProgrammaticSettleRef.current = null;
       surfaceRef.current?.removeAttribute('data-canvas-panning');
       surfaceRef.current?.removeAttribute('data-canvas-drag-panning');
+      surfaceRef.current?.removeAttribute('data-canvas-zooming');
       setCanvasBrowserInteracting(false);
+      panMinimapSuspendedRef.current = false;
+      zoomMinimapSuspendedRef.current = false;
       if (includeMinimap) {
-        setMinimapSuspended(false);
+        dragMinimapSuspendedRef.current = false;
+        manualMinimapSuspendedRef.current = false;
       }
+      syncMinimapSuspended();
     },
-    [setMinimapSuspended, surfaceRef]
+    [surfaceRef, syncMinimapSuspended]
   );
 
   useEffect(
@@ -543,15 +865,19 @@ export function useCanvasViewportPan({
         eventTarget instanceof Element &&
         Boolean(eventTarget.closest('.react-flow__minimap'));
       if (!fromMinimap) {
-        setMinimapSuspended(true);
+        setPanMinimapSuspended(true);
       }
     },
-    [setMinimapSuspended, surfaceRef]
+    [setPanMinimapSuspended, surfaceRef]
   );
 
   const handleMoveStart = useCallback(
     (event: unknown, viewport: Viewport) => {
-      if (isRightPanningRef.current || isWheelPanningRef.current) {
+      if (
+        isRightPanningRef.current ||
+        isWheelPanningRef.current ||
+        isZoomingRef.current
+      ) {
         return;
       }
       zoomRef.current = viewport.zoom;
@@ -563,6 +889,13 @@ export function useCanvasViewportPan({
 
   const handleMove = useCallback(
     (event: unknown, viewport: Viewport) => {
+      if (
+        isRightPanningRef.current ||
+        isWheelPanningRef.current ||
+        isZoomingRef.current
+      ) {
+        return;
+      }
       const zoomChanged = Math.abs(zoomRef.current - viewport.zoom) > 0.001;
       zoomRef.current = viewport.zoom;
       syncCanvasLod(viewport.zoom);
@@ -578,25 +911,37 @@ export function useCanvasViewportPan({
 
   const handleMoveEnd = useCallback(
     (_event: unknown, viewport: Viewport) => {
+      if (
+        isRightPanningRef.current ||
+        isWheelPanningRef.current ||
+        isZoomingRef.current
+      ) {
+        pendingViewport.current = viewport;
+        pendingViewportDirtyRef.current = true;
+        zoomRef.current = viewport.zoom;
+        syncCanvasLod(viewport.zoom);
+        return;
+      }
+      if (!isPanningRef.current && isDuplicateProgrammaticMoveEnd(viewport)) {
+        return;
+      }
       pendingViewport.current = viewport;
       pendingViewportDirtyRef.current = true;
       zoomRef.current = viewport.zoom;
       syncCanvasLod(viewport.zoom);
-      if (isRightPanningRef.current || isWheelPanningRef.current) {
-        return;
-      }
       isPanningRef.current = false;
       surfaceRef.current?.removeAttribute('data-canvas-panning');
       setCanvasBrowserInteracting(false);
-      setMinimapSuspended(false);
+      setPanMinimapSuspended(false);
       notifyCanvasBrowserViewportChange(viewport.zoom);
       scheduleViewportSave();
     },
     [
+      isDuplicateProgrammaticMoveEnd,
       pendingViewport,
       pendingViewportDirtyRef,
       scheduleViewportSave,
-      setMinimapSuspended,
+      setPanMinimapSuspended,
       surfaceRef,
       syncCanvasLod,
       zoomRef,
@@ -623,15 +968,18 @@ export function useCanvasViewportPan({
   }, [screenToFlowPosition, surfaceRef]);
 
   const currentCanvasZoom = useCallback(() => {
-    const zoom = getViewport().zoom;
+    const zoom = getLiveViewport().zoom;
     zoomRef.current = zoom;
     return zoom;
-  }, [getViewport, zoomRef]);
+  }, [getLiveViewport, zoomRef]);
 
   const focusCanvasNode = useCallback(
     (node: SessionCanvasNode) => {
       if (liveWheelPanRef.current) {
         settleWheelPanRef.current();
+      }
+      if (liveZoomRef.current) {
+        flushPendingCanvasModifierZoom(surfaceRef.current);
       }
       const rect = worldRect(documentRef.current.nodes, node);
       const zoom = currentCanvasZoom();
@@ -640,11 +988,16 @@ export function useCanvasViewportPan({
         zoom,
       });
     },
-    [currentCanvasZoom, documentRef, setCenter]
+    [currentCanvasZoom, documentRef, setCenter, surfaceRef]
   );
 
   return {
     suspendMinimapStore,
+    setMinimapSuspended,
+    setDragMinimapSuspended,
+    getLiveViewport,
+    applyDirectDomZoom,
+    settleDirectDomZoom,
     resetPanState,
     handleMoveStart,
     handleMove,

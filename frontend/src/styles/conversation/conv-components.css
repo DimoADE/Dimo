@@ -41,11 +41,12 @@
 }
 
 @keyframes conv-thread-skeleton-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
+  0%,
   100% {
-    background-position: -200% 0;
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
   }
 }
 
@@ -53,12 +54,11 @@
   height: 12px;
   border-radius: 999px;
   background: linear-gradient(
-    110deg,
-    var(--conv-shimmer-from) 8%,
-    var(--conv-shimmer-via) 18%,
-    var(--conv-shimmer-from) 33%
+    90deg,
+    var(--conv-shimmer-from),
+    var(--conv-shimmer-via),
+    var(--conv-shimmer-from)
   );
-  background-size: 200% 100%;
   animation: conv-thread-skeleton-shimmer 1.4s ease-in-out infinite;
 }
 

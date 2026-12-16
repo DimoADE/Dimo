@@ -14,6 +14,7 @@ import { useImagePreviewPresentation } from '@/contexts/ImagePreviewPresentation
 import {
   KanbanSessionConversationPlacementProvider,
   KanbanSessionConversationView,
+  MAX_INACTIVE_HIDDEN_PORTALS,
   shouldActivateConversationSlot,
 } from './KanbanSessionConversationView';
 
@@ -25,6 +26,7 @@ const {
   virtualizedListScrollToBottomMock,
   virtualizedListAtBottomHandlers,
   virtualizedListRenderCounts,
+  virtualizedListRenderLogsPanel,
 } = vi.hoisted(() => ({
   attemptsGetMock: vi.fn(() => new Promise<Workspace>(() => {})),
   sessionsGetByIdMock: vi.fn(() => new Promise<Session>(() => {})),
@@ -34,6 +36,7 @@ const {
     latest: null as ((atBottom: boolean) => void) | null,
   },
   virtualizedListRenderCounts: new Map<string, number>(),
+  virtualizedListRenderLogsPanel: { enabled: false },
   useWorkspaceSessionsMock: vi.fn(() => ({
     sessions: [] as Array<Record<string, unknown>>,
     selectedSession: undefined as Session | undefined,
@@ -124,6 +127,22 @@ vi.mock('@/components/logs/VirtualizedList', () => ({
         data-width-mode={widthMode ?? 'bounded'}
       >
         {attempt.id}:{attempt.session?.id ?? 'none'}
+        {virtualizedListRenderLogsPanel.enabled ? (
+          <div
+            data-panel="conversation-logs"
+            ref={(el) => {
+              if (!el) return;
+              Object.defineProperty(el, 'clientHeight', {
+                configurable: true,
+                get: () => 400,
+              });
+              Object.defineProperty(el, 'scrollHeight', {
+                configurable: true,
+                get: () => 2400,
+              });
+            }}
+          />
+        ) : null}
       </div>
     );
   }),
@@ -2208,5 +2227,381 @@ describe('KanbanSessionConversationView', () => {
     } finally {
       removeSpy.mockRestore();
     }
+  });
+
+  it('does not re-render Session A VirtualizedList when workspaceSessions refreshes for an unrelated sibling Session B', () => {
+    virtualizedListRenderCounts.clear();
+    const workspace = createWorkspace('workspace-sibling-refetch');
+    const sessionA = createSession('session-a', workspace.id);
+    const sessionB = createSession('session-b', workspace.id);
+    const stableSelectSession = vi.fn();
+    const stableRequestNewSession = vi.fn();
+    const stableConfirmNewSession = vi.fn();
+    const stableCancelNewSession = vi.fn();
+    const stableStartNewSession = vi.fn();
+
+    let sessionBRunning = false;
+    let sessionBUpdatedAt = '2026-03-24T00:00:00.000Z';
+
+    useWorkspaceSessionsMock.mockImplementation(() => {
+      // Simulate React Query refetch rebuilding the sessions array, cloned
+      // summary objects, and a fresh selectLatestSession callback every time.
+      const clonedA = {
+        ...sessionA,
+        taskId: sessionA.task_id ?? null,
+        isRunning: false,
+        queueStatus: null,
+        displayName: 'Session A',
+      };
+      const clonedB = {
+        ...sessionB,
+        taskId: sessionB.task_id ?? null,
+        updated_at: sessionBUpdatedAt,
+        isRunning: sessionBRunning,
+        queueStatus: null,
+        displayName: 'Session B',
+      };
+      return {
+        sessions: [clonedA, clonedB],
+        selectedSession: clonedB,
+        selectedSessionId: clonedB.id,
+        selectSession: stableSelectSession,
+        selectLatestSession: vi.fn(),
+        isLoading: false,
+        isNewSessionMode: false,
+        isPendingNewSessionMode: false,
+        requestNewSession: stableRequestNewSession,
+        confirmNewSession: stableConfirmNewSession,
+        cancelNewSession: stableCancelNewSession,
+        startNewSession: stableStartNewSession,
+      };
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+    queryClient.setQueryData(['session', sessionA.id], sessionA);
+    queryClient.setQueryData(['session', sessionB.id], sessionB);
+
+    function SiblingRefetchHarness({ tick }: { tick: number }) {
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <KanbanSessionConversationPlacementProvider>
+              <div data-testid="canvas-session-a" data-tick={tick}>
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={sessionA.id}
+                  interactive={true}
+                />
+              </div>
+              <div data-testid="canvas-session-b" data-tick={tick}>
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={sessionB.id}
+                  interactive={true}
+                />
+              </div>
+            </KanbanSessionConversationPlacementProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+    }
+
+    const { rerender } = render(<SiblingRefetchHarness tick={0} />);
+    const countABefore =
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionA.id}`) ?? 0;
+    const countBBefore =
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionB.id}`) ?? 0;
+    expect(countABefore).toBeGreaterThan(0);
+    expect(countBBefore).toBeGreaterThan(0);
+
+    // Sibling Session B starts a turn and workspaceSessions refetches.
+    sessionBRunning = true;
+    sessionBUpdatedAt = '2026-03-24T00:05:00.000Z';
+    rerender(<SiblingRefetchHarness tick={1} />);
+
+    // Session A must NOT re-render; Session B updates normally.
+    expect(
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionA.id}`)
+    ).toBe(countABefore);
+    expect(
+      virtualizedListRenderCounts.get(`${workspace.id}:${sessionB.id}`)
+    ).toBeGreaterThan(countBBefore);
+  });
+
+  it('evicts excess inactive hidden non-running portals beyond LRU cap while protecting visible/running portals and preserving scrollTop', () => {
+    const workspace = createWorkspace('workspace-lru');
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+
+    const hiddenCount = MAX_INACTIVE_HIDDEN_PORTALS + 3;
+    const hiddenSessions = Array.from({ length: hiddenCount }, (_, index) => {
+      const session = createSession(`hidden-${index}`, workspace.id);
+      queryClient.setQueryData(['session', session.id], session);
+      return session;
+    });
+    const runningHiddenSession = createSession('hidden-running', workspace.id);
+    const visibleSession = createSession('visible-active', workspace.id);
+    queryClient.setQueryData(
+      ['session', runningHiddenSession.id],
+      runningHiddenSession
+    );
+    queryClient.setQueryData(['session', visibleSession.id], visibleSession);
+
+    const allSummarySessions = [
+      ...hiddenSessions.map((session) => ({
+        ...session,
+        taskId: session.task_id ?? null,
+        isRunning: false,
+        queueStatus: null,
+        displayName: session.id,
+      })),
+      {
+        ...runningHiddenSession,
+        taskId: runningHiddenSession.task_id ?? null,
+        isRunning: true,
+        queueStatus: null,
+        displayName: runningHiddenSession.id,
+      },
+      {
+        ...visibleSession,
+        taskId: visibleSession.task_id ?? null,
+        isRunning: false,
+        queueStatus: null,
+        displayName: visibleSession.id,
+      },
+    ];
+    const stableSelectSession = vi.fn();
+    useWorkspaceSessionsMock.mockReturnValue({
+      sessions: allSummarySessions,
+      selectedSession: visibleSession,
+      selectedSessionId: visibleSession.id,
+      selectSession: stableSelectSession,
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: false,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    });
+
+    const intersectionObservers = new Map<
+      Element,
+      IntersectionObserverCallback
+    >();
+    const originalIntersectionObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class MockIntersectionObserver {
+      private callback: IntersectionObserverCallback;
+      constructor(callback: IntersectionObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        intersectionObservers.set(target, this.callback);
+      }
+      unobserve(target: Element) {
+        intersectionObservers.delete(target);
+      }
+      disconnect() {
+        for (const [el, cb] of intersectionObservers.entries()) {
+          if (cb === this.callback) {
+            intersectionObservers.delete(el);
+          }
+        }
+      }
+    } as unknown as typeof IntersectionObserver;
+
+    function LruHarness({
+      mountedHiddenCount,
+      revealFirstHidden,
+    }: {
+      mountedHiddenCount: number;
+      revealFirstHidden: boolean;
+    }) {
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <KanbanSessionConversationPlacementProvider>
+              <div data-testid="visible-slot">
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={visibleSession.id}
+                  interactive={true}
+                />
+              </div>
+              <div
+                data-testid="running-hidden-slot"
+                style={{ display: 'none' }}
+              >
+                <KanbanSessionConversationView
+                  workspaceId={workspace.id}
+                  sessionId={runningHiddenSession.id}
+                  interactive={true}
+                />
+              </div>
+              {hiddenSessions
+                .slice(0, mountedHiddenCount)
+                .map((session, index) => (
+                  <div
+                    key={session.id}
+                    data-testid={`hidden-slot-${index}`}
+                    style={
+                      index === 0 && revealFirstHidden
+                        ? undefined
+                        : { display: 'none' }
+                    }
+                  >
+                    <KanbanSessionConversationView
+                      workspaceId={workspace.id}
+                      sessionId={session.id}
+                      interactive={true}
+                    />
+                  </div>
+                ))}
+            </KanbanSessionConversationPlacementProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+    }
+
+    virtualizedListRenderLogsPanel.enabled = true;
+    try {
+
+      // First mount visible + running-hidden + 1 hidden slot so we can attach a
+      // scroller with scrollTop on hidden-0 while it is still mounted.
+      const { rerender } = render(
+        <LruHarness mountedHiddenCount={1} revealFirstHidden={false} />
+      );
+      const hidden0List = screen
+        .getByTestId('hidden-slot-0')
+        .querySelector('[data-testid="virtualized-list"]');
+      expect(hidden0List).not.toBeNull();
+      const hidden0Logs = hidden0List?.querySelector<HTMLElement>(
+        '[data-panel="conversation-logs"]'
+      );
+      expect(hidden0Logs).not.toBeNull();
+      hidden0Logs!.scrollTop = 920;
+
+      // Now mount all hiddenCount (> MAX_INACTIVE_HIDDEN_PORTALS) hidden slots.
+      rerender(
+        <LruHarness
+          mountedHiddenCount={hiddenCount}
+          revealFirstHidden={false}
+        />
+      );
+
+      // Visible slot and running hidden slot MUST remain mounted.
+      expect(
+        screen
+          .getByTestId('visible-slot')
+          .querySelector('[data-testid="virtualized-list"]')
+      ).not.toBeNull();
+      expect(
+        screen
+          .getByTestId('running-hidden-slot')
+          .querySelector('[data-testid="virtualized-list"]')
+      ).not.toBeNull();
+
+      // Oldest 3 inactive hidden slots (hidden-0..hidden-2) must be evicted.
+      for (let i = 0; i < 3; i += 1) {
+        expect(
+          screen
+            .getByTestId(`hidden-slot-${i}`)
+            .querySelector('[data-testid="virtualized-list"]')
+        ).toBeNull();
+      }
+      // Newest MAX_INACTIVE_HIDDEN_PORTALS hidden slots remain mounted.
+      for (let i = 3; i < hiddenCount; i += 1) {
+        expect(
+          screen
+            .getByTestId(`hidden-slot-${i}`)
+            .querySelector('[data-testid="virtualized-list"]')
+        ).not.toBeNull();
+      }
+
+      // Reveal hidden-0 and trigger its IntersectionObserver -> portal resurrects cleanly.
+      rerender(
+        <LruHarness
+          mountedHiddenCount={hiddenCount}
+          revealFirstHidden={true}
+        />
+      );
+      const slot0Target = screen
+        .getByTestId('hidden-slot-0')
+        .firstElementChild as Element;
+      const observerCb = intersectionObservers.get(slot0Target);
+      expect(observerCb).toBeDefined();
+      act(() => {
+        observerCb?.(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        );
+      });
+
+      const resurrectedList = screen
+        .getByTestId('hidden-slot-0')
+        .querySelector('[data-testid="virtualized-list"]');
+      expect(resurrectedList).not.toBeNull();
+      expect(resurrectedList).toHaveTextContent(`${workspace.id}:hidden-0`);
+      const resurrectedLogs = resurrectedList?.querySelector<HTMLElement>(
+        '[data-panel="conversation-logs"]'
+      );
+      expect(resurrectedLogs).not.toBeNull();
+      expect(resurrectedLogs?.scrollTop).toBe(920);
+    } finally {
+      virtualizedListRenderLogsPanel.enabled = false;
+      globalThis.IntersectionObserver = originalIntersectionObserver;
+    }
+  });
+
+  it('renders the back-to-bottom button without backdrop-filter tahoe-popover class', () => {
+    const workspace = createWorkspace('workspace-back-to-bottom');
+    const session = createSession('session-back-to-bottom', workspace.id);
+    useWorkspaceSessionsMock.mockReturnValue({
+      sessions: [session],
+      selectedSession: session,
+      selectedSessionId: session.id,
+      selectSession: vi.fn(),
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: false,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+    queryClient.setQueryData(['session', session.id], session);
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KanbanSessionConversationPlacementProvider>
+            <KanbanSessionConversationView
+              workspaceId={workspace.id}
+              sessionId={session.id}
+              interactive={true}
+            />
+          </KanbanSessionConversationPlacementProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    act(() => {
+      virtualizedListAtBottomHandlers.latest?.(false);
+    });
+
+    const backToBottomButton = screen.getByRole('button');
+    expect(backToBottomButton.className).not.toContain('tahoe-popover');
   });
 });

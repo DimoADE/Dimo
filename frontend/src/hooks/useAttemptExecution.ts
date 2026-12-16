@@ -8,8 +8,15 @@ import {
 import { useExecutionProcessesContext } from '@/contexts/ExecutionProcessesContext';
 import type { AttemptData } from '@/lib/types';
 import type { ExecutionProcess } from 'shared/types';
-import { useAgentWorkbench } from '@/features/agents/useAgentWorkbench';
+import { useAgentWorkbenchSessionSelector } from '@/features/agents/useAgentWorkbench';
+import type { AgentWorkbenchSessionState } from '@/features/agents/store';
 import { conversationApi } from '@/features/conversation/conversationApi';
+
+function selectIsAgentPromptRunning(
+  sessionState: AgentWorkbenchSessionState
+): boolean {
+  return Boolean(sessionState.session?.active_prompt_id);
+}
 
 export function useAttemptExecution(
   attemptId?: string,
@@ -20,10 +27,10 @@ export function useAttemptExecution(
   const { isStopping, setIsStopping } = useTaskStopping(taskId || '');
   const { markStopToastSuppressed, clearStopToastSuppression } =
     useStopToastSuppression();
-  const { sessions: agentSessions } = useAgentWorkbench();
-  const agentSession = sessionId ? agentSessions[sessionId] : undefined;
-  const activeAgentPromptId = agentSession?.active_prompt_id ?? null;
-  const isAgentPromptRunning = Boolean(activeAgentPromptId);
+  const isAgentPromptRunning = useAgentWorkbenchSessionSelector(
+    sessionId,
+    selectIsAgentPromptRunning
+  );
 
   const {
     executionProcessesVisible: executionProcesses,

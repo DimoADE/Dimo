@@ -1,7 +1,10 @@
 import {
+  memo,
+  useCallback,
   useContext,
   useState,
   type CSSProperties,
+  type FocusEvent,
   type MouseEvent,
 } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -39,7 +42,7 @@ interface SessionMonitorCardProps {
   onHeaderContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
 }
 
-export function SessionMonitorCard({
+export const SessionMonitorCard = memo(function SessionMonitorCard({
   session,
   variant = 'monitor',
   selected = false,
@@ -54,6 +57,19 @@ export function SessionMonitorCard({
   const queryClient = useContext(QueryClientContext);
   const isCanvas = variant === 'canvas';
   const [hasFocusWithin, setHasFocusWithin] = useState(false);
+  const handleFocusCapture = useCallback(() => {
+    if (!isCanvas) return;
+    setHasFocusWithin((prev) => (prev ? prev : true));
+  }, [isCanvas]);
+  const handleBlurCapture = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (!isCanvas) return;
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        setHasFocusWithin((prev) => (prev ? false : prev));
+      }
+    },
+    [isCanvas]
+  );
   const attention = sessionAttentionKind(session);
   const canvasSlotHue =
     isCanvas && typeof slotIndex === 'number'
@@ -89,12 +105,8 @@ export function SessionMonitorCard({
             ? 'session-monitor-slot-error rounded-lg hover:bg-[var(--surface-control-hover)]'
             : cn('rounded-lg', monitorSlotHue && 'session-monitor-slotted')
       )}
-      onFocusCapture={() => setHasFocusWithin(true)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setHasFocusWithin(false);
-        }
-      }}
+      onFocusCapture={handleFocusCapture}
+      onBlurCapture={handleBlurCapture}
       onPointerDownCapture={() => {
         if (
           !isCanvas ||
@@ -233,4 +245,4 @@ export function SessionMonitorCard({
       </div>
     </div>
   );
-}
+});

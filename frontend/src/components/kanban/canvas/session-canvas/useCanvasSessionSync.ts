@@ -27,6 +27,7 @@ import {
   retainUnconfirmedCanvasSessions,
   reuseSetIfEqual,
   reuseStringListIfEqual,
+  type SessionCanvasNode,
 } from '../canvasModel';
 import {
   clearCanvasSessionSlotIdsIfCurrent,
@@ -112,11 +113,15 @@ export function useCanvasSessionSync({
     previousLiveSessionsRef.current = displaySessions;
   }
 
-  const liveIds = reuseSetIfEqual(
-    liveIdsRef.current,
-    new Set(displaySessions.map((session) => session.id))
-  );
-  liveIdsRef.current = liveIds;
+  const liveIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const session of displaySessions) {
+      next.add(session.id);
+    }
+    const stable = reuseSetIfEqual(liveIdsRef.current, next);
+    liveIdsRef.current = stable;
+    return stable;
+  }, [displaySessions]);
 
   if (sessionsReady && liveIds.size > 0) {
     if (observedLiveIdsRef.current === null) {
@@ -164,11 +169,14 @@ export function useCanvasSessionSync({
     );
   }, [documentState.nodes, heldSessionIds, liveIds, sessionsReady]);
 
-  const allPlacedSessionIds = reuseStringListIfEqual(
-    placedSessionIdsRef.current,
-    placedCanvasSessionIds(nodes)
-  );
-  placedSessionIdsRef.current = allPlacedSessionIds;
+  const allPlacedSessionIds = useMemo(() => {
+    const stable = reuseStringListIfEqual(
+      placedSessionIdsRef.current,
+      placedCanvasSessionIds(nodes)
+    );
+    placedSessionIdsRef.current = stable;
+    return stable;
+  }, [nodes]);
   const publishedSlotIdsRef = useRef<readonly string[]>(allPlacedSessionIds);
 
   const runningSessionIds = useMemo(() => {
@@ -342,12 +350,11 @@ export function useCanvasSessionSync({
   }, [nodes, onPresentIdsChange]);
 
   useEffect(() => {
-    const allPlacedIds = placedCanvasSessionIds(nodes);
-    const key = allPlacedIds.join('\0');
+    const key = allPlacedSessionIds.join('\0');
     if (key === windowIdsKeyRef.current) return;
     windowIdsKeyRef.current = key;
-    onWindowSessionIdsChange?.(allPlacedIds);
-  }, [nodes, onWindowSessionIdsChange]);
+    onWindowSessionIdsChange?.([...allPlacedSessionIds]);
+  }, [allPlacedSessionIds, onWindowSessionIdsChange]);
 
   useEffect(() => {
     publishedSlotIdsRef.current = allPlacedSessionIds;
@@ -361,15 +368,48 @@ export function useCanvasSessionSync({
     []
   );
 
-  const presentSessionIds = useCallback(
-    () =>
-      new Set(
-        documentRef.current.nodes
-          .filter(isSessionNode)
-          .map((node) => node.sessionId)
-      ),
-    [documentRef]
-  );
+  const presentSessionIdsRef = useRef<Set<string>>(new Set());
+  const presentSessionIdsSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const node of documentState.nodes) {
+      if (isSessionNode(node)) ids.add(node.sessionId);
+    }
+    const stable = reuseSetIfEqual(
+      presentSessionIdsRef.current,
+      ids
+    ) as Set<string>;
+    presentSessionIdsRef.current = stable;
+    return stable;
+  }, [documentState.nodes]);
+
+  const presentSessionIdsCacheRef = useRef<{
+    nodes: readonly SessionCanvasNode[];
+    ids: Set<string>;
+  }>({ nodes: documentState.nodes, ids: presentSessionIdsSet });
+  if (presentSessionIdsCacheRef.current.nodes !== documentState.nodes) {
+    presentSessionIdsCacheRef.current = {
+      nodes: documentState.nodes,
+      ids: presentSessionIdsSet,
+    };
+  }
+
+  const presentSessionIds = useCallback(() => {
+    const currentNodes = documentRef.current.nodes;
+    if (presentSessionIdsCacheRef.current.nodes === currentNodes) {
+      return presentSessionIdsCacheRef.current.ids;
+    }
+    const ids = new Set<string>();
+    for (const node of currentNodes) {
+      if (isSessionNode(node)) ids.add(node.sessionId);
+    }
+    const stable = reuseSetIfEqual(
+      presentSessionIdsRef.current,
+      ids
+    ) as Set<string>;
+    presentSessionIdsRef.current = stable;
+    presentSessionIdsCacheRef.current = { nodes: currentNodes, ids: stable };
+    return stable;
+  }, [documentRef]);
 
   const holdSessionId = useCallback((sessionId: string) => {
     if (heldSessionIdsRef.current.has(sessionId)) return;
@@ -390,6 +430,7 @@ export function useCanvasSessionSync({
     reviewSessionIds,
     sessionStoreRef,
     presentSessionIds,
+    presentSessionIdsSet,
     holdSessionId,
     syncSelectedSession,
   };

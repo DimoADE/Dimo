@@ -234,10 +234,13 @@ export function useTimelineTurnActions({
     ]
   );
 
+  const userOrdinalByTurnIdRef = useRef(userOrdinalByTurnId);
+  userOrdinalByTurnIdRef.current = userOrdinalByTurnId;
+
   const handleUndoTurnChanges = useCallback(
     async (turnId: string) => {
       const session = attempt.session;
-      const ordinal = userOrdinalByTurnId.get(turnId);
+      const ordinal = userOrdinalByTurnIdRef.current.get(turnId);
       if (!session || ordinal === undefined) return;
 
       let previewFiles: ConversationFileChange[] = [];
@@ -297,7 +300,7 @@ export function useTimelineTurnActions({
         toast.error(getErrorMessage(error));
       }
     },
-    [attempt.session, t, userOrdinalByTurnId]
+    [attempt.session, t]
   );
 
   const handleRetry = useCallback(

@@ -1,0 +1,44 @@
+{
+  "name": "@dimoai/plugin-cli",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Build, validate, test, link, and package Dimo plugins",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DimoADE/Dimo.git",
+    "directory": "packages/plugin-cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "dimo-plugin": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@module-federation/vite": "^1.9.0",
+    "@dimoai/plugin-sdk": "workspace:*",
+    "adm-zip": "^0.6.1",
+    "esbuild": "^0.25.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "vite": "^6.3.0"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^26.1.2",
+    "typescript": "^5.9.2",
+    "vitest": "^2.1.9"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

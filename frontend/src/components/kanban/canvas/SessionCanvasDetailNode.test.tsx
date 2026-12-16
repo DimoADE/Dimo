@@ -84,11 +84,15 @@ vi.mock('@xyflow/react', () => ({
   Handle: () => null,
   Position: { Left: 'left', Right: 'right', Top: 'top', Bottom: 'bottom' },
   NodeResizer: ({
+    isVisible,
+    autoScale,
     onResize,
     onResizeEnd,
     lineClassName,
     handleClassName,
   }: {
+    isVisible?: boolean;
+    autoScale?: boolean;
     onResize?: (
       event: unknown,
       params: { x: number; y: number; width: number; height: number }
@@ -100,7 +104,11 @@ vi.mock('@xyflow/react', () => ({
     lineClassName?: string;
     handleClassName?: string;
   }) => (
-    <div>
+    <div
+      data-testid="mock-node-resizer"
+      data-visible={String(isVisible ?? true)}
+      data-auto-scale={String(autoScale ?? true)}
+    >
       <span data-testid="resize-line-class">{lineClassName}</span>
       <span data-testid="resize-handle-class">{handleClassName}</span>
       <button
@@ -361,5 +369,204 @@ describe('SessionCanvasDetailNode', () => {
     const favicon = screen.getByTestId('workspace-tab-favicon');
     expect(iconWrapper).toHaveClass('h-3.5', 'w-3.5', 'shrink-0');
     expect(favicon).toHaveClass('h-full', 'w-full', 'object-contain');
+  });
+
+  it('only shows NodeResizer when selected and disables autoScale on session and panel windows', () => {
+    const { rerender } = render(
+      <SessionCanvasDetailNode
+        id="session-session-1"
+        data={{ sessionId: 'session-1', instanceId: 'session-1' }}
+        selected={false}
+        type="sessionDetail"
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+      />
+    );
+
+    const sessionResizer = screen.getByTestId('mock-node-resizer');
+    expect(sessionResizer).toHaveAttribute('data-visible', 'false');
+    expect(sessionResizer).toHaveAttribute('data-auto-scale', 'false');
+
+    rerender(
+      <SessionCanvasDetailNode
+        id="session-session-1"
+        data={{ sessionId: 'session-1', instanceId: 'session-1' }}
+        selected
+        type="sessionDetail"
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+      />
+    );
+
+    expect(screen.getByTestId('mock-node-resizer')).toHaveAttribute(
+      'data-visible',
+      'true'
+    );
+    expect(screen.getByTestId('mock-node-resizer')).toHaveAttribute(
+      'data-auto-scale',
+      'false'
+    );
+  });
+
+  it('switches non-selected session windows to low-zoom LOD facade while keeping selected windows live and restoring on zoom-in', () => {
+    const { rerender } = render(
+      <SessionCanvasDetailNode
+        id="session-session-1"
+        data={{
+          sessionId: 'session-1',
+          instanceId: 'session-1',
+          lowZoomLod: true,
+        }}
+        selected={false}
+        type="sessionDetail"
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+      />
+    );
+
+    // Non-selected low-zoom session window renders lightweight facade instead of SessionMonitorCard.
+    expect(
+      screen.getByTestId('canvas-session-low-zoom-lod')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-session-lod-body')).toBeInTheDocument();
+    expect(screen.queryByTestId('mock-session-header')).not.toBeInTheDocument();
+
+    // Selecting the window immediately restores the live SessionMonitorCard even while lowZoomLod is true.
+    rerender(
+      <SessionCanvasDetailNode
+        id="session-session-1"
+        data={{
+          sessionId: 'session-1',
+          instanceId: 'session-1',
+          lowZoomLod: true,
+        }}
+        selected
+        type="sessionDetail"
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+      />
+    );
+
+    expect(
+      screen.queryByTestId('canvas-session-low-zoom-lod')
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('mock-session-header')).toBeInTheDocument();
+
+    // Zooming back in (lowZoomLod=false) keeps the live SessionMonitorCard even when unselected.
+    rerender(
+      <SessionCanvasDetailNode
+        id="session-session-1"
+        data={{
+          sessionId: 'session-1',
+          instanceId: 'session-1',
+          lowZoomLod: false,
+        }}
+        selected={false}
+        type="sessionDetail"
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+      />
+    );
+
+    expect(
+      screen.queryByTestId('canvas-session-low-zoom-lod')
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('mock-session-header')).toBeInTheDocument();
+  });
+
+  it('keeps panel window body mounted with content-visibility hidden during low-zoom LOD', () => {
+    const { rerender } = render(
+      <TooltipProvider>
+        <SessionCanvasDetailNode
+          id="panel-term-1"
+          data={{
+            sessionId: '',
+            instanceId: 'term-1',
+            panelId: 'terminal:1',
+            panelComponent: 'terminal',
+            panelTitle: 'Terminal',
+            lowZoomLod: true,
+          }}
+          selected={false}
+          type="sessionDetail"
+          dragging={false}
+          draggable
+          selectable
+          deletable
+          zIndex={1}
+          isConnectable={false}
+          positionAbsoluteX={0}
+          positionAbsoluteY={0}
+        />
+      </TooltipProvider>
+    );
+
+    expect(screen.getByTestId('mock-panel-body')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-panel-body-wrapper')).toHaveAttribute(
+      'data-canvas-content-hidden',
+      'true'
+    );
+    expect(screen.getByTestId('canvas-node-header')).toBeInTheDocument();
+
+    rerender(
+      <TooltipProvider>
+        <SessionCanvasDetailNode
+          id="panel-term-1"
+          data={{
+            sessionId: '',
+            instanceId: 'term-1',
+            panelId: 'terminal:1',
+            panelComponent: 'terminal',
+            panelTitle: 'Terminal',
+            lowZoomLod: false,
+          }}
+          selected={false}
+          type="sessionDetail"
+          dragging={false}
+          draggable
+          selectable
+          deletable
+          zIndex={1}
+          isConnectable={false}
+          positionAbsoluteX={0}
+          positionAbsoluteY={0}
+        />
+      </TooltipProvider>
+    );
+
+    expect(screen.getByTestId('mock-panel-body')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('canvas-panel-body-wrapper')
+    ).not.toHaveAttribute('data-canvas-content-hidden');
   });
 });

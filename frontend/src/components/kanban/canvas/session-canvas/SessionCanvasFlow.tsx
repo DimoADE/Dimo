@@ -81,6 +81,20 @@ import { useCanvasWorkspaceState } from './useCanvasWorkspaceState';
 
 export const CANVAS_OFFSCREEN_CULL_MARGIN_PX = 480;
 export const CANVAS_OFFSCREEN_LEAVE_MARGIN_PX = 840;
+export const CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD = 0.35;
+export const CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD = 0.38;
+
+function arraysShallowEqualNodes(
+  a: readonly Node[],
+  b: readonly Node[]
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 export function isLiveCanvasNode(
   node: SessionCanvasNode,
@@ -109,6 +123,7 @@ export interface MarkOffscreenNodesInput {
   leaveMarginPx?: number;
   dragActive?: boolean;
   previousMarkedById?: ReadonlyMap<string, Node>;
+  previousResult?: Node[];
 }
 
 /**
@@ -120,12 +135,16 @@ export interface MarkOffscreenNodesInput {
  * detail nodes receive `data.contentHidden = true` so the browser can skip paint
  * while preserving live React/terminal/webview state.
  *
+ * Non-selected expanded windows also receive `data.lowZoomLod = true` below
+ * `CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD` (exiting at `>= CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD`)
+ * so zoomed-out overviews avoid rendering heavy conversation subtrees.
+ *
  * Uses enter/leave hysteresis (`marginPx` vs `leaveMarginPx`) so cards near the
  * viewport boundary do not thrash mount/unmount during small pans.
  *
- * When `dragActive` is true, existing off-screen and content-hidden state is
- * preserved instead of mass-mounting every off-screen card on drag start
- * (selected/dragged cards are already kept live via `selectedIds`).
+ * When `dragActive` is true, existing off-screen, content-hidden, and low-zoom
+ * LOD state is preserved instead of mass-mounting every off-screen card on drag
+ * start (selected/dragged cards are already kept live via `selectedIds`).
  */
 export function markOffscreenNonLiveFlowNodes({
   flowNodes,
@@ -138,6 +157,7 @@ export function markOffscreenNonLiveFlowNodes({
   leaveMarginPx = Math.max(marginPx, CANVAS_OFFSCREEN_LEAVE_MARGIN_PX),
   dragActive = false,
   previousMarkedById,
+  previousResult,
 }: MarkOffscreenNodesInput): Node[] {
   if (
     !viewport ||
@@ -148,7 +168,11 @@ export function markOffscreenNonLiveFlowNodes({
   ) {
     let anyChanged = false;
     const cleared = flowNodes.map((node) => {
-      if (!node.data?.offscreen && !node.data?.contentHidden) {
+      if (
+        !node.data?.offscreen &&
+        !node.data?.contentHidden &&
+        !node.data?.lowZoomLod
+      ) {
         return node;
       }
       anyChanged = true;
@@ -158,16 +182,28 @@ export function markOffscreenNonLiveFlowNodes({
           ...node.data,
           offscreen: false,
           contentHidden: false,
+          lowZoomLod: false,
         },
       };
     });
-    return anyChanged ? cleared : flowNodes;
+    const candidate = anyChanged ? cleared : flowNodes;
+    if (previousResult && arraysShallowEqualNodes(candidate, previousResult)) {
+      return previousResult;
+    }
+    return candidate;
   }
+
+  const resolvedPreviousById =
+    previousMarkedById ??
+    (previousResult && previousResult.length > 0
+      ? new Map(previousResult.map((node) => [node.id, node]))
+      : undefined);
 
   const offscreenIds = new Set<string>();
   const contentHiddenIds = new Set<string>();
+  const lowZoomLodIds = new Set<string>();
 
-  if (dragActive && previousMarkedById) {
+  if (dragActive && resolvedPreviousById) {
     for (const model of layoutNodes) {
       if (isGroupNode(model)) {
         continue;
@@ -175,9 +211,12 @@ export function markOffscreenNonLiveFlowNodes({
       if (selectedIds.has(model.id)) {
         continue;
       }
-      const prevNode = previousMarkedById.get(`session-${model.id}`);
+      const prevNode = resolvedPreviousById.get(`session-${model.id}`);
       if (!prevNode) {
         continue;
+      }
+      if (model.expanded && prevNode.data?.lowZoomLod) {
+        lowZoomLodIds.add(model.id);
       }
       if (isLiveCanvasNode(model, runningSessionIds)) {
         if (model.expanded && prevNode.data?.contentHidden) {
@@ -236,7 +275,17 @@ export function markOffscreenNonLiveFlowNodes({
         continue;
       }
 
-      const prevNode = previousMarkedById?.get(`session-${model.id}`);
+      const prevNode = resolvedPreviousById?.get(`session-${model.id}`);
+      if (model.expanded) {
+        const wasLowZoomLod = Boolean(prevNode?.data?.lowZoomLod);
+        const nextLowZoomLod = wasLowZoomLod
+          ? viewport.zoom < CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD
+          : viewport.zoom < CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD;
+        if (nextLowZoomLod) {
+          lowZoomLodIds.add(model.id);
+        }
+      }
+
       if (isLiveCanvasNode(model, runningSessionIds)) {
         if (!model.expanded) {
           continue;
@@ -272,17 +321,20 @@ export function markOffscreenNonLiveFlowNodes({
     const nextContentHidden = instanceId
       ? contentHiddenIds.has(instanceId)
       : false;
+    const nextLowZoomLod = instanceId ? lowZoomLodIds.has(instanceId) : false;
     if (
       Boolean(node.data?.offscreen) === nextOffscreen &&
-      Boolean(node.data?.contentHidden) === nextContentHidden
+      Boolean(node.data?.contentHidden) === nextContentHidden &&
+      Boolean(node.data?.lowZoomLod) === nextLowZoomLod
     ) {
       return node;
     }
-    const prevMarked = previousMarkedById?.get(node.id);
+    const prevMarked = resolvedPreviousById?.get(node.id);
     if (
       prevMarked &&
       Boolean(prevMarked.data?.offscreen) === nextOffscreen &&
       Boolean(prevMarked.data?.contentHidden) === nextContentHidden &&
+      Boolean(prevMarked.data?.lowZoomLod) === nextLowZoomLod &&
       prevMarked.position.x === node.position.x &&
       prevMarked.position.y === node.position.y &&
       prevMarked.width === node.width &&
@@ -291,6 +343,8 @@ export function markOffscreenNonLiveFlowNodes({
       prevMarked.zIndex === node.zIndex &&
       prevMarked.hidden === node.hidden &&
       prevMarked.type === node.type &&
+      prevMarked.parentId === node.parentId &&
+      prevMarked.dragHandle === node.dragHandle &&
       prevMarked.className === node.className &&
       prevMarked.data?.instanceId === node.data?.instanceId &&
       prevMarked.data?.sessionId === node.data?.sessionId &&
@@ -311,11 +365,16 @@ export function markOffscreenNonLiveFlowNodes({
         ...node.data,
         offscreen: nextOffscreen,
         contentHidden: nextContentHidden,
+        lowZoomLod: nextLowZoomLod,
       },
     };
   });
 
-  return anyChanged ? nextNodes : flowNodes;
+  const candidate = anyChanged ? nextNodes : flowNodes;
+  if (previousResult && arraysShallowEqualNodes(candidate, previousResult)) {
+    return previousResult;
+  }
+  return candidate;
 }
 
 export function SessionCanvasFlow({
@@ -488,6 +547,7 @@ export function SessionCanvasFlow({
     () => workspace.documentState.viewport ?? null
   );
   const previousMarkedNodesRef = useRef<Map<string, Node>>(new Map());
+  const previousMarkedResultRef = useRef<Node[] | undefined>(undefined);
   const appliedViewportSyncEpochRef = useRef(workspace.viewportSyncEpoch);
 
   useLayoutEffect(() => {
@@ -571,6 +631,7 @@ export function SessionCanvasFlow({
     zoomRef: workspace.zoomRef,
     marqueeSelectingRef,
     onMarqueeSelectionEnd: sessionSync.syncSelectedSession,
+    onDragActiveChange: viewportPan.setDragMinimapSuspended,
     nodes: sessionSync.nodes,
     allPlacedSessionIds: sessionSync.allPlacedSessionIds,
     runningSessionIds: sessionSync.runningSessionIds,
@@ -770,12 +831,16 @@ export function SessionCanvasFlow({
       surfaceSize,
       dragActive: dragActiveNow,
       previousMarkedById: previousMarkedNodesRef.current,
+      previousResult: previousMarkedResultRef.current,
     });
-    const nextMap = new Map<string, Node>();
-    for (const node of marked) {
-      nextMap.set(node.id, node);
+    if (marked !== previousMarkedResultRef.current) {
+      const nextMap = new Map<string, Node>();
+      for (const node of marked) {
+        nextMap.set(node.id, node);
+      }
+      previousMarkedNodesRef.current = nextMap;
+      previousMarkedResultRef.current = marked;
     }
-    previousMarkedNodesRef.current = nextMap;
     return marked;
   }, [
     dragActiveNow,
@@ -939,6 +1004,9 @@ export function SessionCanvasFlow({
             <CanvasModifierWheelZoom
               minZoom={CANVAS_MIN_ZOOM}
               maxZoom={CANVAS_MAX_ZOOM}
+              getLiveViewport={viewportPan.getLiveViewport}
+              onZoomFrame={viewportPan.applyDirectDomZoom}
+              onZoomSettle={viewportPan.settleDirectDomZoom}
             />
             <CanvasDotBackground
               ref={dotBackgroundRef}
@@ -947,16 +1015,16 @@ export function SessionCanvasFlow({
               className="canvas-dots"
             />
             <CanvasAlignGuidesPortal
-              alignGuides={drag.alignGuides}
-              zoom={workspace.zoomRef.current}
+              alignGuidesStore={drag.alignGuidesStore}
+              zoomRef={workspace.zoomRef}
             />
-            {links.sessionLinks.length > 0 || links.connectingState ? (
+            {links.sessionLinks.length > 0 || links.isConnecting ? (
               <CanvasLinksLayer
                 activeCanvasId={workspace.workspaceState.activeCanvasId}
                 layoutNodes={drag.layoutNodes}
                 dragOverlayStore={drag.dragOverlayStore}
                 sessionLinks={links.sessionLinks}
-                connectingState={links.connectingState}
+                connectingStore={links.connectingStore}
                 disconnectLinkLabel={t('hubCanvas.disconnectLink')}
                 onDisconnectLink={links.disconnectLink}
               />
@@ -1029,17 +1097,19 @@ export function SessionCanvasFlow({
           <CanvasEmptyState onImportRecent={() => setImportMode('recent')} />
         ) : null}
 
-        <ImportRecentSessionsDialog
-          open={importMode != null}
-          mode={importMode ?? 'recent'}
-          projectName={projectName}
-          sessions={sessions}
-          presentSessionIds={sessionSync.presentSessionIds()}
-          onOpenChange={(open) => {
-            if (!open) setImportMode(null);
-          }}
-          onImport={actions.importSessions}
-        />
+        {importMode != null ? (
+          <ImportRecentSessionsDialog
+            open
+            mode={importMode}
+            projectName={projectName}
+            sessions={sessions}
+            presentSessionIds={sessionSync.presentSessionIdsSet}
+            onOpenChange={(open) => {
+              if (!open) setImportMode(null);
+            }}
+            onImport={actions.importSessions}
+          />
+        ) : null}
 
         {selectionMenu ? (
           <ProductContextMenu

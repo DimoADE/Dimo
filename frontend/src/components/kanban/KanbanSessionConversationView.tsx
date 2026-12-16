@@ -47,7 +47,10 @@ import {
   resolveActiveSession,
   useWorkspaceSessions,
   type UseWorkspaceSessionsResult,
+  type WorkspaceSessionSummary,
 } from '@/hooks/useWorkspaceSessions';
+import { useOptionalAgentWorkbenchStore } from '@/features/agents/useAgentWorkbench';
+import type { AgentWorkbenchStore } from '@/features/agents/store';
 import { attemptsApi, sessionsApi } from '@/lib/api';
 import { buildSessionConversationKey } from '@/lib/conversationKeys';
 import {
@@ -89,10 +92,23 @@ interface KanbanSessionConversationViewProps {
   embedded?: boolean;
 }
 
+interface ConversationSurfaceSessionState {
+  listSession: WorkspaceSessionSummary | undefined;
+  hasSessions: boolean;
+  selectedSession: WorkspaceSessionSummary | undefined;
+  selectedSessionId: string | undefined;
+  selectSession: UseWorkspaceSessionsResult['selectSession'];
+  isLoading: boolean;
+  isNewSessionMode: boolean;
+}
+
 interface KanbanSessionConversationSurfaceProps
   extends KanbanSessionConversationViewProps {
-  sessionState: UseWorkspaceSessionsResult;
+  sessionState: ConversationSurfaceSessionState;
 }
+
+export const MAX_INACTIVE_HIDDEN_PORTALS = 8;
+const MAX_SAVED_SCROLL_KEYS = 64;
 
 type ConversationPlacementRecord = {
   key: string;
@@ -102,6 +118,8 @@ type ConversationPlacementRecord = {
   slots: Map<string, HTMLElement>;
   activeSlotId: string | null;
   savedScrollTops: WeakMap<HTMLElement, number>;
+  portalMounted: boolean;
+  lastActiveAt: number;
 };
 
 const CONVERSATION_LOGS_SELECTOR = '[data-panel="conversation-logs"]';
@@ -109,7 +127,8 @@ const CONVERSATION_LOGS_SELECTOR = '[data-panel="conversation-logs"]';
 function captureContainerScrollPositions(
   container: HTMLElement,
   savedScrollTops: WeakMap<HTMLElement, number>
-): void {
+): number | undefined {
+  let primaryScrollTop: number | undefined;
   const scrollers = container.querySelectorAll<HTMLElement>(
     CONVERSATION_LOGS_SELECTOR
   );
@@ -120,26 +139,43 @@ function captureContainerScrollPositions(
       scroller.scrollTop > 0
     ) {
       savedScrollTops.set(scroller, scroller.scrollTop);
+      if (primaryScrollTop === undefined) {
+        primaryScrollTop = scroller.scrollTop;
+      }
     }
+  }
+  return primaryScrollTop;
+}
+
+function recordSavedScrollTopForKey(
+  savedScrollTopByKey: Map<string, number>,
+  key: string,
+  scrollTop: number | undefined
+): void {
+  if (typeof scrollTop !== 'number' || scrollTop <= 0) {
+    return;
+  }
+  savedScrollTopByKey.delete(key);
+  savedScrollTopByKey.set(key, scrollTop);
+  while (savedScrollTopByKey.size > MAX_SAVED_SCROLL_KEYS) {
+    const oldestKey = savedScrollTopByKey.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    savedScrollTopByKey.delete(oldestKey);
   }
 }
 
-function attachPlacementContainer(
-  record: ConversationPlacementRecord,
-  target: HTMLElement
-): boolean {
-  if (record.container.parentElement === target) {
-    return false;
-  }
-  if (record.container.parentElement) {
-    captureContainerScrollPositions(record.container, record.savedScrollTops);
-  }
-  target.appendChild(record.container);
-  const scrollers = record.container.querySelectorAll<HTMLElement>(
+function restoreContainerScrollPositions(
+  container: HTMLElement,
+  savedScrollTops: WeakMap<HTMLElement, number>,
+  fallbackScrollTop?: number
+): void {
+  const scrollers = container.querySelectorAll<HTMLElement>(
     CONVERSATION_LOGS_SELECTOR
   );
   for (const scroller of scrollers) {
-    const savedScrollTop = record.savedScrollTops.get(scroller);
+    const savedScrollTop = savedScrollTops.get(scroller) ?? fallbackScrollTop;
     const event = new CustomEvent<ConversationPortalReattachedDetail>(
       CONVERSATION_PORTAL_REATTACHED_EVENT,
       {
@@ -162,6 +198,36 @@ function attachPlacementContainer(
         maxScroll > 0 ? Math.min(savedScrollTop, maxScroll) : savedScrollTop;
     }
   }
+}
+
+function captureAndRecordScroll(
+  record: ConversationPlacementRecord,
+  savedScrollTopByKey: Map<string, number>
+): void {
+  const captured = captureContainerScrollPositions(
+    record.container,
+    record.savedScrollTops
+  );
+  recordSavedScrollTopForKey(savedScrollTopByKey, record.key, captured);
+}
+
+function attachPlacementContainer(
+  record: ConversationPlacementRecord,
+  target: HTMLElement,
+  savedScrollTopByKey: Map<string, number>
+): boolean {
+  if (record.container.parentElement === target) {
+    return false;
+  }
+  if (record.container.parentElement) {
+    captureAndRecordScroll(record, savedScrollTopByKey);
+  }
+  target.appendChild(record.container);
+  restoreContainerScrollPositions(
+    record.container,
+    record.savedScrollTops,
+    savedScrollTopByKey.get(record.key)
+  );
   return true;
 }
 
@@ -180,26 +246,64 @@ type ConversationPlacementContextValue = {
   ) => void;
 };
 
-function areConversationSessionsEqual(
-  left: UseWorkspaceSessionsResult,
-  right: UseWorkspaceSessionsResult
+function areSessionSummariesEqual(
+  left: WorkspaceSessionSummary | undefined,
+  right: WorkspaceSessionSummary | undefined
 ): boolean {
   if (left === right) {
     return true;
   }
+  if (!left || !right) {
+    return false;
+  }
   return (
-    left.sessions === right.sessions &&
-    left.selectedSession === right.selectedSession &&
+    left.id === right.id &&
+    left.workspace_id === right.workspace_id &&
+    left.task_id === right.task_id &&
+    left.taskId === right.taskId &&
+    left.name === right.name &&
+    left.displayName === right.displayName &&
+    left.status === right.status &&
+    left.executor === right.executor &&
+    left.agent_id === right.agent_id &&
+    left.agentId === right.agentId &&
+    left.provider_instance_id === right.provider_instance_id &&
+    left.external_session_id === right.external_session_id &&
+    left.model === right.model &&
+    left.updated_at === right.updated_at &&
+    left.isRunning === right.isRunning &&
+    (left.queueStatus === right.queueStatus ||
+      (left.queueStatus?.status === right.queueStatus?.status &&
+        (left.queueStatus?.status !== 'queued' ||
+          (right.queueStatus?.status === 'queued' &&
+            left.queueStatus.messages.length ===
+              right.queueStatus.messages.length))))
+  );
+}
+
+function areConversationSessionsEqual(
+  left: ConversationSurfaceSessionState,
+  right: ConversationSurfaceSessionState,
+  ignoreSelection: boolean
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (
+    !areSessionSummariesEqual(left.listSession, right.listSession) ||
+    left.hasSessions !== right.hasSessions ||
+    left.selectSession !== right.selectSession ||
+    left.isLoading !== right.isLoading ||
+    left.isNewSessionMode !== right.isNewSessionMode
+  ) {
+    return false;
+  }
+  if (ignoreSelection) {
+    return true;
+  }
+  return (
     left.selectedSessionId === right.selectedSessionId &&
-    left.selectSession === right.selectSession &&
-    left.selectLatestSession === right.selectLatestSession &&
-    left.isLoading === right.isLoading &&
-    left.isNewSessionMode === right.isNewSessionMode &&
-    left.isPendingNewSessionMode === right.isPendingNewSessionMode &&
-    left.requestNewSession === right.requestNewSession &&
-    left.confirmNewSession === right.confirmNewSession &&
-    left.cancelNewSession === right.cancelNewSession &&
-    left.startNewSession === right.startNewSession
+    areSessionSummariesEqual(left.selectedSession, right.selectedSession)
   );
 }
 
@@ -210,6 +314,11 @@ function areConversationSurfacePropsEqual(
   if (left === right) {
     return true;
   }
+  const ignoreSelection =
+    !left.showSessionSelector &&
+    Boolean(left.sessionId) &&
+    !right.showSessionSelector &&
+    Boolean(right.sessionId);
   return (
     left.workspaceId === right.workspaceId &&
     left.sessionId === right.sessionId &&
@@ -223,7 +332,11 @@ function areConversationSurfacePropsEqual(
     left.conversationWidthMode === right.conversationWidthMode &&
     left.markViewed === right.markViewed &&
     left.embedded === right.embedded &&
-    areConversationSessionsEqual(left.sessionState, right.sessionState)
+    areConversationSessionsEqual(
+      left.sessionState,
+      right.sessionState,
+      ignoreSelection
+    )
   );
 }
 
@@ -339,20 +452,109 @@ function getPlacementSessionId(
   return sessionState.selectedSessionId;
 }
 
+function isPlacementRecordVisible(
+  record: ConversationPlacementRecord
+): boolean {
+  for (const target of record.slots.values()) {
+    if (isConversationSlotVisible(target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPlacementRecordRunning(
+  record: ConversationPlacementRecord,
+  workbenchStore: AgentWorkbenchStore | null
+): boolean {
+  if (record.props.sessionState.listSession?.isRunning) {
+    return true;
+  }
+  if (
+    !record.props.sessionId &&
+    record.props.sessionState.selectedSession?.isRunning
+  ) {
+    return true;
+  }
+  const resolvedSessionId =
+    record.props.sessionId ?? record.props.sessionState.selectedSessionId;
+  if (resolvedSessionId && workbenchStore) {
+    return Boolean(
+      workbenchStore.getSessionState(resolvedSessionId).session
+        ?.active_prompt_id
+    );
+  }
+  return false;
+}
+
 export function KanbanSessionConversationPlacementProvider({
   children,
 }: {
   children: ReactNode;
 }) {
+  const workbenchStore = useOptionalAgentWorkbenchStore();
+  const workbenchStoreRef = useRef(workbenchStore);
+  workbenchStoreRef.current = workbenchStore;
   const recordsRef = useRef(new Map<string, ConversationPlacementRecord>());
   const removalTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>()
   );
-  const [, setVersion] = useState(0);
+  const savedScrollTopByKeyRef = useRef(new Map<string, number>());
+  const pendingScrollRestoreKeysRef = useRef(new Set<string>());
+  const lruClockRef = useRef(0);
+  const [version, setVersion] = useState(0);
 
   const bumpVersion = useCallback(() => {
     setVersion((current) => current + 1);
   }, []);
+
+  const evictExcessInactivePortals = useCallback(
+    (protectedKey?: string): boolean => {
+      if (recordsRef.current.size <= MAX_INACTIVE_HIDDEN_PORTALS) {
+        return false;
+      }
+      let totalInactiveHidden = 0;
+      const evictable: ConversationPlacementRecord[] = [];
+      for (const record of recordsRef.current.values()) {
+        if (
+          !record.portalMounted ||
+          isPlacementRecordVisible(record) ||
+          isPlacementRecordRunning(record, workbenchStoreRef.current)
+        ) {
+          continue;
+        }
+        totalInactiveHidden += 1;
+        if (record.key !== protectedKey) {
+          evictable.push(record);
+        }
+      }
+      const excessCount = Math.min(
+        evictable.length,
+        totalInactiveHidden - MAX_INACTIVE_HIDDEN_PORTALS
+      );
+      if (excessCount <= 0) {
+        return false;
+      }
+      evictable.sort((left, right) => left.lastActiveAt - right.lastActiveAt);
+      for (let index = 0; index < excessCount; index += 1) {
+        const candidate = evictable[index];
+        captureAndRecordScroll(candidate, savedScrollTopByKeyRef.current);
+        candidate.container.remove();
+        candidate.portalMounted = false;
+        pendingScrollRestoreKeysRef.current.delete(candidate.key);
+        if (candidate.slots.size === 0) {
+          const timer = removalTimersRef.current.get(candidate.key);
+          if (timer) {
+            clearTimeout(timer);
+            removalTimersRef.current.delete(candidate.key);
+          }
+          recordsRef.current.delete(candidate.key);
+        }
+      }
+      return true;
+    },
+    []
+  );
 
   const mountSlot = useCallback<ConversationPlacementContextValue['mountSlot']>(
     (key, slotId, target, props) => {
@@ -362,9 +564,12 @@ export function KanbanSessionConversationPlacementProvider({
         removalTimersRef.current.delete(key);
       }
 
+      const slotVisible = isConversationSlotVisible(target);
       let record = recordsRef.current.get(key);
       const recordCreated = !record;
+      let portalResurrected = false;
       if (!record) {
+        lruClockRef.current += 1;
         record = {
           key,
           container: createPlacementContainer(),
@@ -373,8 +578,13 @@ export function KanbanSessionConversationPlacementProvider({
           slots: new Map(),
           activeSlotId: null,
           savedScrollTops: new WeakMap(),
+          portalMounted: true,
+          lastActiveAt: lruClockRef.current,
         };
         recordsRef.current.set(key, record);
+        if (savedScrollTopByKeyRef.current.has(key)) {
+          pendingScrollRestoreKeysRef.current.add(key);
+        }
       }
 
       const isNewSlot = !record.slots.has(slotId);
@@ -382,6 +592,17 @@ export function KanbanSessionConversationPlacementProvider({
       const prevActiveSlotId = record.activeSlotId;
       record.slotProps.set(slotId, props);
       record.slots.set(slotId, target);
+
+      if (!record.portalMounted && slotVisible) {
+        record.portalMounted = true;
+        portalResurrected = true;
+        lruClockRef.current += 1;
+        record.lastActiveAt = lruClockRef.current;
+        if (savedScrollTopByKeyRef.current.has(key)) {
+          pendingScrollRestoreKeysRef.current.add(key);
+        }
+      }
+
       // Visible new views (canvas window, workspace execution) take the
       // portal. Hidden/detached remounts — the canvas-hidden execution slot
       // after a workspace → canvas switch — must not steal it back.
@@ -397,6 +618,10 @@ export function KanbanSessionConversationPlacementProvider({
         })
       ) {
         record.activeSlotId = slotId;
+        if (slotVisible) {
+          lruClockRef.current += 1;
+          record.lastActiveAt = lruClockRef.current;
+        }
       }
       const activated = record.activeSlotId !== prevActiveSlotId;
       const nextProps = record.activeSlotId
@@ -408,17 +633,29 @@ export function KanbanSessionConversationPlacementProvider({
       );
       record.props = nextProps;
       const containerAttached =
+        record.portalMounted &&
         record.activeSlotId === slotId &&
-        attachPlacementContainer(record, target);
+        attachPlacementContainer(
+          record,
+          target,
+          savedScrollTopByKeyRef.current
+        );
+      const evicted =
+        recordCreated || portalResurrected
+          ? evictExcessInactivePortals(key)
+          : false;
       // Only bump when a new record appears or the active slot's props/target
       // changed. Registering an inactive hidden slot (e.g. background right
       // panel) must not re-render sibling conversation portals.
       if (
         recordCreated ||
-        activated ||
-        propsChanged ||
-        containerAttached ||
-        (record.activeSlotId === slotId && slotTargetChanged)
+        portalResurrected ||
+        evicted ||
+        (record.portalMounted &&
+          (activated ||
+            propsChanged ||
+            containerAttached ||
+            (record.activeSlotId === slotId && slotTargetChanged)))
       ) {
         bumpVersion();
       }
@@ -440,12 +677,26 @@ export function KanbanSessionConversationPlacementProvider({
             if (nextSlotProps) {
               currentRecord.props = nextSlotProps;
             }
-            attachPlacementContainer(currentRecord, nextSlot[1]);
+            if (currentRecord.portalMounted) {
+              attachPlacementContainer(
+                currentRecord,
+                nextSlot[1],
+                savedScrollTopByKeyRef.current
+              );
+            }
           }
         }
 
+        if (!currentRecord.portalMounted) {
+          if (currentRecord.slots.size === 0) {
+            recordsRef.current.delete(key);
+          }
+          return;
+        }
+
         if (currentRecord.slots.size > 0) {
-          if (wasActiveSlot) {
+          const evictedOnUnmount = evictExcessInactivePortals();
+          if (wasActiveSlot || evictedOnUnmount) {
             bumpVersion();
           }
           return;
@@ -456,11 +707,17 @@ export function KanbanSessionConversationPlacementProvider({
         // Keep the record briefly so a same-key slot (canvas / monitor) can
         // still adopt the tree.
         if (currentRecord.container.parentElement) {
-          captureContainerScrollPositions(
-            currentRecord.container,
-            currentRecord.savedScrollTops
-          );
+          captureAndRecordScroll(currentRecord, savedScrollTopByKeyRef.current);
           currentRecord.container.remove();
+        }
+
+        const evictedOnDetach = evictExcessInactivePortals();
+        if (!recordsRef.current.has(key)) {
+          bumpVersion();
+          return;
+        }
+        if (evictedOnDetach) {
+          bumpVersion();
         }
 
         const timer = setTimeout(() => {
@@ -477,7 +734,7 @@ export function KanbanSessionConversationPlacementProvider({
         removalTimersRef.current.set(key, timer);
       };
     },
-    [bumpVersion]
+    [bumpVersion, evictExcessInactivePortals]
   );
 
   const claimVisibleSlot = useCallback<
@@ -488,8 +745,33 @@ export function KanbanSessionConversationPlacementProvider({
       if (!record || !isConversationSlotVisible(target)) {
         return;
       }
+      if (!record.portalMounted) {
+        record.portalMounted = true;
+        lruClockRef.current += 1;
+        record.lastActiveAt = lruClockRef.current;
+        record.activeSlotId = slotId;
+        const nextSlotProps = record.slotProps.get(slotId);
+        if (nextSlotProps) {
+          record.props = nextSlotProps;
+        }
+        if (savedScrollTopByKeyRef.current.has(key)) {
+          pendingScrollRestoreKeysRef.current.add(key);
+        }
+        attachPlacementContainer(record, target, savedScrollTopByKeyRef.current);
+        evictExcessInactivePortals(key);
+        bumpVersion();
+        return;
+      }
       if (record.activeSlotId === slotId) {
-        if (attachPlacementContainer(record, target)) {
+        lruClockRef.current += 1;
+        record.lastActiveAt = lruClockRef.current;
+        if (
+          attachPlacementContainer(
+            record,
+            target,
+            savedScrollTopByKeyRef.current
+          )
+        ) {
           bumpVersion();
         }
         return;
@@ -500,15 +782,17 @@ export function KanbanSessionConversationPlacementProvider({
       if (activeTarget && isConversationSlotVisible(activeTarget)) {
         return;
       }
+      lruClockRef.current += 1;
+      record.lastActiveAt = lruClockRef.current;
       record.activeSlotId = slotId;
       const nextSlotProps = record.slotProps.get(slotId);
       if (nextSlotProps) {
         record.props = nextSlotProps;
       }
-      attachPlacementContainer(record, target);
+      attachPlacementContainer(record, target, savedScrollTopByKeyRef.current);
       bumpVersion();
     },
-    [bumpVersion]
+    [bumpVersion, evictExcessInactivePortals]
   );
 
   const updateSlotProps = useCallback<
@@ -528,10 +812,37 @@ export function KanbanSessionConversationPlacementProvider({
       }
 
       record.props = props;
+      if (!record.portalMounted) {
+        return;
+      }
       bumpVersion();
     },
     [bumpVersion]
   );
+
+  useLayoutEffect(() => {
+    if (pendingScrollRestoreKeysRef.current.size === 0) {
+      return;
+    }
+    const keys = Array.from(pendingScrollRestoreKeysRef.current);
+    pendingScrollRestoreKeysRef.current.clear();
+    for (const key of keys) {
+      const record = recordsRef.current.get(key);
+      const savedScrollTop = savedScrollTopByKeyRef.current.get(key);
+      if (
+        !record ||
+        !record.portalMounted ||
+        typeof savedScrollTop !== 'number'
+      ) {
+        continue;
+      }
+      restoreContainerScrollPositions(
+        record.container,
+        record.savedScrollTops,
+        savedScrollTop
+      );
+    }
+  }, [version]);
 
   useEffect(
     () => () => {
@@ -543,6 +854,8 @@ export function KanbanSessionConversationPlacementProvider({
         record.container.remove();
       }
       recordsRef.current.clear();
+      savedScrollTopByKeyRef.current.clear();
+      pendingScrollRestoreKeysRef.current.clear();
     },
     []
   );
@@ -561,13 +874,15 @@ export function KanbanSessionConversationPlacementProvider({
     <ConversationPlacementContext.Provider value={contextValue}>
       {children}
       {records.map((record) =>
-        createPortal(
-          <ConversationErrorBoundary resetKey={record.key}>
-            <KanbanSessionConversationSurface {...record.props} />
-          </ConversationErrorBoundary>,
-          record.container,
-          record.key
-        )
+        record.portalMounted
+          ? createPortal(
+              <ConversationErrorBoundary resetKey={record.key}>
+                <KanbanSessionConversationSurface {...record.props} />
+              </ConversationErrorBoundary>,
+              record.container,
+              record.key
+            )
+          : null
       )}
     </ConversationPlacementContext.Provider>
   );
@@ -592,7 +907,7 @@ const KanbanSessionConversationContent = memo(
     interactive: boolean;
     embedded?: boolean;
     requestedSessionLoading?: boolean;
-    sessionState: UseWorkspaceSessionsResult;
+    sessionState: ConversationSurfaceSessionState;
     showSessionSelector: boolean;
     onSessionCreated?: (session: {
       sessionId: string;
@@ -655,7 +970,7 @@ const KanbanSessionConversationContent = memo(
       !requestedSessionLoading &&
       !sessionState.isLoading &&
       !activeSession &&
-      sessionState.sessions.length === 0 &&
+      !sessionState.hasSessions &&
       !sessionState.isNewSessionMode;
     const requestedEmptyCreateRef = useRef(false);
 
@@ -762,7 +1077,7 @@ const KanbanSessionConversationContent = memo(
                             <div className="pointer-events-none relative z-20 h-0">
                               <button
                                 type="button"
-                                className="tahoe-popover pointer-events-auto absolute left-1/2 top-0 inline-flex h-9 w-9 -translate-x-1/2 -translate-y-[calc(100%+8px)] items-center justify-center rounded-full text-foreground/80 transition-colors hover:text-foreground"
+                                className="pointer-events-auto absolute left-1/2 top-0 inline-flex h-9 w-9 -translate-x-1/2 -translate-y-[calc(100%+8px)] items-center justify-center rounded-full border border-border/80 bg-[var(--surface-composer)] text-foreground/80 shadow-[var(--shadow-popover)] transition-colors hover:text-foreground"
                                 aria-label={t(
                                   'sessionConversationView.backToBottom'
                                 )}
@@ -860,9 +1175,7 @@ const KanbanSessionConversationSurface = memo(
       if (!sessionId) return;
       conversationApi.prefetchDetail(sessionId);
     }, [sessionId]);
-    const listSession = sessionId
-      ? sessionState.sessions.find((item) => item.id === sessionId)
-      : undefined;
+    const listSession = sessionState.listSession;
     const sessionDetailQuery = getKanbanSessionDetailQueryState(sessionId);
     const {
       data: session,
@@ -1047,6 +1360,49 @@ export function KanbanSessionConversationView(
     enabled: interactive,
     autoSelectFirstSession: interactive && !sessionId,
   });
+  const ignoreSelection = !showSessionSelector && Boolean(sessionId);
+  const projectedSessionStateRef =
+    useRef<ConversationSurfaceSessionState | null>(null);
+  const rawListSession = sessionId
+    ? sessionState.sessions.find((item) => item.id === sessionId)
+    : undefined;
+  const previousProjection = projectedSessionStateRef.current;
+  const stabilizedListSession =
+    previousProjection &&
+    areSessionSummariesEqual(previousProjection.listSession, rawListSession)
+      ? previousProjection.listSession
+      : rawListSession;
+  const stabilizedSelectedSession = ignoreSelection
+    ? undefined
+    : previousProjection &&
+        areSessionSummariesEqual(
+          previousProjection.selectedSession,
+          sessionState.selectedSession
+        )
+      ? previousProjection.selectedSession
+      : sessionState.selectedSession;
+  const nextProjectedSessionState: ConversationSurfaceSessionState = {
+    listSession: stabilizedListSession,
+    hasSessions: sessionState.sessions.length > 0,
+    selectedSession: stabilizedSelectedSession,
+    selectedSessionId: ignoreSelection
+      ? undefined
+      : sessionState.selectedSessionId,
+    selectSession: sessionState.selectSession,
+    isLoading: sessionState.isLoading,
+    isNewSessionMode: sessionState.isNewSessionMode,
+  };
+  const projectedSessionState =
+    previousProjection &&
+    areConversationSessionsEqual(
+      previousProjection,
+      nextProjectedSessionState,
+      ignoreSelection
+    )
+      ? previousProjection
+      : nextProjectedSessionState;
+  projectedSessionStateRef.current = projectedSessionState;
+
   const surfaceProps = useMemo<KanbanSessionConversationSurfaceProps>(
     () => ({
       workspaceId,
@@ -1061,7 +1417,7 @@ export function KanbanSessionConversationView(
       conversationWidthMode,
       markViewed,
       embedded,
-      sessionState,
+      sessionState: projectedSessionState,
     }),
     [
       className,
@@ -1073,8 +1429,8 @@ export function KanbanSessionConversationView(
       onCreateSessionRequested,
       onSessionCreated,
       onSessionSelected,
+      projectedSessionState,
       sessionId,
-      sessionState,
       showSessionSelector,
       workspaceId,
     ]
