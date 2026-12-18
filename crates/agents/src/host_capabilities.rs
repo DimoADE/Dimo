@@ -1,6 +1,6 @@
 //! Per-agent ACP `initialize` client capabilities. Form elicitation is
-//! agent-scoped to ACP adapters that support it; Cursor
-//! `parameterizedModelPicker` is intentionally omitted.
+//! advertised to ACP adapters that do not use a separate/conflicting question
+//! channel; Cursor `parameterizedModelPicker` is intentionally omitted.
 
 use agent_client_protocol::schema::v1::{
     BooleanConfigOptionCapabilities, ClientCapabilities, ClientSessionCapabilities,
@@ -15,7 +15,15 @@ pub(crate) fn build_client_capabilities(agent_id: &AgentId) -> ClientCapabilitie
             SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new()),
         ),
     );
-    if matches!(kind, Some(AgentKind::DeepseekHarness | AgentKind::Qoder)) {
+    // Claude Code/Codex use dedicated native engines (and Claude ACP doubles
+    // AskUserQuestion if form elicitation is advertised); Grok and Cursor use
+    // vendor ext-methods (`x.ai/ask_user_question`, `cursor/ask_question`).
+    // All other ACP adapters — including Antigravity, DeepSeek, Qoder, and
+    // third-party registry agents — receive standard ACP form elicitation.
+    if !matches!(
+        kind,
+        Some(AgentKind::ClaudeCode | AgentKind::Codex | AgentKind::Grok | AgentKind::Cursor)
+    ) {
         client_capabilities = client_capabilities
             .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
     }
@@ -32,15 +40,28 @@ mod tests {
     }
 
     #[test]
-    fn form_elicitation_is_advertised_only_to_deepseek_and_qoder() {
-        for id in ["deepseek_harness", "qoder"] {
+    fn form_elicitation_is_advertised_to_standard_acp_agents_including_antigravity() {
+        for id in [
+            "antigravity",
+            "deepseek_harness",
+            "qoder",
+            "opencode",
+            "kimi_code",
+            "pi",
+            "cline",
+            "custom_acp_agent",
+        ] {
             let caps = caps_of(id);
             assert!(
                 caps.get("elicitation").is_some(),
                 "{id} must advertise form elicitation"
             );
+            assert!(
+                caps.pointer("/elicitation/form").is_some(),
+                "{id} must advertise elicitation.form: {caps:?}"
+            );
         }
-        for id in ["claude_code", "codex", "grok", "pi", "cline", "cursor"] {
+        for id in ["claude_code", "codex", "grok", "cursor"] {
             let caps = caps_of(id);
             let elicitation = caps.get("elicitation");
             let form = elicitation.and_then(|e| e.get("form"));

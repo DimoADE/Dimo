@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
 } from 'react';
 import {
   ConnectionMode,
@@ -117,6 +118,7 @@ export interface MarkOffscreenNodesInput {
   layoutNodes: readonly SessionCanvasNode[];
   runningSessionIds: ReadonlySet<string>;
   selectedIds: ReadonlySet<string>;
+  focusedIds?: ReadonlySet<string>;
   viewport: Viewport | null;
   surfaceSize: { width: number; height: number };
   marginPx?: number;
@@ -124,6 +126,17 @@ export interface MarkOffscreenNodesInput {
   dragActive?: boolean;
   previousMarkedById?: ReadonlyMap<string, Node>;
   previousResult?: Node[];
+}
+
+const EMPTY_FOCUSED_IDS: ReadonlySet<string> = new Set();
+
+function extractCanvasNodeId(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null;
+  return (
+    target
+      .closest('[data-canvas-node-id]')
+      ?.getAttribute('data-canvas-node-id') ?? null
+  );
 }
 
 /**
@@ -151,6 +164,7 @@ export function markOffscreenNonLiveFlowNodes({
   layoutNodes,
   runningSessionIds,
   selectedIds,
+  focusedIds,
   viewport,
   surfaceSize,
   marginPx = CANVAS_OFFSCREEN_CULL_MARGIN_PX,
@@ -208,7 +222,7 @@ export function markOffscreenNonLiveFlowNodes({
       if (isGroupNode(model)) {
         continue;
       }
-      if (selectedIds.has(model.id)) {
+      if (selectedIds.has(model.id) || focusedIds?.has(model.id)) {
         continue;
       }
       const prevNode = resolvedPreviousById.get(`session-${model.id}`);
@@ -271,7 +285,7 @@ export function markOffscreenNonLiveFlowNodes({
       if (isGroupNode(model)) {
         continue;
       }
-      if (selectedIds.has(model.id)) {
+      if (selectedIds.has(model.id) || focusedIds?.has(model.id)) {
         continue;
       }
 
@@ -821,12 +835,40 @@ export function SessionCanvasFlow({
   const effectiveViewport =
     viewportState ??
     (surfaceSize.width > 0 && surfaceSize.height > 0 ? getViewport() : null);
+  const [focusedInstanceId, setFocusedInstanceId] = useState<string | null>(
+    null
+  );
+  const focusedIds = useMemo(
+    () =>
+      focusedInstanceId ? new Set([focusedInstanceId]) : EMPTY_FOCUSED_IDS,
+    [focusedInstanceId]
+  );
+  const handleSurfaceFocusCapture = useCallback(
+    (event: ReactFocusEvent<HTMLDivElement>) => {
+      const nextId = extractCanvasNodeId(event.target);
+      setFocusedInstanceId((current) => (current === nextId ? current : nextId));
+    },
+    []
+  );
+  const handleSurfaceBlurCapture = useCallback(
+    (event: ReactFocusEvent<HTMLDivElement>) => {
+      const nextId =
+        event.relatedTarget instanceof globalThis.Node &&
+        event.currentTarget.contains(event.relatedTarget)
+          ? extractCanvasNodeId(event.relatedTarget)
+          : null;
+      setFocusedInstanceId((current) => (current === nextId ? current : nextId));
+    },
+    []
+  );
+
   const renderedFlowNodes = useMemo(() => {
     const marked = markOffscreenNonLiveFlowNodes({
       flowNodes: dragFlowNodes,
       layoutNodes: dragLayoutNodes,
       runningSessionIds: sessionSync.runningSessionIds,
       selectedIds,
+      focusedIds,
       viewport: effectiveViewport,
       surfaceSize,
       dragActive: dragActiveNow,
@@ -847,6 +889,7 @@ export function SessionCanvasFlow({
     dragFlowNodes,
     dragLayoutNodes,
     effectiveViewport,
+    focusedIds,
     selectedIds,
     sessionSync.runningSessionIds,
     surfaceSize,
@@ -960,6 +1003,8 @@ export function SessionCanvasFlow({
         className="canvas-surface relative h-full w-full outline-none"
         onDragOver={actions.handleNativeDragOver}
         onDrop={actions.handleNativeDrop}
+        onFocusCapture={handleSurfaceFocusCapture}
+        onBlurCapture={handleSurfaceBlurCapture}
       >
         <div className="h-full w-full" data-context-menu-zone="forbidden">
           <ReactFlow

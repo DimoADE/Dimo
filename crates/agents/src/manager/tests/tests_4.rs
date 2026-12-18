@@ -596,7 +596,7 @@ async fn omp_session_controls_advertise_yolo_mode_and_toggle_effective_auto_appr
         SessionControlState {
             modes: Some(modes),
             config_options: options,
-            omp_yolo_mode: false,
+            synthetic_yolo_mode: false,
             ..Default::default()
         },
     )]));
@@ -611,7 +611,7 @@ async fn omp_session_controls_advertise_yolo_mode_and_toggle_effective_auto_appr
         .await
         .get_mut(&session_id)
         .unwrap()
-        .omp_yolo_mode = true;
+        .synthetic_yolo_mode = true;
     assert_eq!(
         effective_auto_approve_mode(AgentAutoApproveMode::Off, &session_controls, session_id).await,
         AgentAutoApproveMode::Yolo
@@ -622,10 +622,168 @@ async fn omp_session_controls_advertise_yolo_mode_and_toggle_effective_auto_appr
         .await
         .get_mut(&session_id)
         .unwrap()
-        .omp_yolo_mode = false;
+        .synthetic_yolo_mode = false;
     assert_eq!(
         effective_auto_approve_mode(AgentAutoApproveMode::Off, &session_controls, session_id).await,
         AgentAutoApproveMode::Off
+    );
+}
+
+#[tokio::test]
+async fn antigravity_session_controls_strip_default_synthesize_yolo_and_remap_legacy_default() {
+    let session_id = AgentSessionId::new();
+    let raw_modes = SessionModeState::new(
+        "default",
+        vec![
+            acp::schema::v1::SessionMode::new("default", "Default"),
+            acp::schema::v1::SessionMode::new("accept-edits", "Accept edits"),
+            acp::schema::v1::SessionMode::new("plan", "Plan"),
+        ],
+    );
+    let raw_options = vec![
+        AcpSessionConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            SessionConfigSelectOptions::Ungrouped(vec![
+                SessionConfigSelectOption::new("default", "Default"),
+                SessionConfigSelectOption::new("accept-edits", "Accept edits"),
+                SessionConfigSelectOption::new("plan", "Plan"),
+            ]),
+        )
+        .category(SessionConfigOptionCategory::Mode),
+    ];
+
+    let raw_wire = raw_wire_mode_from_acp(Some(&raw_modes), Some(&raw_options));
+    assert_eq!(raw_wire.as_deref(), Some("default"));
+
+    let (modes, config_options, _) = session_controls_with_models_and_vendor_fallback(
+        Some(raw_modes),
+        Some(raw_options),
+        None,
+        None,
+        "antigravity",
+    );
+    let modes = modes.expect("modes");
+    let mode_ids: Vec<_> = modes
+        .available_modes
+        .iter()
+        .map(|m| m.id.0.as_ref())
+        .collect();
+    assert_eq!(mode_ids, ["accept-edits", "plan", "yolo"]);
+    assert_eq!(modes.current_mode_id.0.as_ref(), "accept-edits");
+
+    let options = config_options.expect("config_options");
+    let (derived_modes, current_mode) = session_modes_from_config_options(&options);
+    let derived_ids: Vec<_> = derived_modes.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(derived_ids, ["accept-edits", "plan", "yolo"]);
+    assert_eq!(current_mode.as_deref(), Some("accept-edits"));
+
+    // Highest permission mode auto-selection picks synthetic `yolo`.
+    assert_eq!(
+        crate::select_highest_permission_mode_from_acp(Some(&modes), &options).as_deref(),
+        Some("yolo")
+    );
+
+    // Legacy / delegation `"default"` mode requests map to `"accept-edits"` rather than being
+    // dropped or escalated to `"yolo"`.
+    let (replayed_mode, _, _) = prepare_preferred_controls_for_replay(
+        Some(AgentKind::Antigravity),
+        Some(&modes),
+        &options,
+        Some("default"),
+        &[],
+        &[],
+    );
+    assert_eq!(replayed_mode.as_deref(), Some("accept-edits"));
+
+    // Cached SQLite capability snapshots with stale `[default, accept-edits, plan]` normalize
+    // immediately on read to `[accept-edits, plan, yolo]`.
+    let mut cached = AgentSessionControlsSnapshot {
+        modes: vec![
+            AgentSessionMode {
+                id: "default".into(),
+                label: "Default".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "accept-edits".into(),
+                label: "Accept edits".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "plan".into(),
+                label: "Plan".into(),
+                description: None,
+            },
+        ],
+        current_mode: Some("default".into()),
+        config_options: vec![AgentSessionConfigOption {
+            key: "mode".into(),
+            label: "Mode".into(),
+            category: Some("mode".into()),
+            description: None,
+            value: Some(serde_json::json!("default")),
+            choices: vec![
+                AgentSessionConfigChoice {
+                    value: serde_json::json!("default"),
+                    label: "Default".into(),
+                    description: None,
+                },
+                AgentSessionConfigChoice {
+                    value: serde_json::json!("accept-edits"),
+                    label: "Accept edits".into(),
+                    description: None,
+                },
+                AgentSessionConfigChoice {
+                    value: serde_json::json!("plan"),
+                    label: "Plan".into(),
+                    description: None,
+                },
+            ],
+            dependency: None,
+        }],
+        ..Default::default()
+    };
+    normalize_agent_controls_snapshot("antigravity", &mut cached);
+    let cached_mode_ids: Vec<_> = cached.modes.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(cached_mode_ids, ["accept-edits", "plan", "yolo"]);
+    assert_eq!(cached.current_mode.as_deref(), Some("accept-edits"));
+    let cached_choice_vals: Vec<_> = cached.config_options[0]
+        .choices
+        .iter()
+        .filter_map(|c| c.value.as_str())
+        .collect();
+    assert_eq!(cached_choice_vals, ["accept-edits", "plan", "yolo"]);
+    assert_eq!(
+        cached.config_options[0].value,
+        Some(serde_json::json!("accept-edits"))
+    );
+
+    // Synthetic YOLO toggles effective_auto_approve_mode cleanly for Antigravity.
+    let session_controls = RwLock::new(HashMap::from([(
+        session_id,
+        SessionControlState {
+            modes: Some(modes),
+            config_options: options,
+            synthetic_yolo_mode: false,
+            wire_mode_id: raw_wire,
+            ..Default::default()
+        },
+    )]));
+    assert_eq!(
+        effective_auto_approve_mode(AgentAutoApproveMode::Off, &session_controls, session_id).await,
+        AgentAutoApproveMode::Off
+    );
+    session_controls
+        .write()
+        .await
+        .get_mut(&session_id)
+        .unwrap()
+        .synthetic_yolo_mode = true;
+    assert_eq!(
+        effective_auto_approve_mode(AgentAutoApproveMode::Off, &session_controls, session_id).await,
+        AgentAutoApproveMode::Yolo
     );
 }
 

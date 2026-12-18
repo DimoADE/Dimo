@@ -329,6 +329,35 @@ fn elicitation_schema_extracts_claude_code_properties_and_custom_companions() {
     assert_eq!(items[1]["options"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn elicitation_schema_extracts_antigravity_other_companions() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "q1": {
+                "type": "string",
+                "title": "Color?",
+                "description": "Color?",
+                "oneOf": [
+                    { "const": "1", "title": "Red" },
+                    { "const": "2", "title": "Blue" }
+                ]
+            },
+            "q1_other": {
+                "type": "string",
+                "title": "Other"
+            }
+        },
+        "required": ["q1"]
+    });
+    let questions = questions_from_elicitation_schema(Some(&schema), "The agent has a question.");
+    let items = questions.as_array().expect("questions array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!("q1"));
+    assert_eq!(items[0]["customFieldName"], json!("q1_other"));
+    assert_eq!(items[0]["question"], json!("Color?"));
+}
+
 #[tokio::test]
 async fn native_elicitation_posts_an_im_card_only_for_seated_members() {
     let (pool, space, a, _, _) = fixture().await;

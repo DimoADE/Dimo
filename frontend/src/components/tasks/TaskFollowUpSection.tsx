@@ -58,7 +58,10 @@ import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { useNewSessionDefaultExecutorProfile } from '@/lib/lastSessionAgent';
 import { type PermissionLinkAndAllowParams } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { sanitizeDependentConfigValues } from './follow-up/SessionConfigOptionSelectors';
-import { getDefaultExecutorProfile } from './follow-up/sessionComposerDraft';
+import {
+  getDefaultExecutorProfile,
+  resolveCompatibleScratchExecutorProfile,
+} from './follow-up/sessionComposerDraft';
 import {
   clearComposerImageAttachments,
   imageAttachmentFromPath,
@@ -120,6 +123,7 @@ const EMPTY_REVIEW_COMMENTS: ReviewComment[] = [];
 interface TaskFollowUpSectionProps {
   taskId?: string | null;
   session?: Session;
+  isSessionLoading?: boolean;
   workspace?: Workspace;
   workspaceId?: string;
   widthMode?: 'bounded' | 'workspace';
@@ -140,6 +144,7 @@ interface TaskFollowUpSectionProps {
 export function TaskFollowUpSection({
   taskId,
   session,
+  isSessionLoading = false,
   workspace,
   workspaceId: workspaceIdProp,
   widthMode = 'bounded',
@@ -425,14 +430,36 @@ export function TaskFollowUpSection({
   const resolvedSessionExecutor = (session?.agent_id ??
     session?.executor ??
     storedPersona?.agent_name) as AgentKind | null | undefined;
+  const isAwaitingSessionExecutor = Boolean(
+    !isNewSessionMode &&
+      sessionId &&
+      isSessionLoading &&
+      !resolvedSessionExecutor
+  );
+  const compatibleScratchExecutorProfile = useMemo(
+    () =>
+      resolveCompatibleScratchExecutorProfile({
+        scratchExecutorProfile,
+        sessionExecutor: resolvedSessionExecutor,
+        isSessionExecutorLoading: isAwaitingSessionExecutor,
+      }),
+    [
+      isAwaitingSessionExecutor,
+      resolvedSessionExecutor,
+      scratchExecutorProfile,
+    ]
+  );
   const newSessionDefaultProfile = useNewSessionDefaultExecutorProfile({
     configExecutorProfile: config?.executor_profile,
     profiles,
     refreshKey: isNewSessionMode,
   });
   const defaultExecutorProfile = useMemo(() => {
+    if (isAwaitingSessionExecutor) {
+      return null;
+    }
     return getDefaultExecutorProfile({
-      scratchExecutorProfile,
+      scratchExecutorProfile: compatibleScratchExecutorProfile,
       latestProfileId: null,
       createdSessionProfiles,
       sessionId: session?.id,
@@ -441,7 +468,8 @@ export function TaskFollowUpSection({
       profiles,
     });
   }, [
-    scratchExecutorProfile,
+    isAwaitingSessionExecutor,
+    compatibleScratchExecutorProfile,
     createdSessionProfiles,
     session?.id,
     resolvedSessionExecutor,
@@ -457,7 +485,10 @@ export function TaskFollowUpSection({
   const targetExecutor =
     effectiveExecutorProfile?.executor ?? resolvedSessionExecutor;
   const isChangingAgent = Boolean(
-    resolvedSessionExecutor && targetExecutor !== resolvedSessionExecutor
+    resolvedSessionExecutor &&
+      targetExecutor &&
+      normalizeAgentIdentity(targetExecutor) !==
+        normalizeAgentIdentity(resolvedSessionExecutor)
   );
   const continuationPolicy = 'portable' as const;
 
@@ -472,13 +503,15 @@ export function TaskFollowUpSection({
 
   useSessionComposerExecutorProfileHydration({
     scratchId: scratchIdValue,
-    scratchExecutorProfile,
+    scratchExecutorProfile: compatibleScratchExecutorProfile,
     defaultExecutorProfile,
     selectedExecutorProfile,
     setSelectedExecutorProfile,
     effectiveExecutorProfile,
     executorProfileRef,
     isScratchLoading,
+    isSessionExecutorLoading: isAwaitingSessionExecutor,
+    resolvedSessionExecutor,
     localMessage,
     saveToScratch,
   });

@@ -12,8 +12,10 @@ import {
 import {
   APP_CONTENT_SECURITY_POLICY,
   PreviewAssetScope,
+  VisualDocumentStore,
   handleAppProtocolRequestAsync,
   handleAssetProtocolRequestAsync,
+  handleVisualProtocolRequestAsync,
   isBlockedPreviewAssetPath,
   isValidAbsolutePath,
   mimeTypeForPath,
@@ -500,5 +502,65 @@ describe('parseByteRange & mimeTypeForPath', () => {
     expect(mimeTypeForPath('index.html')).toContain('text/html');
     expect(mimeTypeForPath('video.mp4')).toBe('video/mp4');
     expect(mimeTypeForPath('unknown.binxyz')).toBe('application/octet-stream');
+  });
+});
+
+describe('dimo-visual:// isolated inline visual protocol', () => {
+  it('allows dimo-visual://localhost in APP_CONTENT_SECURITY_POLICY frame-src without weakening script-src', () => {
+    expect(APP_CONTENT_SECURITY_POLICY).toContain('dimo-visual://localhost');
+    expect(APP_CONTENT_SECURITY_POLICY).not.toContain("'unsafe-eval'");
+    const scriptDirective = APP_CONTENT_SECURITY_POLICY.split(';').find((d) =>
+      d.trim().startsWith('script-src')
+    );
+    expect(scriptDirective).toBeDefined();
+    expect(scriptDirective).not.toContain("'unsafe-inline'");
+  });
+
+  it('serves registered visual HTML with its own CSP header and cleans up on unregister or LRU eviction', async () => {
+    const store = new VisualDocumentStore({ maxEntries: 2 });
+    const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
+    const first = store.register('<!doctype html><html><body>hi</body></html>', csp);
+    expect(first.url).toMatch(/^dimo-visual:\/\/localhost\/frame\/[a-f0-9]{32}$/);
+
+    const okRes = await handleVisualProtocolRequestAsync(
+      store,
+      new Request(first.url)
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(okRes.headers.get('cache-control')).toBe('no-store');
+    expect(okRes.headers.get('content-security-policy')).toBe(csp);
+    expect(await okRes.text()).toContain('<body>hi</body>');
+
+    const postRes = await handleVisualProtocolRequestAsync(
+      store,
+      new Request(first.url, { method: 'POST' })
+    );
+    expect(postRes.status).toBe(405);
+
+    const badHostRes = await handleVisualProtocolRequestAsync(
+      store,
+      new Request(`dimo-visual://evil.example/frame/${first.token}`)
+    );
+    expect(badHostRes.status).toBe(404);
+
+    // LRU eviction when exceeding maxEntries=2
+    const second = store.register('<html>2</html>', csp);
+    const third = store.register('<html>3</html>', csp);
+    expect(store.size).toBe(2);
+    expect(
+      (await handleVisualProtocolRequestAsync(store, new Request(first.url))).status
+    ).toBe(404);
+    expect(
+      (await handleVisualProtocolRequestAsync(store, new Request(second.url))).status
+    ).toBe(200);
+    expect(
+      (await handleVisualProtocolRequestAsync(store, new Request(third.url))).status
+    ).toBe(200);
+
+    expect(store.unregister(second.url)).toBe(true);
+    expect(
+      (await handleVisualProtocolRequestAsync(store, new Request(second.url))).status
+    ).toBe(404);
   });
 });

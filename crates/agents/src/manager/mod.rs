@@ -95,6 +95,7 @@ mod runner;
 mod terminal;
 mod usage;
 
+pub use protocol::normalize_agent_controls_snapshot;
 pub(crate) use protocol::controls_snapshot_from_acp_handshake;
 use protocol::*;
 use requests::*;

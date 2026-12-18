@@ -555,20 +555,28 @@ impl AcpClientBridge {
                 })
             }
             SessionUpdate::CurrentModeUpdate(update) => {
-                let mut mode_id = update.current_mode_id.0.to_string();
-                let is_omp = self.apply.agent_kind() == Some(AgentKind::Omp);
+                let raw_mode_id = update.current_mode_id.0.to_string();
+                let mut mode_id = raw_mode_id.clone();
+                let agent_kind = self.apply.agent_kind();
+                let has_synthetic_yolo = uses_synthetic_yolo_mode(agent_kind);
                 if let Some(session_id) = session_id {
                     let (options, drift_check, effective_mode_id, suppressed) = {
                         let mut controls = self.session_controls.write().await;
                         let entry = controls.entry(session_id).or_default();
-                        let effective_mode = if is_omp && entry.omp_yolo_mode {
-                            if mode_id == "default" {
-                                OMP_YOLO_MODE_ID.to_string()
+                        entry.wire_mode_id = Some(raw_mode_id.clone());
+                        let effective_mode = if has_synthetic_yolo && entry.synthetic_yolo_mode {
+                            if wire_mode_matches_synthetic_yolo(agent_kind, &raw_mode_id) {
+                                SYNTHETIC_YOLO_MODE_ID.to_string()
                             } else {
-                                mode_id.clone()
+                                raw_mode_id.clone()
                             }
                         } else {
-                            mode_id.clone()
+                            normalize_requested_mode_for_agent(
+                                agent_kind,
+                                entry.modes.as_ref(),
+                                &entry.config_options,
+                                &raw_mode_id,
+                            )
                         };
                         let mut candidate_options = entry.config_options.clone();
                         apply_current_mode_to_config_options(
@@ -592,8 +600,11 @@ impl AcpClientBridge {
                                 true,
                             )
                         } else {
-                            if is_omp && entry.omp_yolo_mode && effective_mode != OMP_YOLO_MODE_ID {
-                                entry.omp_yolo_mode = false;
+                            if has_synthetic_yolo
+                                && entry.synthetic_yolo_mode
+                                && effective_mode != SYNTHETIC_YOLO_MODE_ID
+                            {
+                                entry.synthetic_yolo_mode = false;
                             }
                             entry.config_options = candidate_options;
                             if let Some(ref mut mode_state) = entry.modes {
@@ -639,26 +650,35 @@ impl AcpClientBridge {
             SessionUpdate::ConfigOptionUpdate(update) => {
                 // Mirror the pushed options into the stored controls so later
                 // `session/set_config_option` matching never works off stale data.
+                let raw_pushed_mode = raw_wire_mode_from_acp(None, Some(&update.config_options));
                 let mut config_options = update.config_options;
-                let is_omp = self.apply.agent_kind() == Some(AgentKind::Omp);
+                let agent_kind = self.apply.agent_kind();
+                let is_omp = agent_kind == Some(AgentKind::Omp);
+                let has_synthetic_yolo = uses_synthetic_yolo_mode(agent_kind);
                 if is_omp {
                     qualify_omp_model_labels(&mut config_options);
-                    ensure_omp_yolo_config_option(&mut config_options);
+                }
+                if has_synthetic_yolo {
+                    normalize_agent_mode_config_options(agent_kind, &mut config_options);
                 }
                 if let Some(session_id) = session_id {
                     let (mapped, drift_check) = {
                         let mut controls = self.session_controls.write().await;
                         let stored = controls.entry(session_id).or_default();
-                        if is_omp && stored.omp_yolo_mode {
-                            let (_, pushed_mode) =
-                                session_modes_from_config_options(&config_options);
-                            if pushed_mode.as_deref() == Some("default") {
+                        if raw_pushed_mode.is_some() {
+                            stored.wire_mode_id = raw_pushed_mode.clone();
+                        }
+                        if has_synthetic_yolo && stored.synthetic_yolo_mode {
+                            if raw_pushed_mode
+                                .as_deref()
+                                .is_some_and(|mode| wire_mode_matches_synthetic_yolo(agent_kind, mode))
+                            {
                                 apply_current_mode_to_config_options(
                                     &mut config_options,
-                                    OMP_YOLO_MODE_ID,
+                                    SYNTHETIC_YOLO_MODE_ID,
                                 );
-                            } else if pushed_mode.is_some() {
-                                stored.omp_yolo_mode = false;
+                            } else if raw_pushed_mode.is_some() {
+                                stored.synthetic_yolo_mode = false;
                             }
                         }
                         let pushed_mapped =
@@ -887,6 +907,7 @@ fn antigravity_update_steps_to_plan(raw_input: Option<&serde_json::Value>) -> Op
 
 pub(in crate::manager) fn is_question_tool_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
+    let lower = lower.strip_prefix("run ").unwrap_or(&lower).trim();
     lower == "ask_user_question"
         || lower == "askuserquestion"
         || lower == "ask_question"

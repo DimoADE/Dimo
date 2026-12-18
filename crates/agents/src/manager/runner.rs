@@ -179,7 +179,13 @@ pub(in crate::manager) struct SessionControlState {
     /// Host-managed YOLO mode overlay for OMP (`omp acp` only natively supports
     /// `default` and `plan`; selecting `yolo` runs OMP in `default` while the
     /// host auto-approves all `session/request_permission` prompts).
-    pub(in crate::manager) omp_yolo_mode: bool,
+    /// Client-side synthetic YOLO mode active for ACP agents (OMP, Antigravity)
+    /// that do not advertise a native `yolo` mode on the wire.
+    pub(in crate::manager) synthetic_yolo_mode: bool,
+    /// Last raw mode ID confirmed on the wire by the ACP agent (before Dimo's
+    /// synthetic mode remapping such as Antigravity `default` -> `accept-edits`
+    /// or `yolo`).
+    pub(in crate::manager) wire_mode_id: Option<String>,
     /// Latest in-flight `ask_user_question` tool call input for this session,
     /// used to enrich `elicitation/create` schemas from adapters (such as
     /// `deepseek-acp`) that omit full `question` prompts when `header` is set.

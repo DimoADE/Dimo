@@ -476,14 +476,20 @@ fn custom_answer_companions_from_schema_properties<'a>(
     properties: &'a serde_json::Map<String, Value>,
     required_names: &std::collections::HashSet<&str>,
 ) -> std::collections::HashMap<&'a str, &'a str> {
-    const CUSTOM_FIELD_SUFFIX: &str = "_custom";
+    const CUSTOM_FIELD_SUFFIXES: &[&str] = &["_custom", "_other"];
     let mut companions = std::collections::HashMap::new();
     for (name, raw_property) in properties {
         let name_str = name.as_str();
-        if !name_str.ends_with(CUSTOM_FIELD_SUFFIX) || required_names.contains(name_str) {
+        if required_names.contains(name_str) {
             continue;
         }
-        let question_name = &name_str[..name_str.len() - CUSTOM_FIELD_SUFFIX.len()];
+        let Some(question_name) = CUSTOM_FIELD_SUFFIXES
+            .iter()
+            .find_map(|suffix| name_str.strip_suffix(suffix))
+            .filter(|base| !base.is_empty())
+        else {
+            continue;
+        };
         let Some((question_key, question_val)) = properties.get_key_value(question_name) else {
             continue;
         };

@@ -17,6 +17,7 @@ pub(in crate::manager) use edit_diff::EditDiffTracker;
 pub(in crate::manager) use errors::*;
 pub(in crate::manager) use mapping::*;
 pub(in crate::manager) use vendor::*;
+pub use vendor::normalize_agent_controls_snapshot;
 
 /// Grok applies model changes through the non-standard `session/set_model`
 /// method (`{sessionId, modelId}`) — its `session/set_config_option` handler

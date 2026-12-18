@@ -4,6 +4,7 @@ import type { ToolUseBlock } from '@/components/NormalizedConversation/messageTu
 import {
   answerStateFromResponse,
   answerStateFromToolResult,
+  displayAnswerLabels,
   firstQuestionTitle,
   isAskQuestionTool,
   mergeQuestionRequestWithToolUse,
@@ -819,5 +820,96 @@ describe('agentQuestionModel', () => {
     const tabs = questionTabsFromRequest(merged);
     expect(tabs[0]?.allowCustom).toBe(false);
     expect(tabs[0]?.choices[0]?.label).toBe('Dark');
+  });
+
+  it('folds Antigravity _other companions, recognizes Run ask_question, and encodes single/multi/custom answers', () => {
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'call_agy_1',
+        tool_name: 'Run ask_question',
+        kind: 'other',
+        input_preview: '{}',
+      })
+    ).toBe(true);
+
+    const request: ConversationQuestionRequest = {
+      question_id: 'agy-elicit-1',
+      prompt: 'The agent has 2 questions.',
+      options: [],
+      schema: {
+        type: 'object',
+        required: ['q1', 'q2'],
+        properties: {
+          q1: {
+            type: 'string',
+            title: 'Color?',
+            description: 'Color?',
+            oneOf: [
+              { const: '1', title: 'Red' },
+              { const: '2', title: 'Blue' },
+            ],
+          },
+          q1_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: Color?',
+          },
+          q2: {
+            type: 'array',
+            title: 'Fruits?',
+            description: 'Fruits?',
+            items: {
+              anyOf: [
+                { const: '1', title: 'Apple' },
+                { const: '2', title: 'Pear' },
+              ],
+            },
+          },
+          q2_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: Fruits?',
+          },
+        },
+      },
+    };
+
+    const tabs = questionTabsFromRequest(request);
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toMatchObject({
+      id: 'q1',
+      fieldName: 'q1',
+      customFieldName: 'q1_other',
+      question: 'Color?',
+      multiSelect: false,
+    });
+    expect(tabs[1]).toMatchObject({
+      id: 'q2',
+      fieldName: 'q2',
+      customFieldName: 'q2_other',
+      question: 'Fruits?',
+      multiSelect: true,
+    });
+
+    const content = responseContent(request, tabs, {
+      q1: { selected: [], customActive: true, customText: 'Green' },
+      q2: { selected: ['1', '2'], customActive: false, customText: '' },
+    });
+    expect(content).toEqual({
+      q1_other: 'Green',
+      q2: ['1', '2'],
+    });
+
+    const restored = answerStateFromResponse(tabs, {
+      answer: 'Green · Apple, Pear',
+      content,
+    });
+    expect(restored).not.toBeNull();
+    expect(displayAnswerLabels(tabs[0]!, restored?.q1)).toEqual(['Green']);
+    expect(displayAnswerLabels(tabs[1]!, restored?.q2)).toEqual([
+      'Apple',
+      'Pear',
+    ]);
   });
 });

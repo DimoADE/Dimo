@@ -193,6 +193,35 @@ pub(super) async fn upload_for_task(
     serialize(image)
 }
 
+fn resolve_workspace_image_dir_for_members(
+    workspace: &Workspace,
+    members: &[db::models::workspace_repo::RepoWithTargetBranch],
+) -> Option<PathBuf> {
+    let container_ref = match workspace.container_ref.as_deref() {
+        Some(path) if !path.trim().is_empty() => path.to_string(),
+        _ if !workspace.use_worktree && members.len() == 1 => {
+            members[0].repo.path.to_string_lossy().into_owned()
+        }
+        _ => return None,
+    };
+    Some(PathBuf::from(
+        services::services::workspace_paths::resolve_absolute_workspace_agent_working_dir(
+            workspace,
+            &container_ref,
+            members,
+        ),
+    ))
+}
+
+async fn resolve_workspace_image_dir(
+    pool: &sqlx::SqlitePool,
+    workspace: &Workspace,
+) -> Result<Option<PathBuf>, sqlx::Error> {
+    let members =
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
+    Ok(resolve_workspace_image_dir_for_members(workspace, &members))
+}
+
 pub(super) async fn upload_for_workspace(
     domains: &ServerApplicationDomains,
     args: Value,
@@ -217,16 +246,17 @@ pub(super) async fn upload_for_workspace(
     TaskImage::associate_many_dedup(&domains.pool, workspace.task_id, &[image.id])
         .await
         .map_err(internal_error)?;
-    if let Some(container_ref) = &workspace.container_ref {
-        let workspace_path = PathBuf::from(container_ref);
-        if workspace_path.exists() {
-            domains
-                .deployment
-                .image()
-                .copy_images_by_task_to_worktree(&workspace_path, workspace.task_id, None)
-                .await
-                .map_err(internal_error)?;
-        }
+    if let Some(workspace_path) = resolve_workspace_image_dir(&domains.pool, &workspace)
+        .await
+        .map_err(internal_error)?
+        && workspace_path.is_dir()
+    {
+        domains
+            .deployment
+            .image()
+            .copy_images_by_task_to_worktree(&workspace_path, workspace.task_id, None)
+            .await
+            .map_err(internal_error)?;
     }
     serialize(image)
 }
@@ -304,8 +334,10 @@ pub(super) async fn workspace_metadata(
     if !metadata.exists {
         return serialize(metadata);
     }
-    if let Some(container_ref) = &workspace.container_ref {
-        let workspace_root = PathBuf::from(container_ref);
+    if let Some(workspace_root) = resolve_workspace_image_dir(&domains.pool, &workspace)
+        .await
+        .map_err(internal_error)?
+    {
         let stored_file_name = image
             .as_ref()
             .map(|record| record.file_path.as_str())
@@ -313,7 +345,7 @@ pub(super) async fn workspace_metadata(
         let candidate = workspace_root
             .join(utils::path::VIBE_IMAGES_DIR)
             .join(stored_file_name);
-        if !candidate.is_file() {
+        if !candidate.is_file() && workspace_root.is_dir() {
             if let Some(image_record) = image.as_ref() {
                 TaskImage::associate_many_dedup(
                     &domains.pool,
@@ -328,15 +360,10 @@ pub(super) async fn workspace_metadata(
                     .copy_image_to_worktree(&workspace_root, image_record)
                     .map_err(internal_error)?;
             } else {
-                let _ = WorkspaceRepo::find_repos_for_workspace(&domains.pool, workspace.id).await;
                 domains
                     .deployment
                     .image()
-                    .copy_images_by_task_to_worktree(
-                        &workspace_root,
-                        workspace.task_id,
-                        None,
-                    )
+                    .copy_images_by_task_to_worktree(&workspace_root, workspace.task_id, None)
                     .await
                     .map_err(internal_error)?;
             }
@@ -499,6 +526,114 @@ mod tests {
         assert_eq!(
             not_found.envelope().code,
             remote_protocol::ErrorCode::NotFound
+        );
+    }
+
+    #[test]
+    fn resolve_workspace_image_dir_targets_managed_worktree_repo_subdir() {
+        let now = chrono::Utc::now();
+        let workspace = Workspace {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            parent_workspace_id: None,
+            container_ref: Some("/worktrees/cb8a-nanoshot".into()),
+            branch: "feature/test".into(),
+            use_worktree: true,
+            agent_working_dir: None,
+            setup_completed_at: None,
+            created_at: now,
+            updated_at: now,
+            archived: false,
+            pinned: false,
+            name: None,
+        };
+        let member = db::models::workspace_repo::RepoWithTargetBranch {
+            repo: db::models::repo::Repo {
+                id: Uuid::new_v4(),
+                path: PathBuf::from("/repos/NanoDock"),
+                name: "NanoDock".into(),
+                display_name: "NanoDock".into(),
+                setup_script: None,
+                cleanup_script: None,
+                archive_script: None,
+                copy_files: None,
+                parallel_setup_script: false,
+                dev_server_script: None,
+                default_target_branch: None,
+                default_working_dir: None,
+                created_at: now,
+                updated_at: now,
+            },
+            target_branch: "main".into(),
+            is_primary: true,
+            member_dir_name: None,
+            source_project_id: None,
+        };
+
+        assert_eq!(
+            resolve_workspace_image_dir_for_members(&workspace, std::slice::from_ref(&member)),
+            Some(PathBuf::from("/worktrees/cb8a-nanoshot").join("NanoDock"))
+        );
+
+        let mut subdir_member = member.clone();
+        subdir_member.repo.default_working_dir = Some("apps/desktop".into());
+        assert_eq!(
+            resolve_workspace_image_dir_for_members(&workspace, &[subdir_member]),
+            Some(
+                PathBuf::from("/worktrees/cb8a-nanoshot")
+                    .join("NanoDock")
+                    .join("apps/desktop")
+            )
+        );
+    }
+
+    #[test]
+    fn resolve_workspace_image_dir_falls_back_to_repo_path_when_direct_workspace_has_no_container_ref()
+    {
+        let now = chrono::Utc::now();
+        let workspace = Workspace {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            parent_workspace_id: None,
+            container_ref: None,
+            branch: "main".into(),
+            use_worktree: false,
+            agent_working_dir: Some("frontend".into()),
+            setup_completed_at: None,
+            created_at: now,
+            updated_at: now,
+            archived: false,
+            pinned: false,
+            name: None,
+        };
+        let member = db::models::workspace_repo::RepoWithTargetBranch {
+            repo: db::models::repo::Repo {
+                id: Uuid::new_v4(),
+                path: PathBuf::from("/repos/Dimo"),
+                name: "Dimo".into(),
+                display_name: "Dimo".into(),
+                setup_script: None,
+                cleanup_script: None,
+                archive_script: None,
+                copy_files: None,
+                parallel_setup_script: false,
+                dev_server_script: None,
+                default_target_branch: None,
+                default_working_dir: None,
+                created_at: now,
+                updated_at: now,
+            },
+            target_branch: "main".into(),
+            is_primary: true,
+            member_dir_name: None,
+            source_project_id: None,
+        };
+
+        assert_eq!(
+            resolve_workspace_image_dir_for_members(&workspace, &[member]),
+            Some(PathBuf::from("/repos/Dimo").join("frontend"))
         );
     }
 }

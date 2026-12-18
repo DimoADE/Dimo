@@ -55,6 +55,21 @@ export function revealSessionPanelWithoutStealingFocus(
     return;
   }
 
+  // Dockview's `openPanel` calls `contentContainer.renderPanel` even when the
+  // panel is already active, which unconditionally runs `removeChild` +
+  // `appendChild` on `panel.view.content.element`. In Chromium that blurs the
+  // focused composer and silently resets `scrollTop` to 0 without firing a
+  // scroll event. Skip when the panel is already active and mounted in its group.
+  const contentEl = panel.view?.content?.element;
+  const groupEl = panel.group?.element;
+  if (
+    panel.group?.activePanel === panel &&
+    contentEl &&
+    (groupEl ? groupEl.contains(contentEl) : contentEl.isConnected)
+  ) {
+    return;
+  }
+
   model.openPanel(panel, { skipSetGroupActive: true });
 }
 

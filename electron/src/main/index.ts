@@ -28,6 +28,7 @@ import { registerIpcHandlers } from './ipc';
 import { PowerResumeBridge } from './powerBridge';
 import {
   PreviewAssetScope,
+  VisualDocumentStore,
   registerPrivilegedSchemes,
   registerProtocolHandlers,
   registerProtocolHandlersForSession,
@@ -497,10 +498,13 @@ if (!gotLock) {
       activeDataDir = resolveEnvDataDir();
       const appVersion = app.getVersion();
 
+      const visualStore = new VisualDocumentStore();
+
       registerProtocolHandlers({
         protocol,
         frontendDistDir,
         assetScope,
+        visualStore,
       });
 
       const sidecarStartPromise = sidecar.start({
@@ -581,6 +585,7 @@ if (!gotLock) {
           registerProtocolHandlersForSession(targetSession, {
             frontendDistDir,
             assetScope,
+            visualStore,
           });
         },
         getPinnedSidecarTlsTarget: () => sidecar.getPinnedTlsTarget(),
@@ -644,6 +649,7 @@ if (!gotLock) {
         windows,
         sidecar,
         assetScope,
+        visualStore,
         toast,
         deeplinks,
         chrome,

@@ -6,6 +6,7 @@ import type {
   Scratch,
   UpdateScratch,
 } from 'shared/types';
+import { normalizeAgentIdentity } from '@/features/conversation/conversationStore';
 import { getFirstAvailableProfile } from '@/utils/executor';
 
 type LegacyExecutorProfile = Partial<ExecutorProfileId> & {
@@ -62,6 +63,27 @@ export function getDraftExecutorProfile(
     fast_mode: fastMode,
     reasoning_effort: reasoningEffort,
   };
+}
+
+export function resolveCompatibleScratchExecutorProfile({
+  scratchExecutorProfile,
+  sessionExecutor,
+  isSessionExecutorLoading = false,
+}: {
+  scratchExecutorProfile: ExecutorProfileId | null;
+  sessionExecutor: AgentKind | null | undefined;
+  isSessionExecutorLoading?: boolean;
+}): ExecutorProfileId | null {
+  if (!scratchExecutorProfile?.executor) return null;
+  if (isSessionExecutorLoading) return null;
+  if (
+    sessionExecutor &&
+    normalizeAgentIdentity(scratchExecutorProfile.executor) !==
+      normalizeAgentIdentity(sessionExecutor)
+  ) {
+    return null;
+  }
+  return scratchExecutorProfile;
 }
 
 export function getDefaultExecutorProfile({
@@ -264,11 +286,13 @@ export function getScratchProfileResetDecision({
 
 export function getDefaultProfileHydrationDecision({
   isScratchLoading,
+  isProfileLoading = false,
   hydratedScratchId,
   scratchId,
   defaultExecutorProfile,
 }: {
   isScratchLoading: boolean;
+  isProfileLoading?: boolean;
   hydratedScratchId: string | undefined;
   scratchId: string | undefined;
   defaultExecutorProfile: ExecutorProfileId | null;
@@ -277,7 +301,7 @@ export function getDefaultProfileHydrationDecision({
   shouldApplySelectedExecutorProfile: boolean;
   nextSelectedExecutorProfile: ExecutorProfileId | null;
 } {
-  if (isScratchLoading || hydratedScratchId === scratchId) {
+  if (isScratchLoading || isProfileLoading || hydratedScratchId === scratchId) {
     return {
       hydratedScratchId,
       shouldApplySelectedExecutorProfile: false,

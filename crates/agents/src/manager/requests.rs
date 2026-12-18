@@ -171,8 +171,10 @@ impl AcpClientBridge {
         );
 
         let configured = *self.auto_approve_mode.lock().await;
+        let auto_approve_mode =
+            effective_auto_approve_mode(configured, &self.session_controls, session_id).await;
         if !force_manual
-            && let Some(response) = decide_auto_permission_response(configured, &request)
+            && let Some(response) = decide_auto_permission_response(auto_approve_mode, &request)
             && let Some(pending) = self
                 .pending_permissions
                 .lock()
@@ -400,7 +402,7 @@ pub(in crate::manager) fn enrich_elicitation_schema(
         .get("properties")
         .and_then(serde_json::Value::as_object)
     {
-        ordered_keys.retain(|key| props.contains_key(key) && !key.ends_with("_custom"));
+        ordered_keys.retain(|key| props.contains_key(key) && !is_custom_companion_key(key, props));
         if ordered_keys.is_empty()
             && let Some(questions) = tool_questions
         {
@@ -417,7 +419,7 @@ pub(in crate::manager) fn enrich_elicitation_schema(
             }
         }
         for key in props.keys() {
-            if !key.ends_with("_custom") && !ordered_keys.contains(key) {
+            if !is_custom_companion_key(key, props) && !ordered_keys.contains(key) {
                 ordered_keys.push(key.clone());
             }
         }
@@ -508,10 +510,18 @@ pub(in crate::manager) fn enrich_elicitation_schema(
                     "description".to_string(),
                     serde_json::Value::String(question_text.to_string()),
                 );
-            } else if single_question && !fallback_message.is_empty() {
+            } else if single_question
+                && !fallback_message.is_empty()
+                && !(prop_title.is_some() && is_generic_elicitation_wrapper(fallback_message))
+            {
                 prop_obj.insert(
                     "description".to_string(),
                     serde_json::Value::String(fallback_message.to_string()),
+                );
+            } else if let Some(ref title) = prop_title {
+                prop_obj.insert(
+                    "description".to_string(),
+                    serde_json::Value::String(title.clone()),
                 );
             }
         }
@@ -588,6 +598,25 @@ pub(in crate::manager) fn enrich_elicitation_schema(
             }
         }
     }
+}
+
+fn is_custom_companion_key(
+    key: &str,
+    props: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    if let Some(base) = key.strip_suffix("_custom") {
+        return !base.is_empty() && (props.contains_key(base) || key.ends_with("_custom"));
+    }
+    if let Some(base) = key.strip_suffix("_other") {
+        return !base.is_empty() && props.contains_key(base);
+    }
+    false
+}
+
+fn is_generic_elicitation_wrapper(message: &str) -> bool {
+    let trimmed = message.trim();
+    trimmed.eq_ignore_ascii_case("the agent has a question.")
+        || trimmed.eq_ignore_ascii_case("the agent has a question")
 }
 
 fn property_has_schema_choices(prop_obj: &serde_json::Map<String, serde_json::Value>) -> bool {
@@ -1010,6 +1039,93 @@ mod tests {
         assert_eq!(
             schema["properties"]["create"]["description"],
             "「没法建群和建分组」时界面发生了什么？"
+        );
+    }
+
+    #[test]
+    fn enrich_elicitation_schema_handles_antigravity_other_companions_and_generic_wrapper() {
+        // Matches live `agy acp` 1.5.32 `elicitation/create` wire payload for `ask_question`.
+        let wire_request: CreateElicitationRequest = serde_json::from_value(serde_json::json!({
+            "sessionId": "session-agy-1",
+            "toolCallId": "call_11882013337177571182",
+            "mode": "form",
+            "message": "The agent has 2 questions.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Color?",
+                        "oneOf": [
+                            { "const": "1", "title": "Red" },
+                            { "const": "2", "title": "Blue" }
+                        ]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer to: Color?"
+                    },
+                    "q2": {
+                        "type": "array",
+                        "title": "Fruits?",
+                        "items": {
+                            "anyOf": [
+                                { "const": "1", "title": "Apple" },
+                                { "const": "2", "title": "Pear" }
+                            ]
+                        }
+                    },
+                    "q2_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer to: Fruits?"
+                    }
+                }
+            }
+        }))
+        .expect("Antigravity elicitation/create must deserialize");
+        let ElicitationMode::Form(form) = wire_request.mode else {
+            panic!("expected form mode");
+        };
+        let mut schema = serde_json::to_value(&form.requested_schema).unwrap();
+        let tool_input = serde_json::json!({
+            "questions": [
+                { "question": "Color?", "options": ["Red", "Blue"], "is_multi_select": false },
+                { "question": "Fruits?", "options": ["Apple", "Pear"], "is_multi_select": true }
+            ]
+        });
+
+        enrich_elicitation_schema(&wire_request.message, &mut schema, Some(&tool_input));
+
+        assert_eq!(schema["required"], serde_json::json!(["q1", "q2"]));
+        assert_eq!(schema["properties"]["q1"]["description"], "Color?");
+        assert_eq!(schema["properties"]["q2"]["description"], "Fruits?");
+
+        // Single-question fallback without tool_input must keep the property title instead of
+        // overwriting it with Antigravity's generic "The agent has a question." wrapper.
+        let mut single_schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "q1": {
+                    "type": "string",
+                    "title": "Pick A or B",
+                    "oneOf": [
+                        { "const": "1", "title": "A" },
+                        { "const": "2", "title": "B" }
+                    ]
+                },
+                "q1_other": {
+                    "type": "string",
+                    "title": "Other"
+                }
+            }
+        });
+        enrich_elicitation_schema("The agent has a question.", &mut single_schema, None);
+        assert_eq!(single_schema["required"], serde_json::json!(["q1"]));
+        assert_eq!(
+            single_schema["properties"]["q1"]["description"],
+            "Pick A or B"
         );
     }
 }

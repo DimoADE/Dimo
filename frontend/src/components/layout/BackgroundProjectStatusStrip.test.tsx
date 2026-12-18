@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -443,7 +449,264 @@ describe('BackgroundProjectStatusStrip', () => {
 
     expect(backendCallMock).toHaveBeenCalledWith('conversation_list_recent', {
       projectId: 'proj-running',
-      limit: 4,
+      limit: 20,
     });
+  });
+
+  it('refreshes stale pre-existing recentSessions on first hover and prioritizes running and newest sessions over older pinned ones', async () => {
+    const store = useWindowProjectsStore.getState();
+    store.setProjectSnapshot('proj-running', {
+      isLoading: false,
+      hasRunning: true,
+      runningCount: 1,
+      hasError: false,
+      hasSessions: true,
+      recentSessions: [
+        {
+          sessionId: 'sess-ancient',
+          workspaceId: 'ws-old',
+          taskId: null,
+          title: '你好',
+          subtitle: 'Dimo · master · master',
+          statusLabel: '已完成',
+          visualState: 'success',
+          updatedAt: '2025-01-01T00:00:00Z',
+        },
+      ],
+    });
+
+    backendCallMock.mockResolvedValueOnce([
+      {
+        id: 'conv-pinned-old',
+        workspace_id: 'ws-1',
+        task_id: null,
+        title: 'Old pinned chat',
+        title_locked: false,
+        status: 'done',
+        agent_id: 'claude-code',
+        provider_instance_id: null,
+        model: 'claude-sonnet-4',
+        external_session_id: null,
+        message_count: BigInt(4),
+        pinned_at: '2026-04-01T00:00:00Z',
+        parent_session_id: null,
+        parent_tool_use_id: null,
+        delegation_call_id: null,
+        created_at: '2026-04-01T00:00:00Z',
+        updated_at: '2026-04-16T08:00:00Z',
+      },
+      {
+        id: 'conv-newer-done',
+        workspace_id: 'ws-1',
+        task_id: null,
+        title: 'Newest finished task',
+        title_locked: false,
+        status: 'done',
+        agent_id: 'codex',
+        provider_instance_id: null,
+        model: 'gpt-5',
+        external_session_id: null,
+        message_count: BigInt(8),
+        pinned_at: null,
+        parent_session_id: null,
+        parent_tool_use_id: null,
+        delegation_call_id: null,
+        created_at: '2026-04-18T09:00:00Z',
+        updated_at: '2026-04-18T10:05:00Z',
+      },
+      {
+        id: 'conv-running',
+        workspace_id: 'ws-1',
+        task_id: null,
+        title: 'Live running session',
+        title_locked: false,
+        status: 'inprogress',
+        agent_id: 'claude-code',
+        provider_instance_id: null,
+        model: 'claude-opus-4',
+        external_session_id: null,
+        message_count: BigInt(2),
+        pinned_at: null,
+        parent_session_id: null,
+        parent_tool_use_id: null,
+        delegation_call_id: null,
+        created_at: '2026-04-18T10:00:00Z',
+        updated_at: '2026-04-18T10:04:00Z',
+      },
+    ]);
+
+    renderStrip();
+
+    const pill = screen.getByTestId('background-project-pill-proj-running');
+    fireEvent.mouseEnter(pill);
+
+    await waitFor(() => {
+      const preview = screen.getByTestId(
+        'background-project-preview-proj-running'
+      );
+      expect(preview).toHaveTextContent('Live running session');
+      expect(preview).toHaveTextContent('Newest finished task');
+      expect(preview).not.toHaveTextContent('你好');
+    });
+
+    const refreshed =
+      useWindowProjectsStore.getState().projectSnapshots['proj-running']
+        ?.recentSessions ?? [];
+    expect(refreshed.map((session) => session.sessionId)).toEqual([
+      'conv-running',
+      'conv-newer-done',
+      'conv-pinned-old',
+    ]);
+  });
+
+  it('re-fetches immediately when project activity changes while deduplicating hovers within TTL for unchanged activity', async () => {
+    const store = useWindowProjectsStore.getState();
+    store.setProjectSnapshot('proj-running', {
+      isLoading: false,
+      hasRunning: true,
+      runningCount: 1,
+      hasError: false,
+      hasSessions: true,
+      recentSessions: [],
+    });
+
+    backendCallMock
+      .mockResolvedValueOnce([
+        {
+          id: 'conv-first',
+          workspace_id: 'ws-1',
+          task_id: null,
+          title: 'First live run',
+          title_locked: false,
+          status: 'inprogress',
+          agent_id: 'claude-code',
+          provider_instance_id: null,
+          model: 'claude-sonnet-4',
+          external_session_id: null,
+          message_count: BigInt(1),
+          pinned_at: null,
+          parent_session_id: null,
+          parent_tool_use_id: null,
+          delegation_call_id: null,
+          created_at: '2026-04-18T10:00:00Z',
+          updated_at: '2026-04-18T10:01:00Z',
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'conv-second',
+          workspace_id: 'ws-1',
+          task_id: null,
+          title: 'Second live run',
+          title_locked: false,
+          status: 'inprogress',
+          agent_id: 'claude-code',
+          provider_instance_id: null,
+          model: 'claude-sonnet-4',
+          external_session_id: null,
+          message_count: BigInt(1),
+          pinned_at: null,
+          parent_session_id: null,
+          parent_tool_use_id: null,
+          delegation_call_id: null,
+          created_at: '2026-04-18T10:02:00Z',
+          updated_at: '2026-04-18T10:03:00Z',
+        },
+      ]);
+
+    renderStrip();
+
+    const pill = screen.getByTestId('background-project-pill-proj-running');
+    fireEvent.mouseEnter(pill);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('background-project-preview-proj-running')
+      ).toHaveTextContent('First live run');
+    });
+    expect(backendCallMock).toHaveBeenCalledTimes(1);
+
+    // Leaving and re-entering within TTL with unchanged activity should reuse cache.
+    fireEvent.mouseLeave(pill);
+    fireEvent.mouseEnter(pill);
+    expect(backendCallMock).toHaveBeenCalledTimes(1);
+
+    // Updating runningCount invalidates the hover cache immediately.
+    act(() => {
+      store.setProjectSnapshot('proj-running', {
+        ...useWindowProjectsStore.getState().projectSnapshots['proj-running'],
+        runningCount: 2,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('background-project-preview-proj-running')
+      ).toHaveTextContent('Second live run');
+    });
+    expect(backendCallMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not lock out subsequent hovers when an earlier hover fetch was cancelled on mouse leave', async () => {
+    const store = useWindowProjectsStore.getState();
+    store.setProjectSnapshot('proj-running', {
+      isLoading: false,
+      hasRunning: true,
+      runningCount: 1,
+      hasError: false,
+      hasSessions: true,
+      recentSessions: [],
+    });
+
+    let resolveFirst: ((value: unknown) => void) | undefined;
+    backendCallMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce([
+        {
+          id: 'conv-after-cancel',
+          workspace_id: 'ws-1',
+          task_id: null,
+          title: 'Recovered recent session',
+          title_locked: false,
+          status: 'inprogress',
+          agent_id: 'claude-code',
+          provider_instance_id: null,
+          model: 'claude-sonnet-4',
+          external_session_id: null,
+          message_count: BigInt(1),
+          pinned_at: null,
+          parent_session_id: null,
+          parent_tool_use_id: null,
+          delegation_call_id: null,
+          created_at: '2026-04-18T10:05:00Z',
+          updated_at: '2026-04-18T10:06:00Z',
+        },
+      ]);
+
+    renderStrip();
+
+    const pill = screen.getByTestId('background-project-pill-proj-running');
+    fireEvent.mouseEnter(pill);
+    fireEvent.mouseLeave(pill);
+
+    // Late resolution of the cancelled first request must be ignored and must
+    // not populate the TTL cache.
+    await act(async () => {
+      resolveFirst?.([]);
+      await Promise.resolve();
+    });
+
+    fireEvent.mouseEnter(pill);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('background-project-preview-proj-running')
+      ).toHaveTextContent('Recovered recent ses...');
+    });
+    expect(backendCallMock).toHaveBeenCalledTimes(2);
   });
 });

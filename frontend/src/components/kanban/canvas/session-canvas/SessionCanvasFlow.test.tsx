@@ -918,4 +918,39 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     expect(queryByTestId('mock-import-recent-dialog')).toBeNull();
     expect(importDialogRenderCount).toBe(0);
   });
+
+  it('protects a focused unselected canvas node from offscreen, contentHidden, and lowZoomLod culling', () => {
+    const offscreenIdle = expandNode(
+      createCanvasNode('s-a', { x: 9000, y: 100 }, 'n-a')
+    );
+    const offscreenRunning = expandNode(
+      createCanvasNode('s-b', { x: 10000, y: 100 }, 'n-b')
+    );
+    const layoutNodes: SessionCanvasNode[] = [offscreenIdle, offscreenRunning];
+    const flowNodes: Node[] = layoutNodes.map((n) => ({
+      id: `session-${n.id}`,
+      type: 'sessionDetail',
+      position: { x: n.x, y: n.y },
+      data: { instanceId: n.id, sessionId: n.sessionId },
+    }));
+
+    const marked = markOffscreenNonLiveFlowNodes({
+      flowNodes,
+      layoutNodes,
+      runningSessionIds: new Set(['s-b']),
+      selectedIds: new Set(),
+      focusedIds: new Set(['n-a']),
+      viewport: { x: 0, y: 0, zoom: 0.25 },
+      surfaceSize: { width: 1000, height: 800 },
+    });
+
+    // Focused unselected node A stays fully mounted and interactive.
+    expect(Boolean(marked[0].data?.offscreen)).toBe(false);
+    expect(Boolean(marked[0].data?.contentHidden)).toBe(false);
+    expect(Boolean(marked[0].data?.lowZoomLod)).toBe(false);
+
+    // Unfocused offscreen running node B still gets contentHidden and lowZoomLod.
+    expect(Boolean(marked[1].data?.contentHidden)).toBe(true);
+    expect(Boolean(marked[1].data?.lowZoomLod)).toBe(true);
+  });
 });

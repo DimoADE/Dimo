@@ -516,6 +516,27 @@ async fn run_wal_owner_loop(
                     break;
                 }
 
+                if writer.is_disk_full() {
+                    let gen_before = commit_fence.current_generation();
+                    let outcome = crate::probe_write_recovery_if_due(
+                        writer.as_pool(),
+                        writer.circuit_breaker(),
+                    )
+                    .await;
+                    let gen_after = commit_fence.current_generation();
+                    self_write_releases = self_write_releases
+                        .saturating_add(gen_after.saturating_sub(gen_before));
+                    if outcome == crate::RecoveryProbeOutcome::Recovered {
+                        last_checkpoint_external_gen = last_external_gen;
+                        last_passive_wal_bytes = db_file_path
+                            .as_deref()
+                            .map(wal_file_size_bytes)
+                            .unwrap_or(0);
+                    } else {
+                        continue;
+                    }
+                }
+
                 let external_gen = commit_fence
                     .current_generation()
                     .saturating_sub(self_write_releases);

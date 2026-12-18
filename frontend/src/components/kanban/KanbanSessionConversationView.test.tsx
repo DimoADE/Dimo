@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import {
   forwardRef,
   StrictMode,
@@ -2603,5 +2609,8 @@ describe('KanbanSessionConversationView', () => {
 
     const backToBottomButton = screen.getByRole('button');
     expect(backToBottomButton.className).not.toContain('tahoe-popover');
+    virtualizedListScrollToBottomMock.mockClear();
+    fireEvent.click(backToBottomButton);
+    expect(virtualizedListScrollToBottomMock).toHaveBeenCalledWith('auto');
   });
 });

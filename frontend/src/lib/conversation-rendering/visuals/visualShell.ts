@@ -334,26 +334,42 @@ export type BuildVisualDocumentOptions = {
   cspMode: VisualCspMode;
   theme: VisualThemeTokens;
   nonce?: string;
+  /**
+   * Optional `<base href="...">` injected before author markup.
+   * Defaults to `'about:srcdoc'` for `srcDoc` rendering; pass `null` when
+   * serving the document via a dedicated non-local scheme (`dimo-visual://`).
+   */
+  baseHref?: string | null;
+};
+
+export type BuiltVisualDocument = {
+  html: string;
+  csp: string;
 };
 
 /**
- * Wraps or instruments an HTML document with:
- * 1. `<base href="about:srcdoc">` prepended first so author markup cannot hijack base URLs.
+ * Wraps or instruments an HTML document and returns both the final HTML and
+ * its generated CSP policy string:
+ * 1. Optional `<base href="...">` prepended first so author markup cannot hijack base URLs.
  * 2. Fail-closed `<meta http-equiv="Content-Security-Policy">` before any author tags.
  * 3. Live host Tahoe theme CSS variables & safe viewport defaults.
  * 4. Nonce-authorized ES5 bootstrap script for height reporting, link/image mediation,
  *    navigation/popup/WebRTC containment, and live theme hot-sync.
  */
-export function buildVisualDocument(options: BuildVisualDocumentOptions): string {
+export function buildVisualDocumentPayload(
+  options: BuildVisualDocumentOptions
+): BuiltVisualDocument {
   const { html, channel, cspMode, theme } = options;
   const nonce = options.nonce ?? newVisualToken();
   const csp = buildVisualCsp(cspMode, nonce);
   const themeCss = buildVisualThemeCss(theme);
   const bootstrap = buildVisualBootstrapScript(channel, nonce);
   const darkClass = theme.isDark ? ' class="dark"' : '';
+  const baseHref =
+    options.baseHref === undefined ? 'about:srcdoc' : options.baseHref;
 
   const preamble = [
-    '<base href="about:srcdoc">',
+    ...(baseHref ? [`<base href="${baseHref}">`] : []),
     `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -363,7 +379,10 @@ export function buildVisualDocument(options: BuildVisualDocumentOptions): string
 
   const trimmed = html.trim();
   if (!trimmed) {
-    return `<!DOCTYPE html><html${darkClass}><head>${preamble}</head><body></body></html>`;
+    return {
+      html: `<!DOCTYPE html><html${darkClass}><head>${preamble}</head><body></body></html>`,
+      csp,
+    };
   }
 
   if (isCompleteHtmlDocument(trimmed)) {
@@ -381,29 +400,45 @@ export function buildVisualDocument(options: BuildVisualDocumentOptions): string
       });
     }
     if (/<head\b[^>]*>/i.test(doc)) {
-      return doc.replace(/<head\b[^>]*>/i, (openHead) => `${openHead}\n${preamble}`);
+      return {
+        html: doc.replace(/<head\b[^>]*>/i, (openHead) => `${openHead}\n${preamble}`),
+        csp,
+      };
     }
     if (/<html\b[^>]*>/i.test(doc)) {
-      return doc.replace(
-        /<html\b[^>]*>/i,
-        (openHtml) => `${openHtml}\n<head>\n${preamble}\n</head>`
-      );
+      return {
+        html: doc.replace(
+          /<html\b[^>]*>/i,
+          (openHtml) => `${openHtml}\n<head>\n${preamble}\n</head>`
+        ),
+        csp,
+      };
     }
-    return `<!DOCTYPE html><html${darkClass}><head>${preamble}</head><body>${doc}</body></html>`;
+    return {
+      html: `<!DOCTYPE html><html${darkClass}><head>${preamble}</head><body>${doc}</body></html>`,
+      csp,
+    };
   }
 
-  return [
-    '<!DOCTYPE html>',
-    `<html${darkClass}>`,
-    '<head>',
-    preamble,
-    '<style id="dimo-visual-fragment-pad">body{padding:12px;}</style>',
-    '</head>',
-    '<body>',
-    trimmed,
-    '</body>',
-    '</html>',
-  ].join('\n');
+  return {
+    html: [
+      '<!DOCTYPE html>',
+      `<html${darkClass}>`,
+      '<head>',
+      preamble,
+      '<style id="dimo-visual-fragment-pad">body{padding:12px;}</style>',
+      '</head>',
+      '<body>',
+      trimmed,
+      '</body>',
+      '</html>',
+    ].join('\n'),
+    csp,
+  };
+}
+
+export function buildVisualDocument(options: BuildVisualDocumentOptions): string {
+  return buildVisualDocumentPayload(options).html;
 }
 
 /**

@@ -94,6 +94,43 @@ describe('revealSessionPanelWithoutStealingFocus', () => {
     api.dispose();
   });
 
+  it('does not detach/reattach or blur an already active mounted session panel', () => {
+    const api = createApi();
+    const { session } = buildWelcomeAndSessionGroup(api);
+
+    const panel = api.addPanel({
+      id: `${PANEL_IDS.AI_CHAT}:session-a`,
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Session A',
+      position: {
+        referenceGroup: session,
+        direction: 'within',
+      },
+    });
+    const input = document.createElement('input');
+    const scroller = document.createElement('div');
+    scroller.scrollTop = 420;
+    panel.view.content.element.appendChild(input);
+    panel.view.content.element.appendChild(scroller);
+    input.focus();
+
+    const parentEl = panel.view.content.element.parentElement;
+    expect(parentEl).not.toBeNull();
+    const removeChildSpy = vi.spyOn(parentEl!, 'removeChild');
+    const appendChildSpy = vi.spyOn(parentEl!, 'appendChild');
+
+    revealSessionPanelWithoutStealingFocus(panel);
+
+    expect(removeChildSpy).not.toHaveBeenCalled();
+    expect(appendChildSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(scroller.scrollTop).toBe(420);
+
+    removeChildSpy.mockRestore();
+    appendChildSpy.mockRestore();
+    api.dispose();
+  });
+
   it('keeps an already visible session panel mounted', () => {
     const api = createApi();
     const { welcome, session } = buildWelcomeAndSessionGroup(api);
@@ -526,4 +563,103 @@ describe('empty tab bar prevention', () => {
       }
     }
   );
+
+  it('preserves the active session tab in a populated session group instead of snapping back to the first session tab', () => {
+    const api = createApi();
+    const { session } = buildWelcomeAndSessionGroup(api);
+
+    const panelA = api.addPanel({
+      id: `${PANEL_IDS.AI_CHAT}:session-a`,
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Session A',
+      position: {
+        referenceGroup: session,
+        direction: 'within',
+      },
+    });
+    const panelNew = api.addPanel({
+      id: `${PANEL_IDS.AI_CHAT}:session-new`,
+      component: PANEL_IDS.AI_CHAT,
+      title: 'New Session',
+      position: {
+        referenceGroup: session,
+        direction: 'within',
+      },
+    });
+    panelNew.api.setActive();
+    expect(session.activePanel?.id).toBe(panelNew.id);
+
+    const input = document.createElement('input');
+    panelNew.view.content.element.appendChild(input);
+    input.focus();
+
+    const ensured = ensureDockviewSessionPanel(api);
+
+    expect(ensured).toBe(session);
+    expect(session.activePanel?.id).toBe(panelNew.id);
+    expect(session.activePanel?.id).not.toBe(panelA.id);
+    expect(document.activeElement).toBe(input);
+
+    api.dispose();
+  });
+
+  it('does not trigger destructive applyArrangement self-heal when only panel titles or parameters change', async () => {
+    vi.useFakeTimers();
+    try {
+      useLayoutStore.getState().resetLayout();
+      const api = createApi();
+      // Deliberately place the session group to the LEFT of the editor group so
+      // arrangement checks would mismatch DEFAULT_LAYOUT_ARRANGEMENT.
+      const panelA = api.addPanel({
+        id: `${PANEL_IDS.AI_CHAT}:session-a`,
+        component: PANEL_IDS.AI_CHAT,
+        title: 'Session A',
+      });
+      (panelA.group as { id: string }).id = 'group-right';
+      const welcome = api.addPanel({
+        id: PANEL_IDS.WELCOME,
+        component: PANEL_IDS.WELCOME,
+        title: 'Welcome',
+        position: { referenceGroup: panelA.group, direction: 'right' },
+      });
+      (welcome.group as { id: string }).id = 'group-editor-1';
+      syncDockviewGroupRegistry(api);
+
+      const applyArrangement = vi.fn();
+      const setSerializedLayout = vi.fn();
+      const lastDropTargetZoneRef: { current: DropTargetZone } = {
+        current: null,
+      };
+      const cleanup = attachDockviewWorkspaceListeners(api, {
+        apiRef: { current: api },
+        dockviewRootEl: null,
+        isResettingRef: { current: false },
+        isCollapsedRef: { current: false },
+        lastDropTargetZoneRef,
+        layoutChangeTimerRef: { current: null },
+        lastSelfHealAtRef: { current: 0 },
+        registerDndGuard: (dockApi) =>
+          registerDockviewOverlayDropGuard(dockApi, lastDropTargetZoneRef),
+        applyArrangement,
+        setSerializedLayout,
+        setRightPanelWidth: vi.fn(),
+      });
+
+      panelA.api.setTitle('Session A (Updated Title)');
+      panelA.api.updateParameters({
+        sessionId: 'session-a',
+        workspaceId: 'ws-a',
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(1500);
+
+      expect(applyArrangement).not.toHaveBeenCalled();
+      expect(setSerializedLayout).toHaveBeenCalled();
+
+      cleanup();
+      api.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

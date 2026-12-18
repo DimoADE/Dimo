@@ -764,4 +764,103 @@ describe('DockviewAIChatPanel', () => {
       '/repo/dimo/README.md'
     );
   });
+
+  it('does not let an inactive split group hijack active worktree, rightSession, or FileTree, and syncs once that group becomes active', () => {
+    useFileTreeStore.setState({
+      rootPath: '/repo/left',
+      selectedFilePath: '/repo/left/a.ts',
+      diffFilePath: null,
+    });
+    const leftTab = createPanelApi('ai-chat:split-a', {
+      isVisible: true,
+      isActive: true,
+      isGroupActive: true,
+      groupId: 'right-group-1',
+    });
+    const rightTab = createPanelApi('ai-chat:split-b', {
+      isVisible: true,
+      isActive: true,
+      isGroupActive: false,
+      groupId: 'right-group-2',
+    });
+    kanbanSessionsStore.setSessions([
+      {
+        id: 'split-a',
+        name: 'Split A',
+        executor: 'codex',
+        taskId: 'task-a',
+        workspace: { id: 'ws-a' },
+      } as never,
+      {
+        id: 'split-b',
+        name: 'Split B',
+        executor: 'codex',
+        taskId: 'task-b',
+        workspace: { id: 'ws-b' },
+      } as never,
+    ]);
+
+    renderChatPanel(leftTab, {
+      sessionId: 'split-a',
+      workspaceId: 'ws-a',
+    });
+    renderChatPanel(rightTab, {
+      sessionId: 'split-b',
+      workspaceId: 'ws-b',
+    });
+
+    // Initial mount synced only the focused split group (split-a), not split-b.
+    expect(replaceRightSessionMock).toHaveBeenLastCalledWith({
+      sessionId: 'split-a',
+      workspaceId: 'ws-a',
+    });
+    expect(setActiveWorktreeMock).toHaveBeenLastCalledWith('ws-a', 'task-a');
+
+    replaceRightSessionMock.mockClear();
+    setActiveWorktreeMock.mockClear();
+
+    // Background split group B switches workspace: updates its own params/header
+    // without stealing global rightSession, activeWorktree, or FileTree.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SESSION_WORKSPACE_SWITCHED_DOM_EVENT, {
+          detail: {
+            session_id: 'split-b',
+            project_id: 'project-1',
+            from_workspace_id: 'ws-b',
+            to_workspace_id: 'ws-b-2',
+            task_id: 'task-b-2',
+            branch: 'feat/b2',
+            use_worktree: true,
+            working_dir: '/repo/.worktrees/b2',
+          },
+        })
+      );
+    });
+
+    expect(rightTab.updateParametersSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'split-b',
+        workspaceId: 'ws-b-2',
+      })
+    );
+    expect(replaceRightSessionMock).not.toHaveBeenCalled();
+    expect(setActiveWorktreeMock).not.toHaveBeenCalled();
+    expect(useFileTreeStore.getState().rootPath).toBe('/repo/left');
+
+    // Focusing split group B immediately syncs split-b as the active session/worktree.
+    act(() => {
+      leftTab.setGroupActive(false);
+      rightTab.setGroupActive(true);
+    });
+
+    expect(replaceRightSessionMock).toHaveBeenLastCalledWith({
+      sessionId: 'split-b',
+      workspaceId: 'ws-b-2',
+    });
+    expect(setActiveWorktreeMock).toHaveBeenLastCalledWith(
+      'ws-b-2',
+      'task-b-2'
+    );
+  });
 });

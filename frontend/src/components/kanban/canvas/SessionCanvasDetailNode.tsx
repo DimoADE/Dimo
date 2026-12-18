@@ -4,6 +4,7 @@ import {
   useMemo,
   useState,
   type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
   type MouseEvent,
 } from 'react';
 import {
@@ -215,11 +216,21 @@ const SessionCanvasLowZoomFacade = memo(function SessionCanvasLowZoomFacade({
   );
 });
 
+interface SessionCanvasDetailNodeContentProps
+  extends NodeProps<SessionCanvasDetailFlowNode> {
+  hasFocusWithin: boolean;
+  onFocusWithinCapture: () => void;
+  onBlurWithinCapture: (event: ReactFocusEvent<HTMLDivElement>) => void;
+}
+
 function SessionCanvasDetailNodeContent({
   data,
   selected,
   zIndex,
-}: NodeProps<SessionCanvasDetailFlowNode>) {
+  hasFocusWithin,
+  onFocusWithinCapture,
+  onBlurWithinCapture,
+}: SessionCanvasDetailNodeContentProps) {
     const { t } = useTranslation(['tasks', 'common', 'panels']);
     const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(
       null
@@ -281,8 +292,9 @@ function SessionCanvasDetailNodeContent({
     const handleSessionPointerDownCapture = useCallback(() => {
       setPendingCanvasParentNode(instanceId, 1500);
     }, [instanceId]);
-    const isContentHidden = Boolean(data.contentHidden && !selected);
-    const isLowZoomLod = Boolean(data.lowZoomLod && !selected);
+    const isProtected = Boolean(selected) || hasFocusWithin;
+    const isContentHidden = Boolean(data.contentHidden && !isProtected);
+    const isLowZoomLod = Boolean(data.lowZoomLod && !isProtected);
 
     if (data.panelComponent) {
       const isCollaborationSpacePanel =
@@ -303,6 +315,8 @@ function SessionCanvasDetailNodeContent({
           data-canvas-low-zoom-lod={isLowZoomLod ? 'true' : undefined}
           data-testid={`canvas-panel-window-${data.panelComponent}`}
           onPointerDownCapture={handlePanelPointerDownCapture}
+          onFocusCapture={onFocusWithinCapture}
+          onBlurCapture={onBlurWithinCapture}
         >
           <CanvasNodeHandles instanceId={instanceId} />
           <NodeResizer
@@ -446,6 +460,8 @@ function SessionCanvasDetailNodeContent({
         data-canvas-node-id={instanceId}
         data-canvas-content-hidden={isContentHidden ? 'true' : undefined}
         onPointerDownCapture={handleSessionPointerDownCapture}
+        onFocusCapture={onFocusWithinCapture}
+        onBlurCapture={onBlurWithinCapture}
       >
         <CanvasNodeHandles instanceId={instanceId} />
         <NodeResizer
@@ -486,12 +502,26 @@ export const SessionCanvasDetailNode = memo(
   function SessionCanvasDetailNode(
     props: NodeProps<SessionCanvasDetailFlowNode>
   ) {
-    if (props.data.offscreen && !props.selected) {
-      const instanceId =
-        props.data.instanceId ??
-        props.data.sessionId ??
-        props.data.panelId ??
-        'detail';
+    const [hasFocusWithin, setHasFocusWithin] = useState(false);
+    const handleFocusWithinCapture = useCallback(() => {
+      setHasFocusWithin(true);
+    }, []);
+    const handleBlurWithinCapture = useCallback(
+      (event: ReactFocusEvent<HTMLDivElement>) => {
+        const nextTarget = event.relatedTarget as globalThis.Node | null;
+        if (nextTarget && event.currentTarget.contains(nextTarget)) {
+          return;
+        }
+        setHasFocusWithin(false);
+      },
+      []
+    );
+    const instanceId =
+      props.data.instanceId ??
+      props.data.sessionId ??
+      props.data.panelId ??
+      'detail';
+    if (props.data.offscreen && !props.selected && !hasFocusWithin) {
       return (
         <div
           className="canvas-board-units canvas-session-window h-full w-full rounded-xl border border-border/50 bg-[var(--surface-card-strong)]"
@@ -500,7 +530,14 @@ export const SessionCanvasDetailNode = memo(
         />
       );
     }
-    return <SessionCanvasDetailNodeContent {...props} />;
+    return (
+      <SessionCanvasDetailNodeContent
+        {...props}
+        hasFocusWithin={hasFocusWithin}
+        onFocusWithinCapture={handleFocusWithinCapture}
+        onBlurWithinCapture={handleBlurWithinCapture}
+      />
+    );
   },
   (previous, next) =>
     previous.data.sessionId === next.data.sessionId &&

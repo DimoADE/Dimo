@@ -295,6 +295,7 @@ pub use management_state::{
 pub use manager::{
     AgentConnectionCommand, AgentConnectionLaunch, AgentConnectionManager,
     AgentConnectionManagerEvent, IdleSweepOptions, ManagedAgentConnectionSnapshot,
+    normalize_agent_controls_snapshot,
 };
 pub use metadata::{
     AgentCapability, agent_capabilities, claude_config_path, codex_auth_path, codex_home,

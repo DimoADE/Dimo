@@ -1085,7 +1085,7 @@ const KanbanSessionConversationContent = memo(
                                   'sessionConversationView.backToBottom'
                                 )}
                                 onClick={() =>
-                                  logsRef.current?.scrollToBottom()
+                                  logsRef.current?.scrollToBottom('auto')
                                 }
                               >
                                 <ChevronDown className="h-4 w-4" />
@@ -1096,6 +1096,10 @@ const KanbanSessionConversationContent = memo(
                             <TaskFollowUpSection
                               taskId={taskId}
                               session={activeSession}
+                              isSessionLoading={
+                                requestedSessionLoading ||
+                                sessionState.isLoading
+                              }
                               workspace={activeAttempt}
                               workspaceId={attempt.id}
                               widthMode={conversationWidthMode}

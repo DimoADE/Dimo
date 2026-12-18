@@ -27,7 +27,48 @@ import { formatCompactProjectPath } from './projectRailProjects';
 
 const MAX_VISIBLE_PILLS = 4;
 const MAX_PREVIEW_SESSIONS = 4;
+// Fetch more than MAX_PREVIEW_SESSIONS because conversation_list_recent orders
+// pinned conversations first; over-fetching lets the preview prioritize running
+// and truly most-recently-active conversations over older pinned ones.
+const RECENT_PREVIEW_FETCH_LIMIT = 20;
 const HOVER_RECENT_SESSIONS_TTL_MS = 15_000;
+
+interface HoverRecentSessionsFetchState {
+  fetchedAt: number;
+  activityKey: string;
+}
+
+function parseTimestampMs(value: string | null | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function selectPreviewRecentSessions(
+  records: readonly DbConversationSummary[],
+  t: TFunction<['statusbar', 'panels', 'app']>
+): ProjectRecentSessionSnapshot[] {
+  return [...records]
+    .sort((left, right) => {
+      const leftRunning = left.status === 'inprogress' ? 1 : 0;
+      const rightRunning = right.status === 'inprogress' ? 1 : 0;
+      if (leftRunning !== rightRunning) {
+        return rightRunning - leftRunning;
+      }
+      const updatedDiff =
+        parseTimestampMs(right.updated_at) - parseTimestampMs(left.updated_at);
+      if (updatedDiff !== 0) {
+        return updatedDiff;
+      }
+      return (
+        parseTimestampMs(right.created_at) - parseTimestampMs(left.created_at)
+      );
+    })
+    .slice(0, MAX_PREVIEW_SESSIONS)
+    .map((entry) => mapRecentConversationToSnapshot(entry, t));
+}
 
 function mapRecentConversationToSnapshot(
   entry: DbConversationSummary,
@@ -221,45 +262,55 @@ export function BackgroundProjectStatusStrip() {
   const [loadingPreviewProjectId, setLoadingPreviewProjectId] = useState<
     string | null
   >(null);
-  const lastFetchedHoverAtRef = useRef<Record<string, number>>({});
+  const lastFetchedHoverRef = useRef<
+    Record<string, HoverRecentSessionsFetchState | undefined>
+  >({});
   const setProjectSnapshot = useWindowProjectsStore(
     (state) => state.setProjectSnapshot
   );
 
-  // Lazy-fetch recent sessions on hover when aggregated project summaries left
-  // `recentSessions` empty, preserving hover preview fidelity without N-project
-  // background patch_stream subscriptions.
+  const hoveredSnapshot = hoveredProjectId
+    ? projectSnapshots[hoveredProjectId]
+    : undefined;
+  const hoveredAlert = hoveredProjectId
+    ? projectAlerts[hoveredProjectId]
+    : undefined;
+  const hoveredActivityKey = hoveredProjectId
+    ? `${hoveredSnapshot?.hasRunning ? 1 : 0}:${hoveredSnapshot?.runningCount ?? 0}:${hoveredSnapshot?.hasError ? 1 : 0}:${hoveredAlert?.createdAt ?? ''}`
+    : '';
+
+  // Refresh recent sessions on hover via `conversation_list_recent` rather than
+  // keeping N-project background patch_stream subscriptions. Re-fetches when
+  // the hover cache is missing, expired, or the project's live activity changed.
   useEffect(() => {
     if (!hoveredProjectId) {
       return undefined;
     }
-    const snapshot =
-      useWindowProjectsStore.getState().projectSnapshots[hoveredProjectId];
-    const hasExisting = Boolean(snapshot?.recentSessions.length);
-    const lastFetchedAt = lastFetchedHoverAtRef.current[hoveredProjectId] ?? 0;
-    const isFresh = Date.now() - lastFetchedAt < HOVER_RECENT_SESSIONS_TTL_MS;
-    if (hasExisting && (lastFetchedAt === 0 || isFresh)) {
-      return undefined;
-    }
-    if (!hasExisting && isFresh) {
+    const lastFetch = lastFetchedHoverRef.current[hoveredProjectId];
+    const isFresh =
+      lastFetch !== undefined &&
+      lastFetch.activityKey === hoveredActivityKey &&
+      Date.now() - lastFetch.fetchedAt < HOVER_RECENT_SESSIONS_TTL_MS;
+    if (isFresh) {
       return undefined;
     }
 
     let cancelled = false;
-    lastFetchedHoverAtRef.current[hoveredProjectId] = Date.now();
     setLoadingPreviewProjectId(hoveredProjectId);
 
     void backendCall<DbConversationSummary[]>('conversation_list_recent', {
       projectId: hoveredProjectId,
-      limit: MAX_PREVIEW_SESSIONS,
+      limit: RECENT_PREVIEW_FETCH_LIMIT,
     })
       .then((records) => {
         if (cancelled || !Array.isArray(records)) {
           return;
         }
-        const recentSessions = records
-          .slice(0, MAX_PREVIEW_SESSIONS)
-          .map((entry) => mapRecentConversationToSnapshot(entry, t));
+        lastFetchedHoverRef.current[hoveredProjectId] = {
+          fetchedAt: Date.now(),
+          activityKey: hoveredActivityKey,
+        };
+        const recentSessions = selectPreviewRecentSessions(records, t);
         const current =
           useWindowProjectsStore.getState().projectSnapshots[hoveredProjectId];
         setProjectSnapshot(hoveredProjectId, {
@@ -286,7 +337,7 @@ export function BackgroundProjectStatusStrip() {
     return () => {
       cancelled = true;
     };
-  }, [hoveredProjectId, setProjectSnapshot, t]);
+  }, [hoveredActivityKey, hoveredProjectId, setProjectSnapshot, t]);
 
   const isSettingsRoute = isSettingsSurfacePath(location.pathname);
   const currentProjectId = projectContext?.projectId ?? null;

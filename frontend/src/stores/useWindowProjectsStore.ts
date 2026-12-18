@@ -402,7 +402,7 @@ export const useWindowProjectsStore = create<WindowProjectsState>()(
     }),
     {
       name: 'dimo-window-projects',
-      version: 8,
+      version: 9,
       migrate: (persistedState: unknown) => {
         const state = (persistedState ?? {}) as PersistedWindowProjectsState;
         const normalizedLastRouteByProject = Object.fromEntries(
@@ -410,13 +410,28 @@ export const useWindowProjectsStore = create<WindowProjectsState>()(
             ([projectId, route]) => [projectId, normalizeProjectRoute(route)]
           )
         );
+        // Strip transient session activity (running counts and recentSessions)
+        // when migrating persisted snapshots so stale sessions from prior runs
+        // never surface in hover previews or alerts.
+        const sanitizedProjectSnapshots = Object.fromEntries(
+          Object.entries(state.projectSnapshots ?? {}).map(([id, snapshot]) => [
+            id,
+            {
+              ...snapshot,
+              isLoading: false,
+              hasRunning: false,
+              runningCount: 0,
+              recentSessions: [],
+            },
+          ])
+        );
 
         return {
           railVisible: false,
           railPosition: null,
           openProjectIds: state.openProjectIds ?? [],
           lastRouteByProject: normalizedLastRouteByProject,
-          projectSnapshots: state.projectSnapshots ?? {},
+          projectSnapshots: sanitizedProjectSnapshots,
           projectAlerts: state.projectAlerts ?? {},
           focusRequests: {},
           removedProjectIds: {},
@@ -426,9 +441,9 @@ export const useWindowProjectsStore = create<WindowProjectsState>()(
         railPosition: state.railPosition,
         openProjectIds: state.openProjectIds,
         lastRouteByProject: state.lastRouteByProject,
-        // runningCount reflects live in-flight sessions, which never survive an
-        // app restart — persist it as 0 so the status-bar count badge doesn't show
-        // a phantom count on the next launch before trackers reload (P3-5).
+        // runningCount and recentSessions are live runtime snapshots that
+        // go stale across restarts — reset them on persist so the next launch
+        // never shows phantom counts or outdated sessions before fresh data loads.
         projectSnapshots: Object.fromEntries(
           Object.entries(state.projectSnapshots).map(([id, snapshot]) => [
             id,
@@ -437,6 +452,7 @@ export const useWindowProjectsStore = create<WindowProjectsState>()(
               isLoading: false,
               hasRunning: false,
               runningCount: 0,
+              recentSessions: [],
             },
           ])
         ),

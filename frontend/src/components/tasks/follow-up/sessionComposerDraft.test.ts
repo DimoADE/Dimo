@@ -16,6 +16,7 @@ import {
   getDraftExecutorProfile,
   getScratchExecutorProfileApplication,
   getScratchProfileResetDecision,
+  resolveCompatibleScratchExecutorProfile,
   shouldPersistDraftFollowUp,
   shouldRaiseDraftConflict,
 } from './sessionComposerDraft';
@@ -810,6 +811,63 @@ describe('session composer draft helpers', () => {
       imagePaths: [],
       modeOverride: null,
       configOverrides: {},
+    });
+  });
+
+  it('rejects mismatched foreign or still-loading scratch executor profiles for existing sessions while keeping same-executor variants', () => {
+    const codexScratch = { executor: 'codex' as const, variant: 'PLAN' };
+    const antigravityScratch = {
+      executor: 'antigravity' as const,
+      variant: 'FAST',
+    };
+
+    // Stale foreign Codex scratch must never hijack an Antigravity session.
+    expect(
+      resolveCompatibleScratchExecutorProfile({
+        scratchExecutorProfile: codexScratch,
+        sessionExecutor: 'antigravity' as const,
+      })
+    ).toBeNull();
+
+    // While an existing session's authoritative executor is still loading, hold off.
+    expect(
+      resolveCompatibleScratchExecutorProfile({
+        scratchExecutorProfile: codexScratch,
+        sessionExecutor: null,
+        isSessionExecutorLoading: true,
+      })
+    ).toBeNull();
+
+    // Same-executor scratch (case-insensitive) preserves variant/model metadata.
+    expect(
+      resolveCompatibleScratchExecutorProfile({
+        scratchExecutorProfile: antigravityScratch,
+        sessionExecutor: 'ANTIGRAVITY' as unknown as 'codex',
+      })
+    ).toBe(antigravityScratch);
+
+    // Pre-creation new session (no sessionExecutor and not loading) honors create-form scratch.
+    expect(
+      resolveCompatibleScratchExecutorProfile({
+        scratchExecutorProfile: codexScratch,
+        sessionExecutor: null,
+        isSessionExecutorLoading: false,
+      })
+    ).toBe(codexScratch);
+
+    // Hydration waits while isProfileLoading is true instead of locking hydratedScratchId prematurely.
+    expect(
+      getDefaultProfileHydrationDecision({
+        isScratchLoading: false,
+        isProfileLoading: true,
+        hydratedScratchId: undefined,
+        scratchId: 'session-a',
+        defaultExecutorProfile: null,
+      })
+    ).toEqual({
+      hydratedScratchId: undefined,
+      shouldApplySelectedExecutorProfile: false,
+      nextSelectedExecutorProfile: null,
     });
   });
 });

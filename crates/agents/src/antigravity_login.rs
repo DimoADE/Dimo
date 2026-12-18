@@ -1101,7 +1101,8 @@ mod tests {
                                 "currentModeId": "default",
                                 "availableModes": [
                                     { "id": "default", "name": "Default" },
-                                    { "id": "yolo", "name": "YOLO" }
+                                    { "id": "accept-edits", "name": "Accept edits" },
+                                    { "id": "plan", "name": "Plan" }
                                 ]
                             },
                             "configOptions": [
@@ -1137,7 +1138,8 @@ mod tests {
                                     "currentValue": "default",
                                     "options": [
                                         { "value": "default", "name": "Default" },
-                                        { "value": "yolo", "name": "YOLO" }
+                                        { "value": "accept-edits", "name": "Accept edits" },
+                                        { "value": "plan", "name": "Plan" }
                                     ]
                                 }
                             ]
@@ -1162,8 +1164,9 @@ mod tests {
             .expect("controls captured");
         server.await.unwrap();
 
-        assert_eq!(controls.current_mode.as_deref(), Some("default"));
-        assert_eq!(controls.modes.len(), 2);
+        assert_eq!(controls.current_mode.as_deref(), Some("accept-edits"));
+        let mode_ids: Vec<&str> = controls.modes.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(mode_ids, vec!["accept-edits", "plan", "yolo"]);
         let model_option = controls
             .config_options
             .iter()

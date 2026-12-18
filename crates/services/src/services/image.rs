@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use db::models::image::{CreateImage, Image};
+use db::models::image::{CreateImage, Image, TaskImage};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -176,6 +176,22 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+pub fn extract_vibe_image_file_name(raw_path: &str) -> Option<String> {
+    let normalized = raw_path.trim().replace('\\', "/");
+    let stripped = normalized.strip_prefix("./").unwrap_or(normalized.as_str());
+    let prefix = format!("{}/", utils::path::VIBE_IMAGES_DIR);
+    let file_name = stripped.strip_prefix(&prefix)?;
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name == "."
+        || file_name == ".."
+    {
+        return None;
+    }
+    Some(file_name.to_string())
+}
+
 #[derive(Clone)]
 pub struct ImageService {
     cache_dir: PathBuf,
@@ -186,6 +202,10 @@ pub struct ImageService {
 impl ImageService {
     pub fn new(pool: SqlitePool) -> Result<Self, ImageError> {
         let cache_dir = utils::assets::host_data_dir().join("images");
+        Self::with_cache_dir(pool, cache_dir)
+    }
+
+    pub fn with_cache_dir(pool: SqlitePool, cache_dir: PathBuf) -> Result<Self, ImageError> {
         fs::create_dir_all(&cache_dir)?;
         Ok(Self {
             cache_dir,
@@ -214,6 +234,11 @@ impl ImageService {
         let existing_image = Image::find_by_hash(&self.pool, &hash).await?;
 
         if let Some(existing) = existing_image {
+            let cached_path = self.cache_dir.join(&existing.file_path);
+            if !cached_path.is_file() {
+                tokio::fs::create_dir_all(&self.cache_dir).await?;
+                tokio::fs::write(&cached_path, data).await?;
+            }
             tracing::debug!("Reusing existing image record with hash {}", hash);
             return Ok(existing);
         }
@@ -317,6 +342,83 @@ impl ImageService {
         self.copy_images(worktree_path, vec![image.clone()])
     }
 
+    /// Ensures any `.vibe-images/<file>` references in `image_refs` exist under
+    /// `<target_dir>/.vibe-images/` by staging them from the host image cache.
+    pub async fn stage_vibe_images_to_dir(
+        &self,
+        target_dir: &Path,
+        image_refs: &[String],
+        task_id: Option<Uuid>,
+    ) -> Result<(), ImageError> {
+        if image_refs.is_empty() || !target_dir.is_dir() {
+            return Ok(());
+        }
+
+        let mut file_names = Vec::new();
+        for raw_path in image_refs {
+            if let Some(file_name) = extract_vibe_image_file_name(raw_path)
+                && !file_names.contains(&file_name)
+            {
+                file_names.push(file_name);
+            }
+        }
+        if file_names.is_empty() {
+            return Ok(());
+        }
+
+        let images_dir = target_dir.join(utils::path::VIBE_IMAGES_DIR);
+        let missing: Vec<String> = file_names
+            .into_iter()
+            .filter(|file_name| !images_dir.join(file_name).is_file())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let mut staged_image_ids = Vec::new();
+        let mut dir_ready = false;
+
+        for file_name in missing {
+            let db_image = Image::find_by_file_path(&self.pool, &file_name).await?;
+            let canonical_name = db_image
+                .as_ref()
+                .map(|record| record.file_path.as_str())
+                .unwrap_or(file_name.as_str());
+            let src = self.cache_dir.join(canonical_name);
+            if !src.is_file() {
+                tracing::warn!(
+                    path = %src.display(),
+                    image = %file_name,
+                    "Missing cached image while staging workspace attachment"
+                );
+                continue;
+            }
+
+            if !dir_ready {
+                tokio::fs::create_dir_all(&images_dir).await?;
+                let gitignore_path = images_dir.join(".gitignore");
+                if !gitignore_path.exists() {
+                    tokio::fs::write(&gitignore_path, "*\n").await?;
+                }
+                dir_ready = true;
+            }
+
+            let dst = images_dir.join(&file_name);
+            if !dst.is_file() {
+                tokio::fs::copy(&src, &dst).await?;
+            }
+            if let Some(record) = db_image {
+                staged_image_ids.push(record.id);
+            }
+        }
+
+        if let (Some(task_id), false) = (task_id, staged_image_ids.is_empty()) {
+            TaskImage::associate_many_dedup(&self.pool, task_id, &staged_image_ids).await?;
+        }
+
+        Ok(())
+    }
+
     /// Copy images to the worktree. Skips images that already exist at target.
     fn copy_images(&self, worktree_path: &Path, images: Vec<Image>) -> Result<(), ImageError> {
         if images.is_empty() {
@@ -398,5 +500,135 @@ mod tests {
         assert_eq!(infer_stored_extension("letter.docx", &[]), "docx");
         assert_eq!(infer_stored_extension("clipboard", b"%PDF-1.7"), "pdf");
         assert_eq!(infer_stored_extension("clipboard", b"hello"), "bin");
+    }
+
+    #[test]
+    fn extract_vibe_image_file_name_normalizes_and_rejects_traversal() {
+        assert_eq!(
+            extract_vibe_image_file_name(".vibe-images/abc_shot.png").as_deref(),
+            Some("abc_shot.png")
+        );
+        assert_eq!(
+            extract_vibe_image_file_name("./.vibe-images/abc_shot.png").as_deref(),
+            Some("abc_shot.png")
+        );
+        assert_eq!(
+            extract_vibe_image_file_name(r".vibe-images\abc_shot.png").as_deref(),
+            Some("abc_shot.png")
+        );
+        assert_eq!(extract_vibe_image_file_name(".vibe-images/"), None);
+        assert_eq!(extract_vibe_image_file_name(".vibe-images/.."), None);
+        assert_eq!(
+            extract_vibe_image_file_name(".vibe-images/nested/shot.png"),
+            None
+        );
+        assert_eq!(extract_vibe_image_file_name("other/shot.png"), None);
+    }
+
+    async fn test_image_pool() -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect sqlite memory");
+        sqlx::query(
+            "CREATE TABLE images (
+                id BLOB PRIMARY KEY,
+                file_path TEXT NOT NULL,
+                original_name TEXT NOT NULL,
+                mime_type TEXT,
+                size_bytes INTEGER NOT NULL,
+                hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create images table");
+        sqlx::query(
+            "CREATE TABLE task_images (
+                id BLOB PRIMARY KEY,
+                task_id BLOB NOT NULL,
+                image_id BLOB NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
+                UNIQUE(task_id, image_id)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create task_images table");
+        pool
+    }
+
+    #[tokio::test]
+    async fn stage_vibe_images_to_dir_copies_cached_attachment_into_working_dir() {
+        let pool = test_image_pool().await;
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let worktree_dir = tempfile::tempdir().expect("worktree dir");
+        let repo_working_dir = worktree_dir.path().join("NanoDock");
+        fs::create_dir_all(&repo_working_dir).expect("create repo subdir");
+
+        let service = ImageService::with_cache_dir(pool.clone(), cache_dir.path().to_path_buf())
+            .expect("image service");
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+        let stored = service
+            .store_image(png_bytes, "image.png")
+            .await
+            .expect("store image");
+
+        let task_id = Uuid::new_v4();
+        let relative_ref = format!(".vibe-images/{}", stored.file_path);
+        service
+            .stage_vibe_images_to_dir(
+                &repo_working_dir,
+                &[relative_ref, "src/main.rs".to_string()],
+                Some(task_id),
+            )
+            .await
+            .expect("stage vibe images");
+
+        let staged_path = repo_working_dir
+            .join(utils::path::VIBE_IMAGES_DIR)
+            .join(&stored.file_path);
+        assert_eq!(fs::read(&staged_path).expect("read staged"), png_bytes);
+        assert_eq!(
+            fs::read_to_string(
+                repo_working_dir
+                    .join(utils::path::VIBE_IMAGES_DIR)
+                    .join(".gitignore")
+            )
+            .expect("read gitignore"),
+            "*\n"
+        );
+        let associated = Image::find_by_task_id(&pool, task_id)
+            .await
+            .expect("find task images");
+        assert_eq!(associated.len(), 1);
+        assert_eq!(associated[0].id, stored.id);
+    }
+
+    #[tokio::test]
+    async fn store_image_repairs_missing_cache_file_on_hash_dedup() {
+        let pool = test_image_pool().await;
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let service = ImageService::with_cache_dir(pool, cache_dir.path().to_path_buf())
+            .expect("image service");
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nrepaired-payload";
+        let first = service
+            .store_image(png_bytes, "shot.png")
+            .await
+            .expect("store first");
+        let cached_path = service.get_absolute_path(&first);
+        fs::remove_file(&cached_path).expect("simulate missing cache file");
+        assert!(!cached_path.exists());
+
+        let second = service
+            .store_image(png_bytes, "shot.png")
+            .await
+            .expect("store duplicate");
+        assert_eq!(second.id, first.id);
+        assert_eq!(fs::read(&cached_path).expect("repaired file"), png_bytes);
     }
 }

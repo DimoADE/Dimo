@@ -46,13 +46,19 @@ impl AgentConnectionRunner {
         session_id: AgentSessionId,
         requested_mode: &str,
     ) -> Result<(), acp::Error> {
-        let withdrawn = self
-            .session_controls
-            .read()
-            .await
-            .get(&session_id)
-            .and_then(|controls| controls.modes.as_ref())
-            .is_some_and(|modes| session_modes_reject_id(modes, requested_mode));
+        let agent_kind = AgentKind::from_lenient(self.snapshot.agent_id.as_str());
+        let (effective_mode, withdrawn) = {
+            let controls = self.session_controls.read().await;
+            let state = controls.get(&session_id);
+            let modes = state.and_then(|s| s.modes.as_ref());
+            let options = state
+                .map(|s| s.config_options.as_slice())
+                .unwrap_or_default();
+            let normalized =
+                normalize_requested_mode_for_agent(agent_kind, modes, options, requested_mode);
+            let withdrawn = modes.is_some_and(|m| session_modes_reject_id(m, &normalized));
+            (normalized, withdrawn)
+        };
         if withdrawn {
             tracing::info!(
                 %session_id,
@@ -61,7 +67,7 @@ impl AgentConnectionRunner {
             );
             return Ok(());
         }
-        self.apply_config_override(conn, acp_session_id, session_id, "mode", requested_mode)
+        self.apply_config_override(conn, acp_session_id, session_id, "mode", &effective_mode)
             .await
     }
 
@@ -91,7 +97,7 @@ impl AgentConnectionRunner {
         key: &str,
         value: &serde_json::Value,
     ) -> Result<(), acp::Error> {
-        let (config_options, vendor_config, session_model_ids) = {
+        let (config_options, vendor_config, session_model_ids, wire_mode_id, synthetic_yolo_active) = {
             let controls = self.session_controls.read().await;
             let state = controls.get(&session_id);
             (
@@ -102,6 +108,8 @@ impl AgentConnectionRunner {
                 state
                     .map(|controls| controls.session_model_ids.clone())
                     .unwrap_or_default(),
+                state.and_then(|controls| controls.wire_mode_id.clone()),
+                state.is_some_and(|controls| controls.synthetic_yolo_mode),
             )
         };
         if config_options.is_empty() {
@@ -110,11 +118,31 @@ impl AgentConnectionRunner {
         }
 
         let agent_kind = AgentKind::from_lenient(self.snapshot.agent_id.as_str());
+        let normalized_value = if key.eq_ignore_ascii_case("mode")
+            && let Some(raw_mode) = value.as_str()
+        {
+            let modes = self
+                .session_controls
+                .read()
+                .await
+                .get(&session_id)
+                .and_then(|s| s.modes.clone());
+            let mapped = normalize_requested_mode_for_agent(
+                agent_kind,
+                modes.as_ref(),
+                &config_options,
+                raw_mode,
+            );
+            Some(serde_json::Value::String(mapped))
+        } else {
+            None
+        };
+        let effective_value = normalized_value.as_ref().unwrap_or(value);
         let Some(selection) = find_config_override_selection_for_agent(
             &config_options,
             agent_kind,
             key,
-            value,
+            effective_value,
             &session_model_ids,
         ) else {
             if vendor_config == Some(VendorConfigWire::KiroSessionConfig) {
@@ -170,7 +198,26 @@ impl AgentConnectionRunner {
             );
             return Ok(());
         };
-        if selection.already_selected {
+        let is_synthetic_mode_target = uses_synthetic_yolo_mode(agent_kind)
+            && advertised_option_is_mode(&config_options, &selection.config_id);
+        let wire_mode_matches_selection = if is_synthetic_mode_target {
+            match selection.event_value.as_str() {
+                Some(SYNTHETIC_YOLO_MODE_ID) => {
+                    synthetic_yolo_active
+                        && wire_mode_id.as_deref() == Some(synthetic_yolo_backing_mode(agent_kind))
+                }
+                Some(requested) => {
+                    !synthetic_yolo_active
+                        && wire_mode_id
+                            .as_deref()
+                            .is_none_or(|wire| wire == requested)
+                }
+                None => true,
+            }
+        } else {
+            true
+        };
+        if selection.already_selected && wire_mode_matches_selection {
             return Ok(());
         }
 
@@ -269,62 +316,75 @@ impl AgentConnectionRunner {
             self.publish_applied_config(session_id, &selection).await;
             return Ok(());
         }
-        if agent_kind == Some(AgentKind::Omp)
+        if uses_synthetic_yolo_mode(agent_kind)
             && advertised_option_is_mode(&config_options, &selection.config_id)
         {
             let Some(requested_mode) = selection.event_value.as_str() else {
                 return Ok(());
             };
-            if requested_mode == OMP_YOLO_MODE_ID {
-                let (was_plan, mode_uses_set_mode) = {
+            if requested_mode == SYNTHETIC_YOLO_MODE_ID {
+                let backing_mode = synthetic_yolo_backing_mode(agent_kind);
+                let (needs_wire_switch, mode_uses_set_mode) = {
                     let mut controls = self.session_controls.write().await;
                     let stored = controls.entry(session_id).or_default();
-                    let (_, current_mode) =
-                        session_modes_from_config_options(&stored.config_options);
-                    let was_plan = current_mode.as_deref() == Some("plan")
-                        || stored
-                            .modes
-                            .as_ref()
-                            .is_some_and(|m| m.current_mode_id.0.as_ref() == "plan");
-                    stored.omp_yolo_mode = true;
-                    (was_plan, stored.mode_uses_set_mode)
+                    let current_wire = stored.wire_mode_id.clone().or_else(|| {
+                        let (_, current_mode) =
+                            session_modes_from_config_options(&stored.config_options);
+                        current_mode.or_else(|| {
+                            stored
+                                .modes
+                                .as_ref()
+                                .map(|m| m.current_mode_id.0.to_string())
+                        })
+                    });
+                    let needs_wire_switch = current_wire.as_deref() != Some(backing_mode);
+                    stored.synthetic_yolo_mode = true;
+                    (needs_wire_switch, stored.mode_uses_set_mode)
                 };
-                if was_plan {
+                if needs_wire_switch {
                     if mode_uses_set_mode {
                         conn.send_request(SetSessionModeRequest::new(
                             SessionId::new(acp_session_id.to_string()),
-                            "default".to_string(),
+                            backing_mode.to_string(),
                         ))
                         .block_task()
                         .await?;
+                        let mut controls = self.session_controls.write().await;
+                        if let Some(stored) = controls.get_mut(&session_id) {
+                            stored.wire_mode_id = Some(backing_mode.to_string());
+                        }
                     } else {
                         let response = conn
                             .send_request(SetSessionConfigOptionRequest::new(
                                 SessionId::new(acp_session_id.to_string()),
                                 selection.config_id.clone(),
-                                SessionConfigOptionValue::value_id("default".to_string()),
+                                SessionConfigOptionValue::value_id(backing_mode.to_string()),
                             ))
                             .block_task()
                             .await?;
+                        let returned_wire =
+                            raw_wire_mode_from_acp(None, Some(&response.config_options));
                         let mut controls = self.session_controls.write().await;
                         let stored = controls.entry(session_id).or_default();
+                        stored.wire_mode_id =
+                            returned_wire.or_else(|| Some(backing_mode.to_string()));
                         stored.config_options = response.config_options;
-                        ensure_omp_yolo_config_option(&mut stored.config_options);
+                        normalize_agent_mode_config_options(agent_kind, &mut stored.config_options);
                     }
                 }
                 {
                     let mut controls = self.session_controls.write().await;
                     let stored = controls.entry(session_id).or_default();
-                    stored.omp_yolo_mode = true;
-                    ensure_omp_yolo_config_option(&mut stored.config_options);
+                    stored.synthetic_yolo_mode = true;
+                    normalize_agent_mode_config_options(agent_kind, &mut stored.config_options);
                     apply_current_mode_to_config_options(
                         &mut stored.config_options,
-                        OMP_YOLO_MODE_ID,
+                        SYNTHETIC_YOLO_MODE_ID,
                     );
                     if let Some(ref mut mode_state) = stored.modes {
-                        ensure_omp_yolo_session_mode(mode_state);
+                        normalize_agent_session_modes(agent_kind, mode_state);
                         mode_state.current_mode_id =
-                            acp::schema::v1::SessionModeId::new(OMP_YOLO_MODE_ID);
+                            acp::schema::v1::SessionModeId::new(SYNTHETIC_YOLO_MODE_ID);
                     }
                 }
                 self.publish_applied_config(session_id, &selection).await;
@@ -332,16 +392,14 @@ impl AgentConnectionRunner {
                     Some(session_id),
                     None,
                     AgentEvent::ModeChanged {
-                        mode_id: OMP_YOLO_MODE_ID.to_string(),
+                        mode_id: SYNTHETIC_YOLO_MODE_ID.to_string(),
                     },
                 );
                 return Ok(());
             } else {
-                {
-                    let mut controls = self.session_controls.write().await;
-                    if let Some(stored) = controls.get_mut(&session_id) {
-                        stored.omp_yolo_mode = false;
-                    }
+                let mut controls = self.session_controls.write().await;
+                if let Some(stored) = controls.get_mut(&session_id) {
+                    stored.synthetic_yolo_mode = false;
                 }
             }
         }
@@ -369,10 +427,11 @@ impl AgentConnectionRunner {
                 .await;
             {
                 let mut controls = self.session_controls.write().await;
-                if let Some(stored) = controls.get_mut(&session_id)
-                    && let Some(ref mut mode_state) = stored.modes
-                {
-                    mode_state.current_mode_id = acp::schema::v1::SessionModeId::new(mode_id);
+                if let Some(stored) = controls.get_mut(&session_id) {
+                    stored.wire_mode_id = Some(mode_id.to_string());
+                    if let Some(ref mut mode_state) = stored.modes {
+                        mode_state.current_mode_id = acp::schema::v1::SessionModeId::new(mode_id);
+                    }
                 }
             }
             self.emit_derived_session_controls(session_id).await;
@@ -394,24 +453,29 @@ impl AgentConnectionRunner {
             ))
             .block_task()
             .await?;
+        let returned_wire_mode = raw_wire_mode_from_acp(None, Some(&response.config_options));
         {
             let mut controls = self.session_controls.write().await;
             let stored = controls.entry(session_id).or_default();
+            if returned_wire_mode.is_some() {
+                stored.wire_mode_id = returned_wire_mode.clone();
+            }
             stored.config_options = response.config_options;
-            if agent_kind == Some(AgentKind::Omp) {
-                ensure_omp_yolo_config_option(&mut stored.config_options);
-                if stored.omp_yolo_mode {
-                    let (_, current_mode) =
-                        session_modes_from_config_options(&stored.config_options);
-                    if current_mode.as_deref() == Some("default") {
-                        apply_current_mode_to_config_options(
-                            &mut stored.config_options,
-                            OMP_YOLO_MODE_ID,
-                        );
-                    }
+            if uses_synthetic_yolo_mode(agent_kind) {
+                normalize_agent_mode_config_options(agent_kind, &mut stored.config_options);
+                if stored.synthetic_yolo_mode
+                    && returned_wire_mode
+                        .as_deref()
+                        .is_some_and(|mode| wire_mode_matches_synthetic_yolo(agent_kind, mode))
+                {
+                    apply_current_mode_to_config_options(
+                        &mut stored.config_options,
+                        SYNTHETIC_YOLO_MODE_ID,
+                    );
                 }
             }
             if let Some(ref mut mode_state) = stored.modes {
+                normalize_agent_session_modes(agent_kind, mode_state);
                 let (_, current_mode) = session_modes_from_config_options(&stored.config_options);
                 if let Some(mode_id) = current_mode {
                     mode_state.current_mode_id = acp::schema::v1::SessionModeId::new(mode_id);
@@ -444,7 +508,7 @@ impl AgentConnectionRunner {
         // republishes `SessionConfigOptions` leaves the summary on the old
         // mode. Republish both control surfaces from the stored snapshot.
         self.publish_applied_config(session_id, &selection).await;
-        if agent_kind == Some(AgentKind::Omp)
+        if uses_synthetic_yolo_mode(agent_kind)
             && advertised_option_is_mode(&config_options, &selection.config_id)
             && let Some(mode_id) = selection.event_value.as_str()
         {
