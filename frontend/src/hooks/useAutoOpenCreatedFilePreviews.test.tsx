@@ -170,4 +170,33 @@ describe('useAutoOpenCreatedFilePreviews', () => {
 
     expect(panelActions.openFilePreview).not.toHaveBeenCalled();
   });
+
+  it('opens created previews in the background without stealing focus while typing in a composer', () => {
+    const composer = document.createElement('div');
+    composer.contentEditable = 'true';
+    composer.tabIndex = 0;
+    document.body.appendChild(composer);
+    composer.focus();
+
+    try {
+      render(<Harness />);
+
+      emit?.({
+        root_path: '/workspace',
+        added_paths: ['docs/page.html', 'icon.svg'],
+      });
+
+      expect(panelActions.openFilePreview).toHaveBeenCalledWith(
+        '/workspace/docs/page.html',
+        { activate: false }
+      );
+      expect(panelActions.openFilePreview).toHaveBeenCalledWith(
+        '/workspace/icon.svg',
+        { activate: false }
+      );
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      composer.remove();
+    }
+  });
 });

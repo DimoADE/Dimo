@@ -18,6 +18,52 @@ export function getLiveDockviewApi(
 }
 
 /**
+ * Returns true when the panel is already the active tab of its group and its
+ * content DOM element is mounted inside that group. Calling Dockview's
+ * `openPanel` / `panel.api.setActive()` in this state unconditionally runs
+ * `removeChild` + `appendChild` inside `ContentContainer.renderPanel`, which
+ * blurs any focused composer and resets `scrollTop` to 0 in Chromium.
+ */
+export function isPanelMountedInGroup(panel: IDockviewPanel): boolean {
+  const contentEl = panel.view?.content?.element;
+  const groupEl = panel.group?.element;
+  return Boolean(
+    panel.group?.activePanel === panel &&
+      contentEl &&
+      (groupEl ? groupEl.contains(contentEl) : contentEl.isConnected)
+  );
+}
+
+/**
+ * Activate a Dockview panel without detaching and reattaching its mounted DOM
+ * when it is already the active tab of its group.
+ */
+export function activatePanelWithoutDetaching(
+  panel: IDockviewPanel,
+  api?: DockviewApi | null
+): void {
+  if (isPanelMountedInGroup(panel)) {
+    const group = panel.group;
+    if (!group) {
+      return;
+    }
+    if (
+      api &&
+      typeof api.hasMaximizedGroup === 'function' &&
+      api.hasMaximizedGroup() &&
+      !group.api?.isMaximized?.()
+    ) {
+      api.exitMaximizedGroup?.();
+    }
+    if (!group.api?.isActive && api?.activeGroup !== group) {
+      group.api?.setActive?.();
+    }
+    return;
+  }
+  panel.api.setActive();
+}
+
+/**
  * Dockview's `inactive: true` skips both panel activation and group
  * activation. With the default `onlyWhenVisible` renderer that leaves an
  * empty session column: the group is on screen, but no panel content is
@@ -60,13 +106,7 @@ export function revealSessionPanelWithoutStealingFocus(
   // `appendChild` on `panel.view.content.element`. In Chromium that blurs the
   // focused composer and silently resets `scrollTop` to 0 without firing a
   // scroll event. Skip when the panel is already active and mounted in its group.
-  const contentEl = panel.view?.content?.element;
-  const groupEl = panel.group?.element;
-  if (
-    panel.group?.activePanel === panel &&
-    contentEl &&
-    (groupEl ? groupEl.contains(contentEl) : contentEl.isConnected)
-  ) {
+  if (isPanelMountedInGroup(panel)) {
     return;
   }
 

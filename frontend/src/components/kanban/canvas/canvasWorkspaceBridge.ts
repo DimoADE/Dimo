@@ -34,6 +34,7 @@ export interface CanvasWorkspaceController {
   duplicateNode: (instanceId: string) => string | null;
   focusNode?: (instanceId: string) => void;
   autoArrange?: () => void;
+  isSessionSelected?: (sessionId: string) => boolean;
 }
 
 const registeredControllers: CanvasWorkspaceController[] = [];

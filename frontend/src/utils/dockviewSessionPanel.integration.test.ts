@@ -14,6 +14,7 @@ import { PANEL_IDS, useLayoutStore } from '@/stores/useLayoutStore';
 import { setSessionDockVisible } from './dockviewEditorGroup';
 import { syncDockviewGroupRegistry } from './dockviewHelpers';
 import {
+  activatePanelWithoutDetaching,
   addSessionPanelWithoutStealingFocus,
   getLiveDockviewApi,
   isDockviewApiDisposed,
@@ -661,5 +662,60 @@ describe('empty tab bar prevention', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('activates an already-mounted active panel in split groups without detaching DOM, blurring focus, or resetting scrollTop', () => {
+    const api = createApi();
+    const panelA = api.addPanel({
+      id: `${PANEL_IDS.AI_CHAT}:session-a`,
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Session A',
+    });
+    const panelB = api.addPanel({
+      id: `${PANEL_IDS.AI_CHAT}:session-b`,
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Session B',
+      position: {
+        referenceGroup: panelA.group,
+        direction: 'right',
+      },
+    });
+
+    const input = document.createElement('input');
+    const scroller = document.createElement('div');
+    scroller.scrollTop = 420;
+    panelA.view.content.element.appendChild(input);
+    panelA.view.content.element.appendChild(scroller);
+
+    const parentEl = panelA.view.content.element.parentElement;
+    expect(parentEl).not.toBeNull();
+
+    // Case 1: Group B is currently active while user focuses directly into Group A's composer.
+    expect(api.activeGroup).toBe(panelB.group);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    const removeChildSpy = vi.spyOn(parentEl!, 'removeChild');
+    const appendChildSpy = vi.spyOn(parentEl!, 'appendChild');
+
+    activatePanelWithoutDetaching(panelA, api);
+
+    expect(api.activeGroup).toBe(panelA.group);
+    expect(removeChildSpy).not.toHaveBeenCalled();
+    expect(appendChildSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(scroller.scrollTop).toBe(420);
+
+    // Case 2: Group A is already active and sync echoes activation again.
+    activatePanelWithoutDetaching(panelA, api);
+
+    expect(removeChildSpy).not.toHaveBeenCalled();
+    expect(appendChildSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(scroller.scrollTop).toBe(420);
+
+    removeChildSpy.mockRestore();
+    appendChildSpy.mockRestore();
+    api.dispose();
   });
 });

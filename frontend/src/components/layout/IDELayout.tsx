@@ -151,6 +151,11 @@ const LazyKanbanBoard = lazy(() =>
   }))
 );
 
+const DOCKVIEW_DND_EDGES = {
+  activationSize: { type: 'percentage', value: 30 },
+  size: { type: 'percentage', value: 20 },
+} as const;
+
 const LazyWorkspaceCanvasStage = lazy(() =>
   import('@/components/kanban/KanbanSessionHub').then((module) => ({
     default: module.KanbanSessionHub,
@@ -1221,10 +1226,7 @@ export function IDELayout({
                     className="dockview-theme-light dockview-theme-ayu"
                     disableAutoResizing={true}
                     disableFloatingGroups={true}
-                    dndEdges={{
-                      activationSize: { type: 'percentage', value: 30 },
-                      size: { type: 'percentage', value: 20 },
-                    }}
+                    dndEdges={DOCKVIEW_DND_EDGES}
                   />
                 </div>
               </div>

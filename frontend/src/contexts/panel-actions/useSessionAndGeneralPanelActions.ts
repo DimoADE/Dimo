@@ -21,7 +21,21 @@ import {
 import { leastPopulatedEditorGroup } from '@/utils/dockviewEditorSplit';
 import { syncWorkspaceOpenSessionIdsFromDockview } from '@/lib/workspaceSessionTabSlots';
 import { getCanvasWorkspaceController } from '@/components/kanban/canvas/canvasWorkspaceBridge';
+import { activatePanelWithoutDetaching } from '@/utils/dockviewSessionPanel';
 import type { DockviewCore, OpenSessionTabOptions } from './types';
+
+function havePanelParamsChanged(
+  current: Record<string, unknown> | undefined,
+  next: Record<string, unknown>
+): boolean {
+  if (!current) return true;
+  for (const key of Object.keys(next)) {
+    if (!Object.is(current[key], next[key])) {
+      return true;
+    }
+  }
+  return false;
+}
 
 interface SessionAndGeneralPanelDeps {
   openNewTerminal: () => void;
@@ -117,28 +131,35 @@ export function useSessionAndGeneralPanelActions(
       const existingPanel = dockviewApi.getPanel(panelId);
       if (existingPanel) {
         if (params) {
-          existingPanel.api.updateParameters({
-            ...(existingPanel.params as Record<string, unknown> | undefined),
-            ...params,
-          });
+          const existingParams = existingPanel.params as
+            | Record<string, unknown>
+            | undefined;
+          if (havePanelParamsChanged(existingParams, params)) {
+            existingPanel.api.updateParameters({
+              ...existingParams,
+              ...params,
+            });
+          }
         }
         if (existingPanel.title !== title) {
           existingPanel.api.setTitle(title);
         }
-        if (
-          isLeftGroup(existingPanel.group) ||
-          isSessionGroup(existingPanel.group)
-        ) {
-          setColumnVisible(
-            dockviewApi,
-            getLayoutArrangement(),
-            existingPanel.group,
-            true
-          );
-        } else {
-          existingPanel.group.api.setVisible(true);
+        if (!existingPanel.group.api.isVisible) {
+          if (
+            isLeftGroup(existingPanel.group) ||
+            isSessionGroup(existingPanel.group)
+          ) {
+            setColumnVisible(
+              dockviewApi,
+              getLayoutArrangement(),
+              existingPanel.group,
+              true
+            );
+          } else {
+            existingPanel.group.api.setVisible(true);
+          }
         }
-        existingPanel.api.setActive();
+        activatePanelWithoutDetaching(existingPanel, dockviewApi);
         return;
       }
 
@@ -188,39 +209,56 @@ export function useSessionAndGeneralPanelActions(
       const panelId = sessionPanelId(options.sessionId);
       const title = options.title?.trim() || 'AI Chat';
       const existingPanel = dockviewApi.getPanel(panelId);
-      const existingAgentId = (
-        existingPanel?.params as { agentId?: string | null } | undefined
-      )?.agentId;
+      const existingParams = existingPanel?.params as
+        | {
+            sessionId?: string;
+            workspaceId?: string;
+            title?: string | null;
+            agentId?: string | null;
+          }
+        | undefined;
       const params = {
         sessionId: options.sessionId,
         workspaceId: options.workspaceId,
-        title: options.title ?? null,
-        agentId: options.agentId ?? existingAgentId ?? null,
+        title: options.title ?? existingParams?.title ?? null,
+        agentId: options.agentId ?? existingParams?.agentId ?? null,
       };
 
       if (existingPanel) {
-        if (isSessionGroup(existingPanel.group)) {
+        if (
+          isSessionGroup(existingPanel.group) &&
+          !useLayoutStore.getState().isRightPanelVisible
+        ) {
           useLayoutStore.getState().setRightPanelVisible(true);
         }
-        existingPanel.api.updateParameters(params);
+        if (
+          havePanelParamsChanged(
+            existingParams as Record<string, unknown> | undefined,
+            params
+          )
+        ) {
+          existingPanel.api.updateParameters(params);
+        }
         if (options.title?.trim() && existingPanel.title !== title) {
           existingPanel.api.setTitle(title);
         }
-        if (
-          isLeftGroup(existingPanel.group) ||
-          isSessionGroup(existingPanel.group)
-        ) {
-          setColumnVisible(
-            dockviewApi,
-            getLayoutArrangement(),
-            existingPanel.group,
-            true
-          );
-        } else {
-          existingPanel.group.api.setVisible(true);
+        if (!existingPanel.group.api.isVisible) {
+          if (
+            isLeftGroup(existingPanel.group) ||
+            isSessionGroup(existingPanel.group)
+          ) {
+            setColumnVisible(
+              dockviewApi,
+              getLayoutArrangement(),
+              existingPanel.group,
+              true
+            );
+          } else {
+            existingPanel.group.api.setVisible(true);
+          }
         }
         if (activate) {
-          existingPanel.api.setActive();
+          activatePanelWithoutDetaching(existingPanel, dockviewApi);
         }
         syncWorkspaceOpenSessionIdsFromDockview(dockviewApi);
         return;

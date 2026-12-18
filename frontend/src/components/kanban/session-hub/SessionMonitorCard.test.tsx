@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { createPortal } from 'react-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -297,5 +304,45 @@ describe('SessionMonitorCard', () => {
     } finally {
       markViewedSpy.mockRestore();
     }
+  });
+
+  it('tracks focus within a composer portaled from an ancestor above the canvas card', () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const portalHost = document.createElement('div');
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <SessionMonitorCard
+            session={createSession()}
+            variant="canvas"
+            selected={false}
+            onClose={vi.fn()}
+          />
+          {createPortal(
+            <input data-testid="portaled-card-composer" />,
+            portalHost
+          )}
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+
+    const conversation = screen.getByTestId('session-conversation');
+    conversation.appendChild(portalHost);
+
+    const composer = screen.getByTestId('portaled-card-composer');
+    expect(conversation).toHaveAttribute('data-mark-viewed', 'false');
+
+    act(() => {
+      composer.focus();
+    });
+    expect(conversation).toHaveAttribute('data-mark-viewed', 'true');
+
+    act(() => {
+      composer.blur();
+    });
+    expect(conversation).toHaveAttribute('data-mark-viewed', 'false');
   });
 });

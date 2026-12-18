@@ -49,6 +49,7 @@ export interface UseCanvasPlacementActionsOptions {
   sessionsReady: boolean;
   sessionsById: ReadonlyMap<string, KanbanProjectSessionRecord>;
   documentRef: MutableRefObject<SessionCanvasDocument>;
+  selectedIdsRef: MutableRefObject<ReadonlySet<string>>;
   setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
   updateNodes: UpdateCanvasNodesFn;
   holdSessionId: (sessionId: string) => void;
@@ -71,6 +72,7 @@ export function useCanvasPlacementActions({
   sessionsReady,
   sessionsById,
   documentRef,
+  selectedIdsRef,
   setSelectedIds,
   updateNodes,
   holdSessionId,
@@ -107,8 +109,22 @@ export function useCanvasPlacementActions({
         if (resolvedParentId && resolvedParentId !== existing.id) {
           addLinkToDocument(resolvedParentId, existing.id, 'right', 'left');
         }
-        setSelectedIds(new Set([existing.id]));
-        focusCanvasNode(existing);
+        const alreadySoleSelected =
+          selectedIdsRef.current.size === 1 &&
+          selectedIdsRef.current.has(existing.id);
+        if (!alreadySoleSelected) {
+          setSelectedIds(new Set([existing.id]));
+        }
+        const activeEl =
+          typeof document !== 'undefined' ? document.activeElement : null;
+        const hasFocusInsideExisting =
+          activeEl instanceof Element &&
+          activeEl
+            .closest('[data-canvas-node-id]')
+            ?.getAttribute('data-canvas-node-id') === existing.id;
+        if (!hasFocusInsideExisting) {
+          focusCanvasNode(existing);
+        }
         return existing;
       }
       const wantExpanded = normalizedOptions?.expanded ?? false;
@@ -151,6 +167,7 @@ export function useCanvasPlacementActions({
       documentRef,
       focusCanvasNode,
       holdSessionId,
+      selectedIdsRef,
       setSelectedIds,
       updateNodes,
     ]

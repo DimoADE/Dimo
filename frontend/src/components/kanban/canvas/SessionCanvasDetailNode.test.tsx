@@ -565,9 +565,9 @@ describe('SessionCanvasDetailNode', () => {
     );
 
     expect(screen.getByTestId('mock-panel-body')).toBeInTheDocument();
-    expect(
-      screen.getByTestId('canvas-panel-body-wrapper')
-    ).not.toHaveAttribute('data-canvas-content-hidden');
+    expect(screen.getByTestId('canvas-panel-body-wrapper')).not.toHaveAttribute(
+      'data-canvas-content-hidden'
+    );
   });
 
   it('keeps an unselected session node mounted and visible when focus is inside its composer', () => {
@@ -631,5 +631,78 @@ describe('SessionCanvasDetailNode', () => {
       screen.queryByTestId('canvas-session-low-zoom-lod')
     ).not.toBeInTheDocument();
     expect(document.activeElement).toBe(focusableButton);
+  });
+
+  it('tracks focus inside a composer portaled from an ancestor provider above the node', () => {
+    const portalHost = document.createElement('div');
+    const renderNode = (offscreen: boolean) => (
+      <TooltipProvider>
+        <SessionCanvasDetailNode
+          id="session-session-1"
+          data={{
+            sessionId: 'session-1',
+            instanceId: 'node-portal',
+            offscreen,
+            contentHidden: offscreen,
+            lowZoomLod: offscreen,
+          }}
+          selected={false}
+          type="sessionDetail"
+          dragging={false}
+          draggable
+          selectable
+          deletable
+          zIndex={1}
+          isConnectable={false}
+          positionAbsoluteX={0}
+          positionAbsoluteY={0}
+        />
+        {createPortal(
+          <div
+            contentEditable
+            suppressContentEditableWarning
+            tabIndex={0}
+            data-testid="ancestor-portaled-composer"
+          />,
+          portalHost
+        )}
+      </TooltipProvider>
+    );
+
+    const { container, rerender } = render(renderNode(false));
+    const nodeRoot = container.querySelector(
+      '[data-canvas-node-id="node-portal"]'
+    );
+    expect(nodeRoot).not.toBeNull();
+    // Attach the ancestor-owned portal container inside the node DOM, matching
+    // `KanbanSessionConversationPlacementProvider` inside `WorkspaceLayout`.
+    nodeRoot!.appendChild(portalHost);
+
+    const composer = screen.getByTestId('ancestor-portaled-composer');
+    act(() => {
+      composer.focus();
+    });
+    expect(document.activeElement).toBe(composer);
+
+    rerender(renderNode(true));
+
+    expect(
+      container.querySelector('[data-canvas-offscreen="true"]')
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node-id="node-portal"]')
+    ).not.toHaveAttribute('data-canvas-content-hidden');
+    expect(
+      screen.queryByTestId('canvas-session-low-zoom-lod')
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(composer);
+
+    act(() => {
+      composer.blur();
+    });
+
+    expect(
+      container.querySelector('[data-canvas-offscreen="true"]')
+    ).not.toBeNull();
   });
 });

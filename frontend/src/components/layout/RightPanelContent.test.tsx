@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerCanvasWorkspaceController } from '@/components/kanban/canvas/canvasWorkspaceBridge';
 import { registerWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
 import {
   retainRightPanelHost,
@@ -789,5 +790,38 @@ describe('RightPanelContent detached host deduplication', () => {
       'data-selected-agent',
       'CLAUDE_CODE'
     );
+  });
+
+  it('does not echo openSessionTab when the active session is already selected on the canvas', () => {
+    projectState.projectId = 'project-1';
+    projectState.project = { id: 'project-1', is_git: false };
+    kanbanSessionState.visibleRightSession = {
+      sessionId: 'session-canvas-a',
+      workspaceId: 'workspace-1',
+    };
+
+    const unregister = registerCanvasWorkspaceController({
+      openOrFocusPanel: vi.fn(() => ''),
+      openOrFocusSession: vi.fn(() => ''),
+      dropSessionAt: vi.fn(),
+      dropPanelAt: vi.fn(() => ''),
+      closeNode: vi.fn(),
+      closeOtherNodes: vi.fn(),
+      closeAllNodes: vi.fn(),
+      duplicateNode: vi.fn(() => null),
+      isSessionSelected: (sessionId) => sessionId === 'session-canvas-a',
+    });
+
+    try {
+      render(
+        <TestHarness initialEntry="/projects/project-1">
+          <RightPanelContent />
+        </TestHarness>
+      );
+
+      expect(openSessionTabMock).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 });
