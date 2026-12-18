@@ -153,8 +153,12 @@ impl ConversationSessionService {
             }) || session.external_session_id.as_deref().is_some_and(|id| {
                 !id.trim().is_empty() && !agents::is_placeholder_acp_session_id(id)
             }) && source.as_ref().is_none_or(|binding| binding.resume_allowed);
-        let portable_without_native = if input.continuation_policy
+        let detached_rebind = source.as_ref().is_some_and(|binding| {
+            !binding.resume_allowed && binding.invalidated_reason.as_deref() == Some("rebind")
+        });
+        let portable_without_native = if (input.continuation_policy
             == Some(ContinuationPolicy::Portable)
+            || (detached_rebind && input.continuation_policy != Some(ContinuationPolicy::Fresh)))
             && !has_restorable_native_session
         {
             sqlx::query_scalar::<_, bool>(
@@ -219,7 +223,7 @@ impl ConversationSessionService {
         }
 
         // Stage C: look for a resumable binding with matching continuation key.
-        let resume_candidate = if switching && !fresh {
+        let resume_candidate = if switching && !fresh && !detached_rebind {
             ConversationAgentBindingRecord::resume_head_for_key(
                 pool,
                 input.conversation_id,
@@ -268,6 +272,7 @@ impl ConversationSessionService {
             }
             let use_portable_handoff = input.continuation_policy
                 == Some(ContinuationPolicy::Portable)
+                || portable_without_native
                 || (working_dir_switched && !fresh);
             let selection = if use_portable_handoff {
                 let _ = crate::ensure_legacy_jsonl_migrated_on_pool(pool, input.conversation_id)
@@ -1401,5 +1406,77 @@ mod tests {
                 .unwrap()
                 .expect("active binding exists");
         assert_eq!(active.id, old_claude_binding.id);
+    }
+
+    #[tokio::test]
+    async fn detached_rebind_re_seeds_surviving_turns_without_explicit_portable_policy() {
+        let (
+            _data,
+            _work,
+            service,
+            pool,
+            workspace_id,
+            conversation_id,
+            working_dir,
+            _old_claude_binding,
+            codex_binding,
+            turn3_id,
+        ) = seed_two_agent_history().await;
+
+        // Simulate `truncate_to_turn_locked` detaching an engine without native rollback.
+        ConversationAgentBindingRecord::invalidate_active(&pool, conversation_id, "rebind")
+            .await
+            .expect("invalidate active binding as rebind");
+
+        let mut input = start_input(
+            workspace_id,
+            conversation_id,
+            AgentId::parse("codex").unwrap(),
+        );
+        input.continuation_policy = None;
+        input.text = "retry after truncate".into();
+        let mut prepared = PreparedTurnPrompt {
+            working_dir,
+            additional_directories: Vec::new(),
+            agent_blocks: vec![AgentContentBlock::Text {
+                text: "retry after truncate".into(),
+            }],
+            display_blocks: vec![AgentContentBlock::Text {
+                text: "retry after truncate".into(),
+            }],
+            smart_reminder: None,
+            linked_projects_context: None,
+            linked_projects_fingerprint: None,
+        };
+
+        service
+            .prepare_turn_continuation(&input, turn3_id, &mut prepared)
+            .await
+            .expect("prepare_turn_continuation after detached rebind");
+
+        let handoff_prompt = match &prepared.agent_blocks[0] {
+            AgentContentBlock::Text { text } => text.as_str(),
+            other => panic!("expected text handoff block, got {other:?}"),
+        };
+        assert!(
+            handoff_prompt.contains("<dimo-engine-handoff"),
+            "detached rebind must inject portable handoff even when continuation_policy is None: {handoff_prompt}"
+        );
+        assert!(
+            handoff_prompt.contains("alpha-secret-from-turn-1"),
+            "handoff must include surviving Turn 1: {handoff_prompt}"
+        );
+        assert!(
+            handoff_prompt.contains("beta-detail-from-turn-2"),
+            "handoff must include surviving Turn 2: {handoff_prompt}"
+        );
+
+        let active =
+            ConversationAgentBindingRecord::active_for_conversation(&pool, conversation_id)
+                .await
+                .unwrap()
+                .expect("new active binding exists");
+        assert_ne!(active.id, codex_binding.id);
+        assert!(active.resume_allowed);
     }
 }

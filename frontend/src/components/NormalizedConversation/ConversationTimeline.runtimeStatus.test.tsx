@@ -553,9 +553,7 @@ describe('ConversationTimeline runtime status placement & localization', () => {
     expect(
       within(logsArea).queryByTestId('agent-connection-status')
     ).toBeNull();
-    expect(
-      within(logsArea).queryByText(/连接中/)
-    ).toBeNull();
+    expect(within(logsArea).queryByText(/连接中/)).toBeNull();
   });
 
   it('populates EntriesContext.entries from ConversationTimeline including pending tool approvals', () => {
@@ -801,6 +799,165 @@ describe('ConversationTimeline runtime status placement & localization', () => {
       truncateSpy.mockRestore();
       dialogSpy.mockRestore();
       warnSpy.mockRestore();
+    }
+  });
+
+  it('restores dirty worktrees with forceWhenDirty=true, passes portable continuation on ordinal > 0, and aborts before truncation when restore fails', async () => {
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    const { conversationApi } = await import(
+      '@/features/conversation/conversationApi'
+    );
+    const { agentsApi } = await import('@/features/agents/api');
+    const sendModule = await import('@/features/agents/sendAgentRuntimeTurn');
+    const { ResendCheckpointDialog } = await import('@/components/dialogs');
+
+    const previewSpy = vi
+      .spyOn(conversationApi, 'previewCheckpointFileChanges')
+      .mockResolvedValue({
+        source: 'checkpoint_preview',
+        files: [
+          {
+            path: 'src/app.ts',
+            change_kind: 'modified',
+            additions: 1n,
+            deletions: 0n,
+          },
+        ],
+        summary: '1 file(s) changed',
+      } as never);
+    const safetySpy = vi
+      .spyOn(conversationApi, 'checkRollbackSafety')
+      .mockResolvedValue({
+        status: 'degraded',
+        reason: 'ACP engine does not support native revert',
+      } as never);
+    const resetSpy = vi
+      .spyOn(agentsApi, 'resetToCheckpoint')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('file locked'));
+    const truncateSpy = vi
+      .spyOn(conversationApi, 'truncateToTurn')
+      .mockResolvedValue(undefined as never);
+    const sendSpy = vi
+      .spyOn(sendModule, 'sendAgentRuntimeTurn')
+      .mockResolvedValue({} as never);
+    const dialogSpy = vi
+      .spyOn(ResendCheckpointDialog, 'show')
+      .mockResolvedValue('restore');
+
+    try {
+      history.view = makeView(
+        [
+          {
+            key: 'u1',
+            phase: 'settled',
+            revision: 1n,
+            turn: {
+              id: 'turn-1:user',
+              role: 'user',
+              timestamp: '2026-11-15T00:00:00Z',
+              blocks: [{ type: 'text', text: 'First turn' }],
+            },
+          },
+          {
+            key: 'a1',
+            phase: 'settled',
+            revision: 2n,
+            turn: {
+              id: 'turn-1:assistant',
+              role: 'assistant',
+              timestamp: '2026-11-15T00:00:01Z',
+              blocks: [{ type: 'text', text: 'First reply' }],
+            },
+          },
+          {
+            key: 'u2',
+            phase: 'settled',
+            revision: 3n,
+            turn: {
+              id: 'turn-2:user',
+              role: 'user',
+              timestamp: '2026-11-15T00:00:02Z',
+              blocks: [{ type: 'text', text: 'Second turn' }],
+            },
+          },
+          {
+            key: 'a2',
+            phase: 'settled',
+            revision: 4n,
+            turn: {
+              id: 'turn-2:assistant',
+              role: 'assistant',
+              timestamp: '2026-11-15T00:00:03Z',
+              blocks: [{ type: 'text', text: 'Second reply' }],
+            },
+          },
+        ],
+        []
+      );
+
+      const attemptWithExecutor: WorkspaceWithSession = {
+        ...attempt,
+        session: {
+          ...attempt.session!,
+          executor: 'antigravity',
+        },
+      };
+
+      render(
+        <MemoryRouter
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+        >
+          <QueryClientProvider client={queryClient}>
+            <ConversationStatusProvider>
+              <ConversationTimeline attempt={attemptWithExecutor} task={null} />
+            </ConversationStatusProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+
+      const resendButtons = screen.getAllByRole('button').filter((button) => {
+        const label = button.getAttribute('aria-label') ?? '';
+        return /重发|resend/i.test(label);
+      });
+      expect(resendButtons.length).toBeGreaterThanOrEqual(2);
+
+      // 1. Successful restore & resend on ordinal=1 passes forceWhenDirty=true and continuationPolicy='portable'.
+      fireEvent.click(resendButtons[1]!);
+
+      await waitFor(() => {
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(resetSpy).toHaveBeenCalledWith(attempt.session!.id, 1, true, true);
+      expect(truncateSpy).toHaveBeenCalledWith({
+        conversationId: attempt.session!.id,
+        ordinal: 1,
+      });
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: attempt.session!.id,
+          text: 'Second turn',
+          continuationPolicy: 'portable',
+        })
+      );
+
+      // 2. When checkpoint restore fails, truncateToTurn must NOT be called.
+      truncateSpy.mockClear();
+      sendSpy.mockClear();
+      fireEvent.click(resendButtons[1]!);
+
+      await waitFor(() => {
+        expect(resetSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(truncateSpy).not.toHaveBeenCalled();
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      previewSpy.mockRestore();
+      safetySpy.mockRestore();
+      resetSpy.mockRestore();
+      truncateSpy.mockRestore();
+      sendSpy.mockRestore();
+      dialogSpy.mockRestore();
     }
   });
 });

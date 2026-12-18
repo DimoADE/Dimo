@@ -758,28 +758,50 @@ pub trait ContainerService: Send + Sync {
             .and_then(Result::ok)
             .unwrap_or(true);
 
+            if perform_git_reset && member_is_dirty && !force_when_dirty {
+                return Err(ContainerError::Other(anyhow!(
+                    "Worktree '{}' has uncommitted changes; pass force_when_dirty=true to restore checkpoint",
+                    worktree_path.display()
+                )));
+            }
+
+            let has_checkpoint_snapshot = checkpoint
+                .git_ref_name
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                || checkpoint
+                    .commit_oid
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+
             let mut member_reset_succeeded = false;
-            if perform_git_reset
-                && (force_when_dirty || !member_is_dirty)
-                && let Some(ref_name) = checkpoint
+            if perform_git_reset && has_checkpoint_snapshot {
+                let ref_name = checkpoint
                     .git_ref_name
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-            {
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        agents::checkpoint_ref::CheckpointRef::ref_name(session_id, ordinal as i32)
+                    });
                 let handle = agents::checkpoint_ref::CheckpointRefHandle {
                     conversation_id: session_id,
                     turn_ordinal: ordinal as i32,
-                    ref_name: ref_name.to_string(),
+                    ref_name,
                     commit_oid: checkpoint.commit_oid.clone().unwrap_or_default(),
                     head_commit_oid: Some(checkpoint.before_head_commit.clone()),
                 };
-                if checkpoint_ref
+                checkpoint_ref
                     .restore(&worktree_path, &handle)
                     .await
-                    .is_ok()
-                {
-                    member_reset_succeeded = true;
-                }
+                    .map_err(|err| {
+                        ContainerError::Other(anyhow!(
+                            "Failed to restore git checkpoint for '{}': {err}",
+                            worktree_path.display()
+                        ))
+                    })?;
+                member_reset_succeeded = true;
             }
             if !member_reset_succeeded {
                 let git = self.git().clone();

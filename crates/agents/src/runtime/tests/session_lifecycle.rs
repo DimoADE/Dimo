@@ -44,6 +44,12 @@ fn transient_session_prep_classifier_handles_handshake_contention_and_non_transi
     assert!(is_transient_session_prep_error(
         &AgentError::ConnectionClosed("ACP agent process exited (exit status: 1)".into())
     ));
+    assert!(is_transient_session_prep_error(&AgentError::Runtime(
+        "ACP session preparation failed: Internal error: \"Antigravity returned no models. Check the active account or gateway in Settings.\"".into()
+    )));
+    assert!(is_transient_session_prep_error(&AgentError::Runtime(
+        "ACP session/resume failed: Internal error: \"Antigravity returned no models. Check the active account or gateway in Settings.\"".into()
+    )));
     assert!(!is_transient_session_prep_error(&AgentError::NotInstalled(
         "antigravity not installed".into()
     )));
@@ -1302,4 +1308,114 @@ async fn set_agent_auto_approve_mode_propagates_to_all_live_connections_of_agent
             .auto_approve_mode,
         AgentAutoApproveMode::Off
     );
+}
+
+#[tokio::test]
+async fn prepare_session_retries_on_fresh_connection_when_antigravity_returns_no_models() {
+    let runtime = AgentRuntime::new_with_driver(Arc::new(NoopEventSink), false);
+    let workspace_id = Uuid::new_v4();
+    let session_id = AgentSessionId::new();
+    let agent_id = AgentId::parse("antigravity").unwrap();
+    let mut launch_lock = test_launch_lock();
+    launch_lock.agent_id = agent_id.clone();
+    let input = EnsureAgentSessionInput {
+        agent_id,
+        launch_lock,
+        workspace_id,
+        working_dir: PathBuf::from("C:/antigravity-no-models-prepare"),
+        additional_directories: Vec::new(),
+        session_id,
+        acp_session_id: format!("pending-{session_id}"),
+        auto_approve_mode: AgentAutoApproveMode::Off,
+        env: HashMap::new(),
+        preferences: Default::default(),
+    };
+    let initial = runtime.ensure_session(input.clone()).await.unwrap();
+    let failed_connection_id = initial.connection_id;
+
+    let (mock_tx, mut mock_rx) = mpsc::channel(1);
+    let _ = runtime
+        .connection_manager
+        .replace_command_sender(failed_connection_id, mock_tx)
+        .await;
+    tokio::spawn(async move {
+        if let Some(AgentConnectionCommand::PrepareSession { result_tx, .. }) =
+            mock_rx.recv().await
+        {
+            let _ = result_tx.send(Err(AgentError::Runtime(
+                "ACP session preparation failed: Internal error: \"Antigravity returned no models. Check the active account or gateway in Settings.\"".into(),
+            )));
+        }
+    });
+
+    let recovered = runtime
+        .prepare_session(input)
+        .await
+        .expect("prepare_session should retire the poisoned connection and retry on a fresh one");
+
+    assert_ne!(recovered.session.connection_id, failed_connection_id);
+    assert!(recovered.session.acp_session_id.starts_with("inmem-"));
+    assert_eq!(runtime.connection_manager.list_connections().await.len(), 1);
+}
+
+#[tokio::test]
+async fn resume_session_retries_on_fresh_connection_when_antigravity_returns_no_models() {
+    let runtime = AgentRuntime::new_with_driver(Arc::new(NoopEventSink), false);
+    let workspace_id = Uuid::new_v4();
+    let session_id = AgentSessionId::new();
+    let external_session_id = "ad1bf644-89d7-4531-9f6a-f80cdb567bb3".to_string();
+    let agent_id = AgentId::parse("antigravity").unwrap();
+    let mut launch_lock = test_launch_lock();
+    launch_lock.agent_id = agent_id.clone();
+
+    let initial = runtime
+        .ensure_session(EnsureAgentSessionInput {
+            agent_id: agent_id.clone(),
+            launch_lock: launch_lock.clone(),
+            workspace_id,
+            working_dir: PathBuf::from("C:/antigravity-no-models-resume"),
+            additional_directories: Vec::new(),
+            session_id,
+            acp_session_id: external_session_id.clone(),
+            auto_approve_mode: AgentAutoApproveMode::Off,
+            env: HashMap::new(),
+            preferences: Default::default(),
+        })
+        .await
+        .unwrap();
+    let failed_connection_id = initial.connection_id;
+
+    let (mock_tx, mut mock_rx) = mpsc::channel(1);
+    let _ = runtime
+        .connection_manager
+        .replace_command_sender(failed_connection_id, mock_tx)
+        .await;
+    tokio::spawn(async move {
+        if let Some(AgentConnectionCommand::ResumeSession { result_tx, .. }) = mock_rx.recv().await
+        {
+            let _ = result_tx.send(Err(AgentError::Runtime(
+                "ACP session/resume failed: Internal error: \"Antigravity returned no models. Check the active account or gateway in Settings.\"".into(),
+            )));
+        }
+    });
+
+    let (recovered, _strategy) = runtime
+        .resume_session(ResumeAgentSessionInput {
+            agent_id,
+            launch_lock,
+            workspace_id,
+            working_dir: PathBuf::from("C:/antigravity-no-models-resume"),
+            additional_directories: Vec::new(),
+            session_id,
+            external_session_id: external_session_id.clone(),
+            auto_approve_mode: AgentAutoApproveMode::Off,
+            env: HashMap::new(),
+            preferences: Default::default(),
+        })
+        .await
+        .expect("resume_session should retire the poisoned connection and retry on a fresh one");
+
+    assert_ne!(recovered.connection_id, failed_connection_id);
+    assert_eq!(recovered.acp_session_id, external_session_id);
+    assert_eq!(runtime.connection_manager.list_connections().await.len(), 1);
 }

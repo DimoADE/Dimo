@@ -300,6 +300,10 @@ impl AgentRuntime {
                     if !already_registered {
                         let _ = self.discard_prepared_session(session.id).await;
                     }
+                    if is_transient_session_prep_error(&error) {
+                        self.retire_failed_connection(session.connection_id, &error)
+                            .await;
+                    }
                     return Err(error);
                 }
             }
@@ -614,7 +618,13 @@ impl AgentRuntime {
                     }
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if is_transient_session_prep_error(&error) {
+                        self.retire_failed_connection(session.connection_id, &error)
+                            .await;
+                    }
+                    return Err(error);
+                }
             }
         };
 

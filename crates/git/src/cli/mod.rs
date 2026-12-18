@@ -230,6 +230,10 @@ pub struct StatusDiffOptions {
     /// can contain thousands of untracked paths; enumerating them with
     /// `--untracked-files=all` takes minutes and blocks conversation send.
     pub include_untracked: bool,
+    /// Ignore CR-at-EOL (`\r\n` vs `\n`) differences when diffing against a base commit.
+    /// Checkpoint commits store raw working-tree bytes (`core.autocrlf=false`), whereas
+    /// `git diff <commit>` reuses `.git/index` LF blobs on Windows repos with `core.autocrlf=input|true`.
+    pub ignore_cr_at_eol: bool,
 }
 
 impl Default for StatusDiffOptions {
@@ -237,6 +241,7 @@ impl Default for StatusDiffOptions {
         Self {
             path_filter: None,
             include_untracked: true,
+            ignore_cr_at_eol: false,
         }
     }
 }
