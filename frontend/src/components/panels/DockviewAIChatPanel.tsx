@@ -41,20 +41,28 @@ export interface SessionTabPanelParams {
   agentId?: string | null;
 }
 
+function isPanelGroupActive(panelApi: IDockviewPanelProps['api']): boolean {
+  return typeof panelApi.isGroupActive === 'boolean'
+    ? panelApi.isGroupActive
+    : true;
+}
+
+function isGloballyActiveSessionPanel(
+  panelApi: IDockviewPanelProps['api']
+): boolean {
+  return Boolean(panelApi.isActive) && isPanelGroupActive(panelApi);
+}
+
 function useDockviewPanelGroupActive(
   panelApi: IDockviewPanelProps['api']
 ): boolean {
   const [isGroupActive, setIsGroupActive] = useState<boolean>(() =>
-    typeof panelApi.isGroupActive === 'boolean' ? panelApi.isGroupActive : true
+    isPanelGroupActive(panelApi)
   );
 
   useEffect(() => {
     const sync = () => {
-      setIsGroupActive(
-        typeof panelApi.isGroupActive === 'boolean'
-          ? panelApi.isGroupActive
-          : true
-      );
+      setIsGroupActive(isPanelGroupActive(panelApi));
     };
     sync();
     const activeGroupDisposable = panelApi.onDidActiveGroupChange?.((event) => {
@@ -134,7 +142,7 @@ function WorkspaceSessionTabContent({
         });
       }
 
-      if (panelApi.isActive && detail.working_dir?.trim()) {
+      if (isGloballyActiveSessionPanel(panelApi) && detail.working_dir?.trim()) {
         const nextRoot = detail.working_dir.trim();
         const fileTreeState = useFileTreeStore.getState();
         if (fileTreeState.rootPath !== nextRoot) {
@@ -253,16 +261,32 @@ function WorkspaceSessionTabContent({
       }
     };
 
-    if (panelApi.isActive) {
-      syncActiveSession();
-    }
+    const syncIfGloballyActive = () => {
+      if (isGloballyActiveSessionPanel(panelApi)) {
+        syncActiveSession();
+      }
+    };
 
-    const disposable = panelApi.onDidActiveChange?.((event) => {
-      if (event.isActive) {
+    syncIfGloballyActive();
+
+    const activeDisposable = panelApi.onDidActiveChange?.((event) => {
+      if (event.isActive && isPanelGroupActive(panelApi)) {
         syncActiveSession();
       }
     });
-    return () => disposable?.dispose();
+    const activeGroupDisposable = panelApi.onDidActiveGroupChange?.((event) => {
+      if (event.isActive && panelApi.isActive) {
+        syncActiveSession();
+      }
+    });
+    const groupChangeDisposable = panelApi.onDidGroupChange?.(() => {
+      syncIfGloballyActive();
+    });
+    return () => {
+      activeDisposable?.dispose();
+      activeGroupDisposable?.dispose();
+      groupChangeDisposable?.dispose();
+    };
   }, [
     effectiveTaskId,
     effectiveWorkspaceId,

@@ -164,4 +164,79 @@ describe('useWindowProjectsStore', () => {
     expect(useWindowProjectsStore.getState().railVisible).toBe(true);
     expect(useWindowProjectsStore.getState().railPosition).toBeNull();
   });
+
+  it('does not persist stale recentSessions to localStorage and strips them when migrating v8 state', async () => {
+    useWindowProjectsStore.getState().setProjectSnapshot('project-1', {
+      isLoading: false,
+      hasRunning: true,
+      runningCount: 2,
+      hasError: false,
+      hasSessions: true,
+      recentSessions: [
+        {
+          sessionId: 'sess-old',
+          workspaceId: 'ws-1',
+          taskId: null,
+          title: '你好',
+          subtitle: 'Dimo · master · master',
+          statusLabel: '已完成',
+          visualState: 'success',
+          updatedAt: '2025-01-01T00:00:00Z',
+        },
+      ],
+    });
+
+    const persistedRaw = localStorage.getItem('dimo-window-projects');
+    expect(persistedRaw).toBeTruthy();
+    const persisted = JSON.parse(persistedRaw as string);
+    expect(persisted.state.projectSnapshots['project-1']).toMatchObject({
+      isLoading: false,
+      hasRunning: false,
+      runningCount: 0,
+      recentSessions: [],
+    });
+
+    localStorage.setItem(
+      'dimo-window-projects',
+      JSON.stringify({
+        version: 8,
+        state: {
+          openProjectIds: ['project-1'],
+          projectSnapshots: {
+            'project-1': {
+              isLoading: false,
+              hasRunning: true,
+              runningCount: 1,
+              hasError: false,
+              hasSessions: true,
+              recentSessions: [
+                {
+                  sessionId: 'sess-legacy',
+                  workspaceId: 'ws-1',
+                  taskId: null,
+                  title: '你好',
+                  subtitle: 'Dimo · master · master',
+                  statusLabel: '已完成',
+                  visualState: 'success',
+                  updatedAt: '2025-01-01T00:00:00Z',
+                },
+              ],
+            },
+          },
+        },
+      })
+    );
+
+    await useWindowProjectsStore.persist.rehydrate();
+
+    expect(
+      useWindowProjectsStore.getState().projectSnapshots['project-1']
+    ).toMatchObject({
+      isLoading: false,
+      hasRunning: false,
+      runningCount: 0,
+      hasSessions: true,
+      recentSessions: [],
+    });
+  });
 });

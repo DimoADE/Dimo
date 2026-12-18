@@ -22,7 +22,7 @@ import {
 import {
   VISUAL_FRAME_NAME_PREFIX,
   VISUAL_SANDBOX_FLAGS,
-  buildVisualDocument,
+  buildVisualDocumentPayload,
   newVisualChannel,
   parseVisualFrameMessage,
   type VisualThemeTokens,
@@ -89,21 +89,109 @@ export const VisualSandboxFrame = memo(function VisualSandboxFrame({
     return newVisualChannel();
   }, [html, cspMode, reloadNonce]);
 
-  // Snapshot the theme at srcDoc creation time so subsequent theme flips hot-sync
+  const desktopBridge =
+    typeof window !== 'undefined' &&
+    typeof window.dimoDesktop?.invoke === 'function'
+      ? window.dimoDesktop
+      : null;
+  const useDesktopVisualProtocol = desktopBridge !== null;
+
+  // Snapshot the theme at document creation time so subsequent theme flips hot-sync
   // via postMessage instead of reloading the iframe and wiping interactive state.
   const latestThemeRef = useRef(theme);
   latestThemeRef.current = theme;
 
-  const srcDoc = useMemo(
+  const builtDoc = useMemo(
     () =>
-      buildVisualDocument({
+      buildVisualDocumentPayload({
         html,
         channel,
         cspMode,
         theme: latestThemeRef.current,
+        baseHref: useDesktopVisualProtocol ? null : 'about:srcdoc',
       }),
-    [html, channel, cspMode]
+    [html, channel, cspMode, useDesktopVisualProtocol]
   );
+
+  // In Electron Desktop, serve visuals from the isolated non-local `dimo-visual://`
+  // scheme so Chromium never inherits `dimo-app://localhost`'s strict `script-src`
+  // CSP onto the visual frame (which would block both Dimo's height-reporting
+  // bootstrap script and the visual's own interactive scripts).
+  const [registeredFrame, setRegisteredFrame] = useState<{
+    channel: string;
+    token: string;
+    url: string;
+  } | null>(null);
+  const [fallbackSrcDocChannel, setFallbackSrcDocChannel] = useState<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    if (!desktopBridge) {
+      setRegisteredFrame(null);
+      setFallbackSrcDocChannel(null);
+      return;
+    }
+
+    let cancelled = false;
+    let registeredToken: string | null = null;
+
+    void desktopBridge
+      .invoke<{ token?: string; url?: string }>('register_visual_document', {
+        html: builtDoc.html,
+        csp: builtDoc.csp,
+      })
+      .then((result) => {
+        if (
+          typeof result?.token === 'string' &&
+          typeof result?.url === 'string' &&
+          result.url.startsWith('dimo-visual://')
+        ) {
+          registeredToken = result.token;
+          if (cancelled) {
+            void desktopBridge
+              .invoke('unregister_visual_document', { token: result.token })
+              .catch(() => undefined);
+            return;
+          }
+          setRegisteredFrame({
+            channel,
+            token: result.token,
+            url: result.url,
+          });
+          setFallbackSrcDocChannel((prev) => (prev === channel ? null : prev));
+          return;
+        }
+        if (!cancelled) {
+          setFallbackSrcDocChannel(channel);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFallbackSrcDocChannel(channel);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (registeredToken) {
+        const tokenToRelease = registeredToken;
+        registeredToken = null;
+        void desktopBridge
+          .invoke('unregister_visual_document', { token: tokenToRelease })
+          .catch(() => undefined);
+      }
+    };
+  }, [builtDoc.csp, builtDoc.html, channel, desktopBridge]);
+
+  const activeFrameUrl =
+    useDesktopVisualProtocol && registeredFrame?.channel === channel
+      ? registeredFrame.url
+      : null;
+  const waitingForFrameUrl =
+    useDesktopVisualProtocol &&
+    activeFrameUrl === null &&
+    fallbackSrcDocChannel !== channel;
 
   const initialHeight =
     visualHeightCache.get(cacheKey) ?? VISUAL_DEFAULT_HEIGHT_PX;
@@ -300,6 +388,17 @@ export const VisualSandboxFrame = memo(function VisualSandboxFrame({
     );
   }
 
+  if (waitingForFrameUrl) {
+    return (
+      <div
+        style={fullscreen ? undefined : { height: `${height}px` }}
+        className={`conv-visual-frame${fullscreen ? ' is-fullscreen' : ''}`}
+        aria-busy="true"
+        data-testid="visual-sandbox-loading"
+      />
+    );
+  }
+
   return (
     <iframe
       key={channel}
@@ -308,7 +407,8 @@ export const VisualSandboxFrame = memo(function VisualSandboxFrame({
       name={`${VISUAL_FRAME_NAME_PREFIX}${channel}`}
       sandbox={VISUAL_SANDBOX_FLAGS}
       referrerPolicy="no-referrer"
-      srcDoc={srcDoc}
+      src={activeFrameUrl ?? undefined}
+      srcDoc={activeFrameUrl ? undefined : builtDoc.html}
       onLoad={handleIframeLoad}
       style={fullscreen ? undefined : { height: `${height}px` }}
       className={`conv-visual-frame${fullscreen ? ' is-fullscreen' : ''}`}

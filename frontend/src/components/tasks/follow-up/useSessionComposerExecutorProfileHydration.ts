@@ -5,7 +5,8 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
-import type { ExecutorProfileId } from 'shared/types';
+import type { AgentKind, ExecutorProfileId } from 'shared/types';
+import { normalizeAgentIdentity } from '@/features/conversation/conversationStore';
 import {
   getDefaultProfileHydrationDecision,
   getExecutorProfileAutosaveDecision,
@@ -22,6 +23,8 @@ export function useSessionComposerExecutorProfileHydration({
   effectiveExecutorProfile,
   executorProfileRef,
   isScratchLoading,
+  isSessionExecutorLoading = false,
+  resolvedSessionExecutor,
   localMessage,
   saveToScratch,
 }: {
@@ -35,6 +38,8 @@ export function useSessionComposerExecutorProfileHydration({
   effectiveExecutorProfile: ExecutorProfileId | null;
   executorProfileRef: RefObject<ExecutorProfileId | null>;
   isScratchLoading: boolean;
+  isSessionExecutorLoading?: boolean;
+  resolvedSessionExecutor?: AgentKind | null;
   localMessage: string;
   saveToScratch: (
     message: string,
@@ -47,6 +52,15 @@ export function useSessionComposerExecutorProfileHydration({
   );
   const appliedScratchExecutorProfileKeyRef = useRef<string | null>(null);
   const previousExecutorProfileKeyRef = useRef<string | null>(null);
+  const previousResolvedSessionRef = useRef<{
+    scratchId: string | undefined;
+    executor: string | null;
+  }>({
+    scratchId,
+    executor: resolvedSessionExecutor
+      ? normalizeAgentIdentity(resolvedSessionExecutor)
+      : null,
+  });
 
   useEffect(() => {
     const decision = getScratchProfileResetDecision({
@@ -69,6 +83,7 @@ export function useSessionComposerExecutorProfileHydration({
   useEffect(() => {
     const decision = getDefaultProfileHydrationDecision({
       isScratchLoading,
+      isProfileLoading: isSessionExecutorLoading,
       hydratedScratchId: hydratedExecutorProfileScratchIdRef.current,
       scratchId,
       defaultExecutorProfile,
@@ -80,13 +95,53 @@ export function useSessionComposerExecutorProfileHydration({
   }, [
     defaultExecutorProfile,
     isScratchLoading,
+    isSessionExecutorLoading,
     scratchId,
     setSelectedExecutorProfile,
   ]);
 
   useEffect(() => {
+    const nextNormalizedExecutor = resolvedSessionExecutor
+      ? normalizeAgentIdentity(resolvedSessionExecutor)
+      : null;
+    const previous = previousResolvedSessionRef.current;
+    previousResolvedSessionRef.current = {
+      scratchId,
+      executor: nextNormalizedExecutor,
+    };
+
+    if (previous.scratchId !== scratchId) {
+      return;
+    }
+    if (!resolvedSessionExecutor || !nextNormalizedExecutor) {
+      return;
+    }
+    if (previous.executor === nextNormalizedExecutor) {
+      return;
+    }
+    const currentNormalized = selectedExecutorProfile?.executor
+      ? normalizeAgentIdentity(selectedExecutorProfile.executor)
+      : null;
+    if (currentNormalized === nextNormalizedExecutor) {
+      return;
+    }
+    setSelectedExecutorProfile(
+      defaultExecutorProfile ?? {
+        executor: resolvedSessionExecutor,
+        variant: null,
+      }
+    );
+  }, [
+    defaultExecutorProfile,
+    resolvedSessionExecutor,
+    scratchId,
+    selectedExecutorProfile?.executor,
+    setSelectedExecutorProfile,
+  ]);
+
+  useEffect(() => {
     const decision = getScratchExecutorProfileApplication({
-      isScratchLoading,
+      isScratchLoading: isScratchLoading || isSessionExecutorLoading,
       scratchId,
       scratchExecutorProfile,
       appliedKey: appliedScratchExecutorProfileKeyRef.current,
@@ -98,6 +153,7 @@ export function useSessionComposerExecutorProfileHydration({
     }
   }, [
     isScratchLoading,
+    isSessionExecutorLoading,
     scratchExecutorProfile,
     scratchId,
     selectedExecutorProfile,
@@ -112,11 +168,17 @@ export function useSessionComposerExecutorProfileHydration({
     const decision = getExecutorProfileAutosaveDecision({
       previousProfileKey: previousExecutorProfileKeyRef.current,
       executorProfile: effectiveExecutorProfile,
-      isScratchLoading,
+      isScratchLoading: isScratchLoading || isSessionExecutorLoading,
     });
     previousExecutorProfileKeyRef.current = decision.previousProfileKey;
     if (decision.shouldSaveDraft) {
       void saveToScratch(localMessage, effectiveExecutorProfile);
     }
-  }, [effectiveExecutorProfile, isScratchLoading, localMessage, saveToScratch]);
+  }, [
+    effectiveExecutorProfile,
+    isScratchLoading,
+    isSessionExecutorLoading,
+    localMessage,
+    saveToScratch,
+  ]);
 }

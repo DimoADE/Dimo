@@ -1,7 +1,7 @@
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { useRef, useState, type RefObject } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { type ExecutorProfileId } from 'shared/types';
+import { type AgentKind, type ExecutorProfileId } from 'shared/types';
 import { useSessionComposerExecutorProfileHydration } from './useSessionComposerExecutorProfileHydration';
 
 const defaultProfile = {
@@ -23,6 +23,8 @@ function renderProfileHook(initialProps: {
   defaultExecutorProfile: ExecutorProfileId | null;
   initialSelectedExecutorProfile: ExecutorProfileId | null;
   isScratchLoading: boolean;
+  isSessionExecutorLoading?: boolean;
+  resolvedSessionExecutor?: AgentKind | null;
   localMessage: string;
   saveToScratch: (
     message: string,
@@ -48,12 +50,15 @@ function renderProfileHook(initialProps: {
         effectiveExecutorProfile,
         executorProfileRef,
         isScratchLoading: props.isScratchLoading,
+        isSessionExecutorLoading: props.isSessionExecutorLoading,
+        resolvedSessionExecutor: props.resolvedSessionExecutor,
         localMessage: props.localMessage,
         saveToScratch: props.saveToScratch,
       });
 
       return {
         selectedExecutorProfile,
+        setSelectedExecutorProfile,
         effectiveExecutorProfile,
         executorProfileRef:
           executorProfileRef as RefObject<ExecutorProfileId | null>,
@@ -207,5 +212,89 @@ describe('useSessionComposerExecutorProfileHydration', () => {
       'draft changed',
       planProfile
     );
+  });
+
+  it('waits for an existing session executor to finish loading after project switch instead of locking a fallback profile or poisoning scratch', () => {
+    const saveToScratch = vi.fn().mockResolvedValue(undefined);
+    const antigravityProfile = {
+      executor: 'antigravity' as const,
+      variant: null,
+    };
+
+    // Mount after switching back to Project A while sessionsApi.getById is still pending.
+    const { result, rerender } = renderProfileHook({
+      scratchId: 'session-a',
+      scratchExecutorProfile: null,
+      defaultExecutorProfile: null,
+      initialSelectedExecutorProfile: null,
+      isScratchLoading: false,
+      isSessionExecutorLoading: true,
+      resolvedSessionExecutor: null,
+      localMessage: '',
+      saveToScratch,
+    });
+
+    expect(result.current.selectedExecutorProfile).toBeNull();
+    expect(saveToScratch).not.toHaveBeenCalled();
+
+    // Session details arrive with Antigravity; selection hydrates cleanly without fake handoff.
+    rerender({
+      scratchId: 'session-a',
+      scratchExecutorProfile: null,
+      defaultExecutorProfile: antigravityProfile,
+      initialSelectedExecutorProfile: null,
+      isScratchLoading: false,
+      isSessionExecutorLoading: false,
+      resolvedSessionExecutor: 'antigravity' as AgentKind,
+      localMessage: '',
+      saveToScratch,
+    });
+
+    expect(result.current.selectedExecutorProfile).toEqual(antigravityProfile);
+    expect(result.current.effectiveExecutorProfile).toEqual(antigravityProfile);
+  });
+
+  it('reconciles a fallback selection when the authoritative session executor arrives late, without reverting an explicit manual switch', () => {
+    const saveToScratch = vi.fn().mockResolvedValue(undefined);
+    const antigravityProfile = {
+      executor: 'antigravity' as const,
+      variant: null,
+    };
+
+    // Even if an initial fallback seeded Codex before storedPersona resolved:
+    const { result, rerender } = renderProfileHook({
+      scratchId: 'session-a',
+      scratchExecutorProfile: null,
+      defaultExecutorProfile: defaultProfile,
+      initialSelectedExecutorProfile: defaultProfile,
+      isScratchLoading: false,
+      isSessionExecutorLoading: false,
+      resolvedSessionExecutor: null,
+      localMessage: '',
+      saveToScratch,
+    });
+
+    expect(result.current.selectedExecutorProfile).toEqual(defaultProfile);
+
+    // Authoritative session executor arrives late as Antigravity -> reconciles away from Codex.
+    rerender({
+      scratchId: 'session-a',
+      scratchExecutorProfile: null,
+      defaultExecutorProfile: antigravityProfile,
+      initialSelectedExecutorProfile: defaultProfile,
+      isScratchLoading: false,
+      isSessionExecutorLoading: false,
+      resolvedSessionExecutor: 'antigravity' as AgentKind,
+      localMessage: '',
+      saveToScratch,
+    });
+
+    expect(result.current.selectedExecutorProfile).toEqual(antigravityProfile);
+
+    // Explicit user click switching to Codex while resolvedSessionExecutor stays Antigravity is preserved.
+    act(() => {
+      result.current.setSelectedExecutorProfile(defaultProfile);
+    });
+    expect(result.current.selectedExecutorProfile).toEqual(defaultProfile);
   });
 });

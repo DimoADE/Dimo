@@ -569,6 +569,7 @@ export function attachDockviewWorkspaceListeners(
     : null;
   const dndGuardDisposable = registerDndGuard(api);
   let isInternalAnchorSync = false;
+  let hasPendingGroupTopologyChange = false;
 
   const removePanelDisposable = api.onDidRemovePanel((panel) => {
     if (isResettingRef.current) return;
@@ -647,6 +648,7 @@ export function attachDockviewWorkspaceListeners(
 
   const normalizeGroupsDisposable = api.onDidAddGroup((group) => {
     if (!isResettingRef.current) {
+      hasPendingGroupTopologyChange = true;
       const isUnassignedGroupId =
         group.id !== GROUP_IDS.LEFT &&
         !group.id.startsWith(LEFT_GROUP_PREFIX) &&
@@ -682,6 +684,7 @@ export function attachDockviewWorkspaceListeners(
 
   const movePanelDisposable = api.onDidMovePanel(({ panel, from }) => {
     if (isResettingRef.current) return;
+    hasPendingGroupTopologyChange = true;
 
     if (panel.group === from) {
       if (lastDropTargetZoneRef.current === 'editor' && isSessionGroup(from)) {
@@ -759,6 +762,7 @@ export function attachDockviewWorkspaceListeners(
 
   const removeGroupDisposable = api.onDidRemoveGroup(() => {
     if (!isResettingRef.current) {
+      hasPendingGroupTopologyChange = true;
       normalizeGroupIds(api);
     }
   });
@@ -811,29 +815,35 @@ export function attachDockviewWorkspaceListeners(
       normalizeGroupIds(api);
       closeEmptyTabBarGroups(api);
 
-      // Self-heal: if some code path re-created a zone group in the
-      // wrong column, snap the grid back to the configured arrangement.
-      // A grid that already matches is left alone. A resize, including the
-      // workspace width change when the sidebar moves sides, must not rebuild
-      // page-block splits. Cooldown guards against churn if a mismatch persists.
-      const currentArrangement = getLayoutArrangement();
-      let serialized: SerializedDockview | null = null;
-      try {
-        serialized = api.toJSON();
-      } catch {
-        serialized = null;
-      }
-      const layoutMatchesArrangement =
-        serialized !== null &&
-        serializedLayoutMatchesArrangement(serialized, currentArrangement);
-      if (
-        !layoutMatchesArrangement &&
-        !zoneOrderMatchesArrangement(api, currentArrangement) &&
-        Date.now() - lastSelfHealAtRef.current > 5000
-      ) {
-        lastSelfHealAtRef.current = Date.now();
-        applyArrangement(api, currentArrangement);
-        return;
+      const shouldCheckArrangement = hasPendingGroupTopologyChange;
+      hasPendingGroupTopologyChange = false;
+
+      // Self-heal: if a structural group/panel topology change placed a zone
+      // group in the wrong column, snap the grid back to the configured
+      // arrangement. Non-structural onDidLayoutChange notifications (panel
+      // title/parameter updates, focus changes, resizes) must never trigger a
+      // destructive fromJSON rebuild. Cooldown guards against churn if a
+      // mismatch persists.
+      if (shouldCheckArrangement) {
+        const currentArrangement = getLayoutArrangement();
+        let serialized: SerializedDockview | null = null;
+        try {
+          serialized = api.toJSON();
+        } catch {
+          serialized = null;
+        }
+        const layoutMatchesArrangement =
+          serialized !== null &&
+          serializedLayoutMatchesArrangement(serialized, currentArrangement);
+        if (
+          !layoutMatchesArrangement &&
+          !zoneOrderMatchesArrangement(api, currentArrangement) &&
+          Date.now() - lastSelfHealAtRef.current > 5000
+        ) {
+          lastSelfHealAtRef.current = Date.now();
+          applyArrangement(api, currentArrangement);
+          return;
+        }
       }
 
       const persistLayout = () => {

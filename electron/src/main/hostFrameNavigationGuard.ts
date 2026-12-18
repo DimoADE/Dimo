@@ -1,10 +1,16 @@
 import type { WebContents, WebFrameMain } from "electron";
+import { DESKTOP_VISUAL_SCHEME } from "../shared/ipcContract";
 
 export const VISUAL_FRAME_NAME_PREFIX = "dimo-chat-visual:";
+const VISUAL_DOCUMENT_URL_RE = new RegExp(
+  `^${DESKTOP_VISUAL_SCHEME}:\\/\\/localhost\\/frame\\/[a-f0-9]{32}(?:#.*)?$`,
+  "i"
+);
 
 type FrameGuardRecord = {
   kind: "visual" | "descendant";
   initialSrcdocCommitted: boolean;
+  initialBaseUrl: string | null;
 };
 
 type FrameNavEvent = {
@@ -19,10 +25,19 @@ function isVisualFrameName(name: string | undefined | null): boolean {
   return typeof name === "string" && name.startsWith(VISUAL_FRAME_NAME_PREFIX);
 }
 
-function isAboutSrcdocUrl(url: string | undefined | null): boolean {
+function isAllowedVisualInitialUrl(url: string | undefined | null): boolean {
   if (typeof url !== "string") return false;
   const normalized = url.trim().toLowerCase();
-  return normalized === "about:srcdoc" || normalized.startsWith("about:srcdoc#");
+  if (normalized === "about:srcdoc" || normalized.startsWith("about:srcdoc#")) {
+    return true;
+  }
+  return VISUAL_DOCUMENT_URL_RE.test(normalized);
+}
+
+function normalizeVisualBaseUrl(url: string): string {
+  const trimmed = url.trim().toLowerCase();
+  const hashIdx = trimmed.indexOf("#");
+  return hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
 }
 
 function isVisualFrameOrDescendant(
@@ -37,6 +52,7 @@ function isVisualFrameOrDescendant(
     const rec: FrameGuardRecord = {
       kind: "visual",
       initialSrcdocCommitted: false,
+      initialBaseUrl: null,
     };
     tracked.set(frame, rec);
     return rec;
@@ -48,6 +64,7 @@ function isVisualFrameOrDescendant(
       const rec: FrameGuardRecord = {
         kind: "descendant",
         initialSrcdocCommitted: true,
+        initialBaseUrl: null,
       };
       tracked.set(frame, rec);
       return rec;
@@ -61,10 +78,11 @@ function isVisualFrameOrDescendant(
  * Hardens all `dimo-chat-visual:*` sandboxed visual iframes (and any attempted
  * nested child frames) inside a BrowserWindow's WebContents:
  * - Tracks visual frames on `frame-created` in a WeakMap.
- * - Allows ONLY the initial `about:srcdoc` commit (or same-document `#hash`
- *   scroll on `about:srcdoc`) on a visual frame.
+ * - Allows ONLY the initial `about:srcdoc` or `dimo-visual://localhost/frame/<token>`
+ *   commit (plus same-document `#hash` scroll on that exact initial URL).
  * - Blocks all subsequent navigations, external URLs, `file:` / `javascript:`,
- *   and any nested subframe navigations via `event.preventDefault()`.
+ *   different `dimo-visual://` frames, and any nested subframe navigations via
+ *   `event.preventDefault()`.
  */
 export type FrameGuardWebContents =
   | Pick<WebContents, "on">
@@ -98,8 +116,11 @@ export function registerHostFrameNavigationGuard(
     if (!frame) return;
     const record = isVisualFrameOrDescendant(frame, tracked);
     if (!record) return;
-    if (record.kind === "visual" && isAboutSrcdocUrl(navEvent.url)) {
+    if (record.kind === "visual" && isAllowedVisualInitialUrl(navEvent.url)) {
       record.initialSrcdocCommitted = true;
+      if (!record.initialBaseUrl && navEvent.url) {
+        record.initialBaseUrl = normalizeVisualBaseUrl(navEvent.url);
+      }
     }
   });
 
@@ -117,12 +138,18 @@ export function registerHostFrameNavigationGuard(
     }
 
     const url = navEvent.url ?? "";
-    if (isAboutSrcdocUrl(url)) {
+    if (isAllowedVisualInitialUrl(url)) {
+      const baseUrl = normalizeVisualBaseUrl(url);
       if (!record.initialSrcdocCommitted) {
         record.initialSrcdocCommitted = true;
+        record.initialBaseUrl = baseUrl;
         return;
       }
-      if (navEvent.isSameDocument && url.toLowerCase().startsWith("about:srcdoc#")) {
+      if (
+        navEvent.isSameDocument &&
+        url.includes("#") &&
+        record.initialBaseUrl === baseUrl
+      ) {
         return;
       }
     }

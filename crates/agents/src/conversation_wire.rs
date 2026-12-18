@@ -489,13 +489,15 @@ fn is_question_tool_identifier(name: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let tail = trimmed
+    let lowered = trimmed.to_ascii_lowercase();
+    let stripped = lowered.strip_prefix("run ").unwrap_or(&lowered).trim();
+    let tail = stripped
         .rsplit(['/', ':', '.'])
         .next()
-        .unwrap_or(trimmed);
+        .unwrap_or(stripped);
     let tail = tail.rsplit("__").next().unwrap_or(tail);
     matches!(
-        tail.to_ascii_lowercase().as_str(),
+        tail,
         "ask_user_question"
             | "askuserquestion"
             | "request_user_input"

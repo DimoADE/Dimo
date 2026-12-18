@@ -482,6 +482,17 @@ impl ConversationSessionService {
             }
         }
 
+        self.ctx
+            .deployment
+            .image()
+            .stage_vibe_images_to_dir(
+                std::path::Path::new(&working_dir),
+                &input.images,
+                Some(workspace.task_id),
+            )
+            .await
+            .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
+
         let agent_blocks = self
             .ctx
             .host

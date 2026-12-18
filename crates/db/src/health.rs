@@ -9,37 +9,23 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicI64, Ordering},
 };
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
-use thiserror::Error;
 use ts_rs::TS;
 
+pub use crate::circuit_breaker::{
+    DEFAULT_RECOVERY_BASE_COOLDOWN, DEFAULT_RECOVERY_MAX_COOLDOWN, DbError, HalfOpenProbeGuard,
+    RecoveryProbeOutcome, WriteCircuitBreaker, is_sqlite_corrupt_error, is_sqlite_full_error,
+    probe_write_recovery_if_due,
+};
 use crate::{DBService, WritePool};
 
 /// File written inside the Dimo data directory when SQLite hits a fatal
 /// startup condition (`SQLITE_CORRUPT` / `SQLITE_NOTADB` or `SQLITE_FULL`).
 pub const DB_RECOVERY_MARKER_FILE: &str = "db-recovery-status.json";
-
-/// Structured database fault error for disk-full and corruption handling.
-#[derive(Debug, Error)]
-pub enum DbError {
-    #[error("SQLite disk full (SQLITE_FULL): {0}")]
-    DiskFull(String),
-    #[error("SQLite database corrupt at {db_path}; quarantined to {backup_path}: {message}")]
-    CorruptDatabase {
-        db_path: PathBuf,
-        backup_path: PathBuf,
-        message: String,
-    },
-    #[error(transparent)]
-    Sqlx(#[from] sqlx::Error),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-}
 
 /// Classification recorded in [`DB_RECOVERY_MARKER_FILE`] for the desktop shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,122 +46,6 @@ pub struct DbRecoveryMarker {
     pub wal_backup_path: Option<String>,
     pub shm_backup_path: Option<String>,
     pub message: String,
-}
-
-/// Lock-free atomic circuit-breaker opened when SQLite reports `SQLITE_FULL`.
-///
-/// Prevents cascading write failures or WAL corruption once the target volume
-/// runs out of space; readers on [`crate::ReadPool`] remain unaffected.
-#[derive(Debug, Default)]
-pub struct WriteCircuitBreaker {
-    open: AtomicBool,
-    tripped_at_epoch_secs: AtomicI64,
-}
-
-impl WriteCircuitBreaker {
-    pub const fn new() -> Self {
-        Self {
-            open: AtomicBool::new(false),
-            tripped_at_epoch_secs: AtomicI64::new(0),
-        }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::Acquire)
-    }
-
-    pub fn tripped_at_epoch_secs(&self) -> Option<i64> {
-        if !self.is_open() {
-            return None;
-        }
-        let ts = self.tripped_at_epoch_secs.load(Ordering::Acquire);
-        (ts > 0).then_some(ts)
-    }
-
-    pub fn trip_disk_full(&self, reason: &str) {
-        let was_open = self.open.swap(true, Ordering::AcqRel);
-        self.tripped_at_epoch_secs
-            .store(Utc::now().timestamp(), Ordering::Release);
-        if !was_open {
-            tracing::error!(
-                reason,
-                "SQLite SQLITE_FULL write circuit-breaker OPENED; blocking further writes until reset"
-            );
-        }
-    }
-
-    pub fn reset(&self) {
-        self.open.store(false, Ordering::Release);
-        self.tripped_at_epoch_secs.store(0, Ordering::Release);
-    }
-
-    pub fn check_write_allowed(&self) -> Result<(), DbError> {
-        if self.is_open() {
-            return Err(DbError::DiskFull(
-                "database write circuit-breaker is open due to previous SQLITE_FULL".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn inspect_error(&self, err: &sqlx::Error) -> bool {
-        if is_sqlite_full_error(err) {
-            self.trip_disk_full(&err.to_string());
-            true
-        } else {
-            false
-        }
-    }
-}
-
-/// Returns `true` if `err` represents SQLite `SQLITE_FULL` (code 13) or OS out-of-space.
-pub fn is_sqlite_full_error(err: &sqlx::Error) -> bool {
-    if let Some(db_err) = err.as_database_error() {
-        if let Some(code) = db_err.code()
-            && matches!(code.as_ref(), "13" | "525" | "781")
-        {
-            return true;
-        }
-        let msg = db_err.message().to_ascii_lowercase();
-        if msg.contains("database or disk is full") || msg.contains("sqlite_full") {
-            return true;
-        }
-    }
-    if let sqlx::Error::Io(io_err) = err {
-        if io_err.kind() == std::io::ErrorKind::StorageFull {
-            return true;
-        }
-        if matches!(io_err.raw_os_error(), Some(28) | Some(112)) {
-            return true;
-        }
-    }
-    let text = err.to_string().to_ascii_lowercase();
-    text.contains("database or disk is full") || text.contains("sqlite_full")
-}
-
-/// Returns `true` if `err` represents whole-database SQLite corruption
-/// (`SQLITE_CORRUPT` 11, `SQLITE_NOTADB` 26, or `SQLITE_CORRUPT_SEQUENCE`/`SQLITE_CORRUPT_INDEX`
-/// 523/779).
-///
-/// Generic `SQLITE_ERROR` (1) (such as `"malformed database schema"` from a missing/broken
-/// virtual table or syntax/DDL error) and rebuildable `SQLITE_CORRUPT_VTAB` (267) return `false`
-/// so whole-database quarantine is never triggered on recoverable schema or FTS5 errors.
-pub fn is_sqlite_corrupt_error(err: &sqlx::Error) -> bool {
-    if let Some(db_err) = err.as_database_error() {
-        if let Some(code) = db_err.code() {
-            return matches!(code.as_ref(), "11" | "26" | "523" | "779");
-        }
-        let msg = db_err.message().to_ascii_lowercase();
-        return msg.contains("database disk image is malformed")
-            || msg.contains("file is not a database")
-            || msg.contains("sqlite_corrupt")
-            || msg.contains("sqlite_notadb");
-    }
-    let text = err.to_string().to_ascii_lowercase();
-    text.contains("database disk image is malformed")
-        || text.contains("file is not a database")
-        || text.contains("sqlite_corrupt")
-        || text.contains("sqlite_notadb")
 }
 
 fn move_file_safely(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -417,7 +287,18 @@ pub async fn optimize_wal(
     write_pool: &WritePool,
     db_dir: Option<&Path>,
 ) -> Result<DbOptimizeReport, sqlx::Error> {
-    optimize_wal_on_pool(write_pool.as_pool(), db_dir).await
+    match optimize_wal_on_pool(write_pool.as_pool(), db_dir).await {
+        Ok(report) => {
+            if write_pool.is_disk_full() {
+                write_pool.reset_disk_full();
+            }
+            Ok(report)
+        }
+        Err(err) => {
+            write_pool.circuit_breaker().inspect_error(&err);
+            Err(err)
+        }
+    }
 }
 
 /// Pool-level helper for [`optimize_wal`].

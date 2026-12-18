@@ -106,6 +106,10 @@ impl AgentConnectionRunner {
                         .await;
                     self.emit_session_linked(session_id, external_session_id.clone())
                         .await;
+                    let raw_wire_mode = raw_wire_mode_from_acp(
+                        response.modes.as_ref(),
+                        response.config_options.as_deref(),
+                    );
                     let (modes, config_options, vendor_config) =
                         session_controls_with_models_and_vendor_fallback(
                             response.modes,
@@ -124,6 +128,7 @@ impl AgentConnectionRunner {
                         response.meta.as_ref(),
                         raw_models.as_ref(),
                         session_model_ids(raw_models.as_ref()),
+                        raw_wire_mode,
                         false,
                     )
                     .await;
@@ -187,6 +192,10 @@ impl AgentConnectionRunner {
                     .await;
                 self.emit_session_linked(session_id, external_session_id.clone())
                     .await;
+                let raw_wire_mode = raw_wire_mode_from_acp(
+                    response.modes.as_ref(),
+                    response.config_options.as_deref(),
+                );
                 let (modes, config_options, vendor_config) =
                     session_controls_with_models_and_vendor_fallback(
                         response.modes,
@@ -205,6 +214,7 @@ impl AgentConnectionRunner {
                     response.meta.as_ref(),
                     raw_models.as_ref(),
                     session_model_ids(raw_models.as_ref()),
+                    raw_wire_mode,
                     false,
                 )
                 .await;
@@ -485,6 +495,7 @@ impl AgentConnectionRunner {
         meta: Option<&serde_json::Map<String, serde_json::Value>>,
         raw_models: Option<&serde_json::Value>,
     ) {
+        let raw_wire_mode = raw_wire_mode_from_acp(modes.as_ref(), config_options.as_deref());
         let (modes, config_options, vendor_config) =
             session_controls_with_models_and_vendor_fallback(
                 modes,
@@ -547,6 +558,7 @@ impl AgentConnectionRunner {
             meta,
             raw_models,
             session_model_ids(raw_models),
+            raw_wire_mode,
             false,
         )
         .await;
@@ -618,6 +630,10 @@ impl AgentConnectionRunner {
             .await;
         self.emit_session_linked(session_id, acp_session_id.clone())
             .await;
+        let raw_wire_mode = raw_wire_mode_from_acp(
+            response.modes.as_ref(),
+            response.config_options.as_deref(),
+        );
         let (modes, config_options, vendor_config) =
             session_controls_with_models_and_vendor_fallback(
                 response.modes,
@@ -647,6 +663,7 @@ impl AgentConnectionRunner {
             response.meta.as_ref(),
             raw_models.as_ref(),
             session_model_ids(raw_models.as_ref()),
+            raw_wire_mode,
             true,
         )
         .await;

@@ -367,4 +367,101 @@ describe('InlineVisualBlock lifecycle & UX regressions', () => {
       'background: var(--conv-surface-card);'
     );
   });
+
+  it('serves inline visuals via dimo-visual:// in Electron runtime so parent CSP never blocks bootstrap height reporting', async () => {
+    const token = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const visualUrl = `dimo-visual://localhost/frame/${token}`;
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === 'register_visual_document') {
+        return { token, url: visualUrl };
+      }
+      return null;
+    });
+
+    const originalDesktop = window.dimoDesktop;
+    Object.defineProperty(window, 'dimoDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
+        getAppVersion: async () => '0.6.0',
+        getWindowLabel: () => 'main',
+        window: {
+          minimize: async () => {},
+          toggleMaximize: async () => {},
+          isMaximized: async () => false,
+          close: async () => {},
+          show: async () => {},
+          hide: async () => {},
+          setFocus: async () => {},
+          setTitle: async () => {},
+          startDragging: async () => {},
+          onResized: async () => () => {},
+          setZoom: async () => {},
+          onDragDropEvent: async () => () => {},
+        },
+        dialog: { open: async () => null, save: async () => null },
+        fs: {
+          readFile: async () => new Uint8Array(),
+          writeFile: async () => {},
+          writeTextFile: async () => {},
+        },
+        path: { join: async (...parts: string[]) => parts.join('/') },
+        shell: { openExternal: async () => {} },
+        assets: { convertFileSrc: (p: string) => p },
+        events: { listen: async () => () => {}, emit: async () => {} },
+        updater: { check: async () => null, relaunch: async () => {} },
+        invoke: invokeMock,
+      },
+    });
+
+    try {
+      const { unmount } = render(
+        <InlineVisualBlock
+          code="<!DOCTYPE html><html><head><title>Glass Demo</title></head><body><div style='height:540px'>demo</div></body></html>"
+          title="Glass Demo"
+        />
+      );
+
+      const iframe = (await screen.findByTestId(
+        'visual-sandbox-iframe'
+      )) as HTMLIFrameElement;
+      expect(iframe.getAttribute('src')).toBe(visualUrl);
+      expect(iframe.getAttribute('srcdoc')).toBeNull();
+      expect(invokeMock).toHaveBeenCalledWith(
+        'register_visual_document',
+        expect.objectContaining({
+          html: expect.stringContaining('dimo-visual:height'),
+          csp: expect.stringContaining("script-src 'unsafe-inline'"),
+        })
+      );
+
+      const channel = iframe.name.slice('dimo-chat-visual:'.length);
+      const fakeContentWindow = {} as Window;
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: fakeContentWindow,
+      });
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeContentWindow,
+            data: { type: 'dimo-visual:height', channel, height: 680 },
+          })
+        );
+      });
+      expect(iframe.style.height).toBe('680px');
+
+      unmount();
+      expect(invokeMock).toHaveBeenCalledWith('unregister_visual_document', {
+        token,
+      });
+    } finally {
+      Object.defineProperty(window, 'dimoDesktop', {
+        configurable: true,
+        writable: true,
+        value: originalDesktop,
+      });
+    }
+  });
 });

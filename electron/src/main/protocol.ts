@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import type { Readable } from 'node:stream';
 import {
   DESKTOP_APP_SCHEME,
   DESKTOP_ASSET_SCHEME,
+  DESKTOP_VISUAL_SCHEME,
   decodeAssetUrlPath,
 } from '../shared/ipcContract';
 
@@ -93,7 +95,7 @@ export const APP_CONTENT_SECURITY_POLICY = [
   "font-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* data:",
   "connect-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss: http: ws: blob: data:",
   "worker-src 'self' dimo-app://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* blob:",
-  "frame-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* https: http: blob: data:",
+  "frame-src 'self' dimo-app://localhost dimo-asset://localhost dimo-visual://localhost http://127.0.0.1:* http://localhost:* https: http: blob: data:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -967,6 +969,137 @@ export async function handleAssetProtocolRequestAsync(
   });
 }
 
+export interface VisualDocumentEntry {
+  html: string;
+  csp?: string;
+}
+
+const MAX_VISUAL_DOCUMENTS = 256;
+const MAX_VISUAL_DOCUMENT_BYTES = 16 * 1024 * 1024;
+const VISUAL_FRAME_PATH_RE = /^\/frame\/([a-f0-9]{32})$/i;
+const VISUAL_TOKEN_RE = /^[a-f0-9]{32}$/i;
+
+/**
+ * Bounded in-memory registry for sandboxed inline chat visual HTML documents
+ * served via `dimo-visual://localhost/frame/<token>`.
+ *
+ * Serving inline visuals from a dedicated non-local scheme avoids W3C CSP3
+ * `about:srcdoc` policy inheritance from `dimo-app://localhost`, so the main
+ * app keeps its strict `script-src` while each visual frame enforces its own
+ * per-frame CSP response header inside `<iframe sandbox="allow-scripts allow-forms">`.
+ */
+export class VisualDocumentStore {
+  private readonly entries = new Map<string, VisualDocumentEntry>();
+  private readonly maxEntries: number;
+  private readonly maxBytes: number;
+
+  constructor(options?: { maxEntries?: number; maxBytes?: number }) {
+    this.maxEntries = options?.maxEntries ?? MAX_VISUAL_DOCUMENTS;
+    this.maxBytes = options?.maxBytes ?? MAX_VISUAL_DOCUMENT_BYTES;
+  }
+
+  register(html: string, csp?: string): { token: string; url: string } {
+    if (typeof html !== 'string') {
+      throw new Error('Visual document html must be a string');
+    }
+    if (Buffer.byteLength(html, 'utf8') > this.maxBytes) {
+      throw new Error('Visual document exceeds maximum allowed size');
+    }
+    const cleanCsp =
+      typeof csp === 'string' && csp.trim().length > 0
+        ? csp.replace(/[\r\n]/g, ' ').trim()
+        : undefined;
+    const token = crypto.randomBytes(16).toString('hex');
+    if (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.entries.delete(oldestKey);
+      }
+    }
+    this.entries.set(token, { html, csp: cleanCsp });
+    return {
+      token,
+      url: `${DESKTOP_VISUAL_SCHEME}://localhost/frame/${token}`,
+    };
+  }
+
+  get(token: string): VisualDocumentEntry | undefined {
+    const normalized = token.trim().toLowerCase();
+    const entry = this.entries.get(normalized);
+    if (!entry) {
+      return undefined;
+    }
+    this.entries.delete(normalized);
+    this.entries.set(normalized, entry);
+    return entry;
+  }
+
+  unregister(tokenOrUrl: string): boolean {
+    const token = extractVisualDocumentToken(tokenOrUrl);
+    if (!token) {
+      return false;
+    }
+    return this.entries.delete(token);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+export function extractVisualDocumentToken(tokenOrUrl: string): string | null {
+  if (typeof tokenOrUrl !== 'string') {
+    return null;
+  }
+  const trimmed = tokenOrUrl.trim();
+  if (VISUAL_TOKEN_RE.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== `${DESKTOP_VISUAL_SCHEME}:` ||
+      parsed.hostname.toLowerCase() !== 'localhost'
+    ) {
+      return null;
+    }
+    const match = parsed.pathname.match(VISUAL_FRAME_PATH_RE);
+    return match ? match[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleVisualProtocolRequestAsync(
+  visualStore: VisualDocumentStore,
+  request: Request
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405 });
+  }
+  const token = extractVisualDocumentToken(request.url);
+  if (!token) {
+    return new Response('Not Found', { status: 404 });
+  }
+  const entry = visualStore.get(token);
+  if (!entry) {
+    return new Response('Not Found', { status: 404 });
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (entry.csp) {
+    headers['Content-Security-Policy'] = entry.csp;
+  }
+  return new Response(method === 'HEAD' ? null : entry.html, {
+    status: 200,
+    headers,
+  });
+}
+
 /**
  * Must be called synchronously before Electron `app.whenReady()`.
  */
@@ -994,6 +1127,16 @@ export function registerPrivilegedSchemes(
         stream: true,
       },
     },
+    {
+      scheme: DESKTOP_VISUAL_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: false,
+        corsEnabled: false,
+        stream: false,
+      },
+    },
   ]);
 }
 
@@ -1003,8 +1146,9 @@ export function registerProtocolHandlers(options: {
   protocol: Electron.Protocol;
   frontendDistDir: string;
   assetScope: PreviewAssetScope;
+  visualStore?: VisualDocumentStore;
 }): void {
-  const { protocol, frontendDistDir, assetScope } = options;
+  const { protocol, frontendDistDir, assetScope, visualStore } = options;
   if (registeredProtocols.has(protocol)) {
     return;
   }
@@ -1017,6 +1161,12 @@ export function registerProtocolHandlers(options: {
   protocol.handle(DESKTOP_ASSET_SCHEME, (request) =>
     handleAssetProtocolRequestAsync(assetScope, request)
   );
+
+  if (visualStore) {
+    protocol.handle(DESKTOP_VISUAL_SCHEME, (request) =>
+      handleVisualProtocolRequestAsync(visualStore, request)
+    );
+  }
 }
 
 export function registerProtocolHandlersForSession(
@@ -1024,11 +1174,13 @@ export function registerProtocolHandlersForSession(
   options: {
     frontendDistDir: string;
     assetScope: PreviewAssetScope;
+    visualStore?: VisualDocumentStore;
   }
 ): void {
   registerProtocolHandlers({
     protocol: targetSession.protocol,
     frontendDistDir: options.frontendDistDir,
     assetScope: options.assetScope,
+    visualStore: options.visualStore,
   });
 }

@@ -18,6 +18,7 @@ use sqlx::{
 use utils::assets::asset_dir;
 
 pub mod bot_v2_migration;
+pub mod circuit_breaker;
 pub mod conversation_repository;
 pub mod data_dir_migration;
 pub mod health;
@@ -26,6 +27,11 @@ pub mod models;
 pub mod wal_owner;
 pub mod workflow_queries;
 
+pub use circuit_breaker::{
+    DEFAULT_RECOVERY_BASE_COOLDOWN, DEFAULT_RECOVERY_MAX_COOLDOWN, DbError, HalfOpenProbeGuard,
+    RecoveryProbeOutcome, WriteCircuitBreaker, is_sqlite_corrupt_error, is_sqlite_full_error,
+    probe_write_recovery_if_due,
+};
 pub use conversation_repository::SqliteConversationRepository;
 pub use data_dir_migration::{
     DbContentSummary, checkpoint_and_remap_data_dir_paths, inspect_sqlite_content_summary,
@@ -33,9 +39,8 @@ pub use data_dir_migration::{
     remap_sqlite_file_data_dir_paths,
 };
 pub use health::{
-    DB_RECOVERY_MARKER_FILE, DbError, DbHealthReport, DbOptimizeReport, DbRecoveryKind,
-    DbRecoveryMarker, WriteCircuitBreaker, check_db_service_health, check_health,
-    is_sqlite_corrupt_error, is_sqlite_full_error, optimize_wal, optimize_wal_on_pool,
+    DB_RECOVERY_MARKER_FILE, DbHealthReport, DbOptimizeReport, DbRecoveryKind, DbRecoveryMarker,
+    check_db_service_health, check_health, optimize_wal, optimize_wal_on_pool,
     quarantine_corrupt_database, shrink_db_service_memory, write_disk_full_marker,
 };
 pub use local_data_reset::{clear_local_database_rows, reset_local_database};
@@ -190,12 +195,8 @@ pub async fn begin_immediate_tx(
     pool: &Pool<Sqlite>,
 ) -> Result<sqlx::Transaction<'_, Sqlite>, Error> {
     let breaker = circuit_breaker_for_pool(pool);
-    if let Some(ref breaker) = breaker
-        && breaker.is_open()
-    {
-        return Err(Error::Protocol(
-            "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
-        ));
+    if let Some(ref breaker) = breaker {
+        circuit_breaker::ensure_write_allowed_or_recover(pool, breaker).await?;
     }
     let result = pool.begin_with("BEGIN IMMEDIATE").await;
     match result {
@@ -204,9 +205,7 @@ pub async fn begin_immediate_tx(
                 && breaker.is_open()
             {
                 drop(tx);
-                return Err(Error::Protocol(
-                    "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
-                ));
+                return Err(circuit_breaker::circuit_breaker_open_error());
             }
             Ok(tx)
         }
@@ -285,11 +284,7 @@ impl WritePool {
     }
 
     pub async fn acquire(&self) -> Result<sqlx::pool::PoolConnection<Sqlite>, Error> {
-        if self.circuit_breaker.is_open() {
-            return Err(Error::Protocol(
-                "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
-            ));
-        }
+        circuit_breaker::ensure_write_allowed_or_recover(&self.pool, &self.circuit_breaker).await?;
         let result = self.pool.acquire().await;
         if let Err(ref err) = result {
             self.circuit_breaker.inspect_error(err);
@@ -299,16 +294,7 @@ impl WritePool {
 
     /// Start a cancel-safe RAII `BEGIN IMMEDIATE` transaction on this write pool.
     pub async fn begin_immediate(&self) -> Result<sqlx::Transaction<'_, Sqlite>, Error> {
-        if self.circuit_breaker.is_open() {
-            return Err(Error::Protocol(
-                "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
-            ));
-        }
-        let result = begin_immediate_tx(&self.pool).await;
-        if let Err(ref err) = result {
-            self.circuit_breaker.inspect_error(err);
-        }
-        result
+        begin_immediate_tx(&self.pool).await
     }
 
     /// Execute a write operation guarded by the `SQLITE_FULL` circuit-breaker.
@@ -317,7 +303,16 @@ impl WritePool {
         F: FnOnce(Pool<Sqlite>) -> Fut,
         Fut: std::future::Future<Output = Result<T, Error>>,
     {
-        self.circuit_breaker.check_write_allowed()?;
+        if let Err(err) =
+            circuit_breaker::ensure_write_allowed_or_recover(&self.pool, &self.circuit_breaker)
+                .await
+        {
+            return if is_sqlite_full_error(&err) {
+                Err(DbError::DiskFull(err.to_string()))
+            } else {
+                Err(DbError::Sqlx(err))
+            };
+        }
         match op(self.pool.clone()).await {
             Ok(value) => Ok(value),
             Err(err) => {

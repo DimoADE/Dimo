@@ -12,18 +12,7 @@ pub(super) fn short_prefix(value: &str, max_chars: usize) -> String {
 }
 
 pub(super) fn extract_vibe_image_file_name(raw_path: &str) -> Option<String> {
-    let normalized = raw_path.trim().replace('\\', "/");
-    let stripped = normalized.strip_prefix("./").unwrap_or(normalized.as_str());
-    let file_name = stripped.strip_prefix(".vibe-images/")?;
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name == "."
-        || file_name == ".."
-    {
-        return None;
-    }
-    Some(file_name.to_string())
+    services::services::image::extract_vibe_image_file_name(raw_path)
 }
 
 pub(super) fn format_single_line_preview(raw: &str, max_chars: usize) -> Option<String> {

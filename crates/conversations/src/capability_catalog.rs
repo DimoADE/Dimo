@@ -574,7 +574,10 @@ fn catalog_controls_if_fresh(
 fn catalog_controls_for_defaults(
     record: AgentCapabilityCatalogRecord,
 ) -> Option<AgentSessionControlsSnapshot> {
-    serde_json::from_str(&record.controls_json).ok()
+    let mut snapshot: AgentSessionControlsSnapshot =
+        serde_json::from_str(&record.controls_json).ok()?;
+    agents::normalize_agent_controls_snapshot(&record.agent_type, &mut snapshot);
+    Some(snapshot)
 }
 
 async fn read_matching_capability_catalog_record(
@@ -681,7 +684,11 @@ async fn latest_persisted_catalog_for_agent(
     .await
     .ok()
     .flatten();
-    fallback_json.and_then(|raw| serde_json::from_str::<AgentSessionControlsSnapshot>(&raw).ok())
+    fallback_json.and_then(|raw| {
+        let mut snapshot = serde_json::from_str::<AgentSessionControlsSnapshot>(&raw).ok()?;
+        agents::normalize_agent_controls_snapshot(agent_id.as_str(), &mut snapshot);
+        Some(snapshot)
+    })
 }
 
 /// Non-blocking 0ms capability catalog resolution for UI and offline session-control

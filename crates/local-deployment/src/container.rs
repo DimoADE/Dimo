@@ -916,14 +916,18 @@ impl LocalContainerService {
                 }
             }
         }
-        if let Err(error) = self
-            .image_service
-            .copy_images_by_task_to_worktree(
-                workspace_dir,
-                workspace.task_id,
-                workspace.agent_working_dir.as_deref(),
-            )
-            .await
+        let image_target_dir = PathBuf::from(
+            services::services::workspace_paths::resolve_absolute_workspace_agent_working_dir(
+                workspace,
+                &workspace_dir.to_string_lossy(),
+                &members,
+            ),
+        );
+        if image_target_dir.is_dir()
+            && let Err(error) = self
+                .image_service
+                .copy_images_by_task_to_worktree(&image_target_dir, workspace.task_id, None)
+                .await
         {
             errors.push(format!("Task images: {error}"));
         }

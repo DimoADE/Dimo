@@ -945,6 +945,8 @@ export function IDELayout({
     effectiveActiveTab === 'workspace' &&
     workspaceStageStyle === 'canvas';
 
+  const hasRightPanelContent = Boolean(rightPanelContent);
+
   // Session zone visibility follows the store flag and content availability.
   // Layout-phase so the native browser host measures the destination split
   // before the HWND is allowed to paint.
@@ -954,7 +956,7 @@ export function IDELayout({
 
     try {
       const shouldShow =
-        isRightPanelVisible && !!rightPanelContent && !isWorkspaceCanvasMode;
+        isRightPanelVisible && hasRightPanelContent && !isWorkspaceCanvasMode;
       const rightGroup = shouldShow
         ? (ensureSessionPanel(api) ?? getRightGroup(api))
         : getRightGroup(api);
@@ -984,11 +986,11 @@ export function IDELayout({
   }, [
     effectiveActiveTab,
     ensureSessionPanel,
+    hasRightPanelContent,
     isRightPanelVisible,
     isWorkspaceCanvasMode,
     readLiveDockviewApi,
     rebuildDefaultLayout,
-    rightPanelContent,
   ]);
 
   // Collapsed editor area: hide the editor column and terminal strip. The
@@ -1043,10 +1045,10 @@ export function IDELayout({
 
   const sessionPlacement = useMemo<SessionPanelPlacement>(
     () => ({
-      host: rightPanelContent ? sessionContentHost : null,
+      host: hasRightPanelContent ? sessionContentHost : null,
       placement: effectiveActiveTab === 'kanban' ? 'kanban' : 'workspace',
     }),
-    [effectiveActiveTab, rightPanelContent, sessionContentHost]
+    [effectiveActiveTab, hasRightPanelContent, sessionContentHost]
   );
   useWorkspaceShortcuts();
 
@@ -1064,7 +1066,7 @@ export function IDELayout({
       try {
         ensureWorkspacePanelsVisible(api);
         const shouldShow =
-          isRightPanelVisible && !!rightPanelContent && !isWorkspaceCanvasMode;
+          isRightPanelVisible && hasRightPanelContent && !isWorkspaceCanvasMode;
         const rightGroup = shouldShow
           ? (ensureSessionPanel(api) ?? getRightGroup(api))
           : getRightGroup(api);
@@ -1081,11 +1083,11 @@ export function IDELayout({
     effectiveActiveTab,
     ensureSessionPanel,
     ensureWorkspacePanelsVisible,
+    hasRightPanelContent,
     isRightPanelVisible,
     isWorkspaceCanvasMode,
     isWorkspaceEditorAreaCollapsed,
     readLiveDockviewApi,
-    rightPanelContent,
     setChromeOccluded,
     showZeroProjectStage,
   ]);

@@ -824,4 +824,52 @@ describe('opening a conversation', () => {
       removeSpy.mockRestore();
     }
   });
+
+  it('recovers synchronously when Chromium silently resets scrollTop to 0 without firing a scroll or observer event', async () => {
+    viewportHeight = 400;
+    history.view = historyView(40);
+    const { container, rerender } = render(timelineElement());
+    const viewport = container.querySelector<HTMLElement>(
+      '[data-panel="conversation-logs"]'
+    );
+    if (!viewport) throw new Error('Conversation viewport was not rendered');
+    await waitFor(() =>
+      expect(viewport.scrollTop).toBeGreaterThanOrEqual(2000)
+    );
+
+    // User scrolls up to read middle of conversation (detached from tail).
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    viewport.scrollTop = 1200;
+    fireEvent.scroll(viewport);
+    await nextFrame();
+    expect(viewport.scrollTop).toBe(1200);
+
+    // Simulate silent DOM reparenting zeroing scrollTop WITHOUT scroll/IO/RO events,
+    // followed by a timeline update.
+    viewport.scrollTop = 0;
+    const currentView = history.view!;
+    const nextTimeline = [...currentView.timeline];
+    nextTimeline[nextTimeline.length - 1] = {
+      ...nextTimeline[nextTimeline.length - 1]!,
+      phase: 'streaming',
+      revision: 99n,
+      turn: {
+        ...nextTimeline[nextTimeline.length - 1]!.turn,
+        blocks: [{ type: 'text', text: 'Updated tail' }],
+      },
+    };
+    history.view = {
+      ...currentView,
+      timeline: nextTimeline,
+      items: nextTimeline.map((item) => ({
+        kind: 'message' as const,
+        revision: item.revision,
+        item,
+      })),
+    };
+    rerender(timelineElement());
+    await nextFrame();
+
+    expect(viewport.scrollTop).toBe(1200);
+  });
 });

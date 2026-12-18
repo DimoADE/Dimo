@@ -52,9 +52,9 @@ const NON_QUESTION_TOOL_KINDS = new Set([
 // Does NOT match arbitrary titles, shell commands, or skill names containing
 // `ask` or `question` (e.g. `agy-ask`, `Read .../AskQuestionToolCard.tsx`).
 const QUESTION_TOOL_NAME =
-  /^(?:.*(?:__|\/|:|\.))?(?:ask_user_question|askuserquestion|request_user_input|requestuserinput|ask_user|askuser|ask_question|askquestion|question)$/i;
+  /^(?:run\s+)?(?:.*(?:__|\/|:|\.))?(?:ask_user_question|askuserquestion|request_user_input|requestuserinput|ask_user|askuser|ask_question|askquestion|question)$/i;
 
-const CUSTOM_FIELD_SUFFIX = '_custom';
+const CUSTOM_FIELD_SUFFIXES = ['_custom', '_other'] as const;
 
 export function isQuestionToolName(toolName: string): boolean {
   const trimmed = toolName.trim();
@@ -642,11 +642,11 @@ export function responseContent(
 }
 
 /**
- * Agents such as Claude Code pair every select question `<id>` with an
- * optional free-text field `<id>_custom` for "my own answer". Both belong to
- * one question, so the companion is returned (keyed by its own name) instead
- * of becoming a question of its own. A required or unpaired text field is a
- * real question and is never folded.
+ * Agents such as Claude Code (`<id>_custom`) and Antigravity (`<id>_other`)
+ * pair every select question `<id>` with an optional free-text field for
+ * "my own answer". Both belong to one question, so the companion is returned
+ * (keyed by its own name) instead of becoming a question of its own. A required
+ * or unpaired text field is a real question and is never folded.
  */
 function customAnswerCompanions(
   properties: Record<string, unknown>,
@@ -655,9 +655,13 @@ function customAnswerCompanions(
   const requiredNames = new Set(stringList(required));
   const companions = new Map<string, string>();
   for (const [name, rawProperty] of Object.entries(properties)) {
-    if (!name.endsWith(CUSTOM_FIELD_SUFFIX) || requiredNames.has(name))
-      continue;
-    const questionName = name.slice(0, -CUSTOM_FIELD_SUFFIX.length);
+    if (requiredNames.has(name)) continue;
+    const matchedSuffix = CUSTOM_FIELD_SUFFIXES.find((suffix) =>
+      name.endsWith(suffix)
+    );
+    if (!matchedSuffix) continue;
+    const questionName = name.slice(0, -matchedSuffix.length);
+    if (!questionName) continue;
     const question = asObject(properties[questionName]);
     const companion = asObject(rawProperty);
     if (!question || !companion) continue;

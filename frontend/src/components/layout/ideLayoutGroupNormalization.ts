@@ -449,24 +449,43 @@ export function ensureDockviewSessionPanel(
   }
 
   const initialSessionGroups = listSessionGroups(api.groups);
-  const existingInSessionZone =
-    initialSessionGroups
-      .flatMap((group) => group.panels)
-      .find((panel) => panel.id === PANEL_IDS.AI_CHAT) ??
-    initialSessionGroups
-      .flatMap((group) => group.panels)
-      .find((panel) => isSessionPanelId(panel.id)) ??
-    initialSessionGroups.find((group) => group.panels.length > 0)?.panels[0];
+  const populatedSessionGroups = initialSessionGroups.filter(
+    (group) => group.panels.length > 0
+  );
 
-  if (existingInSessionZone) {
-    revealSessionPanelWithoutStealingFocus(existingInSessionZone);
+  if (populatedSessionGroups.length > 0) {
+    for (const group of populatedSessionGroups) {
+      // Preserve the user's currently active tab in each session group; only
+      // fall back to selecting a panel when the group has no active panel yet
+      // (e.g. a panel was added with `inactive: true`).
+      const panelToReveal =
+        group.activePanel ??
+        group.panels.find((panel) => panel.id === PANEL_IDS.AI_CHAT) ??
+        group.panels.find((panel) => isSessionPanelId(panel.id)) ??
+        group.panels[0];
+      if (panelToReveal) {
+        revealSessionPanelWithoutStealingFocus(panelToReveal);
+      }
+    }
+    const primaryGroup =
+      populatedSessionGroups.find((group) =>
+        group.panels.some((panel) => panel.id === PANEL_IDS.AI_CHAT)
+      ) ??
+      populatedSessionGroups.find((group) => group.id === GROUP_IDS.RIGHT) ??
+      populatedSessionGroups[0];
     normalizeGroupIds(api);
-    return existingInSessionZone.group;
+    return primaryGroup;
   }
 
   const existingUnboundOutsideSessionZone = api.getPanel(PANEL_IDS.AI_CHAT);
   if (existingUnboundOutsideSessionZone) {
-    revealSessionPanelWithoutStealingFocus(existingUnboundOutsideSessionZone);
+    if (
+      !existingUnboundOutsideSessionZone.group?.activePanel ||
+      existingUnboundOutsideSessionZone.group.activePanel ===
+        existingUnboundOutsideSessionZone
+    ) {
+      revealSessionPanelWithoutStealingFocus(existingUnboundOutsideSessionZone);
+    }
     const existingRightGroup = getRightGroup(api);
     if (existingRightGroup && existingRightGroup.panels.length === 0) {
       if (existingRightGroup.api.isVisible) {

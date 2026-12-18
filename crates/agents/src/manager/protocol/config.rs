@@ -79,6 +79,33 @@ pub(in crate::manager) fn session_modes_reject_id(modes: &SessionModeState, mode
             .any(|mode| mode.id.0.as_ref() == mode_id)
 }
 
+pub(in crate::manager) fn normalize_requested_mode_for_agent(
+    agent_kind: Option<AgentKind>,
+    modes: Option<&SessionModeState>,
+    options: &[AcpSessionConfigOption],
+    requested: &str,
+) -> String {
+    if agent_kind == Some(AgentKind::Antigravity) && requested.eq_ignore_ascii_case("default") {
+        let default_rejected = modes.is_some_and(|m| session_modes_reject_id(m, "default"))
+            || options
+                .iter()
+                .find(|o| matches!(o.category, Some(SessionConfigOptionCategory::Mode)))
+                .is_some_and(|o| config_option_rejects_value(o, "default"));
+        let accept_edits_offered = modes.is_some_and(|m| {
+            m.available_modes
+                .iter()
+                .any(|mode| mode.id.0.as_ref() == ANTIGRAVITY_BACKING_MODE_ID)
+        }) || options
+            .iter()
+            .find(|o| matches!(o.category, Some(SessionConfigOptionCategory::Mode)))
+            .is_some_and(|o| !config_option_rejects_value(o, ANTIGRAVITY_BACKING_MODE_ID));
+        if default_rejected && accept_edits_offered {
+            return ANTIGRAVITY_BACKING_MODE_ID.to_string();
+        }
+    }
+    requested.to_string()
+}
+
 /// Prepare saved session preferences for connect-time replay:
 /// 1. Drop a preferred mode if `session_modes_reject_id` (or the unified mode
 ///    config option) rejects it.
@@ -99,6 +126,7 @@ pub(in crate::manager) fn prepare_preferred_controls_for_replay(
 ) {
     let mode_to_apply = preferred_mode
         .and_then(non_empty_trimmed)
+        .map(|pref_mode| normalize_requested_mode_for_agent(agent_kind, modes, options, pref_mode))
         .filter(|pref_mode| {
             let rejected_by_modes = modes.is_some_and(|m| session_modes_reject_id(m, pref_mode));
             let rejected_by_option = options
@@ -114,17 +142,21 @@ pub(in crate::manager) fn prepare_preferred_controls_for_replay(
             } else {
                 true
             }
-        })
-        .map(str::to_string);
+        });
 
     let normalized_overrides = preferred_config
         .iter()
         .filter_map(|item| {
             let key = non_empty_trimmed(&item.key)?;
             let value = non_empty_trimmed(&item.value)?;
+            let value = if key.eq_ignore_ascii_case("mode") {
+                normalize_requested_mode_for_agent(agent_kind, modes, options, value)
+            } else {
+                value.to_string()
+            };
             Some(AgentSessionConfigOverride {
                 key: key.to_string(),
-                value: value.to_string(),
+                value,
             })
         })
         .collect::<Vec<_>>();
@@ -209,7 +241,7 @@ pub(in crate::manager) async fn effective_auto_approve_mode(
         .read()
         .await
         .get(&session_id)
-        .is_some_and(|state| state.omp_yolo_mode)
+        .is_some_and(|state| state.synthetic_yolo_mode)
     {
         return AgentAutoApproveMode::Yolo;
     }

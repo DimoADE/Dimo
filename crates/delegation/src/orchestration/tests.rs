@@ -1207,4 +1207,83 @@ fn launch_mode_enforcement_downgrades_default_yolo_and_applies_requested_full_ac
         BTreeMap::new(),
     );
     assert_eq!(mode_override, None);
+
+    // 3. Antigravity without `default` (`[accept-edits, plan, yolo]`):
+    //    - ApprovalRequired downgrades YOLO (and sneaked options.mode = "yolo") to `accept-edits`,
+    //      never falling back to removed `default`.
+    //    - FullAccess selects `yolo`.
+    //    - Parent caller mode limit derives ApprovalRequired from `accept-edits` and FullAccess from `yolo`.
+    let agy_without_default = AgentSessionControlsSnapshot {
+        modes: vec![
+            AgentSessionMode {
+                id: "accept-edits".into(),
+                label: "Accept edits".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "plan".into(),
+                label: "Plan".into(),
+                description: None,
+            },
+            AgentSessionMode {
+                id: "yolo".into(),
+                label: "YOLO".into(),
+                description: None,
+            },
+        ],
+        current_mode: Some("yolo".into()),
+        ..Default::default()
+    };
+
+    let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::approval_required(),
+        None,
+        &agy_without_default,
+        None,
+        BTreeMap::new(),
+    );
+    assert_eq!(mode_override.as_deref(), Some("accept-edits"));
+    assert!(overrides.is_empty());
+
+    let mut sneaked_agy_yolo = BTreeMap::new();
+    sneaked_agy_yolo.insert("mode".into(), "yolo".into());
+    let (mode_override, overrides) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::approval_required(),
+        None,
+        &agy_without_default,
+        None,
+        sneaked_agy_yolo,
+    );
+    assert_eq!(mode_override.as_deref(), Some("accept-edits"));
+    assert!(overrides.iter().all(|o| !o.key.eq_ignore_ascii_case("mode")));
+
+    let mut agy_accept_edits = agy_without_default.clone();
+    agy_accept_edits.current_mode = Some("accept-edits".into());
+    let (mode_override, _) = resolve_launch_mode_and_overrides(
+        OrchestrationModeLimit::full(),
+        Some(RuntimeModeRank::FullAccess),
+        &agy_accept_edits,
+        None,
+        BTreeMap::new(),
+    );
+    assert_eq!(mode_override.as_deref(), Some("yolo"));
+
+    let parent_accept_edits_limit = super::service::resolve_caller_mode_limit_from_state(
+        OrchestrationModeLimit::full(),
+        Some(&agy_accept_edits),
+        Some(agents::AgentAutoApproveMode::Off),
+        None,
+    );
+    assert_eq!(
+        parent_accept_edits_limit,
+        OrchestrationModeLimit::approval_required()
+    );
+
+    let parent_yolo_limit = super::service::resolve_caller_mode_limit_from_state(
+        OrchestrationModeLimit::full(),
+        Some(&agy_without_default),
+        Some(agents::AgentAutoApproveMode::Off),
+        None,
+    );
+    assert_eq!(parent_yolo_limit, OrchestrationModeLimit::full());
 }

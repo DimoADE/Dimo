@@ -85,40 +85,108 @@ pub(in crate::manager) fn session_controls_with_models_and_vendor_fallback(
             vendor_config = Some(VendorConfigWire::KiroSessionConfig);
         }
     }
-    if AgentKind::Omp.matches_id(agent_id) {
-        if let Some(ref mut mode_state) = modes {
-            ensure_omp_yolo_session_mode(mode_state);
-        }
-        if let Some(ref mut options) = config_options {
-            ensure_omp_yolo_config_option(options);
-        }
+    let agent_kind = AgentKind::from_lenient(agent_id);
+    if let Some(ref mut mode_state) = modes {
+        normalize_agent_session_modes(agent_kind, mode_state);
+    }
+    if let Some(ref mut options) = config_options {
+        normalize_agent_mode_config_options(agent_kind, options);
     }
     (modes, config_options, vendor_config)
 }
 
-pub(in crate::manager) const OMP_YOLO_MODE_ID: &str = "yolo";
-pub(in crate::manager) const OMP_YOLO_MODE_NAME: &str = "YOLO";
-pub(in crate::manager) const OMP_YOLO_MODE_DESCRIPTION: &str =
+pub(in crate::manager) const SYNTHETIC_YOLO_MODE_ID: &str = "yolo";
+pub(in crate::manager) const SYNTHETIC_YOLO_MODE_NAME: &str = "YOLO";
+pub(in crate::manager) const SYNTHETIC_YOLO_MODE_DESCRIPTION: &str =
     "Auto-approve all tool calls without confirmation";
+pub(in crate::manager) const ANTIGRAVITY_BACKING_MODE_ID: &str = "accept-edits";
 
-pub(in crate::manager) fn ensure_omp_yolo_session_mode(modes: &mut SessionModeState) {
+pub(in crate::manager) fn uses_synthetic_yolo_mode(agent_kind: Option<AgentKind>) -> bool {
+    matches!(agent_kind, Some(AgentKind::Omp | AgentKind::Antigravity))
+}
+
+pub(in crate::manager) fn synthetic_yolo_backing_mode(agent_kind: Option<AgentKind>) -> &'static str {
+    match agent_kind {
+        Some(AgentKind::Antigravity) => ANTIGRAVITY_BACKING_MODE_ID,
+        _ => "default",
+    }
+}
+
+pub(in crate::manager) fn wire_mode_matches_synthetic_yolo(
+    agent_kind: Option<AgentKind>,
+    wire_mode: &str,
+) -> bool {
+    let backing = synthetic_yolo_backing_mode(agent_kind);
+    wire_mode.eq_ignore_ascii_case(backing)
+        || (agent_kind == Some(AgentKind::Antigravity)
+            && wire_mode.eq_ignore_ascii_case("default"))
+}
+
+pub(in crate::manager) fn raw_wire_mode_from_acp(
+    modes: Option<&SessionModeState>,
+    config_options: Option<&[AcpSessionConfigOption]>,
+) -> Option<String> {
+    if let Some(options) = config_options {
+        for option in options {
+            if option.category != Some(SessionConfigOptionCategory::Mode)
+                && option.id.0.as_ref() != "mode"
+            {
+                continue;
+            }
+            if let SessionConfigKind::Select(select) = &option.kind {
+                let value = select.current_value.0.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    modes.and_then(|state| {
+        let value = state.current_mode_id.0.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+fn preferred_antigravity_fallback_mode<'a>(candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut first_non_plan: Option<&str> = None;
+    let mut first_any: Option<&str> = None;
+    for candidate in candidates {
+        if candidate.eq_ignore_ascii_case(ANTIGRAVITY_BACKING_MODE_ID) {
+            return Some(candidate.to_string());
+        }
+        if first_any.is_none() {
+            first_any = Some(candidate);
+        }
+        if first_non_plan.is_none()
+            && !candidate.eq_ignore_ascii_case("plan")
+            && !candidate.eq_ignore_ascii_case(SYNTHETIC_YOLO_MODE_ID)
+        {
+            first_non_plan = Some(candidate);
+        }
+    }
+    first_non_plan.or(first_any).map(str::to_string)
+}
+
+pub(in crate::manager) fn ensure_synthetic_yolo_session_mode(modes: &mut SessionModeState) {
     if !modes
         .available_modes
         .iter()
-        .any(|mode| mode.id.0.as_ref() == OMP_YOLO_MODE_ID)
+        .any(|mode| mode.id.0.as_ref() == SYNTHETIC_YOLO_MODE_ID)
     {
         modes.available_modes.push(
-            acp::schema::v1::SessionMode::new(OMP_YOLO_MODE_ID, OMP_YOLO_MODE_NAME)
-                .description(OMP_YOLO_MODE_DESCRIPTION.to_string()),
+            acp::schema::v1::SessionMode::new(SYNTHETIC_YOLO_MODE_ID, SYNTHETIC_YOLO_MODE_NAME)
+                .description(SYNTHETIC_YOLO_MODE_DESCRIPTION.to_string()),
         );
     }
 }
 
-pub(in crate::manager) fn ensure_omp_yolo_config_option(options: &mut [AcpSessionConfigOption]) {
+pub(in crate::manager) fn ensure_synthetic_yolo_config_option(
+    options: &mut [AcpSessionConfigOption],
+) {
     let yolo_choice = vendor_select_choice(
-        OMP_YOLO_MODE_ID.to_string(),
-        OMP_YOLO_MODE_NAME.to_string(),
-        Some(OMP_YOLO_MODE_DESCRIPTION.to_string()),
+        SYNTHETIC_YOLO_MODE_ID.to_string(),
+        SYNTHETIC_YOLO_MODE_NAME.to_string(),
+        Some(SYNTHETIC_YOLO_MODE_DESCRIPTION.to_string()),
     );
     for option in options {
         if option.category != Some(SessionConfigOptionCategory::Mode)
@@ -135,7 +203,7 @@ pub(in crate::manager) fn ensure_omp_yolo_config_option(options: &mut [AcpSessio
                     let exists = groups
                         .iter()
                         .flat_map(|group| group.options.iter())
-                        .any(|choice| choice.value.0.as_ref() == OMP_YOLO_MODE_ID);
+                        .any(|choice| choice.value.0.as_ref() == SYNTHETIC_YOLO_MODE_ID);
                     if !exists && let Some(group) = groups.first_mut() {
                         group.options.push(yolo_choice.clone());
                     }
@@ -143,6 +211,244 @@ pub(in crate::manager) fn ensure_omp_yolo_config_option(options: &mut [AcpSessio
                 #[allow(unreachable_patterns)]
                 _ => {}
             }
+        }
+    }
+}
+
+pub(in crate::manager) fn normalize_agent_session_modes(
+    agent_kind: Option<AgentKind>,
+    modes: &mut SessionModeState,
+) {
+    if !uses_synthetic_yolo_mode(agent_kind) {
+        return;
+    }
+    if agent_kind == Some(AgentKind::Antigravity) {
+        let has_non_default = modes
+            .available_modes
+            .iter()
+            .any(|mode| !mode.id.0.as_ref().eq_ignore_ascii_case("default"));
+        if has_non_default {
+            modes
+                .available_modes
+                .retain(|mode| !mode.id.0.as_ref().eq_ignore_ascii_case("default"));
+        }
+    }
+    ensure_synthetic_yolo_session_mode(modes);
+    if agent_kind == Some(AgentKind::Antigravity)
+        && modes.current_mode_id.0.as_ref().eq_ignore_ascii_case("default")
+        && !modes
+            .available_modes
+            .iter()
+            .any(|mode| mode.id.0.as_ref().eq_ignore_ascii_case("default"))
+        && let Some(fallback) = preferred_antigravity_fallback_mode(
+            modes.available_modes.iter().map(|mode| mode.id.0.as_ref()),
+        )
+    {
+        modes.current_mode_id = acp::schema::v1::SessionModeId::new(fallback);
+    }
+}
+
+pub(in crate::manager) fn normalize_agent_mode_config_options(
+    agent_kind: Option<AgentKind>,
+    options: &mut [AcpSessionConfigOption],
+) {
+    if !uses_synthetic_yolo_mode(agent_kind) {
+        return;
+    }
+    if agent_kind == Some(AgentKind::Antigravity) {
+        for option in options.iter_mut() {
+            if option.category != Some(SessionConfigOptionCategory::Mode)
+                && option.id.0.as_ref() != "mode"
+            {
+                continue;
+            }
+            if let SessionConfigKind::Select(select) = &mut option.kind {
+                match &mut select.options {
+                    SessionConfigSelectOptions::Ungrouped(choices) => {
+                        if choices
+                            .iter()
+                            .any(|choice| !choice.value.0.as_ref().eq_ignore_ascii_case("default"))
+                        {
+                            choices.retain(|choice| {
+                                !choice.value.0.as_ref().eq_ignore_ascii_case("default")
+                            });
+                        }
+                    }
+                    SessionConfigSelectOptions::Grouped(groups) => {
+                        let has_non_default = groups
+                            .iter()
+                            .flat_map(|group| group.options.iter())
+                            .any(|choice| !choice.value.0.as_ref().eq_ignore_ascii_case("default"));
+                        if has_non_default {
+                            for group in groups.iter_mut() {
+                                group.options.retain(|choice| {
+                                    !choice.value.0.as_ref().eq_ignore_ascii_case("default")
+                                });
+                            }
+                        }
+                    }
+                    #[allow(unreachable_patterns)]
+                    _ => {}
+                }
+            }
+        }
+    }
+    ensure_synthetic_yolo_config_option(options);
+    if agent_kind == Some(AgentKind::Antigravity) {
+        for option in options.iter_mut() {
+            if option.category != Some(SessionConfigOptionCategory::Mode)
+                && option.id.0.as_ref() != "mode"
+            {
+                continue;
+            }
+            if let SessionConfigKind::Select(select) = &mut option.kind
+                && select.current_value.0.as_ref().eq_ignore_ascii_case("default")
+            {
+                let fallback = match &select.options {
+                    SessionConfigSelectOptions::Ungrouped(choices) => {
+                        let still_has_default = choices
+                            .iter()
+                            .any(|choice| choice.value.0.as_ref().eq_ignore_ascii_case("default"));
+                        (!still_has_default).then(|| {
+                            preferred_antigravity_fallback_mode(
+                                choices.iter().map(|choice| choice.value.0.as_ref()),
+                            )
+                        })
+                    }
+                    SessionConfigSelectOptions::Grouped(groups) => {
+                        let still_has_default = groups
+                            .iter()
+                            .flat_map(|group| group.options.iter())
+                            .any(|choice| choice.value.0.as_ref().eq_ignore_ascii_case("default"));
+                        (!still_has_default).then(|| {
+                            preferred_antigravity_fallback_mode(
+                                groups
+                                    .iter()
+                                    .flat_map(|group| group.options.iter())
+                                    .map(|choice| choice.value.0.as_ref()),
+                            )
+                        })
+                    }
+                    #[allow(unreachable_patterns)]
+                    _ => None,
+                }
+                .flatten();
+                if let Some(fallback) = fallback {
+                    select.current_value = SessionConfigValueId::new(fallback);
+                }
+            }
+        }
+    }
+}
+
+/// Normalizes a persisted or probed [`AgentSessionControlsSnapshot`] to match
+/// live runtime mode semantics (e.g., Antigravity strips `default` and
+/// synthesizes `yolo`, OMP synthesizes `yolo`) so cached SQLite capability
+/// catalog entries immediately reflect the active mode set.
+pub fn normalize_agent_controls_snapshot(
+    agent_id: &str,
+    snapshot: &mut AgentSessionControlsSnapshot,
+) {
+    let agent_kind = AgentKind::from_lenient(agent_id);
+    if !uses_synthetic_yolo_mode(agent_kind) {
+        return;
+    }
+
+    if !snapshot.modes.is_empty() {
+        if agent_kind == Some(AgentKind::Antigravity)
+            && snapshot
+                .modes
+                .iter()
+                .any(|mode| !mode.id.eq_ignore_ascii_case("default"))
+        {
+            snapshot
+                .modes
+                .retain(|mode| !mode.id.eq_ignore_ascii_case("default"));
+        }
+        if !snapshot
+            .modes
+            .iter()
+            .any(|mode| mode.id.eq_ignore_ascii_case(SYNTHETIC_YOLO_MODE_ID))
+        {
+            snapshot.modes.push(AgentSessionMode {
+                id: SYNTHETIC_YOLO_MODE_ID.to_string(),
+                label: SYNTHETIC_YOLO_MODE_NAME.to_string(),
+                description: Some(SYNTHETIC_YOLO_MODE_DESCRIPTION.to_string()),
+            });
+        }
+        if agent_kind == Some(AgentKind::Antigravity)
+            && snapshot
+                .current_mode
+                .as_deref()
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("default"))
+            && !snapshot
+                .modes
+                .iter()
+                .any(|mode| mode.id.eq_ignore_ascii_case("default"))
+            && let Some(fallback) = preferred_antigravity_fallback_mode(
+                snapshot.modes.iter().map(|mode| mode.id.as_str()),
+            )
+        {
+            snapshot.current_mode = Some(fallback);
+        }
+    }
+
+    for option in &mut snapshot.config_options {
+        let is_mode = option.key.eq_ignore_ascii_case("mode")
+            || option
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"));
+        if !is_mode || option.choices.is_empty() {
+            continue;
+        }
+        if agent_kind == Some(AgentKind::Antigravity)
+            && option.choices.iter().any(|choice| {
+                choice
+                    .value
+                    .as_str()
+                    .is_some_and(|val| !val.eq_ignore_ascii_case("default"))
+            })
+        {
+            option.choices.retain(|choice| {
+                choice
+                    .value
+                    .as_str()
+                    .is_none_or(|val| !val.eq_ignore_ascii_case("default"))
+            });
+        }
+        if !option.choices.iter().any(|choice| {
+            choice
+                .value
+                .as_str()
+                .is_some_and(|val| val.eq_ignore_ascii_case(SYNTHETIC_YOLO_MODE_ID))
+        }) {
+            option.choices.push(AgentSessionConfigChoice {
+                value: serde_json::Value::String(SYNTHETIC_YOLO_MODE_ID.to_string()),
+                label: SYNTHETIC_YOLO_MODE_NAME.to_string(),
+                description: Some(SYNTHETIC_YOLO_MODE_DESCRIPTION.to_string()),
+            });
+        }
+        if agent_kind == Some(AgentKind::Antigravity)
+            && option
+                .value
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|val| val.eq_ignore_ascii_case("default"))
+            && !option.choices.iter().any(|choice| {
+                choice
+                    .value
+                    .as_str()
+                    .is_some_and(|val| val.eq_ignore_ascii_case("default"))
+            })
+            && let Some(fallback) = preferred_antigravity_fallback_mode(
+                option
+                    .choices
+                    .iter()
+                    .filter_map(|choice| choice.value.as_str()),
+            )
+        {
+            option.value = Some(serde_json::Value::String(fallback));
         }
     }
 }

@@ -1015,4 +1015,6 @@ mod threads;
 #[allow(unused_imports)]
 use threads::*;
 #[cfg(test)]
-pub(crate) use threads::resolve_caller_mode_limit_with_pool;
+pub(crate) use threads::{
+    resolve_caller_mode_limit_from_state, resolve_caller_mode_limit_with_pool,
+};

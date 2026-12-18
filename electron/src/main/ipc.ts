@@ -35,7 +35,7 @@ import {
   type DesktopOpenDialogOptions,
   type DesktopSaveDialogOptions,
 } from './osBridge';
-import type { PreviewAssetScope } from './protocol';
+import type { PreviewAssetScope, VisualDocumentStore } from './protocol';
 import type { SidecarManager } from './sidecar';
 import type { DesktopUpdaterManager } from './updater';
 import type { WindowManager } from './windows';
@@ -45,6 +45,7 @@ export interface IpcContext {
   windows: WindowManager;
   sidecar: SidecarManager;
   assetScope: PreviewAssetScope;
+  visualStore?: VisualDocumentStore;
   toast: DesktopToastManager;
   deeplinks: DeepLinkManager;
   chrome: DesktopChromeManager;
@@ -211,6 +212,7 @@ export function registerIpcHandlers(context: IpcContext): void {
     windows,
     sidecar,
     assetScope,
+    visualStore,
     toast,
     deeplinks,
     chrome,
@@ -862,6 +864,29 @@ export function registerIpcHandlers(context: IpcContext): void {
         }
         case 'electron_browser_bridge_status': {
           return { connected: browserRpc.isConnected() };
+        }
+        case 'register_visual_document': {
+          if (!visualStore) {
+            throw new Error('Visual document store is unavailable');
+          }
+          const html = typeof args?.html === 'string' ? args.html : '';
+          const csp = typeof args?.csp === 'string' ? args.csp : undefined;
+          return visualStore.register(html, csp);
+        }
+        case 'unregister_visual_document': {
+          if (!visualStore) {
+            return null;
+          }
+          const tokenOrUrl =
+            typeof args?.token === 'string'
+              ? args.token
+              : typeof args?.url === 'string'
+                ? args.url
+                : '';
+          if (tokenOrUrl) {
+            visualStore.unregister(tokenOrUrl);
+          }
+          return null;
         }
         case 'fixture_delegate':
         case 'fixture_reset': {

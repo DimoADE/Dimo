@@ -684,16 +684,31 @@ export function useTimelineScrollController({
         behavior !== 'smooth' &&
         typeof requestAnimationFrame === 'function'
       ) {
-        pinToBottomRafRef.current = requestAnimationFrame(() => {
-          pinToBottomRafRef.current = null;
-          const currentContainer = containerRef.current;
-          if (!currentContainer || !followTailRef.current) return;
-          runProgrammaticScroll(() => {
-            currentContainer.scrollTop = currentContainer.scrollHeight;
+        const schedulePinSettle = (remainingPasses: number) => {
+          pinToBottomRafRef.current = requestAnimationFrame(() => {
+            pinToBottomRafRef.current = null;
+            const currentContainer = containerRef.current;
+            if (!currentContainer || !followTailRef.current) return;
+            const list = virtualListRef.current;
+            if (list) {
+              remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+            }
+            const previousHeight = currentContainer.scrollHeight;
+            runProgrammaticScroll(() => {
+              currentContainer.scrollTop = currentContainer.scrollHeight;
+            });
+            lastScrollTopRef.current = currentContainer.scrollTop;
+            lastScrollHeightRef.current = currentContainer.scrollHeight;
+            if (
+              remainingPasses > 0 &&
+              (currentContainer.scrollHeight !== previousHeight ||
+                !isConversationNearBottom(currentContainer))
+            ) {
+              schedulePinSettle(remainingPasses - 1);
+            }
           });
-          lastScrollTopRef.current = currentContainer.scrollTop;
-          lastScrollHeightRef.current = currentContainer.scrollHeight;
-        });
+        };
+        schedulePinSettle(2);
       }
     },
     [cancelPinToBottomRaf, rowVirtualizer, runProgrammaticScroll]
@@ -1248,6 +1263,30 @@ export function useTimelineScrollController({
       return;
     }
     const virtualizerScrollOffset = rowVirtualizer.scrollOffset ?? 0;
+    const isSilentScrollZeroReset =
+      container.scrollTop <= 1 &&
+      lastScrollTopRef.current > 1 &&
+      virtualizerScrollOffset > 1 &&
+      pendingJumpTimelineIndexRef.current == null &&
+      !isVirtualizerJumpActive(rowVirtualizer);
+    if (isSilentScrollZeroReset) {
+      const maxScroll = Math.max(
+        0,
+        container.scrollHeight - container.clientHeight
+      );
+      const targetScrollTop = followTailRef.current
+        ? maxScroll
+        : Math.min(lastScrollTopRef.current, maxScroll);
+      if (targetScrollTop > 1) {
+        revealScrollRef.current = targetScrollTop;
+        runProgrammaticScroll(() => {
+          container.scrollTop = targetScrollTop;
+        });
+        lastScrollTopRef.current = container.scrollTop;
+        lastScrollHeightRef.current = container.scrollHeight;
+        return;
+      }
+    }
     if (
       !followTailRef.current &&
       (pendingJumpTimelineIndexRef.current != null ||

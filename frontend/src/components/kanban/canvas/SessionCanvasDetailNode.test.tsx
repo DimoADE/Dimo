@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import { createPortal } from 'react-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -568,5 +568,68 @@ describe('SessionCanvasDetailNode', () => {
     expect(
       screen.getByTestId('canvas-panel-body-wrapper')
     ).not.toHaveAttribute('data-canvas-content-hidden');
+  });
+
+  it('keeps an unselected session node mounted and visible when focus is inside its composer', () => {
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <SessionCanvasDetailNode
+          id="session-session-1"
+          data={{ sessionId: 'session-1', instanceId: 'node-a' }}
+          selected={false}
+          type="sessionDetail"
+          dragging={false}
+          draggable
+          selectable
+          deletable
+          zIndex={1}
+          isConnectable={false}
+          positionAbsoluteX={0}
+          positionAbsoluteY={0}
+        />
+      </TooltipProvider>
+    );
+
+    const focusableButton = screen.getByRole('button', { name: 'reset-size' });
+    act(() => {
+      focusableButton.focus();
+    });
+    expect(document.activeElement).toBe(focusableButton);
+
+    rerender(
+      <TooltipProvider>
+        <SessionCanvasDetailNode
+          id="session-session-1"
+          data={{
+            sessionId: 'session-1',
+            instanceId: 'node-a',
+            offscreen: true,
+            contentHidden: true,
+            lowZoomLod: true,
+          }}
+          selected={false}
+          type="sessionDetail"
+          dragging={false}
+          draggable
+          selectable
+          deletable
+          zIndex={1}
+          isConnectable={false}
+          positionAbsoluteX={0}
+          positionAbsoluteY={0}
+        />
+      </TooltipProvider>
+    );
+
+    expect(
+      container.querySelector('[data-canvas-offscreen="true"]')
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node-id="node-a"]')
+    ).not.toHaveAttribute('data-canvas-content-hidden');
+    expect(
+      screen.queryByTestId('canvas-session-low-zoom-lod')
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(focusableButton);
   });
 });

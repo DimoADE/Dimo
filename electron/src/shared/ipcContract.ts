@@ -1,5 +1,6 @@
 export const DESKTOP_APP_SCHEME = 'dimo-app';
 export const DESKTOP_ASSET_SCHEME = 'dimo-asset';
+export const DESKTOP_VISUAL_SCHEME = 'dimo-visual';
 export const DESKTOP_APP_ORIGIN = `${DESKTOP_APP_SCHEME}://localhost`;
 export const DEFAULT_APP_USER_MODEL_ID = 'com.dimo.app';
 export const SIDECAR_READY_EVENT = 'sidecar-ready';

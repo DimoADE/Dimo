@@ -17,6 +17,7 @@ impl AgentConnectionRunner {
         session_meta: Option<&serde_json::Map<String, serde_json::Value>>,
         raw_models: Option<&serde_json::Value>,
         session_model_ids: Vec<String>,
+        raw_wire_mode: Option<String>,
         is_new_session: bool,
     ) {
         let raw_modes = modes.clone();
@@ -33,32 +34,42 @@ impl AgentConnectionRunner {
                 Vec::new(),
             )
         });
-        let is_omp = AgentKind::Omp.matches_id(self.snapshot.agent_id.as_str());
+        let agent_kind = AgentKind::from_lenient(self.snapshot.agent_id.as_str());
+        let is_omp = agent_kind == Some(AgentKind::Omp);
+        let has_synthetic_yolo = uses_synthetic_yolo_mode(agent_kind);
         let initial_auto_approve_yolo =
             *self.auto_approve_mode.lock().await == AgentAutoApproveMode::Yolo;
         {
             let mut controls = self.session_controls.write().await;
             let entry = controls.entry(session_id).or_default();
+            if raw_wire_mode.is_some() {
+                entry.wire_mode_id = raw_wire_mode;
+            }
             entry.modes = raw_modes.clone();
             entry.config_options = config_options.clone();
             if is_omp {
                 qualify_omp_model_labels(&mut entry.config_options);
-                ensure_omp_yolo_config_option(&mut entry.config_options);
+            }
+            if has_synthetic_yolo {
+                normalize_agent_mode_config_options(agent_kind, &mut entry.config_options);
                 if let Some(ref mut mode_state) = entry.modes {
-                    ensure_omp_yolo_session_mode(mode_state);
+                    normalize_agent_session_modes(agent_kind, mode_state);
                 }
                 let (_, current_mode) = session_modes_from_config_options(&entry.config_options);
-                if initial_auto_approve_yolo && current_mode.as_deref() == Some("default") {
-                    entry.omp_yolo_mode = true;
+                let current_matches_backing = current_mode
+                    .as_deref()
+                    .is_some_and(|mode| wire_mode_matches_synthetic_yolo(agent_kind, mode));
+                if initial_auto_approve_yolo && current_matches_backing {
+                    entry.synthetic_yolo_mode = true;
                 }
-                if entry.omp_yolo_mode && current_mode.as_deref() == Some("default") {
+                if entry.synthetic_yolo_mode && current_matches_backing {
                     apply_current_mode_to_config_options(
                         &mut entry.config_options,
-                        OMP_YOLO_MODE_ID,
+                        SYNTHETIC_YOLO_MODE_ID,
                     );
                     if let Some(ref mut mode_state) = entry.modes {
                         mode_state.current_mode_id =
-                            acp::schema::v1::SessionModeId::new(OMP_YOLO_MODE_ID);
+                            acp::schema::v1::SessionModeId::new(SYNTHETIC_YOLO_MODE_ID);
                     }
                 }
             }
@@ -138,10 +149,7 @@ impl AgentConnectionRunner {
                 .config
                 .iter()
                 .any(|item| item.key.eq_ignore_ascii_case("mode") && !item.value.trim().is_empty());
-        if is_new_session
-            && !has_explicit_mode_pref
-            && self.snapshot.agent_id.as_str() != "antigravity"
-        {
+        if is_new_session && !has_explicit_mode_pref {
             let (_, current_mode) = session_modes_from_config_options(&stored_config_options);
             if let Some(highest_mode) = crate::select_highest_permission_mode_from_acp(
                 stored_modes.as_ref(),
