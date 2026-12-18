@@ -492,23 +492,14 @@ fn binding_supports_native_revert(
     load_supported: bool,
     resume_supported: bool,
 ) -> bool {
-    if let Ok(caps) = serde_json::from_str::<serde_json::Value>(session_capabilities_json) {
-        if caps
-            .get("fork_session")
-            .or_else(|| caps.get("forkSession"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-        {
-            return true;
-        }
-        if caps
+    if let Ok(caps) = serde_json::from_str::<serde_json::Value>(session_capabilities_json)
+        && caps
             .get("revert_session")
             .or_else(|| caps.get("revertSession"))
             .and_then(serde_json::Value::as_bool)
             == Some(true)
-        {
-            return true;
-        }
+    {
+        return true;
     }
 
     let normalized_agent = agent_id
@@ -517,10 +508,12 @@ fn binding_supports_native_revert(
         .unwrap_or(agent_id)
         .trim()
         .to_ascii_lowercase();
-    matches!(
-        agents::AgentKind::from_lenient(normalized_agent.as_str()),
-        Some(agents::AgentKind::Codex | agents::AgentKind::ClaudeCode)
-    ) && (resume_supported || load_supported)
+    (normalized_agent == "claude"
+        || matches!(
+            agents::AgentKind::from_lenient(normalized_agent.as_str()),
+            Some(agents::AgentKind::Codex | agents::AgentKind::ClaudeCode)
+        ))
+        && (resume_supported || load_supported)
 }
 
 async fn checkpoint_exists(
@@ -835,5 +828,57 @@ mod tests {
                 .await
                 .expect("reclaim expired lease");
         reclaimed.release().await.expect("release reclaimed");
+    }
+
+    #[tokio::test]
+    async fn rollback_safety_classifies_acp_fork_capable_engine_as_degraded() {
+        let db = DBService::new_in_memory_for_tests()
+            .await
+            .expect("in-memory db");
+        let pool = db.writer().as_pool();
+
+        let ws_id = Uuid::new_v4();
+        let conv_id = Uuid::new_v4();
+        seed_workspace_and_session(pool, ws_id, conv_id, Some("/worktrees/ws-ag")).await;
+
+        let antigravity_id = AgentId::parse("antigravity").expect("parse antigravity agent id");
+        ConversationAgentBindingRecord::create(
+            pool,
+            Uuid::new_v4(),
+            CreateConversationAgentBinding {
+                conversation_id: conv_id,
+                agent_id: &antigravity_id,
+                working_dir: "/worktrees/ws-ag",
+                acp_session_id: Some("acp-ag-1"),
+                continuation_key: None,
+                acp_protocol_version: Some("1"),
+                runtime_version: None,
+                acp_version: None,
+                load_supported: true,
+                resume_supported: true,
+                close_supported: true,
+                terminal_supported: true,
+                additional_directories_supported: true,
+                prompt_capabilities_json: "{}",
+                session_capabilities_json: r#"{"fork_session":true,"load_session":true,"resume_session":true}"#,
+                client_capabilities_json: "{}",
+                mcp_servers_json: "[]",
+                modes_json: "[]",
+                config_options_json: "[]",
+                current_mode: None,
+                config_selection_json: "{}",
+                status: BindingStatus::Ready,
+            },
+        )
+        .await
+        .expect("create antigravity binding");
+
+        let report = CheckpointRollbackSafety::verify_safety(pool, conv_id, "")
+            .await
+            .expect("verify antigravity safety");
+        assert!(
+            matches!(report, RollbackSafetyReport::Degraded { .. }),
+            "ACP engine advertising fork_session without revert_session must be Degraded, got: {report:?}"
+        );
     }
 }

@@ -135,6 +135,9 @@ pub(crate) fn controls_snapshot_from_acp_handshake(
     })
 }
 
+pub(crate) const ANTIGRAVITY_NO_MODELS_ERROR: &str =
+    "Antigravity returned no models. Check the active account or gateway in Settings.";
+
 pub(in crate::manager) const KIRO_METADATA_METHOD: &str = "_kiro.dev/metadata";
 pub(in crate::manager) const KIRO_COMMANDS_AVAILABLE_METHOD: &str = "_kiro.dev/commands/available";
 pub(in crate::manager) const KIRO_AGENT_SWITCHED_METHOD: &str = "_kiro.dev/agent/switched";

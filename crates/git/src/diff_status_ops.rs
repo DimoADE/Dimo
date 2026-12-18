@@ -38,16 +38,27 @@ impl GitCli {
             "core.quotepath=false".into(),
             "--no-optional-locks".into(),
             "diff".into(),
-            "-M".into(),
-            "--name-status".into(),
-            "-z".into(),
-            OsString::from(base_commit.to_string()),
         ];
+        if opts.ignore_cr_at_eol {
+            diff_args.push("--ignore-cr-at-eol".into());
+        }
+        diff_args.extend([
+            OsString::from("-M"),
+            OsString::from("--name-status"),
+            OsString::from("-z"),
+            OsString::from(base_commit.to_string()),
+        ]);
         diff_args = Self::apply_pathspec_filter(diff_args, opts.path_filter.as_ref());
         let diff_out = self.git_impl(worktree_path, diff_args, None, None)?;
         let mut entries = parse_name_status_z(&diff_out);
 
         if !opts.include_untracked {
+            reconcile_deleted_present_on_disk(
+                worktree_path,
+                base_commit,
+                &mut entries,
+                opts.ignore_cr_at_eol,
+            );
             return Ok(entries);
         }
 
@@ -79,7 +90,13 @@ impl GitCli {
 
         // Step 3: Reconcile same-path deleted+untracked (e.g. `git rm --cached`) and detect
         // renames between deleted tracked files and untracked files purely in memory.
-        reconcile_untracked_and_renames(worktree_path, base_commit, &mut entries, untracked_paths);
+        reconcile_untracked_and_renames(
+            worktree_path,
+            base_commit,
+            &mut entries,
+            untracked_paths,
+            opts.ignore_cr_at_eol,
+        );
         Ok(entries)
     }
 }
@@ -135,11 +152,102 @@ pub(crate) fn parse_name_status_z(output: &[u8]) -> Vec<StatusDiffEntry> {
     out
 }
 
+fn next_byte_ignoring_crlf(bytes: &[u8], idx: &mut usize) -> Option<u8> {
+    let b = *bytes.get(*idx)?;
+    *idx += 1;
+    if b == b'\r' && bytes.get(*idx) == Some(&b'\n') {
+        *idx += 1;
+        Some(b'\n')
+    } else {
+        Some(b)
+    }
+}
+
+fn bytes_equal_for_diff(old: &[u8], new: &[u8], ignore_cr_at_eol: bool) -> bool {
+    if old == new {
+        return true;
+    }
+    if !ignore_cr_at_eol || old.contains(&0) || new.contains(&0) {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, 0usize);
+    loop {
+        match (
+            next_byte_ignoring_crlf(old, &mut i),
+            next_byte_ignoring_crlf(new, &mut j),
+        ) {
+            (Some(a), Some(b)) if a == b => continue,
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Reconciles `Deleted` entries that actually still exist on disk (e.g., an untracked file
+/// captured inside a checkpoint commit tree that is absent from `.git/index`). Only stats
+/// paths already reported as `Deleted`, avoiding any `git ls-files --others` directory walk.
+fn reconcile_deleted_present_on_disk(
+    worktree_path: &Path,
+    base_commit: &Commit,
+    entries: &mut Vec<StatusDiffEntry>,
+    ignore_cr_at_eol: bool,
+) {
+    let existing_deleted_indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| {
+            (matches!(entry.change, ChangeType::Deleted)
+                && worktree_path.join(&entry.path).is_file())
+            .then_some(idx)
+        })
+        .collect();
+    if existing_deleted_indices.is_empty() {
+        return;
+    }
+    let Ok(repo) = Repository::open(worktree_path) else {
+        return;
+    };
+    let Ok(commit) = repo.find_commit(base_commit.as_oid()) else {
+        return;
+    };
+    let Ok(base_tree) = commit.tree() else {
+        return;
+    };
+    let Ok(odb) = repo.odb() else {
+        return;
+    };
+
+    let mut budget = MAX_RENAME_DETECT_TOTAL_BYTES;
+    let mut remove_entry_indices: HashSet<usize> = HashSet::new();
+    for idx in existing_deleted_indices {
+        let path = entries[idx].path.clone();
+        let old_bytes = read_tree_blob_bounded(&repo, &odb, &base_tree, &path, &mut budget);
+        let new_bytes = read_worktree_file_bounded(worktree_path, &path, &mut budget);
+        match (old_bytes, new_bytes) {
+            (Some(old), Some(new)) if bytes_equal_for_diff(&old, &new, ignore_cr_at_eol) => {
+                remove_entry_indices.insert(idx);
+            }
+            _ => {
+                entries[idx].change = ChangeType::Modified;
+            }
+        }
+    }
+    if !remove_entry_indices.is_empty() {
+        let mut idx = 0usize;
+        entries.retain(|_| {
+            let keep = !remove_entry_indices.contains(&idx);
+            idx += 1;
+            keep
+        });
+    }
+}
+
 fn reconcile_untracked_and_renames(
     worktree_path: &Path,
     base_commit: &Commit,
     entries: &mut Vec<StatusDiffEntry>,
     untracked_paths: Vec<String>,
+    ignore_cr_at_eol: bool,
 ) {
     let untracked_set: HashSet<String> = untracked_paths.iter().cloned().collect();
     let mut consumed_untracked: HashSet<String> = HashSet::new();
@@ -190,7 +298,7 @@ fn reconcile_untracked_and_renames(
             let old_bytes = read_tree_blob_bounded(&repo, &odb, &base_tree, &entry.path, &mut budget);
             let new_bytes = read_worktree_file_bounded(worktree_path, &entry.path, &mut budget);
             match (old_bytes, new_bytes) {
-                (Some(old), Some(new)) if old == new => {
+                (Some(old), Some(new)) if bytes_equal_for_diff(&old, &new, ignore_cr_at_eol) => {
                     remove_entry_indices.insert(idx);
                 }
                 _ => {

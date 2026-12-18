@@ -296,6 +296,7 @@ pub(super) fn is_transient_session_prep_error(error: &AgentError) -> bool {
         || lower.contains("broken pipe")
         || lower.contains("unexpected eof")
         || lower.contains("connection reset")
+        || message.contains(crate::manager::ANTIGRAVITY_NO_MODELS_ERROR)
 }
 
 /// Host-invented ACP ids that must never be persisted or resumed.

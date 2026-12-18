@@ -1,8 +1,4 @@
-import {
-  useCallback,
-  useRef,
-  type MouseEvent as ReactMouseEvent,
-} from 'react';
+import { useCallback, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { TFunction } from 'i18next';
 import {
@@ -56,7 +52,11 @@ export interface UseTimelineTurnActionsParams {
   conversationSessionConfigOptions: AgentSessionConfigOption[];
   conversationResetAndReload: () => Promise<void>;
   getActiveExecutorProfile: () => ExecutorProfileId | null;
-  open: (menu: { x: number; y: number; items: ProductContextMenuItem[] }) => void;
+  open: (menu: {
+    x: number;
+    y: number;
+    items: ProductContextMenuItem[];
+  }) => void;
   panelActions: {
     openWebPreview: (href: string) => void;
     openDirectoryExplorer: (path: string, opts?: { title?: string }) => void;
@@ -256,15 +256,28 @@ export function useTimelineTurnActions({
         // Fall back to standard confirmation dialog when preview is unavailable.
       }
 
+      let safetyReport: RollbackSafetyReport | undefined;
+      if (typeof conversationApi.checkRollbackSafety === 'function') {
+        try {
+          safetyReport = await conversationApi.checkRollbackSafety({
+            conversationId: session.id,
+            ordinal,
+          });
+        } catch (error) {
+          console.warn('rollback safety check unavailable', error);
+        }
+      }
+
       const distinctRepoIds = new Set(
         previewFiles.map((file) => file.repo_id).filter(Boolean)
       );
       let selectedRepoIds: string[] | undefined;
 
-      if (distinctRepoIds.size > 1) {
+      if (distinctRepoIds.size > 1 || safetyReport?.status === 'unsafe') {
         const choice = await ResendCheckpointDialog.show({
           title: t('timeline.undoTurnTitle'),
           files: previewFiles,
+          safetyReport,
           mode: 'undo',
           onRestoreRepoIds: (repoIds) => {
             if (repoIds.length < distinctRepoIds.size) {
@@ -290,11 +303,11 @@ export function useTimelineTurnActions({
             session.id,
             ordinal,
             true,
-            false,
+            true,
             selectedRepoIds
           );
         } else {
-          await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+          await agentsApi.resetToCheckpoint(session.id, ordinal, true, true);
         }
       } catch (error) {
         toast.error(getErrorMessage(error));
@@ -379,25 +392,16 @@ export function useTimelineTurnActions({
 
       try {
         if (restoreFiles) {
-          try {
-            if (selectedRepoIds) {
-              await agentsApi.resetToCheckpoint(
-                session.id,
-                ordinal,
-                true,
-                false,
-                selectedRepoIds
-              );
-            } else {
-              await agentsApi.resetToCheckpoint(
-                session.id,
-                ordinal,
-                true,
-                false
-              );
-            }
-          } catch (error) {
-            console.warn('checkpoint restore skipped', error);
+          if (selectedRepoIds) {
+            await agentsApi.resetToCheckpoint(
+              session.id,
+              ordinal,
+              true,
+              true,
+              selectedRepoIds
+            );
+          } else {
+            await agentsApi.resetToCheckpoint(session.id, ordinal, true, true);
           }
         }
 
@@ -414,6 +418,7 @@ export function useTimelineTurnActions({
             getActiveExecutorProfile(),
             session.executor as AgentKind
           ),
+          ...(ordinal > 0 ? { continuationPolicy: 'portable' as const } : {}),
           ...resendPayload,
         });
         return true;

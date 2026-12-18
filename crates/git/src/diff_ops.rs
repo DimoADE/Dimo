@@ -69,12 +69,14 @@ impl GitService {
 
     /// Worktree diffs used by checkpoint preview. Untracked files are omitted so
     /// a freshly initialized folder does not trigger a minutes-long `git status`.
+    /// Ignores CR-at-EOL so raw-byte checkpoint trees do not produce phantom CRLF
+    /// diffs against LF-normalized `.git/index` entries on Windows.
     pub fn get_tracked_diffs(
         &self,
         target: DiffTarget,
         path_filter: Option<&[&str]>,
     ) -> Result<Vec<Diff>, GitServiceError> {
-        self.get_diffs_with_budget(target, path_filter, false, MAX_DIFF_TOTAL_BYTES)
+        self.get_diffs_with_options(target, path_filter, false, true, MAX_DIFF_TOTAL_BYTES)
     }
 
     pub(crate) fn get_diffs_with_budget(
@@ -82,6 +84,23 @@ impl GitService {
         target: DiffTarget,
         path_filter: Option<&[&str]>,
         include_untracked: bool,
+        max_total_bytes: usize,
+    ) -> Result<Vec<Diff>, GitServiceError> {
+        self.get_diffs_with_options(
+            target,
+            path_filter,
+            include_untracked,
+            false,
+            max_total_bytes,
+        )
+    }
+
+    fn get_diffs_with_options(
+        &self,
+        target: DiffTarget,
+        path_filter: Option<&[&str]>,
+        include_untracked: bool,
+        ignore_cr_at_eol: bool,
         max_total_bytes: usize,
     ) -> Result<Vec<Diff>, GitServiceError> {
         let mut budget = DiffReadBudget::new(max_total_bytes);
@@ -105,6 +124,7 @@ impl GitService {
                 let cli_opts = StatusDiffOptions {
                     path_filter: path_filter.map(|fs| fs.iter().map(|s| s.to_string()).collect()),
                     include_untracked,
+                    ignore_cr_at_eol,
                 };
                 let entries = git
                     .diff_status(worktree_path, base_commit, cli_opts)
@@ -790,5 +810,118 @@ mod tests {
                 .any(|d| d.new_path.as_deref() != Some("huge.txt") && d.content_omitted),
             "at least one over-budget small file must be marked content_omitted"
         );
+    }
+
+    #[test]
+    fn get_tracked_diffs_ignores_crlf_checkpoint_mismatch_and_reconciles_untracked_checkpoint_files()
+    {
+        let tmp = TempDir::new().expect("tempdir");
+        let repo_path = tmp.path().to_path_buf();
+        let repo = Repository::init(&repo_path).expect("init repo");
+        configure_identity(&repo_path);
+
+        let cli = GitCli::new();
+        cli.git(&repo_path, ["config", "core.autocrlf", "input"])
+            .expect("set core.autocrlf=input");
+
+        // Commit tracked.txt with LF in HEAD, then rewrite it as CRLF on disk
+        // (matching a Windows working tree cloned with autocrlf=true and repo autocrlf=input).
+        fs::write(repo_path.join("tracked.txt"), "line1\nline2\n").expect("write tracked");
+        cli.git(&repo_path, ["add", "tracked.txt"]).expect("stage");
+        cli.git(&repo_path, ["commit", "-m", "initial"])
+            .expect("commit");
+        fs::write(repo_path.join("tracked.txt"), "line1\r\nline2\r\n")
+            .expect("write crlf tracked");
+        // Refresh the normal index so `.git/index` stat-matches the CRLF file to HEAD's LF blob.
+        let _ = cli.git(&repo_path, ["status", "--porcelain"]);
+
+        // Create an untracked file on disk before capturing the checkpoint.
+        fs::write(repo_path.join("untracked_note.txt"), "hello\r\nworld\r\n")
+            .expect("write untracked");
+
+        // Capture a raw-byte checkpoint commit using an isolated index with `core.autocrlf=false`,
+        // mirroring `CheckpointRef::capture`.
+        let cp_index = tmp.path().join(".git").join("cp_test_index");
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(&repo_path)
+            .env("GIT_INDEX_FILE", &cp_index)
+            .args(["-c", "core.autocrlf=false", "add", "-A", "--", "."]);
+        assert!(cmd.status().expect("cp add").success());
+
+        let tree_out = std::process::Command::new("git")
+            .current_dir(&repo_path)
+            .env("GIT_INDEX_FILE", &cp_index)
+            .args(["write-tree"])
+            .output()
+            .expect("write-tree");
+        assert!(tree_out.status.success());
+        let tree_oid = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
+
+        let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+        let commit_out = std::process::Command::new("git")
+            .current_dir(&repo_path)
+            .env("GIT_INDEX_FILE", &cp_index)
+            .args([
+                "commit-tree",
+                &tree_oid,
+                "-p",
+                &head_oid.to_string(),
+                "-m",
+                "checkpoint",
+            ])
+            .output()
+            .expect("commit-tree");
+        assert!(commit_out.status.success());
+        let cp_oid = git2::Oid::from_str(String::from_utf8_lossy(&commit_out.stdout).trim())
+            .expect("parse cp oid");
+        let _ = fs::remove_file(&cp_index);
+
+        let service = GitService::new();
+        let cp_commit = Commit::new(cp_oid);
+
+        // 1. No real changes since checkpoint: neither CRLF-only `tracked.txt` nor
+        //    still-present untracked `untracked_note.txt` may appear as changed/deleted.
+        let clean_diffs = service
+            .get_tracked_diffs(
+                DiffTarget::Worktree {
+                    worktree_path: &repo_path,
+                    base_commit: &cp_commit,
+                },
+                None,
+            )
+            .expect("get_tracked_diffs clean");
+        assert!(
+            clean_diffs.is_empty(),
+            "expected 0 diffs against identical raw checkpoint, got: {clean_diffs:?}"
+        );
+
+        // 2. Real edits to both the tracked file and the checkpointed untracked file must surface.
+        fs::write(repo_path.join("tracked.txt"), "line1\r\nline2-edited\r\n")
+            .expect("edit tracked");
+        fs::write(
+            repo_path.join("untracked_note.txt"),
+            "hello\r\nworld-edited\r\n",
+        )
+        .expect("edit untracked");
+
+        let edited_diffs = service
+            .get_tracked_diffs(
+                DiffTarget::Worktree {
+                    worktree_path: &repo_path,
+                    base_commit: &cp_commit,
+                },
+                None,
+            )
+            .expect("get_tracked_diffs edited");
+        let tracked = edited_diffs
+            .iter()
+            .find(|d| d.new_path.as_deref() == Some("tracked.txt"))
+            .expect("tracked.txt must be reported as modified");
+        assert!(matches!(tracked.change, DiffChangeKind::Modified));
+        let untracked = edited_diffs
+            .iter()
+            .find(|d| d.new_path.as_deref() == Some("untracked_note.txt"))
+            .expect("untracked_note.txt must be reported as modified");
+        assert!(matches!(untracked.change, DiffChangeKind::Modified));
     }
 }
