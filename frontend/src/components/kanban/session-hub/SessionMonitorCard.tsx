@@ -1,10 +1,10 @@
 import {
   memo,
-  useCallback,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
   type CSSProperties,
-  type FocusEvent,
   type MouseEvent,
 } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -57,19 +57,37 @@ export const SessionMonitorCard = memo(function SessionMonitorCard({
   const queryClient = useContext(QueryClientContext);
   const isCanvas = variant === 'canvas';
   const [hasFocusWithin, setHasFocusWithin] = useState(false);
-  const handleFocusCapture = useCallback(() => {
-    if (!isCanvas) return;
-    setHasFocusWithin((prev) => (prev ? prev : true));
-  }, [isCanvas]);
-  const handleBlurCapture = useCallback(
-    (event: FocusEvent<HTMLDivElement>) => {
-      if (!isCanvas) return;
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+  const cardRootRef = useRef<HTMLDivElement | null>(null);
+  // Use native capture-phase DOM listeners so focus inside portaled
+  // conversation views updates `hasFocusWithin` (and `markViewed`).
+  useLayoutEffect(() => {
+    const root = cardRootRef.current;
+    if (!isCanvas || !root) {
+      setHasFocusWithin((prev) => (prev ? false : prev));
+      return undefined;
+    }
+
+    const active = document.activeElement;
+    if (active && root.contains(active)) {
+      setHasFocusWithin((prev) => (prev ? prev : true));
+    }
+
+    const handleFocusCapture = () => {
+      setHasFocusWithin((prev) => (prev ? prev : true));
+    };
+    const handleBlurCapture = (event: FocusEvent) => {
+      if (!root.contains(event.relatedTarget as Node | null)) {
         setHasFocusWithin((prev) => (prev ? false : prev));
       }
-    },
-    [isCanvas]
-  );
+    };
+
+    root.addEventListener('focus', handleFocusCapture, true);
+    root.addEventListener('blur', handleBlurCapture, true);
+    return () => {
+      root.removeEventListener('focus', handleFocusCapture, true);
+      root.removeEventListener('blur', handleBlurCapture, true);
+    };
+  }, [isCanvas]);
   const attention = sessionAttentionKind(session);
   const canvasSlotHue =
     isCanvas && typeof slotIndex === 'number'
@@ -91,6 +109,7 @@ export const SessionMonitorCard = memo(function SessionMonitorCard({
 
   return (
     <div
+      ref={cardRootRef}
       className={cn(
         'flex h-full min-h-0 w-full flex-col overflow-hidden border bg-[var(--surface-card-strong)] transition-colors',
         isCanvas
@@ -105,8 +124,6 @@ export const SessionMonitorCard = memo(function SessionMonitorCard({
             ? 'session-monitor-slot-error rounded-lg hover:bg-[var(--surface-control-hover)]'
             : cn('rounded-lg', monitorSlotHue && 'session-monitor-slotted')
       )}
-      onFocusCapture={handleFocusCapture}
-      onBlurCapture={handleBlurCapture}
       onPointerDownCapture={() => {
         if (
           !isCanvas ||

@@ -14,6 +14,33 @@ import { isAutoPreviewPath } from '@/utils/filePreviewKind';
  */
 export const MAX_AUTO_OPENED_PREVIEWS = 3;
 
+function isEditableElementFocused(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) {
+    return false;
+  }
+  if (
+    active.isContentEditable ||
+    active.contentEditable === 'true' ||
+    active.contentEditable === 'plaintext-only'
+  ) {
+    return true;
+  }
+  const contentEditable = active.getAttribute('contenteditable');
+  if (
+    contentEditable === '' ||
+    contentEditable === 'true' ||
+    contentEditable === 'plaintext-only'
+  ) {
+    return true;
+  }
+  const tag = active.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 interface AutoOpenCreatedFilePreviewsOptions {
   /** False while the user is somewhere the file tree is not the subject. */
   enabled: boolean;
@@ -74,10 +101,13 @@ export function useAutoOpenCreatedFilePreviews({
 
       const opening = candidates.slice(0, MAX_AUTO_OPENED_PREVIEWS);
 
+      const preserveEditableFocus = isEditableElementFocused();
+
       opening.forEach((absolutePath, index) => {
-        // Only the first takes the focus; the rest arrive as background tabs.
+        // Only the first takes the focus — unless the user is actively typing
+        // in an input/composer, in which case all previews open in the background.
         const result = openFilePreviewRef.current(absolutePath, {
-          activate: index === 0,
+          activate: index === 0 && !preserveEditableFocus,
         });
         if (result !== 'unavailable') {
           opened.add(absolutePath);

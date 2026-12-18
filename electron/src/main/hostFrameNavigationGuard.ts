@@ -9,7 +9,8 @@ const VISUAL_DOCUMENT_URL_RE = new RegExp(
 
 type FrameGuardRecord = {
   kind: "visual" | "descendant";
-  initialSrcdocCommitted: boolean;
+  initialNavigationAllowed: boolean;
+  initialCommitted: boolean;
   initialBaseUrl: string | null;
 };
 
@@ -51,7 +52,8 @@ function isVisualFrameOrDescendant(
   if (isVisualFrameName(frame.name)) {
     const rec: FrameGuardRecord = {
       kind: "visual",
-      initialSrcdocCommitted: false,
+      initialNavigationAllowed: false,
+      initialCommitted: false,
       initialBaseUrl: null,
     };
     tracked.set(frame, rec);
@@ -63,7 +65,8 @@ function isVisualFrameOrDescendant(
     if (tracked.has(parent) || isVisualFrameName(parent.name)) {
       const rec: FrameGuardRecord = {
         kind: "descendant",
-        initialSrcdocCommitted: true,
+        initialNavigationAllowed: true,
+        initialCommitted: true,
         initialBaseUrl: null,
       };
       tracked.set(frame, rec);
@@ -80,15 +83,42 @@ function isVisualFrameOrDescendant(
  * - Tracks visual frames on `frame-created` in a WeakMap.
  * - Allows ONLY the initial `about:srcdoc` or `dimo-visual://localhost/frame/<token>`
  *   commit (plus same-document `#hash` scroll on that exact initial URL).
+ * - Marks commitment on `did-frame-navigate` (never `did-start-navigation`, which
+ *   fires *before* `will-frame-navigate` for `dimo-visual://` in Chromium and would
+ *   otherwise cause the guard to block its own initial frame load).
  * - Blocks all subsequent navigations, external URLs, `file:` / `javascript:`,
  *   different `dimo-visual://` frames, and any nested subframe navigations via
  *   `event.preventDefault()`.
  */
 export type FrameGuardWebContents =
-  | Pick<WebContents, "on">
+  | Pick<WebContents, "on" | "mainFrame">
   | {
       on: (event: string, listener: (...args: any[]) => void) => unknown;
+      mainFrame?: { framesInSubtree?: readonly WebFrameMain[] } | null;
     };
+
+function resolveFrameById(
+  webContents: FrameGuardWebContents,
+  frameProcessId: unknown,
+  frameRoutingId: unknown
+): WebFrameMain | null {
+  if (typeof frameProcessId !== "number" || typeof frameRoutingId !== "number") {
+    return null;
+  }
+  const frames = webContents.mainFrame?.framesInSubtree;
+  if (!Array.isArray(frames)) {
+    return null;
+  }
+  for (const candidate of frames) {
+    if (
+      candidate.processId === frameProcessId &&
+      candidate.routingId === frameRoutingId
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
 
 export function registerHostFrameNavigationGuard(
   webContents: FrameGuardWebContents
@@ -114,15 +144,44 @@ export function registerHostFrameNavigationGuard(
     const navEvent = event as unknown as FrameNavEvent;
     const frame = navEvent.frame;
     if (!frame) return;
-    const record = isVisualFrameOrDescendant(frame, tracked);
-    if (!record) return;
-    if (record.kind === "visual" && isAllowedVisualInitialUrl(navEvent.url)) {
-      record.initialSrcdocCommitted = true;
-      if (!record.initialBaseUrl && navEvent.url) {
-        record.initialBaseUrl = normalizeVisualBaseUrl(navEvent.url);
+    // Register tracking only; do NOT mark initialCommitted here because
+    // Chromium emits `did-start-navigation` before `will-frame-navigate`.
+    isVisualFrameOrDescendant(frame, tracked);
+  });
+
+  onEvent(
+    "did-frame-navigate",
+    (
+      event,
+      url,
+      _httpResponseCode,
+      _httpStatusText,
+      isMainFrame,
+      frameProcessId,
+      frameRoutingId
+    ) => {
+      if (isMainFrame) return;
+      const navEvent = event as unknown as Partial<FrameNavEvent> | undefined;
+      const resolvedUrl =
+        typeof url === "string"
+          ? url
+          : typeof navEvent?.url === "string"
+            ? navEvent.url
+            : "";
+      const frame =
+        navEvent?.frame ??
+        resolveFrameById(webContents, frameProcessId, frameRoutingId);
+      if (!frame) return;
+      const record = isVisualFrameOrDescendant(frame, tracked);
+      if (!record) return;
+      if (record.kind === "visual" && isAllowedVisualInitialUrl(resolvedUrl)) {
+        record.initialCommitted = true;
+        if (!record.initialBaseUrl) {
+          record.initialBaseUrl = normalizeVisualBaseUrl(resolvedUrl);
+        }
       }
     }
-  });
+  );
 
   onEvent("will-frame-navigate", (event) => {
     const navEvent = event as unknown as FrameNavEvent;
@@ -140,8 +199,8 @@ export function registerHostFrameNavigationGuard(
     const url = navEvent.url ?? "";
     if (isAllowedVisualInitialUrl(url)) {
       const baseUrl = normalizeVisualBaseUrl(url);
-      if (!record.initialSrcdocCommitted) {
-        record.initialSrcdocCommitted = true;
+      if (!record.initialNavigationAllowed && !record.initialCommitted) {
+        record.initialNavigationAllowed = true;
         record.initialBaseUrl = baseUrl;
         return;
       }

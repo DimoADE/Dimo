@@ -611,6 +611,16 @@ export function RightPanelContent() {
       return;
     }
     lastAutoOpenedSessionKeyRef.current = sessionKey;
+    // Canvas selection already updates `replaceRightSession`; echoing that
+    // back into `openSessionTab` would re-invoke `canvasController.openOrFocusSession`
+    // and force-expand/pan the node the user is actively interacting with.
+    if (
+      getCanvasWorkspaceController()?.isSessionSelected?.(
+        activeWorkspaceSessionId
+      )
+    ) {
+      return;
+    }
     openSessionTab({
       sessionId: activeWorkspaceSessionId,
       workspaceId: activeWorkspaceSessionWorkspaceId,

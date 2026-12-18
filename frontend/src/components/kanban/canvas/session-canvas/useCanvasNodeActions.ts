@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isSessionNode } from '../canvasGrouping';
 import { registerCanvasWorkspaceController } from '../canvasWorkspaceBridge';
 import type { SessionCanvasApi } from './types';
 import {
@@ -26,6 +27,7 @@ export function useCanvasNodeActions({
   sessionsByIdRef,
   documentRef,
   selectedIds,
+  selectedIdsRef,
   setSelectedIds,
   updateNodes,
   holdSessionId,
@@ -47,6 +49,7 @@ export function useCanvasNodeActions({
     sessionsReady,
     sessionsById,
     documentRef,
+    selectedIdsRef,
     setSelectedIds,
     updateNodes,
     holdSessionId,
@@ -143,11 +146,22 @@ export function useCanvasNodeActions({
       duplicateNode: (instanceId) => duplicateCanvasNode(instanceId),
       focusNode: focusNodeById,
       autoArrange,
+      isSessionSelected: (sessionId) => {
+        const selected = selectedIdsRef.current;
+        if (selected.size === 0) return false;
+        return documentRef.current.nodes.some(
+          (node) =>
+            isSessionNode(node) &&
+            node.sessionId === sessionId &&
+            selected.has(node.id)
+        );
+      },
     });
   }, [
     autoArrange,
     closeAllCanvasNodes,
     closeOtherCanvasNodes,
+    documentRef,
     dropPanelAt,
     dropSessionAt,
     duplicateCanvasNode,
@@ -157,6 +171,7 @@ export function useCanvasNodeActions({
     openOrFocusSessionNode,
     registerWorkspaceController,
     removeCard,
+    selectedIdsRef,
   ]);
 
   return {

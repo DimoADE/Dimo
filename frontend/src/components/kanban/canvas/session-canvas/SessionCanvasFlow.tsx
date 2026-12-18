@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type FocusEvent as ReactFocusEvent,
 } from 'react';
 import {
   ConnectionMode,
@@ -621,6 +620,7 @@ export function SessionCanvasFlow({
     sessionsByIdRef: sessionSync.sessionsByIdRef,
     documentRef: workspace.documentRef,
     selectedIds,
+    selectedIdsRef,
     setSelectedIds,
     updateNodes: workspace.updateNodes,
     holdSessionId: sessionSync.holdSessionId,
@@ -843,24 +843,52 @@ export function SessionCanvasFlow({
       focusedInstanceId ? new Set([focusedInstanceId]) : EMPTY_FOCUSED_IDS,
     [focusedInstanceId]
   );
-  const handleSurfaceFocusCapture = useCallback(
-    (event: ReactFocusEvent<HTMLDivElement>) => {
+  // Conversation composers inside canvas detail nodes are portaled into the
+  // node slot from an ancestor (`KanbanSessionConversationPlacementProvider`).
+  // React synthetic `onFocusCapture`/`onBlurCapture` follow the React fiber
+  // tree and never fire for portaled children; native capture-phase DOM
+  // listeners follow the real DOM tree and catch both direct and portaled focus.
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) {
+      return undefined;
+    }
+
+    const syncFocusedNode = () => {
+      const active = document.activeElement;
+      const nextId =
+        active && surface.contains(active) ? extractCanvasNodeId(active) : null;
+      setFocusedInstanceId((current) =>
+        current === nextId ? current : nextId
+      );
+    };
+
+    const handleNativeFocusCapture = (event: FocusEvent) => {
       const nextId = extractCanvasNodeId(event.target);
-      setFocusedInstanceId((current) => (current === nextId ? current : nextId));
-    },
-    []
-  );
-  const handleSurfaceBlurCapture = useCallback(
-    (event: ReactFocusEvent<HTMLDivElement>) => {
+      setFocusedInstanceId((current) =>
+        current === nextId ? current : nextId
+      );
+    };
+
+    const handleNativeBlurCapture = (event: FocusEvent) => {
       const nextId =
         event.relatedTarget instanceof globalThis.Node &&
-        event.currentTarget.contains(event.relatedTarget)
+        surface.contains(event.relatedTarget)
           ? extractCanvasNodeId(event.relatedTarget)
           : null;
-      setFocusedInstanceId((current) => (current === nextId ? current : nextId));
-    },
-    []
-  );
+      setFocusedInstanceId((current) =>
+        current === nextId ? current : nextId
+      );
+    };
+
+    syncFocusedNode();
+    surface.addEventListener('focus', handleNativeFocusCapture, true);
+    surface.addEventListener('blur', handleNativeBlurCapture, true);
+    return () => {
+      surface.removeEventListener('focus', handleNativeFocusCapture, true);
+      surface.removeEventListener('blur', handleNativeBlurCapture, true);
+    };
+  }, []);
 
   const renderedFlowNodes = useMemo(() => {
     const marked = markOffscreenNonLiveFlowNodes({
@@ -1003,8 +1031,6 @@ export function SessionCanvasFlow({
         className="canvas-surface relative h-full w-full outline-none"
         onDragOver={actions.handleNativeDragOver}
         onDrop={actions.handleNativeDrop}
-        onFocusCapture={handleSurfaceFocusCapture}
-        onBlurCapture={handleSurfaceBlurCapture}
       >
         <div className="h-full w-full" data-context-menu-zone="forbidden">
           <ReactFlow
