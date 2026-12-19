@@ -42,6 +42,7 @@ mod pulse_http;
 mod pulse_outbox;
 mod pulse_runtime;
 mod remote_mcp_forwarder;
+mod remote_screen;
 mod runtime;
 mod secret_routes;
 pub mod tls_dual_mode;
