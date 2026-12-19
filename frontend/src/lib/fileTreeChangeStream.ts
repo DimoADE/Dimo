@@ -17,6 +17,13 @@ export function normalizeWatchedPath(path: string) {
   return path.replaceAll('\\', '/').replace(/\/+$/, '');
 }
 
+function watchedPathKey(path: string): string {
+  const normalized = normalizeWatchedPath(path);
+  return /^[a-zA-Z]:(?:\/|$)/.test(normalized)
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
 interface RootSubscription {
   handlers: Set<FileTreeChangeHandler>;
   dispose: () => void;
@@ -36,7 +43,7 @@ export function subscribeFileTreeChanges(
   rootPath: string,
   handler: FileTreeChangeHandler
 ): () => void {
-  const key = normalizeWatchedPath(rootPath);
+  const key = watchedPathKey(rootPath);
   const existing = subscriptions.get(key);
 
   if (existing) {
@@ -73,7 +80,7 @@ export function subscribeFileTreeChanges(
       return;
     }
 
-    if (normalizeWatchedPath(payload.root_path) !== key) {
+    if (watchedPathKey(payload.root_path) !== key) {
       return;
     }
 

@@ -207,6 +207,54 @@ describe('Markdown', () => {
     expect(image).toHaveAttribute('src', 'https://example.com/image.png');
   });
 
+  it('preserves Windows dot-segment paths, Chinese filenames, home paths, and external directories in markdown images', async () => {
+    renderMarkdown(
+      [
+        '![配置截图](C:\\Users\\alice\\.gemini\\测试截图.png)',
+        '',
+        '![外部图片](D:/外部目录/架构图.png)',
+        '',
+        '![主目录图](~/Desktop/中文图.png)',
+        '',
+        'C:\\Users\\alice\\My Pictures\\测试 1.png',
+      ].join('\n')
+    );
+
+    const dotImg = await screen.findByRole('img', { name: '配置截图' });
+    expect(dotImg).toHaveAttribute('src', 'asset://C:/Users/alice/.gemini/测试截图.png');
+    fireEvent.click(dotImg);
+    expect(panelActionsMock.openFilePreview).toHaveBeenCalledWith(
+      'C:/Users/alice/.gemini/测试截图.png',
+      expect.any(Object)
+    );
+
+    const externalImg = await screen.findByRole('img', { name: '外部图片' });
+    expect(externalImg).toHaveAttribute('src', 'asset://D:/外部目录/架构图.png');
+
+    const homeImg = await screen.findByRole('img', { name: '主目录图' });
+    expect(homeImg).toHaveAttribute('src', 'asset://~/Desktop/中文图.png');
+
+    const bareSpaceImg = await screen.findByRole('img', { name: '测试 1.png' });
+    expect(bareSpaceImg).toHaveAttribute(
+      'src',
+      'asset://C:/Users/alice/My Pictures/测试 1.png'
+    );
+  });
+
+  it('decodes percent-encoded Chinese .vibe-images paths and falls back to workspace path when metadata is absent', async () => {
+    renderMarkdown('![中文附件](.vibe-images/uuid_测试截图.png)', {
+      taskAttemptId: undefined,
+      taskId: undefined,
+      workspacePath: 'C:/workspace/project',
+    });
+
+    const image = await screen.findByRole('img', { name: '中文附件' });
+    expect(image).toHaveAttribute(
+      'src',
+      'asset://C:/workspace/project/.vibe-images/uuid_测试截图.png'
+    );
+  });
+
   it.each(['Status', 'docs/example.png'])(
     'opens the actual unavailable image rather than its label %s',
     async (label) => {

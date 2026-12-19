@@ -5,17 +5,20 @@ import {
   useMemo,
   useEffect,
   useLayoutEffect,
+  useRef,
 } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { Project } from 'shared/types';
 import { useProjects } from '@/hooks/useProjects';
 import { APP_NAME } from '@/lib/branding';
+import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import { useLayoutStore } from '@/stores/useLayoutStore';
 import { getProjectScopeKey } from '@/lib/projectScope';
 
 interface ProjectContextValue {
   projectId: string | undefined;
   project: Project | undefined;
+  projectsById: Record<string, Project>;
   isLoading: boolean;
   error: Error | null;
   isError: boolean;
@@ -42,16 +45,21 @@ export function ProjectProvider({ children }: ProjectProviderProps) {
 
   const { projectsById, isLoading, error } = useProjects();
   const project = projectId ? projectsById[projectId] : undefined;
+  const projectRootPath = project?.root_path?.trim() || null;
+  const prevLayoutProjectKeyRef = useRef<string>(
+    useLayoutStore.getState().currentProjectKey
+  );
 
   const value = useMemo(
     () => ({
       projectId,
       project,
+      projectsById,
       isLoading,
       error,
       isError: !!error,
     }),
-    [projectId, project, isLoading, error]
+    [projectId, project, projectsById, isLoading, error]
   );
 
   // Centralized page title management
@@ -63,11 +71,26 @@ export function ProjectProvider({ children }: ProjectProviderProps) {
     }
   }, [project]);
 
-  // Swap the persisted Dockview snapshot before paint. Chrome such as the
-  // status bar must stay mounted; only ProjectLayoutScope waits on this key.
+  // Swap the persisted Dockview snapshot before paint and keep the shared
+  // file-tree root scoped to the active project so switching projects never
+  // leaves a hidden or unmounted file tree pointing at the previous project.
   useLayoutEffect(() => {
+    const projectChanged = prevLayoutProjectKeyRef.current !== layoutProjectKey;
+    prevLayoutProjectKeyRef.current = layoutProjectKey;
+
+    if (projectChanged) {
+      useFileTreeStore.setState({
+        rootPath: projectRootPath,
+        selectedFilePath: null,
+        diffFilePath: null,
+        revealTarget: null,
+      });
+    } else if (projectRootPath && !useFileTreeStore.getState().rootPath) {
+      useFileTreeStore.getState().setRootPath(projectRootPath);
+    }
+
     setCurrentLayoutProject(layoutProjectKey);
-  }, [layoutProjectKey, setCurrentLayoutProject]);
+  }, [layoutProjectKey, projectRootPath, setCurrentLayoutProject]);
 
   return (
     <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>

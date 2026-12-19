@@ -3059,4 +3059,101 @@ describe('GlobalGroupWorkbench', () => {
       await screen.findByTestId('group-glass-capsule-title')
     ).toHaveTextContent('Release Squad');
   });
+
+  it('renders migrated legacy group replies from fallbackContent immediately without conversation_detail RPCs or waiting spinners', async () => {
+    const { transport: baseTransport } = createGroupsTransport(seedDetails, []);
+    let conversationDetailCalls = 0;
+
+    const transport: BackendTransport = {
+      ...baseTransport,
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'group_v2.chat_list') {
+          return [
+            {
+              id: 'legacy-group-msg:grp-release:0000000001',
+              groupId: 'grp-release',
+              senderName: '__dimo_internal_event__',
+              content: '',
+              routedBotIds: ['bot-alpha'],
+              dispatchedTurns: [
+                {
+                  botId: 'bot-alpha',
+                  conversationId: '',
+                  turnId: 'legacy-msg:m1',
+                  fallbackContent: 'Legacy proactive greeting',
+                  fallbackSenderName: 'Alpha',
+                },
+              ],
+              createdAt: '2026-11-28T09:05:00.000Z',
+              isInternalEvent: true,
+            },
+            {
+              id: 'legacy-group-msg:grp-release:0000000002',
+              groupId: 'grp-release',
+              senderName: 'You',
+              content: 'Legacy release kickoff prompt',
+              routedBotIds: ['bot-alpha', 'legacy-member:old-analyst'],
+              dispatchedTurns: [
+                {
+                  botId: 'bot-alpha',
+                  conversationId: 'conv-legacy-alpha',
+                  turnId: 'legacy-msg:m2',
+                  fallbackContent: 'Alpha legacy reply text',
+                  fallbackSenderName: 'Alpha',
+                },
+                {
+                  botId: 'legacy-member:old-analyst',
+                  conversationId: '',
+                  turnId: 'legacy-msg:m3',
+                  fallbackContent: 'Archived analyst summary',
+                  fallbackSenderName: 'Old Analyst',
+                },
+              ],
+              createdAt: '2026-11-28T10:00:00.000Z',
+              isInternalEvent: false,
+            },
+          ];
+        }
+        if (command === 'conversation_detail') {
+          conversationDetailCalls += 1;
+          return null;
+        }
+        return baseTransport.call(command, args);
+      }),
+    };
+
+    renderWorkbench(transport, { initialGroupId: 'grp-release' });
+
+    const proactiveReply = await screen.findByTestId(
+      'group-member-reply-bot-alpha-legacy-msg:m1'
+    );
+    expect(proactiveReply).toHaveAttribute('data-reply-phase', 'completed');
+    expect(proactiveReply).toHaveTextContent('Legacy proactive greeting');
+
+    const userBubble = await screen.findByTestId(
+      'group-chat-msg-legacy-group-msg:grp-release:0000000002'
+    );
+    expect(userBubble).toHaveTextContent('Legacy release kickoff prompt');
+
+    const alphaReply = await screen.findByTestId(
+      'group-member-reply-bot-alpha-legacy-msg:m2'
+    );
+    expect(alphaReply).toHaveAttribute('data-reply-phase', 'completed');
+    expect(alphaReply).toHaveTextContent('Alpha legacy reply text');
+    expect(
+      within(alphaReply).queryByTestId(
+        'group-member-reply-status-bot-alpha-legacy-msg:m2'
+      )
+    ).toBeNull();
+
+    const archivedReply = await screen.findByTestId(
+      'group-member-reply-legacy-member:old-analyst-legacy-msg:m3'
+    );
+    expect(archivedReply).toHaveAttribute('data-reply-phase', 'completed');
+    expect(archivedReply).toHaveTextContent('Old Analyst');
+    expect(archivedReply).toHaveTextContent('Archived analyst summary');
+    expect(within(archivedReply).queryByRole('button')).toBeNull();
+
+    expect(conversationDetailCalls).toBe(0);
+  });
 });

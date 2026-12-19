@@ -26,6 +26,8 @@ import {
   usePanelActionsContext,
   type PanelActions,
 } from './PanelActionsContext';
+import { shouldHandleWorkbenchIntent } from './panel-actions/usePreviewAndDiffPanelActions';
+import type { Project } from 'shared/types';
 
 vi.mock('@/hooks/usePluginHostContributions', () => ({
   usePluginHostContributions: () => [
@@ -1766,5 +1768,77 @@ describe('PanelActionsContext editor placement', () => {
       'D:\\external\\Cargo.toml'
     );
     resetDesktopOpenFilesForTest();
+  });
+
+  it('rejects cross-project workbench UI intents while allowing current-project and external files', () => {
+    const projectA = {
+      id: 'proj-a',
+      name: 'Project A',
+      root_path: 'D:\\repos\\project-a',
+    } as Project;
+    const projectB = {
+      id: 'proj-b',
+      name: 'Project B',
+      root_path: 'D:\\repos\\project-b',
+    } as Project;
+    const scopeInB = {
+      projectId: 'proj-b',
+      project: projectB,
+      projectsById: {
+        'proj-a': projectA,
+        'proj-b': projectB,
+      },
+      activeWorktreeId: 'ws-b',
+    };
+
+    // Explicit project mismatch (Project A intent while in Project B)
+    expect(
+      shouldHandleWorkbenchIntent(
+        { projectId: 'proj-a', path: 'D:/repos/project-a/preview.html' },
+        ['D:/repos/project-a/preview.html'],
+        scopeInB,
+        'D:\\repos\\project-b'
+      )
+    ).toBe(false);
+
+    // Explicit workspace mismatch (Project A workspace while in Project B)
+    expect(
+      shouldHandleWorkbenchIntent(
+        { workspaceId: 'ws-a', path: 'D:/repos/project-a/diagram.svg' },
+        ['D:/repos/project-a/diagram.svg'],
+        scopeInB,
+        'D:\\repos\\project-b'
+      )
+    ).toBe(false);
+
+    // Unscoped intent whose file path belongs to Project A while in Project B
+    expect(
+      shouldHandleWorkbenchIntent(
+        { path: 'D:\\repos\\project-a\\index.html' },
+        ['D:\\repos\\project-a\\index.html'],
+        scopeInB,
+        'D:\\repos\\project-b'
+      )
+    ).toBe(false);
+
+    // Current project file is allowed
+    expect(
+      shouldHandleWorkbenchIntent(
+        { projectId: 'proj-b', path: 'D:\\repos\\project-b\\index.html' },
+        ['D:\\repos\\project-b\\index.html'],
+        scopeInB,
+        'D:\\repos\\project-b'
+      )
+    ).toBe(true);
+
+    // Arbitrary external directory file (not inside another project) is allowed
+    expect(
+      shouldHandleWorkbenchIntent(
+        { path: 'D:\\external\\测试图片.png' },
+        ['D:\\external\\测试图片.png'],
+        scopeInB,
+        'D:\\repos\\project-b'
+      )
+    ).toBe(true);
   });
 });

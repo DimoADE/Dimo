@@ -898,6 +898,8 @@ async fn group_im_inbound_emits_group_space_changed_and_backfills_dispatched_tur
             bot_id: "bot-im-grp-1".into(),
             conversation_id: "conv-grp-1".into(),
             turn_id: "turn-grp-1".into(),
+            fallback_content: None,
+            fallback_sender_name: None,
         },
     )
     .await

@@ -633,6 +633,8 @@ impl ServerApplicationDomains {
             bot_id: bot.id.clone(),
             conversation_id: ensured.conversation_id,
             turn_id,
+            fallback_content: None,
+            fallback_sender_name: None,
         }))
     }
 

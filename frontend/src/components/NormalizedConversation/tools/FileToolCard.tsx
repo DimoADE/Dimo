@@ -6,7 +6,10 @@ import { Button } from '@/components/ui/button';
 import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useTemporaryFlag } from '@/hooks/useTemporaryFlag';
 import type { FileOpenLocation } from '@/components/file-tree/file-tree-types';
-import { deriveRelativeFilePath } from '@/utils/filePaths';
+import {
+  deriveRelativeFilePath,
+  resolveFilePathFromRoot,
+} from '@/utils/filePaths';
 import { useExpandable } from '@/stores/useExpandableStore';
 import {
   getToolCallDescription,
@@ -26,17 +29,7 @@ export function resolveToolFilePath(
   path: string,
   containerRef?: string | null
 ) {
-  if (/^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('/')) {
-    return path;
-  }
-
-  if (!containerRef) return path;
-
-  const usesWindows = containerRef.includes('\\');
-  const separator = usesWindows ? '\\' : '/';
-  const base = containerRef.replace(/[\\/]+$/, '');
-  const normalized = usesWindows ? path.replaceAll('/', '\\') : path;
-  return `${base}${separator}${normalized}`;
+  return resolveFilePathFromRoot(path, containerRef);
 }
 
 export function fileReadLocation(

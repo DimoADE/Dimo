@@ -52,8 +52,12 @@ export function isAbsoluteLocalPath(src: string): boolean {
   return (
     /^[a-zA-Z]:[\\/]/.test(src) ||
     src.startsWith('\\\\') ||
+    src.startsWith('//') ||
     src.startsWith('/') ||
-    src.startsWith('file://')
+    src === '~' ||
+    src.startsWith('~/') ||
+    src.startsWith('~\\') ||
+    /^file:\/\//i.test(src)
   );
 }
 
@@ -102,8 +106,18 @@ function hrefToWorkspacePathCandidate(
   const raw = trimFilePathCandidate(href);
   if (!raw || raw.startsWith('#')) return null;
 
-  if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('\\\\')) {
-    return safeDecodeURIComponent(raw);
+  const decodedRaw = safeDecodeURIComponent(raw);
+  if (
+    /^[a-zA-Z]:[\\/]/.test(decodedRaw) ||
+    decodedRaw.startsWith('\\\\') ||
+    decodedRaw.startsWith('~/') ||
+    decodedRaw.startsWith('~\\')
+  ) {
+    return decodedRaw;
+  }
+
+  if (/^\/\/[^/]+\/[^/]+/.test(decodedRaw)) {
+    return `\\\\${decodedRaw.slice(2).replaceAll('/', '\\')}`;
   }
 
   const parsed = parseHref(raw);
@@ -118,7 +132,7 @@ function hrefToWorkspacePathCandidate(
     raw.startsWith('/') &&
     !(workspacePath && /^[a-zA-Z]:[\\/]/.test(workspacePath))
   ) {
-    return safeDecodeURIComponent(raw);
+    return decodedRaw;
   }
 
   if (
@@ -136,10 +150,10 @@ function hrefToWorkspacePathCandidate(
     workspacePath &&
     /^[a-zA-Z]:[\\/]/.test(workspacePath)
   ) {
-    return safeDecodeURIComponent(raw).replace(/^\/+/, '');
+    return decodedRaw.replace(/^\/+/, '');
   }
 
-  return safeDecodeURIComponent(raw);
+  return decodedRaw;
 }
 
 function looksLikeWorkspaceFilePath(value: string): boolean {

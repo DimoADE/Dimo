@@ -1,13 +1,15 @@
 import type { ContentBlock } from 'shared/types';
 import { isBrowserDisplayUrl } from '@/lib/hostAsset';
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import { joinLocalPath } from '@/utils/displayPath';
+import { isAbsoluteFilePath } from '@/utils/filePaths';
 import {
   attachmentPreviewKind,
   type AttachmentPreviewKind,
 } from '@/utils/mediaAttachments';
 
 const VIBE_IMAGE_MARKDOWN_PATTERN =
-  /!\[([^\]]*)\]\((\.vibe-images\/[^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+  /!\[([^\]]*)\]\((?:<(\.vibe-images\/[^>\n]+)>|(\.vibe-images\/[^)\s]+))(?:\s+["'][^"']*["'])?\)/g;
 
 export type UserMessageImage = {
   id: string;
@@ -20,12 +22,14 @@ export type UserMessageImage = {
 export function isAbsoluteLocalPath(path: string): boolean {
   const value = path.trim();
   if (!value) return false;
-  if (value.startsWith('/') || value.startsWith('\\\\')) return true;
-  return /^[a-zA-Z]:[\\/]/.test(value);
+  return isAbsoluteFilePath(value);
 }
 
 export function vibeImageFileName(imagePath: string): string | undefined {
-  const normalized = imagePath.replaceAll('\\', '/').trim();
+  const normalized = safeDecodeURIComponent(imagePath)
+    .replaceAll('\\', '/')
+    .trim()
+    .replace(/^\.\//, '');
   if (!normalized.startsWith('.vibe-images/')) return undefined;
   const fileName = normalized.slice('.vibe-images/'.length);
   return fileName || undefined;
@@ -139,19 +143,22 @@ export function splitDisplayContentImages(content: string): {
   const attachments: UserMessageImage[] = [];
   const text = content
     .replace(/<\/?dimo-private-bootstrap>/g, '')
-    .replace(VIBE_IMAGE_MARKDOWN_PATTERN, (_match, altText, imagePath) => {
-      const path = String(imagePath ?? '').trim();
-      if (!path) return '';
+    .replace(
+      VIBE_IMAGE_MARKDOWN_PATTERN,
+      (_match, altText, bracketedPath, barePath) => {
+        const path = String(bracketedPath ?? barePath ?? '').trim();
+        if (!path) return '';
 
-      attachments.push({
-        id: `${path}:${attachments.length}`,
-        path,
-        altText: String(altText ?? '').trim() || 'Image',
-        kind: attachmentPreviewKind(path),
-      });
+        attachments.push({
+          id: `${path}:${attachments.length}`,
+          path,
+          altText: String(altText ?? '').trim() || 'Image',
+          kind: attachmentPreviewKind(path),
+        });
 
-      return '';
-    })
+        return '';
+      }
+    )
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

@@ -88,6 +88,8 @@ export interface GroupDispatchedTurn {
   botId: string;
   conversationId: string;
   turnId: string;
+  fallbackContent?: string | null;
+  fallbackSenderName?: string | null;
 }
 
 export interface GroupChatSendResult {

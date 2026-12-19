@@ -39,10 +39,88 @@ function trimFilePathCandidate(value: string): string {
 
 function isMarkdownImagePath(value: string): boolean {
   const candidate = trimFilePathCandidate(value);
-  return /\.(png|jpe?g|gif|webp|svg|bmp|ico)(?:[?#].*)?$/i.test(candidate);
+  return /\.(png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?|ico)(?:[?#].*)?$/i.test(
+    candidate
+  );
 }
 
-const IMAGE_EXTENSION_HINT_REGEX = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico)/i;
+const IMAGE_EXTENSION_HINT_REGEX =
+  /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?|ico)/i;
+const EXPLICIT_LOCAL_PATH_PREFIX_REGEX =
+  /^(?:[a-zA-Z]:[\\/]|\\\\|~[\\/]|file:\/\/|\/|\.\.?[\\/])/i;
+const WINDOWS_DESTINATION_REGEX =
+  /^(?:[a-zA-Z]:[\\/]|~[\\/]|\.\.?\\|\\\\[^\\])/;
+const MARKDOWN_DESTINATION_REGEX =
+  /(\]\()(<([^>\n]+)>|([^\s)\n]+))(\s+(?:"[^"\n]*"|'[^'\n]*'))?(\))/g;
+
+function normalizeWindowsPathDestination(rawDest: string): string {
+  if (!WINDOWS_DESTINATION_REGEX.test(rawDest)) {
+    return rawDest;
+  }
+  return rawDest.replaceAll('\\', '/');
+}
+
+function normalizeWindowsMarkdownDestinations(value: string): string {
+  if (!value.includes('\\') || !value.includes('](')) {
+    return value;
+  }
+
+  // Skip inline backtick code spans so literal code examples stay untouched.
+  let out = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const tickStart = value.indexOf('`', cursor);
+    if (tickStart === -1) {
+      out += rewriteWindowsDestinationsInChunk(value.slice(cursor));
+      break;
+    }
+    if (tickStart > cursor) {
+      out += rewriteWindowsDestinationsInChunk(value.slice(cursor, tickStart));
+    }
+    let tickEnd = tickStart;
+    while (tickEnd < value.length && value[tickEnd] === '`') {
+      tickEnd += 1;
+    }
+    const fence = value.slice(tickStart, tickEnd);
+    const closeIdx = value.indexOf(fence, tickEnd);
+    if (closeIdx === -1) {
+      out += rewriteWindowsDestinationsInChunk(value.slice(tickStart));
+      break;
+    }
+    out += value.slice(tickStart, closeIdx + fence.length);
+    cursor = closeIdx + fence.length;
+  }
+  return out;
+}
+
+function rewriteWindowsDestinationsInChunk(chunk: string): string {
+  if (!chunk.includes('\\') || !chunk.includes('](')) {
+    return chunk;
+  }
+  return chunk.replace(
+    MARKDOWN_DESTINATION_REGEX,
+    (
+      full,
+      open: string,
+      _destToken: string,
+      bracketed: string | undefined,
+      bare: string | undefined,
+      title: string | undefined,
+      close: string
+    ) => {
+      const rawDest = bracketed ?? bare ?? '';
+      const normalized = normalizeWindowsPathDestination(rawDest);
+      if (normalized === rawDest) {
+        return full;
+      }
+      const wrapped =
+        bracketed !== undefined || /[\s()]/.test(normalized)
+          ? `<${normalized}>`
+          : normalized;
+      return `${open}${wrapped}${title ?? ''}${close}`;
+    }
+  );
+}
 
 function normalizeBareImageReferences(value: string): string {
   if (!IMAGE_EXTENSION_HINT_REGEX.test(value)) {
@@ -57,14 +135,21 @@ function normalizeBareImageReferences(value: string): string {
         !trimmed ||
         trimmed.startsWith('![') ||
         trimmed.startsWith('[') ||
-        /\s/.test(trimmed) ||
         !isMarkdownImagePath(trimmed)
       ) {
         return line;
       }
 
+      if (/\s/.test(trimmed) && !EXPLICIT_LOCAL_PATH_PREFIX_REGEX.test(trimmed)) {
+        return line;
+      }
+
       const label = trimmed.split(/[\\/]/).pop() ?? 'Image';
-      return `${line.slice(0, line.indexOf(trimmed))}![${label}](${trimmed})`;
+      const normalizedTarget = normalizeWindowsPathDestination(trimmed);
+      const destination = /[\s()]/.test(normalizedTarget)
+        ? `<${normalizedTarget}>`
+        : normalizedTarget;
+      return `${line.slice(0, line.indexOf(trimmed))}![${label}](${destination})`;
     })
     .join('\n');
 }
@@ -116,7 +201,8 @@ function transformTextSegment(
   text: string,
   options: ConversationMarkdownOptions
 ): string {
-  const withImages = normalizeBareImageReferences(text);
+  const withWindowsDestinations = normalizeWindowsMarkdownDestinations(text);
+  const withImages = normalizeBareImageReferences(withWindowsDestinations);
   const withTables = normalizeLooseTableRowsInText(withImages);
   return options.softBreaks ? applySoftBreaksToText(withTables) : withTables;
 }

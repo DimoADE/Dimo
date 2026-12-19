@@ -1,5 +1,6 @@
 import { memo, useMemo } from 'react';
 import { getFileIcon, getFolderIcon } from '../utils/fileIcons';
+import './FileIcon.css';
 
 interface FileIconProps {
   filePath: string;
@@ -50,16 +51,12 @@ const FileIcon = memo(
       [filePath, isFolder, isOpen]
     );
 
+    const resolvedClassName =
+      className === 'file-icon' ? 'file-icon' : `file-icon ${className}`;
+
     return (
       <span
-        className={className}
-        style={{
-          display: 'inline-flex',
-          width: 16,
-          height: 16,
-          flexShrink: 0,
-          overflow: 'hidden',
-        }}
+        className={resolvedClassName}
         dangerouslySetInnerHTML={{ __html: svgContent }}
         aria-hidden="true"
       />

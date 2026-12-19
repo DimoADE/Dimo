@@ -1,3 +1,5 @@
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
+
 const IMAGE_PREVIEW_EXTENSIONS = new Set([
   'png',
   'jpg',
@@ -76,7 +78,11 @@ function extensionFromPath(path?: string | null) {
     return '';
   }
 
-  const normalized = path.replace(/\\/g, '/');
+  const withoutQueryOrHash = path.trim().replace(/[?#].*$/, '');
+  const normalized = safeDecodeURIComponent(withoutQueryOrHash).replace(
+    /\\/g,
+    '/'
+  );
   const fileName = normalized.split('/').pop() ?? normalized;
   const dotIndex = fileName.lastIndexOf('.');
   if (dotIndex < 0 || dotIndex === fileName.length - 1) {

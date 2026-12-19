@@ -346,6 +346,56 @@ async fn existing_local_path_and_file_allow_non_workspace_local_paths_and_reject
     assert!(existing_local_path_at(&traversal).await.is_err());
 }
 
+#[tokio::test]
+async fn existing_local_file_supports_chinese_percent_encoded_file_urls_and_literal_percent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let external_dir = dir.path().join("外部目录");
+    std::fs::create_dir_all(&external_dir).expect("create external dir");
+
+    let chinese_file = external_dir.join("测试图片 1.png");
+    std::fs::write(&chinese_file, b"\x89PNG\r\n\x1a\n").expect("write chinese png");
+
+    // Direct Chinese path outside any workspace
+    let resolved_direct = existing_local_file_at(&chinese_file.to_string_lossy())
+        .await
+        .expect("direct chinese image path");
+    assert!(resolved_direct.is_file());
+
+    // Percent-encoded Chinese path (e.g. from URL/Markdown)
+    let encoded_path = format!(
+        "{}/%E6%B5%8B%E8%AF%95%E5%9B%BE%E7%89%87%201.png",
+        external_dir.to_string_lossy().replace('\\', "/")
+    );
+    let resolved_encoded = existing_local_file_at(&encoded_path)
+        .await
+        .expect("percent-encoded chinese image path");
+    assert_eq!(resolved_encoded, resolved_direct);
+
+    // file:// URL with percent-encoded Chinese path
+    let file_url = url::Url::from_file_path(&chinese_file)
+        .expect("file url")
+        .to_string();
+    let resolved_file_url = existing_local_file_at(&file_url)
+        .await
+        .expect("file:// url with chinese image");
+    assert_eq!(resolved_file_url, resolved_direct);
+
+    // Literal '%' in filename still resolves directly without corruption
+    let literal_percent_file = external_dir.join("100%_完成.png");
+    std::fs::write(&literal_percent_file, b"\x89PNG\r\n\x1a\n").expect("write percent png");
+    let resolved_literal_percent = existing_local_file_at(&literal_percent_file.to_string_lossy())
+        .await
+        .expect("literal percent chinese image path");
+    assert!(resolved_literal_percent.is_file());
+
+    // Percent-encoded traversal is still rejected
+    let encoded_traversal = format!(
+        "{}/%2e%2e/secret.png",
+        external_dir.to_string_lossy().replace('\\', "/")
+    );
+    assert!(existing_local_file_at(&encoded_traversal).await.is_err());
+}
+
 #[test]
 fn create_session_payloads_accept_camel_and_snake_provider_instance_id() {
     let project_payload: CreateProjectSessionPayload = application::decode_command_args(json!({

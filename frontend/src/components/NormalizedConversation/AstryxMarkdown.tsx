@@ -19,6 +19,7 @@ import {
   isDirectBrowserDisplayUrl,
   releaseHostFileSrc,
 } from '@/lib/hostAsset';
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import { TagReferenceChip } from '@/components/ui/tag-reference-chip';
 import {
   parseCommitReferenceUri,
@@ -161,14 +162,22 @@ function MarkdownImage({
   workspacePath?: string | null;
 }) {
   const normalizedSrc = (src ?? '').replace(/^<([\s\S]*)>$/, '$1');
-  const isVibeImage = normalizedSrc.startsWith('.vibe-images/');
+  const decodedSrc = safeDecodeURIComponent(normalizedSrc);
+  const normalizedVibeCandidate = decodedSrc
+    .replaceAll('\\', '/')
+    .replace(/^\.\//, '');
+  const isVibeImage = normalizedVibeCandidate.startsWith('.vibe-images/');
+  const hasMetadataLookupScope = Boolean(taskAttemptId || taskId);
   const { data: metadata, isLoading } = useImageMetadata(
     taskAttemptId,
-    isVibeImage ? normalizedSrc : '',
+    isVibeImage ? normalizedVibeCandidate : '',
     taskId
   );
+  const canFallbackVibeToLocalPath =
+    isVibeImage && (!hasMetadataLookupScope || (!isLoading && !metadata?.proxy_url));
   const localImagePath =
-    isVibeImage || isRenderableRemoteImage(normalizedSrc)
+    (isVibeImage && !canFallbackVibeToLocalPath) ||
+    isRenderableRemoteImage(normalizedSrc)
       ? null
       : resolveLocalMarkdownImagePath(normalizedSrc, workspacePath);
   const vibeFilePath =
@@ -217,7 +226,7 @@ function MarkdownImage({
     : isRenderableRemoteImage(normalizedSrc)
       ? normalizedSrc
       : fileSrcUrl;
-  const label = alt || metadata?.file_name || normalizedSrc || 'Image';
+  const label = alt || metadata?.file_name || decodedSrc || 'Image';
   const panelActions = useOptionalPanelActionsContext();
   const openImagePreview = useOpenImagePreview();
 
@@ -262,7 +271,7 @@ function MarkdownImage({
           fileSrcPath
             ? {
                 path: fileSrcPath,
-                displayPath: normalizedSrc,
+                displayPath: decodedSrc,
                 nodeType: 'file',
               }
             : undefined

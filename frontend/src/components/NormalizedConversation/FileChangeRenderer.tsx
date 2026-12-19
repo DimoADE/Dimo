@@ -11,6 +11,7 @@ import '@/styles/diff-style-overrides.css';
 import { useExpandable } from '@/stores/useExpandableStore';
 import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
 import { getFilePreviewKind } from '@/utils/filePreviewKind';
+import { resolveFilePathFromRoot } from '@/utils/filePaths';
 import { ToolArtifact } from './tools/ToolArtifact';
 import { useToolCallResultDetail } from './tools/ToolCardShell';
 
@@ -50,16 +51,7 @@ function resolveFilePath(
   filePath: string,
   containerRef?: string | null
 ): string {
-  // Already absolute (Windows or Unix)
-  if (/^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith('/')) {
-    return filePath;
-  }
-  if (!containerRef) return filePath;
-  const usesWindows = containerRef.includes('\\');
-  const sep = usesWindows ? '\\' : '/';
-  const base = containerRef.replace(/[\\/]+$/, '');
-  const normalized = usesWindows ? filePath.replaceAll('/', '\\') : filePath;
-  return `${base}${sep}${normalized}`;
+  return resolveFilePathFromRoot(filePath, containerRef);
 }
 
 const FileChangeRenderer = ({
