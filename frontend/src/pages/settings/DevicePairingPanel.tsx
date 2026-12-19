@@ -152,7 +152,66 @@ export function DevicePairingPanel({
   const [issuedAt, setIssuedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [devicesExpanded, setDevicesExpanded] = useState(true);
+  const [screenPerms, setScreenPerms] = useState<{
+    screenRecordingGranted: boolean;
+    accessibilityGranted: boolean;
+  } | null>(null);
+  const [checkingScreenPerms, setCheckingScreenPerms] = useState(false);
+  const [requestingPerm, setRequestingPerm] = useState<string | null>(null);
   const devicesListId = useId();
+
+  const refreshScreenPermissions = useCallback(async () => {
+    if (!transport.requestJson) return;
+    setCheckingScreenPerms(true);
+    try {
+      const res = await transport.requestJson<{
+        screenRecordingGranted: boolean;
+        accessibilityGranted: boolean;
+      }>('/api/v1/remote-screen/sources');
+      setScreenPerms({
+        screenRecordingGranted: Boolean(res?.screenRecordingGranted),
+        accessibilityGranted: Boolean(res?.accessibilityGranted),
+      });
+    } catch {
+      setScreenPerms(null);
+    } finally {
+      setCheckingScreenPerms(false);
+    }
+  }, [transport]);
+
+  useEffect(() => {
+    void refreshScreenPermissions();
+  }, [refreshScreenPermissions]);
+
+  const handleRequestScreenPermission = useCallback(
+    async (permission: 'screen' | 'accessibility') => {
+      if (!transport.requestJson) return;
+      setRequestingPerm(permission);
+      try {
+        const res = await transport.requestJson<{
+          screenRecordingGranted: boolean;
+          accessibilityGranted: boolean;
+        }>('/api/v1/remote-screen/request-permissions', {
+          method: 'POST',
+          body: { permission },
+        });
+        setScreenPerms({
+          screenRecordingGranted: Boolean(res?.screenRecordingGranted),
+          accessibilityGranted: Boolean(res?.accessibilityGranted),
+        });
+        toast.info(
+          permission === 'screen'
+            ? '已打开「屏幕录制」授权设置，勾选 Dimo 后点击重新检测'
+            : '已打开「辅助功能」授权设置，勾选 Dimo 后即可启用远程操控'
+        );
+      } catch (err) {
+        toast.error(getErrorMessage(err));
+      } finally {
+        setRequestingPerm(null);
+      }
+    },
+    [transport]
+  );
   const resolvedUrls = startedUrls ?? hostUrls;
   const resolvedReachability =
     challenge?.reachability ??
@@ -747,6 +806,103 @@ export function DevicePairingPanel({
         />
       ) : null}
 
+      {screenPerms ? (
+        <div className="settings-pairing-block flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-foreground">
+              远程屏幕与操控权限（本机）
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-xs text-muted-foreground"
+              disabled={checkingScreenPerms}
+              onClick={() => void refreshScreenPermissions()}
+            >
+              {checkingScreenPerms ? (
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+              ) : null}
+              重新检测
+            </Button>
+          </div>
+          <div className="divide-y divide-border/70 rounded-lg border border-border/80 bg-background/60">
+            <div className="flex min-h-10 items-center justify-between gap-3 px-3 py-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  className={cn(
+                    'h-2 w-2 shrink-0 rounded-full',
+                    screenPerms.screenRecordingGranted
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                  )}
+                />
+                <span className="text-xs font-medium text-foreground">
+                  屏幕录制
+                </span>
+                <span className="truncate text-xs text-muted-foreground">
+                  用于手机端实时查看电脑桌面与单窗口画面
+                </span>
+              </div>
+              {screenPerms.screenRecordingGranted ? (
+                <span className="shrink-0 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  已授权
+                </span>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 shrink-0 px-2.5 text-xs"
+                  disabled={requestingPerm === 'screen'}
+                  onClick={() => void handleRequestScreenPermission('screen')}
+                >
+                  {requestingPerm === 'screen' ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : null}
+                  去授权
+                </Button>
+              )}
+            </div>
+            <div className="flex min-h-10 items-center justify-between gap-3 px-3 py-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  className={cn(
+                    'h-2 w-2 shrink-0 rounded-full',
+                    screenPerms.accessibilityGranted
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                  )}
+                />
+                <span className="text-xs font-medium text-foreground">
+                  辅助功能
+                </span>
+                <span className="truncate text-xs text-muted-foreground">
+                  用于手机端触控板鼠标移动、点击拖拽与键盘输入
+                </span>
+              </div>
+              {screenPerms.accessibilityGranted ? (
+                <span className="shrink-0 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  已授权
+                </span>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 shrink-0 px-2.5 text-xs"
+                  disabled={requestingPerm === 'accessibility'}
+                  onClick={() =>
+                    void handleRequestScreenPermission('accessibility')
+                  }
+                >
+                  {requestingPerm === 'accessibility' ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : null}
+                  去授权
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className="settings-pairing-block flex flex-col gap-1.5">
         <button
           type="button"

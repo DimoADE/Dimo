@@ -410,6 +410,18 @@ where
                 get(notification_summary::<R>),
             )
             .route("/terminals/{session_id}/output", get(terminal_output::<R>))
+            .route(
+                "/remote-screen/sources",
+                get(crate::remote_screen::list_sources_handler::<R>),
+            )
+            .route(
+                "/remote-screen/request-permissions",
+                post(crate::remote_screen::request_permissions_handler::<R>),
+            )
+            .route(
+                "/remote-screen/ws",
+                get(crate::remote_screen::ws_stream_handler::<R>),
+            )
             .nest(
                 "/host/connectivity",
                 crate::host::connectivity::routes::connectivity_router::<R>(),
