@@ -9,6 +9,7 @@ import {
   isDirectBrowserDisplayUrl,
   releaseHostFileSrc,
 } from '@/lib/hostAsset';
+import { resolveLocalMarkdownImagePath } from '../localImagePaths';
 import { ToolArtifact, ToolProse } from './ToolArtifact';
 import {
   ToolCardShell,
@@ -85,7 +86,8 @@ function isRenderableImageUrl(value: string | null): value is string {
         value.startsWith('https://') ||
         value.startsWith('data:image/') ||
         value.startsWith('blob:') ||
-        value.startsWith('.vibe-images/'))
+        value.startsWith('.vibe-images/') ||
+        resolveLocalMarkdownImagePath(value) !== null)
   );
 }
 
@@ -160,9 +162,15 @@ export function GeneratedImagesBlock({
     toolEntry?.action_type.action === 'tool' ? toolEntry.action_type : null;
   const resultValue = action?.result?.value;
   const imagePath = readGeneratedImageUrl(resultValue);
+  const localImagePath =
+    imagePath &&
+    !imagePath.startsWith('.vibe-images/') &&
+    !isDirectImageUrl(imagePath)
+      ? resolveLocalMarkdownImagePath(imagePath)
+      : null;
   const { data: metadata, isLoading } = useImageMetadata(
     taskAttemptId,
-    imagePath ?? ''
+    imagePath?.startsWith('.vibe-images/') ? imagePath : ''
   );
   const proxyUrl = metadata?.proxy_url ?? null;
   const hostSrcPath =
@@ -170,7 +178,7 @@ export function GeneratedImagesBlock({
     !isDirectBrowserDisplayUrl(proxyUrl) &&
     !proxyUrl.startsWith('data:')
       ? proxyUrl
-      : null;
+      : localImagePath;
   const [hostSrcUrl, setHostSrcUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!hostSrcPath) {

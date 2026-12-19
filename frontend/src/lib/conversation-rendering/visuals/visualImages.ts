@@ -1,10 +1,16 @@
 import { safeDecodeURIComponent } from '@/lib/safeDecode';
-import { normalizeFilePath } from '@/utils/filePaths';
+import {
+  isAbsoluteFilePath,
+  normalizeFilePath,
+  normalizeLocalFilePathInput,
+  resolveFilePathFromRoot,
+} from '@/utils/filePaths';
 
 export const MAX_LOCAL_VISUAL_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_LOCAL_VISUAL_IMAGES = 16;
 
-const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
+const IMAGE_EXT_RE =
+  /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?|ico)$/i;
 const SKIP_URL_RE = /^(?:https?:|data:|blob:|mailto:|tel:|javascript:|#|\/\/)/i;
 
 const IMG_ATTR_RE =
@@ -44,45 +50,11 @@ function dirnamePosix(normalizedPath: string): string {
   return idx === -1 ? '' : normalizedPath.slice(0, idx);
 }
 
-function joinAndNormalizePath(baseDir: string, relativeRef: string): string {
-  const combined = baseDir ? `${baseDir}/${relativeRef}` : relativeRef;
-  const isAbsoluteUnix = combined.startsWith('/');
-  const driveMatch = combined.match(/^([a-zA-Z]:)\/(.*)$/);
-  const prefix = driveMatch ? `${driveMatch[1]}/` : isAbsoluteUnix ? '/' : '';
-  const body = driveMatch
-    ? driveMatch[2]
-    : isAbsoluteUnix
-      ? combined.slice(1)
-      : combined;
-
-  const stack: string[] = [];
-  for (const part of body.split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      if (stack.length > 0) stack.pop();
-      continue;
-    }
-    stack.push(part);
-  }
-  return `${prefix}${stack.join('/')}`;
-}
-
-function isInsideRoot(candidate: string, root: string): boolean {
-  const normCandidate = normalizeFilePath(candidate).replace(/\/+$/, '');
-  const normRoot = normalizeFilePath(root).replace(/\/+$/, '');
-  if (!normRoot) return true;
-  const lowerCandidate = normCandidate.toLowerCase();
-  const lowerRoot = normRoot.toLowerCase();
-  return (
-    lowerCandidate === lowerRoot ||
-    lowerCandidate.startsWith(`${lowerRoot}/`)
-  );
-}
-
 /**
- * Resolves a local image reference found inside a visual HTML file against the
- * HTML file's directory, ensuring the resolved target stays within `workspacePath`
- * (when provided) and has a supported image extension.
+ * Resolves a local image reference found inside a visual HTML document against
+ * the HTML file's directory (or `workspacePath` when inline), allowing images
+ * from any local directory as long as the target has a supported image
+ * extension.
  */
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -94,30 +66,62 @@ function hasControlChars(value: string): boolean {
 
 export function resolveLocalVisualImagePath(
   rawRef: string,
-  htmlFilePath: string,
+  htmlFilePath?: string | null,
   workspacePath?: string | null
 ): string | null {
   const cleaned = rawRef.trim().split(/[?#]/, 1)[0]?.trim() ?? '';
   if (!cleaned || SKIP_URL_RE.test(cleaned)) return null;
   if (hasControlChars(cleaned)) return null;
 
-  const decoded = safeDecodeURIComponent(cleaned);
-  const normalizedRef = decoded.replaceAll('\\', '/');
-  if (!IMAGE_EXT_RE.test(normalizedRef)) return null;
+  if (/^file:\/\//i.test(cleaned)) {
+    const normalizedFileUrl = normalizeLocalFilePathInput(cleaned);
+    if (!IMAGE_EXT_RE.test(normalizedFileUrl)) return null;
+    return resolveFilePathFromRoot(normalizedFileUrl, null);
+  }
 
-  const normHtmlFile = normalizeFilePath(htmlFilePath);
-  const baseDir = dirnamePosix(normHtmlFile);
-
-  const isExplicitAbsolute =
-    normalizedRef.startsWith('/') || /^[a-zA-Z]:\//.test(normalizedRef);
-  const candidate = isExplicitAbsolute
-    ? joinAndNormalizePath('', normalizedRef)
-    : joinAndNormalizePath(baseDir, normalizedRef);
-
-  if (workspacePath && !isInsideRoot(candidate, workspacePath)) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(cleaned)) {
     return null;
   }
-  return candidate;
+
+  const decoded = safeDecodeURIComponent(cleaned);
+  if (!IMAGE_EXT_RE.test(decoded)) return null;
+
+  if (isAbsoluteFilePath(decoded)) {
+    return resolveFilePathFromRoot(decoded, null);
+  }
+
+  const baseDir = htmlFilePath
+    ? dirnamePosix(normalizeFilePath(htmlFilePath))
+    : workspacePath
+      ? normalizeFilePath(workspacePath)
+      : '';
+  if (!baseDir) {
+    return null;
+  }
+
+  return resolveFilePathFromRoot(decoded.replaceAll('\\', '/'), baseDir);
+}
+
+export function hasLocalVisualImageReferences(
+  html: string,
+  htmlFilePath?: string | null,
+  workspacePath?: string | null
+): boolean {
+  if (!html) return false;
+  IMG_ATTR_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = IMG_ATTR_RE.exec(html)) !== null) {
+    if (resolveLocalVisualImagePath(match[3], htmlFilePath, workspacePath)) {
+      return true;
+    }
+  }
+  CSS_URL_RE.lastIndex = 0;
+  while ((match = CSS_URL_RE.exec(html)) !== null) {
+    if (resolveLocalVisualImagePath(match[3], htmlFilePath, workspacePath)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -160,7 +164,7 @@ export async function inlineLocalVisualImages(options: {
   const { html, htmlFilePath, workspacePath, loadAsset } = options;
   const staticAllowedLinks = extractStaticAnchorUrls(html);
 
-  if (!html || !htmlFilePath || !loadAsset) {
+  if (!html || !loadAsset) {
     return {
       html,
       hasInlinedLocalImages: false,

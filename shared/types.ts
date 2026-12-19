@@ -2688,7 +2688,17 @@ export type BotMigrationStatusResult = { needsConnectorInheritanceSelection: boo
 
 export type GroupCharterContent = { content: string, path: string, };
 
-export type GroupChatDispatchedTurn = { botId: string, conversationId: string, turnId: string, };
+export type GroupChatDispatchedTurn = { botId: string, conversationId: string, turnId: string,
+/**
+ * Optional static reply body persisted for migrated legacy group chat replies
+ * (`collaboration_space_messages`) that do not map to a live Bot v2 Coordinator `turn_id`.
+ */
+fallbackContent?: string | null,
+/**
+ * Optional preserved display label for migrated legacy replies when the original
+ * Bot member is no longer present in `bots`.
+ */
+fallbackSenderName?: string | null, };
 
 export type GroupChatSendResult = { groupId: string, messageId?: string | null, createdAt?: string | null, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, };
 
@@ -2770,19 +2780,19 @@ keep_unmerged_branches_on_cleanup: boolean,
 /**
  * When true (default), completed or archived workspaces are automatically cleaned after 1 hour.
  */
-auto_cleanup_completed_enabled?: boolean,
+auto_cleanup_completed_enabled: boolean,
 /**
  * When true (default), inactive workspaces are automatically cleaned after `auto_cleanup_inactive_days`.
  */
-auto_cleanup_inactive_enabled?: boolean,
+auto_cleanup_inactive_enabled: boolean,
 /**
  * Inactivity window in days before an active workspace becomes eligible for auto-cleanup. Default: `3`.
  */
-auto_cleanup_inactive_days?: number,
+auto_cleanup_inactive_days: number,
 /**
  * When true (default), automatic cleanup skips workspaces that still have uncommitted changes.
  */
-protect_uncommitted_changes?: boolean, };
+protect_uncommitted_changes: boolean, };
 
 export type WorkspaceRepoMemberStatus = { repo_id: string, source_project_id?: string | null, display_name: string, member_dir_name: string, worktree_path: string, primary_repo_path: string, branch: string, target_branch: string, is_primary: boolean, exists: boolean, changed_files: number, untracked_files: number, conflict_files: number, ahead: number, behind: number, has_uncommitted_changes: boolean, has_unmerged_commits: boolean, };
 

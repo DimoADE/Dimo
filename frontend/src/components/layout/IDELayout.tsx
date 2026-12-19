@@ -41,8 +41,6 @@ import { PluginOverlays } from '@/components/plugins/PluginOverlays';
 import { PluginRemoteView } from '@/components/plugins/PluginRemoteView';
 import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { useActiveSurfaceHidesBottomDock } from '@/hooks/useActiveSurfaceDockPolicy';
-import { useAutoOpenCreatedFilePreviews } from '@/hooks/useAutoOpenCreatedFilePreviews';
-import { useAutoOpenCreatedPreviews } from '@/lib/autoOpenCreatedPreviews';
 import { usePluginHostContributions } from '@/hooks/usePluginHostContributions';
 import {
   effectiveWorkspaceTab,
@@ -412,14 +410,6 @@ export function IDELayout({
     setSerializedLayout,
     setSidebarDockviewApi,
     setWorkspaceSidebarController,
-  });
-
-  const autoOpenCreatedPreviews = useAutoOpenCreatedPreviews();
-  useAutoOpenCreatedFilePreviews({
-    enabled:
-      effectiveActiveTab === 'workspace' &&
-      isEditorAreaVisible &&
-      autoOpenCreatedPreviews,
   });
 
   serializedLayoutRef.current = serializedLayout;

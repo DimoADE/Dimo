@@ -297,6 +297,16 @@ pub struct GroupChatDispatchedTurn {
     pub bot_id: String,
     pub conversation_id: String,
     pub turn_id: String,
+    /// Optional static reply body persisted for migrated legacy group chat replies
+    /// (`collaboration_space_messages`) that do not map to a live Bot v2 Coordinator `turn_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub fallback_content: Option<String>,
+    /// Optional preserved display label for migrated legacy replies when the original
+    /// Bot member is no longer present in `bots`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub fallback_sender_name: Option<String>,
 }
 
 /// Result returned by `group_v2.chat_send`.

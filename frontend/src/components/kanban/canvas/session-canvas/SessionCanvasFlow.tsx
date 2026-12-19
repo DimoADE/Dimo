@@ -81,8 +81,6 @@ import { useCanvasWorkspaceState } from './useCanvasWorkspaceState';
 
 export const CANVAS_OFFSCREEN_CULL_MARGIN_PX = 480;
 export const CANVAS_OFFSCREEN_LEAVE_MARGIN_PX = 840;
-export const CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD = 0.35;
-export const CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD = 0.38;
 
 function arraysShallowEqualNodes(
   a: readonly Node[],
@@ -147,16 +145,15 @@ function extractCanvasNodeId(target: EventTarget | null): string | null {
  * detail nodes receive `data.contentHidden = true` so the browser can skip paint
  * while preserving live React/terminal/webview state.
  *
- * Non-selected expanded windows also receive `data.lowZoomLod = true` below
- * `CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD` (exiting at `>= CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD`)
- * so zoomed-out overviews avoid rendering heavy conversation subtrees.
+ * On-screen expanded windows always keep their content visible even at low zoom
+ * levels (below 30%) so zooming out to overview the board never blanks cards.
  *
  * Uses enter/leave hysteresis (`marginPx` vs `leaveMarginPx`) so cards near the
  * viewport boundary do not thrash mount/unmount during small pans.
  *
- * When `dragActive` is true, existing off-screen, content-hidden, and low-zoom
- * LOD state is preserved instead of mass-mounting every off-screen card on drag
- * start (selected/dragged cards are already kept live via `selectedIds`).
+ * When `dragActive` is true, existing off-screen and content-hidden state is
+ * preserved instead of mass-mounting every off-screen card on drag start
+ * (selected/dragged cards are already kept live via `selectedIds`).
  */
 export function markOffscreenNonLiveFlowNodes({
   flowNodes,
@@ -181,11 +178,7 @@ export function markOffscreenNonLiveFlowNodes({
   ) {
     let anyChanged = false;
     const cleared = flowNodes.map((node) => {
-      if (
-        !node.data?.offscreen &&
-        !node.data?.contentHidden &&
-        !node.data?.lowZoomLod
-      ) {
+      if (!node.data?.offscreen && !node.data?.contentHidden) {
         return node;
       }
       anyChanged = true;
@@ -195,7 +188,6 @@ export function markOffscreenNonLiveFlowNodes({
           ...node.data,
           offscreen: false,
           contentHidden: false,
-          lowZoomLod: false,
         },
       };
     });
@@ -214,7 +206,6 @@ export function markOffscreenNonLiveFlowNodes({
 
   const offscreenIds = new Set<string>();
   const contentHiddenIds = new Set<string>();
-  const lowZoomLodIds = new Set<string>();
 
   if (dragActive && resolvedPreviousById) {
     for (const model of layoutNodes) {
@@ -227,9 +218,6 @@ export function markOffscreenNonLiveFlowNodes({
       const prevNode = resolvedPreviousById.get(`session-${model.id}`);
       if (!prevNode) {
         continue;
-      }
-      if (model.expanded && prevNode.data?.lowZoomLod) {
-        lowZoomLodIds.add(model.id);
       }
       if (isLiveCanvasNode(model, runningSessionIds)) {
         if (model.expanded && prevNode.data?.contentHidden) {
@@ -289,15 +277,6 @@ export function markOffscreenNonLiveFlowNodes({
       }
 
       const prevNode = resolvedPreviousById?.get(`session-${model.id}`);
-      if (model.expanded) {
-        const wasLowZoomLod = Boolean(prevNode?.data?.lowZoomLod);
-        const nextLowZoomLod = wasLowZoomLod
-          ? viewport.zoom < CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD
-          : viewport.zoom < CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD;
-        if (nextLowZoomLod) {
-          lowZoomLodIds.add(model.id);
-        }
-      }
 
       if (isLiveCanvasNode(model, runningSessionIds)) {
         if (!model.expanded) {
@@ -334,11 +313,9 @@ export function markOffscreenNonLiveFlowNodes({
     const nextContentHidden = instanceId
       ? contentHiddenIds.has(instanceId)
       : false;
-    const nextLowZoomLod = instanceId ? lowZoomLodIds.has(instanceId) : false;
     if (
       Boolean(node.data?.offscreen) === nextOffscreen &&
-      Boolean(node.data?.contentHidden) === nextContentHidden &&
-      Boolean(node.data?.lowZoomLod) === nextLowZoomLod
+      Boolean(node.data?.contentHidden) === nextContentHidden
     ) {
       return node;
     }
@@ -347,7 +324,6 @@ export function markOffscreenNonLiveFlowNodes({
       prevMarked &&
       Boolean(prevMarked.data?.offscreen) === nextOffscreen &&
       Boolean(prevMarked.data?.contentHidden) === nextContentHidden &&
-      Boolean(prevMarked.data?.lowZoomLod) === nextLowZoomLod &&
       prevMarked.position.x === node.position.x &&
       prevMarked.position.y === node.position.y &&
       prevMarked.width === node.width &&
@@ -378,7 +354,6 @@ export function markOffscreenNonLiveFlowNodes({
         ...node.data,
         offscreen: nextOffscreen,
         contentHidden: nextContentHidden,
-        lowZoomLod: nextLowZoomLod,
       },
     };
   });

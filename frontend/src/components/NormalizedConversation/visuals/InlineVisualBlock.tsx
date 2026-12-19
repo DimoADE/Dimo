@@ -26,6 +26,7 @@ import { buildGeneratedVisualPath } from '@/lib/conversation-rendering/visuals/s
 import type { VisualCspMode } from '@/lib/conversation-rendering/visuals/visualCsp';
 import {
   extractStaticAnchorUrls,
+  hasLocalVisualImageReferences,
   inlineLocalVisualImages,
 } from '@/lib/conversation-rendering/visuals/visualImages';
 import { isCompleteHtmlDocument } from '@/lib/conversation-rendering/visuals/visualShell';
@@ -236,25 +237,33 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
 
   const rawHtml = suppliedCode ?? loadedFileCode ?? '';
 
-  // Inline code (no local file path) is prepared synchronously with zero effect hop.
+  const needsAsyncImageInlining = useMemo(
+    () =>
+      Boolean(suppliedFilePath) ||
+      hasLocalVisualImageReferences(rawHtml, suppliedFilePath, workspacePath),
+    [rawHtml, suppliedFilePath, workspacePath]
+  );
+
+  // Inline code without local images is prepared synchronously with zero effect hop.
   const inlinePrepared = useMemo<PreparedVisualState | null>(() => {
-    if (suppliedFilePath) return null;
+    if (needsAsyncImageInlining) return null;
     return {
       sourceHtml: rawHtml,
       html: rawHtml,
       cspMode: 'standard',
       staticAllowedLinks: extractStaticAnchorUrls(rawHtml),
     };
-  }, [rawHtml, suppliedFilePath]);
+  }, [needsAsyncImageInlining, rawHtml]);
 
-  // File-backed visuals resolve local images asynchronously and wait until ready
-  // before mounting the iframe, avoiding blank double-mounts.
+  // File-backed visuals and inline visuals with local image references resolve
+  // images asynchronously and wait until ready before mounting the iframe,
+  // avoiding blank double-mounts.
   const [filePrepared, setFilePrepared] = useState<PreparedVisualState | null>(
     null
   );
 
   useEffect(() => {
-    if (!suppliedFilePath || !hasBeenVisible || fileLoadState !== 'ready') {
+    if (!needsAsyncImageInlining || !hasBeenVisible || fileLoadState !== 'ready') {
       return;
     }
 
@@ -277,9 +286,16 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
     return () => {
       cancelled = true;
     };
-  }, [fileLoadState, hasBeenVisible, rawHtml, suppliedFilePath, workspacePath]);
+  }, [
+    fileLoadState,
+    hasBeenVisible,
+    needsAsyncImageInlining,
+    rawHtml,
+    suppliedFilePath,
+    workspacePath,
+  ]);
 
-  const prepared = suppliedFilePath ? filePrepared : inlinePrepared;
+  const prepared = needsAsyncImageInlining ? filePrepared : inlinePrepared;
   const isPreparedReady =
     Boolean(prepared) && prepared?.sourceHtml === rawHtml && hasBeenVisible;
 

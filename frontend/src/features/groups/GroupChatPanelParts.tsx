@@ -569,10 +569,16 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
   const [promotedLive, setPromotedLive] = useState(false);
-  const liveActive = isRecent || keepLive || promotedLive;
-  const liveTimeline = useConversationTimeline(turn.conversationId, {
-    active: liveActive,
-  });
+  const staticFallbackText =
+    typeof turn.fallbackContent === 'string' ? turn.fallbackContent : null;
+  const hasStaticFallback = staticFallbackText !== null;
+  const liveActive = !hasStaticFallback && (isRecent || keepLive || promotedLive);
+  const liveTimeline = useConversationTimeline(
+    hasStaticFallback ? null : turn.conversationId,
+    {
+      active: liveActive,
+    }
+  );
 
   const [respondingPermissionId, setRespondingPermissionId] = useState<
     string | null
@@ -591,13 +597,16 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   );
 
   const liveReply = useMemo(
-    () => extractReplyFromTimeline(liveTimeline.timeline, turn.turnId),
-    [liveTimeline.timeline, turn.turnId]
+    () =>
+      hasStaticFallback
+        ? null
+        : extractReplyFromTimeline(liveTimeline.timeline, turn.turnId),
+    [hasStaticFallback, liveTimeline.timeline, turn.turnId]
   );
 
   const detailQuery = useQuery({
     queryKey: ['group_v2', 'member_turn_detail', turn.conversationId],
-    enabled: Boolean(turn.conversationId && !liveReply),
+    enabled: Boolean(!hasStaticFallback && turn.conversationId && !liveReply),
     staleTime: 10_000,
     retry: false,
     queryFn: async () => {
@@ -608,19 +617,28 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
     },
   });
 
-  const reply = useMemo(() => {
+  const reply = useMemo<ExtractedMemberReply | null>(() => {
+    if (staticFallbackText !== null) {
+      return {
+        text: staticFallbackText,
+        streaming: false,
+        terminal: true,
+      };
+    }
     if (liveReply) return liveReply;
     return extractReplyFromDetail(detailQuery.data, turn.turnId);
-  }, [detailQuery.data, liveReply, turn.turnId]);
+  }, [detailQuery.data, liveReply, staticFallbackText, turn.turnId]);
 
   const effectiveSideRows = useMemo<readonly TimelineRow[]>(() => {
+    if (hasStaticFallback) return [];
     if (liveTimeline.sideRows.length > 0) {
       return liveTimeline.sideRows;
     }
     return detailQuery.data?.timeline?.rows ?? [];
-  }, [detailQuery.data?.timeline?.rows, liveTimeline.sideRows]);
+  }, [detailQuery.data?.timeline?.rows, hasStaticFallback, liveTimeline.sideRows]);
 
   const turnErrorMessage = useMemo<string | null>(() => {
+    if (hasStaticFallback) return null;
     const fromLive = findTurnErrorInRows(liveTimeline.sideRows, turn.turnId);
     if (fromLive.found) {
       return (
@@ -639,7 +657,13 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
       );
     }
     return null;
-  }, [detailQuery.data?.timeline?.rows, liveTimeline.sideRows, t, turn.turnId]);
+  }, [
+    detailQuery.data?.timeline?.rows,
+    hasStaticFallback,
+    liveTimeline.sideRows,
+    t,
+    turn.turnId,
+  ]);
 
   const pendingPermissions = useMemo<ConversationPermissionView[]>(() => {
     if (!isLatestForConversation) return [];
@@ -800,7 +824,8 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
     onStatusChange?.(turnKey, phase, liveActive);
   }, [liveActive, onStatusChange, phase, turnKey]);
 
-  const botLabel = bot?.name ?? turn.botId;
+  const botLabel =
+    bot?.name ?? (turn.fallbackSenderName?.trim() || turn.botId);
   const avatar = useMemo(() => {
     void avatarVersion;
     return getBotAvatar(turn.botId, botLabel);
@@ -887,7 +912,7 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
                 </span>
               </span>
             ) : null}
-            {onNavigateToBot ? (
+            {onNavigateToBot && (!hasStaticFallback || Boolean(bot)) ? (
               <button
                 type="button"
                 aria-label={t('groups.chat.openBot', { name: botLabel })}

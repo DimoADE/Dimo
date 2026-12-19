@@ -6,12 +6,40 @@ import {
 } from './filePaths';
 
 describe('filePaths', () => {
-  it('recognizes Windows drive, POSIX, and UNC absolute paths', () => {
+  it('recognizes Windows drive, POSIX, UNC, home, and file:// absolute paths', () => {
     expect(isAbsoluteFilePath('E:\\0A\\AI助理\\note.md')).toBe(true);
     expect(isAbsoluteFilePath('E:/0A/AI助理/note.md')).toBe(true);
     expect(isAbsoluteFilePath('/workspace/note.md')).toBe(true);
     expect(isAbsoluteFilePath('\\\\server\\share\\note.md')).toBe(true);
+    expect(isAbsoluteFilePath('//server/share/图片.png')).toBe(true);
+    expect(isAbsoluteFilePath('~/Desktop/测试.png')).toBe(true);
+    expect(isAbsoluteFilePath('file:///E:/外部/%E5%9B%BE%E7%89%87.png')).toBe(
+      true
+    );
     expect(isAbsoluteFilePath('生财航海/AI助理/note.md')).toBe(false);
+  });
+
+  it('normalizes file:// URLs, home paths, and UNC paths without prepending rootPath', () => {
+    expect(
+      resolveFilePathFromRoot(
+        'file:///E:/Outside%20Notes/%E6%B5%8B%E8%AF%95.png',
+        'C:\\workspace\\project'
+      )
+    ).toBe('E:/Outside Notes/测试.png');
+
+    expect(
+      resolveFilePathFromRoot(
+        '~/Desktop/../Pictures/测试.png',
+        'C:\\workspace\\project'
+      )
+    ).toBe('~/Pictures/测试.png');
+
+    expect(
+      resolveFilePathFromRoot(
+        '//server/share/sub/../测试.png',
+        'C:\\workspace\\project'
+      )
+    ).toBe('\\\\server\\share\\测试.png');
   });
 
   it('normalizes dot and parent segments when resolving relative paths from root', () => {

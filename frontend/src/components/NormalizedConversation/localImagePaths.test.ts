@@ -42,10 +42,22 @@ describe('resolveLocalMarkdownImagePath', () => {
     ).toBe('/tmp/outside/100%_done.png');
   });
 
-  it('resolves arbitrary non-project absolute paths and ignores remote URLs', () => {
+  it('resolves arbitrary non-project absolute, home, and UNC paths and ignores remote URLs', () => {
     expect(resolveLocalMarkdownImagePath('D:/External/sub/../cover.jpg')).toBe(
       'D:/External/cover.jpg'
     );
+    expect(
+      resolveLocalMarkdownImagePath(
+        '~/Desktop/%E6%B5%8B%E8%AF%95.png',
+        'C:/workspace/project'
+      )
+    ).toBe('~/Desktop/测试.png');
+    expect(
+      resolveLocalMarkdownImagePath(
+        '//server/share/%E5%A4%96%E9%83%A8/%E5%9B%BE.avif',
+        'C:/workspace/project'
+      )
+    ).toBe('\\\\server\\share\\外部\\图.avif');
     expect(
       resolveLocalMarkdownImagePath('https://example.com/a.png', '/tmp/outside')
     ).toBeNull();

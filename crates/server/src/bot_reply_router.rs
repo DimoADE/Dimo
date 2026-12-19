@@ -69,6 +69,8 @@ pub(crate) async fn reconcile_pending_group_wake_turns(
             bot_id: entry.bot_id.clone(),
             conversation_id: entry.conversation_id.to_string(),
             turn_id: turn_id.to_string(),
+            fallback_content: None,
+            fallback_sender_name: None,
         };
         if let Ok(dispatched_json) = serde_json::to_string(&vec![turn_row]) {
             let _ = sqlx::query(

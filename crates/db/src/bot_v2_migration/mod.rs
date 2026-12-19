@@ -154,6 +154,10 @@ pub struct DbMigrationReport {
     pub migrated_groups: usize,
     pub skipped_groups: usize,
     pub migrated_memberships: usize,
+    #[serde(default)]
+    pub migrated_group_chat_messages: usize,
+    #[serde(default)]
+    pub migrated_group_member_conversations: usize,
     pub preserved_conversation_links: usize,
     pub bot_mappings: Vec<MigratedBotRecord>,
     pub group_mappings: Vec<MigratedGroupRecord>,
@@ -1210,6 +1214,9 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
         warnings,
     })
 }
+
+mod group_chat;
+pub use group_chat::LEGACY_GROUP_CHAT_MIGRATED_KEY;
 
 mod helpers;
 #[allow(unused_imports)]

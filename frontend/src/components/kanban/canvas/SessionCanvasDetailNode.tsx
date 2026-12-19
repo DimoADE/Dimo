@@ -1,26 +1,13 @@
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type MouseEvent,
-} from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   NodeResizer,
   type Node,
   type NodeProps,
   type NodeResizerProps,
 } from '@xyflow/react';
-import { AlertCircle, Minimize2, X } from 'lucide-react';
+import { Minimize2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SessionMonitorCard } from '@/components/kanban/session-hub/SessionMonitorCard';
-import {
-  formatTimeAgo,
-  sessionAttentionKind,
-  sessionSlotHue,
-} from '@/components/kanban/session-hub/utils';
 import {
   WorkspaceTabIcon,
   type WorkspaceTabParams,
@@ -32,7 +19,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import { resolveBuiltinPanelTitle } from '@/lib/builtinPanelTitles';
 import { cn } from '@/lib/utils';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
@@ -54,7 +40,6 @@ export interface SessionCanvasDetailData {
   instanceId?: string;
   offscreen?: boolean;
   contentHidden?: boolean;
-  lowZoomLod?: boolean;
   slotIndex?: number | null;
   panelId?: string;
   panelComponent?: string;
@@ -67,154 +52,6 @@ export type SessionCanvasDetailFlowNode = Node<
   SessionCanvasDetailData,
   'sessionDetail'
 >;
-
-interface SessionCanvasLowZoomFacadeProps {
-  session: KanbanProjectSessionRecord;
-  slotIndex: number | null;
-  onResetSize: () => void;
-  onCollapse: () => void;
-  onHeaderContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-}
-
-const SessionCanvasLowZoomFacade = memo(function SessionCanvasLowZoomFacade({
-  session,
-  slotIndex,
-  onResetSize,
-  onCollapse,
-  onHeaderContextMenu,
-}: SessionCanvasLowZoomFacadeProps) {
-  const { t } = useTranslation(['tasks', 'common']);
-  const attention = sessionAttentionKind(session);
-  const canvasSlotHue =
-    typeof slotIndex === 'number' ? sessionSlotHue(slotIndex) : null;
-  const resetSizeLabel = t('hubCanvas.resetCardSize');
-  const collapseLabel = t('hubCanvas.collapseCard');
-
-  return (
-    <div
-      data-testid="canvas-session-low-zoom-lod"
-      data-canvas-low-zoom-lod="true"
-      className={cn(
-        'canvas-session-window flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border bg-[var(--surface-card-strong)] transition-colors',
-        attention === 'running' && 'is-running',
-        attention === 'review' && 'is-reviewing',
-        canvasSlotHue && 'canvas-window-slotted'
-      )}
-      style={
-        canvasSlotHue
-          ? ({
-              '--canvas-window-slot': canvasSlotHue,
-              backgroundColor: `hsl(${canvasSlotHue} / 0.14)`,
-            } as CSSProperties)
-          : undefined
-      }
-    >
-      <div
-        data-testid="canvas-node-header"
-        className={cn(
-          'flex h-8 shrink-0 items-center justify-between gap-2 px-2.5',
-          `${DRAG_HANDLE_CLASS} cursor-grab active:cursor-grabbing`
-        )}
-        onContextMenu={onHeaderContextMenu}
-        onDoubleClick={(event) => {
-          if ((event.target as HTMLElement | null)?.closest('.nodrag')) {
-            return;
-          }
-          event.stopPropagation();
-          onCollapse();
-        }}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <Badge
-            variant="secondary"
-            className="h-5 min-w-0 max-w-full shrink rounded-lg border-transparent bg-[var(--surface-control)] px-2 text-xs font-semibold text-[var(--text-strong)] hover:bg-[var(--surface-control)]"
-            title={session.fullName}
-          >
-            <span className="truncate">{session.fullName}</span>
-          </Badge>
-          {session.isErrored ? (
-            <span className="session-monitor-error-badge inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none">
-              <AlertCircle className="h-3 w-3" />
-              {t('hubMonitor.failed')}
-            </span>
-          ) : null}
-          {session.branch ? (
-            <span className="truncate text-[11px] text-muted-foreground">
-              {session.branch}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="mr-0.5 shrink-0 text-xs text-muted-foreground">
-            {formatTimeAgo(session.updatedAt)}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="nodrag nopan h-6 w-6 bg-transparent shadow-none hover:bg-transparent"
-            aria-label={resetSizeLabel}
-            title={resetSizeLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              onResetSize();
-            }}
-            onDoubleClick={(event) => event.stopPropagation()}
-          >
-            <Minimize2 className="h-3.5 w-3.5" strokeWidth={2.25} />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="nodrag nopan h-6 w-6 rounded-full text-muted-foreground hover:bg-background/40 hover:text-foreground"
-            aria-label={collapseLabel}
-            title={collapseLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCollapse();
-            }}
-            onDoubleClick={(event) => event.stopPropagation()}
-          >
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      <div
-        data-testid="canvas-session-lod-body"
-        className="canvas-session-thread flex min-h-0 flex-1 w-full flex-col justify-between gap-4 overflow-hidden rounded-t-xl bg-background p-5"
-      >
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center gap-2">
-            <span
-              className={cn(
-                'h-2.5 w-2.5 shrink-0 rounded-full',
-                session.isErrored
-                  ? 'bg-destructive'
-                  : attention === 'running'
-                    ? 'bg-emerald-500'
-                    : attention === 'review'
-                      ? 'bg-amber-500'
-                      : 'bg-muted-foreground/45'
-              )}
-            />
-            <span className="truncate text-sm font-medium text-foreground/85">
-              {session.fullName}
-            </span>
-          </div>
-          <div className="flex flex-col gap-2.5 opacity-60">
-            <div className="h-3 w-3/4 rounded-md bg-muted" />
-            <div className="h-3 w-1/2 rounded-md bg-muted" />
-            <div className="h-3 w-2/3 rounded-md bg-muted" />
-          </div>
-        </div>
-        <div className="h-10 w-full rounded-lg border border-border/40 bg-muted/30" />
-      </div>
-    </div>
-  );
-});
 
 interface SessionCanvasDetailNodeContentProps
   extends NodeProps<SessionCanvasDetailFlowNode> {
@@ -290,7 +127,6 @@ function SessionCanvasDetailNodeContent({
   }, [instanceId]);
   const isProtected = Boolean(selected) || hasFocusWithin;
   const isContentHidden = Boolean(data.contentHidden && !isProtected);
-  const isLowZoomLod = Boolean(data.lowZoomLod && !isProtected);
 
   if (data.panelComponent) {
     const isCollaborationSpacePanel =
@@ -309,7 +145,6 @@ function SessionCanvasDetailNodeContent({
         className="group/canvas-node canvas-board-units relative h-full w-full cursor-auto select-text"
         data-canvas-node-id={instanceId}
         data-canvas-content-hidden={isContentHidden ? 'true' : undefined}
-        data-canvas-low-zoom-lod={isLowZoomLod ? 'true' : undefined}
         data-testid={`canvas-panel-window-${data.panelComponent}`}
         onPointerDownCapture={handlePanelPointerDownCapture}
       >
@@ -413,7 +248,6 @@ function SessionCanvasDetailNodeContent({
 
           <div
             data-testid="canvas-panel-body-wrapper"
-            data-canvas-content-hidden={isLowZoomLod ? 'true' : undefined}
             className="nowheel nopan canvas-session-thread min-h-0 flex-1 w-full overflow-hidden rounded-t-xl bg-background"
           >
             <CanvasNodeSurfaceContext.Provider value={surfaceInfo}>
@@ -467,25 +301,15 @@ function SessionCanvasDetailNodeContent({
         onResize={handleResize}
         onResizeEnd={handleResizeEnd}
       />
-      {isLowZoomLod ? (
-        <SessionCanvasLowZoomFacade
-          session={session}
-          slotIndex={slotIndex}
-          onResetSize={handleResetCardSize}
-          onCollapse={handleCollapseCard}
-          onHeaderContextMenu={openContextMenu}
-        />
-      ) : (
-        <SessionMonitorCard
-          session={session}
-          variant="canvas"
-          selected={selected}
-          slotIndex={slotIndex}
-          onZoom={handleResetCardSize}
-          onClose={handleCollapseCard}
-          onHeaderContextMenu={openContextMenu}
-        />
-      )}
+      <SessionMonitorCard
+        session={session}
+        variant="canvas"
+        selected={selected}
+        slotIndex={slotIndex}
+        onZoom={handleResetCardSize}
+        onClose={handleCollapseCard}
+        onHeaderContextMenu={openContextMenu}
+      />
       {contextMenuElement}
     </div>
   );
@@ -556,7 +380,6 @@ export const SessionCanvasDetailNode = memo(
     previous.data.instanceId === next.data.instanceId &&
     previous.data.offscreen === next.data.offscreen &&
     previous.data.contentHidden === next.data.contentHidden &&
-    previous.data.lowZoomLod === next.data.lowZoomLod &&
     previous.data.slotIndex === next.data.slotIndex &&
     previous.data.panelId === next.data.panelId &&
     previous.data.panelComponent === next.data.panelComponent &&

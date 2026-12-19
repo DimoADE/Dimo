@@ -334,7 +334,7 @@ export function WorkspaceTabIcon({
     return (
       <span
         className={cn(
-          'workspace-tab-icon inline-flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden',
+          'workspace-tab-icon inline-flex h-4 w-4 shrink-0 items-center justify-center',
           className
         )}
         data-tab-icon="file"

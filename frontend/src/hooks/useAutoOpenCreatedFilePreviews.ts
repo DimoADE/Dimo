@@ -4,7 +4,10 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/components/ui/toast';
 import { resolveFileTreeAbsolutePath } from '@/components/file-tree/file-tree-utils';
 import { usePanelActions } from '@/hooks/usePanelActions';
-import { subscribeFileTreeChanges } from '@/lib/fileTreeChangeStream';
+import {
+  normalizeWatchedPath,
+  subscribeFileTreeChanges,
+} from '@/lib/fileTreeChangeStream';
 import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import { isAutoPreviewPath } from '@/utils/filePreviewKind';
 
@@ -13,6 +16,13 @@ import { isAutoPreviewPath } from '@/utils/filePreviewKind';
  * directory of pages should not bury the tabs the user was working in.
  */
 export const MAX_AUTO_OPENED_PREVIEWS = 3;
+
+function watchedRootKey(path: string): string {
+  const normalized = normalizeWatchedPath(path);
+  return /^[a-zA-Z]:(?:\/|$)/.test(normalized)
+    ? normalized.toLowerCase()
+    : normalized;
+}
 
 function isEditableElementFocused(): boolean {
   if (typeof document === 'undefined') {
@@ -87,7 +97,17 @@ export function useAutoOpenCreatedFilePreviews({
     }
     const opened = openedRef.current.paths;
 
+    const expectedRootKey = watchedRootKey(rootPath);
+
     return subscribeFileTreeChanges(rootPath, (change) => {
+      if (
+        watchedRootKey(change.root_path) !== expectedRootKey ||
+        watchedRootKey(useFileTreeStore.getState().rootPath ?? '') !==
+          expectedRootKey
+      ) {
+        return;
+      }
+
       const candidates = (change.added_paths ?? [])
         .filter(isAutoPreviewPath)
         .map((relativePath) =>

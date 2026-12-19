@@ -27,7 +27,9 @@ use db::models::{
     workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
 };
 use deployment::Deployment;
-pub(crate) use files::{resolve_canonical_sandbox_candidate, sanitize_absolute};
+pub(crate) use files::{
+    percent_decode_utf8, resolve_canonical_sandbox_candidate, sanitize_absolute,
+};
 pub(crate) use repos::{RepoIdArgs, RepoWorktreeArgs};
 use serde::Deserialize;
 use serde_json::Value;
@@ -97,9 +99,7 @@ impl ServerApplicationDomains {
             DomainCommand::WorkspacePreflightBundle => {
                 Box::pin(self.preflight_workspace_bundle(args))
             }
-            DomainCommand::WorkspaceAddLinkedRepo => {
-                Box::pin(self.add_workspace_linked_repo(args))
-            }
+            DomainCommand::WorkspaceAddLinkedRepo => Box::pin(self.add_workspace_linked_repo(args)),
             DomainCommand::WorkspaceRepoStatuses => {
                 Box::pin(self.get_workspace_repo_statuses(args))
             }

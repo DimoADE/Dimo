@@ -85,6 +85,8 @@ struct UiOpenFileArgs {
     column: Option<u32>,
     #[serde(default, alias = "workspace_id")]
     workspace_id: Option<String>,
+    #[serde(default, alias = "project_id")]
+    project_id: Option<String>,
     #[serde(default)]
     focus: Option<bool>,
 }
@@ -97,6 +99,8 @@ struct UiOpenDiffArgs {
     staged: Option<bool>,
     #[serde(default, alias = "workspace_id")]
     workspace_id: Option<String>,
+    #[serde(default, alias = "project_id")]
+    project_id: Option<String>,
     #[serde(default)]
     focus: Option<bool>,
 }
@@ -108,6 +112,8 @@ struct UiOpenChangedFilesArgs {
     mode: Option<String>,
     #[serde(default, alias = "workspace_id")]
     workspace_id: Option<String>,
+    #[serde(default, alias = "project_id")]
+    project_id: Option<String>,
     #[serde(default)]
     focus: Option<bool>,
 }
@@ -521,6 +527,28 @@ impl ServerApplicationDomains {
         }))
     }
 
+    async fn resolve_intent_project_id(
+        &self,
+        explicit_project_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Option<String> {
+        if let Some(project_id) = explicit_project_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return Some(project_id.to_owned());
+        }
+        let ws_uuid = workspace_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(|value| Uuid::parse_str(value).ok())?;
+        Workspace::find_by_id(&self.pool, ws_uuid)
+            .await
+            .ok()
+            .flatten()
+            .map(|workspace| workspace.project_id.to_string())
+    }
+
     /// `ui.open_file`: Broadcasts a Workbench UI intent event to open a file tab.
     pub(crate) async fn ui_open_file(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: UiOpenFileArgs = parse(args)?;
@@ -536,6 +564,9 @@ impl ServerApplicationDomains {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let project_id = self
+            .resolve_intent_project_id(args.project_id.as_deref(), workspace_id.as_deref())
+            .await;
         let focus = args.focus.unwrap_or(false);
 
         let intent = json!({
@@ -544,6 +575,7 @@ impl ServerApplicationDomains {
             "line": args.line,
             "column": args.column,
             "workspaceId": workspace_id,
+            "projectId": project_id,
             "focus": focus,
         });
         self.events.emit(WORKBENCH_UI_INTENT_EVENT, intent);
@@ -554,6 +586,7 @@ impl ServerApplicationDomains {
             "line": args.line,
             "column": args.column,
             "workspaceId": workspace_id,
+            "projectId": project_id,
             "focus": focus,
         }))
     }
@@ -574,6 +607,9 @@ impl ServerApplicationDomains {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let project_id = self
+            .resolve_intent_project_id(args.project_id.as_deref(), workspace_id.as_deref())
+            .await;
         let focus = args.focus.unwrap_or(false);
 
         let intent = json!({
@@ -581,6 +617,7 @@ impl ServerApplicationDomains {
             "path": path,
             "staged": staged,
             "workspaceId": workspace_id,
+            "projectId": project_id,
             "focus": focus,
         });
         self.events.emit(WORKBENCH_UI_INTENT_EVENT, intent);
@@ -590,6 +627,7 @@ impl ServerApplicationDomains {
             "path": path,
             "staged": staged,
             "workspaceId": workspace_id,
+            "projectId": project_id,
             "focus": focus,
         }))
     }
@@ -648,11 +686,15 @@ impl ServerApplicationDomains {
         };
 
         let workspace_id_str = resolved_ws_id.map(|id| id.to_string());
+        let project_id = self
+            .resolve_intent_project_id(args.project_id.as_deref(), workspace_id_str.as_deref())
+            .await;
         let intent = json!({
             "kind": "open_changed_files",
             "mode": mode,
             "files": files,
             "workspaceId": workspace_id_str,
+            "projectId": project_id,
             "focus": focus,
         });
         self.events.emit(WORKBENCH_UI_INTENT_EVENT, intent);
@@ -662,6 +704,7 @@ impl ServerApplicationDomains {
             "mode": mode,
             "files": files,
             "workspaceId": workspace_id_str,
+            "projectId": project_id,
             "focus": focus,
         }))
     }

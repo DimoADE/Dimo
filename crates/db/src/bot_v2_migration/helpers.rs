@@ -842,11 +842,22 @@ pub async fn migrate_legacy_db_with_options(
         });
     }
 
+    super::group_chat::migrate_legacy_group_chat_history(
+        pool,
+        &snapshot,
+        &legacy_to_v2_bot_id,
+        &mut report,
+        dry_run,
+    )
+    .await?;
+
     report.already_migrated = snapshot.already_completed
         && report.migrated_bots == 0
         && report.migrated_groups == 0
         && report.migrated_memberships == 0
-        && report.deduplicated_bots == 0;
+        && report.deduplicated_bots == 0
+        && report.migrated_group_chat_messages == 0
+        && report.migrated_group_member_conversations == 0;
 
     if !dry_run && write_completion_marker {
         mark_migration_run_completed(
@@ -857,6 +868,8 @@ pub async fn migrate_legacy_db_with_options(
                 "lastRunMigratedBots": report.migrated_bots,
                 "lastRunDeduplicatedBots": report.deduplicated_bots,
                 "lastRunMigratedGroups": report.migrated_groups,
+                "lastRunMigratedGroupChatMessages": report.migrated_group_chat_messages,
+                "lastRunMigratedGroupMemberConversations": report.migrated_group_member_conversations,
                 "preservedConversationLinks": report.preserved_conversation_links,
             }),
         )

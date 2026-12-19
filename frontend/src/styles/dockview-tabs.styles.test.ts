@@ -293,4 +293,36 @@ describe('workspace tab strip chrome', () => {
       '--dv-drag-over-background-color'
     );
   });
+
+  it('sizes workspace tab file icons to match their container without clipping HTML or SVG icons', () => {
+    const icon = declarationsFor(
+      "[class*='dockview-theme-ayu'] .workspace-tab-icon"
+    );
+    const fileIcon = declarationsFor(
+      "[class*='dockview-theme-ayu'] .workspace-tab-icon > img, [class*='dockview-theme-ayu'] .workspace-tab-icon > .file-icon"
+    );
+    const fileIconSvg = declarationsFor(
+      "[class*='dockview-theme-ayu'] .workspace-tab-icon > .file-icon > svg"
+    );
+    const ghostIcon = declarationsFor(
+      '.workspace-tab-drag-ghost .workspace-tab-icon'
+    );
+    const ghostFileIcon = declarationsFor(
+      '.workspace-tab-drag-ghost .workspace-tab-icon > img, .workspace-tab-drag-ghost .workspace-tab-icon > .file-icon'
+    );
+
+    expect(icon.width?.value).toBe('16px');
+    expect(icon.height?.value).toBe('16px');
+    expect(icon.flex?.value).toBe('0 0 16px');
+    expect(icon.overflow?.value).toBe('visible');
+    expect(fileIcon.width?.value).toBe('100%');
+    expect(fileIcon.height?.value).toBe('100%');
+    expect(fileIconSvg.width?.value).toBe('100%');
+    expect(fileIconSvg.height?.value).toBe('100%');
+    expect(ghostIcon.width?.value).toBe('16px');
+    expect(ghostIcon.height?.value).toBe('16px');
+    expect(ghostIcon.overflow?.value).toBe('visible');
+    expect(ghostFileIcon.width?.value).toBe('100%');
+    expect(ghostFileIcon.height?.value).toBe('100%');
+  });
 });

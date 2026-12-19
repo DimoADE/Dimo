@@ -62,6 +62,15 @@ describe('resolveUserMessageImageFilesystemPath', () => {
     ).toBe('/Users/me/proj/.vibe-images/screen.png');
   });
 
+  it('decodes percent-encoded Chinese .vibe-images filenames', () => {
+    expect(
+      resolveUserMessageImageFilesystemPath({
+        imagePath: '.vibe-images/uuid_%E6%B5%8B%E8%AF%95%E5%9B%BE.png',
+        workspacePath: 'C:\\Users\\me\\proj',
+      })
+    ).toBe('C:\\Users\\me\\proj\\.vibe-images\\uuid_测试图.png');
+  });
+
   it('loads the first filesystem path that hostFileSrc can read', async () => {
     const load = vi.fn(async (path: string) => {
       if (path.includes('.vibe-images')) {

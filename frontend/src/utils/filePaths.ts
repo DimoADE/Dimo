@@ -1,8 +1,55 @@
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
+
+export function isHomeRelativeFilePath(path: string): boolean {
+  return path === '~' || path.startsWith('~/') || path.startsWith('~\\');
+}
+
+export function normalizeLocalFilePathInput(filePath: string): string {
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    return filePath;
+  }
+
+  if (/^file:\/\//i.test(trimmed)) {
+    const withoutQueryOrHash = trimmed.replace(/[?#].*$/, '');
+    const uncFileUrlMatch = /^file:\/\/(?!\/|localhost(?:\/|$))([^/?#]+)(\/.*)?$/i.exec(
+      withoutQueryOrHash
+    );
+    if (uncFileUrlMatch) {
+      const host = safeDecodeURIComponent(uncFileUrlMatch[1] ?? '');
+      const rest = safeDecodeURIComponent(uncFileUrlMatch[2] ?? '').replace(
+        /^\/+/,
+        ''
+      );
+      return rest
+        ? `\\\\${host}\\${rest.replaceAll('/', '\\')}`
+        : `\\\\${host}`;
+    }
+    const withoutScheme = withoutQueryOrHash.replace(
+      /^file:\/\/(?:localhost)?/i,
+      ''
+    );
+    const decoded = safeDecodeURIComponent(withoutScheme);
+    // On Windows, `file:///E:/path/img.png` leaves a leading slash before the drive letter.
+    return decoded.replace(/^\/+([a-zA-Z]:[\\/])/, '$1');
+  }
+
+  // Forward-slash UNC path (`//server/share/...`) -> native `\\server\share\...`
+  if (/^\/\/[^/]+\/[^/]+/.test(trimmed)) {
+    return `\\\\${trimmed.slice(2).replaceAll('/', '\\')}`;
+  }
+
+  return trimmed;
+}
+
 export function isAbsoluteFilePath(path: string): boolean {
   return (
     /^[a-zA-Z]:[\\/]/.test(path) ||
     path.startsWith('\\\\') ||
-    path.startsWith('/')
+    path.startsWith('//') ||
+    path.startsWith('/') ||
+    isHomeRelativeFilePath(path) ||
+    /^file:\/\//i.test(path)
   );
 }
 
@@ -24,6 +71,9 @@ function collapseDotSegments(inputPath: string, separator: '\\' | '/'): string {
       prefix = `\\\\${uncMatch[1]}\\${uncMatch[2]}\\`;
       rest = rest.slice(uncMatch[0].length);
     }
+  } else if (rest.startsWith('~/') || rest.startsWith('~\\')) {
+    prefix = `~${separator}`;
+    rest = rest.slice(2);
   } else if (rest.startsWith('/')) {
     prefix = '/';
     rest = rest.replace(/^\/+/, '');
@@ -70,24 +120,25 @@ export function resolveFilePathFromRoot(
   filePath: string,
   rootPath: string | null | undefined
 ): string {
-  if (isAbsoluteFilePath(filePath)) {
-    if (!/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(filePath)) {
-      return filePath;
+  const normalizedInput = normalizeLocalFilePathInput(filePath);
+  if (isAbsoluteFilePath(normalizedInput)) {
+    if (!/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(normalizedInput)) {
+      return normalizedInput;
     }
-    const separator = filePath.includes('\\') ? '\\' : '/';
-    return collapseDotSegments(filePath, separator);
+    const separator = normalizedInput.includes('\\') ? '\\' : '/';
+    return collapseDotSegments(normalizedInput, separator);
   }
 
   if (!rootPath) {
-    return filePath;
+    return normalizedInput;
   }
 
   const usesWindowsSeparator = rootPath.includes('\\');
   const separator = usesWindowsSeparator ? '\\' : '/';
   const base = rootPath.replace(/[\\/]+$/, '');
   const normalizedRelative = usesWindowsSeparator
-    ? filePath.replaceAll('/', '\\')
-    : filePath;
+    ? normalizedInput.replaceAll('/', '\\')
+    : normalizedInput;
   const joined = `${base}${separator}${normalizedRelative}`;
 
   if (!/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(normalizedRelative)) {

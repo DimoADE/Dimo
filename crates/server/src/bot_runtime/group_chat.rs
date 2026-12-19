@@ -254,6 +254,8 @@ impl BotRuntime {
                             bot_id: sent.bot_id.clone(),
                             conversation_id: sent.conversation_id,
                             turn_id: sent.turn_id,
+                            fallback_content: None,
+                            fallback_sender_name: None,
                         });
                         active_slot = Some(ActiveGroupTurnSlot {
                             conversation_id: conv_uuid,
@@ -659,6 +661,8 @@ impl BotRuntime {
                             bot_id: sent.bot_id,
                             conversation_id: sent.conversation_id,
                             turn_id: sent.turn_id,
+                            fallback_content: None,
+                            fallback_sender_name: None,
                         });
                         state.active_slot = Some(ActiveGroupTurnSlot {
                             conversation_id: conv_uuid,

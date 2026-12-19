@@ -632,11 +632,14 @@ export function GroupChatPanel({
 
   const promptContextMessages = useMemo<PromptEnhancementContextMessage[]>(
     () =>
-      entries.slice(-10).map((entry) => ({
-        role: 'user',
-        content: entry.content,
-        timestamp: entry.createdAt ?? null,
-      })),
+      entries
+        .filter((entry) => !entry.isInternalEvent && entry.content.trim().length > 0)
+        .slice(-10)
+        .map((entry) => ({
+          role: 'user',
+          content: entry.content,
+          timestamp: entry.createdAt ?? null,
+        })),
     [entries]
   );
 
@@ -949,7 +952,7 @@ export function GroupChatPanel({
     const map = new Map<string, number>();
     entries.forEach((entry, idx) => {
       for (const turn of entry.dispatchedTurns) {
-        if (turn.conversationId) {
+        if (turn.conversationId && typeof turn.fallbackContent !== 'string') {
           map.set(turn.conversationId, idx);
         }
       }

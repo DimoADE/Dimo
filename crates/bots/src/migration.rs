@@ -54,6 +54,10 @@ pub struct BotV2MigrationReport {
     pub migrated_groups: usize,
     pub skipped_groups: usize,
     #[serde(default)]
+    pub migrated_group_chat_messages: usize,
+    #[serde(default)]
+    pub migrated_group_member_conversations: usize,
+    #[serde(default)]
     pub migrated_connector_accounts: usize,
     #[serde(default)]
     pub skipped_connector_accounts: usize,
@@ -259,6 +263,8 @@ impl DefaultBotV2Migrator {
             skipped_bots: db_report.skipped_bots,
             migrated_groups: db_report.migrated_groups,
             skipped_groups: db_report.skipped_groups,
+            migrated_group_chat_messages: db_report.migrated_group_chat_messages,
+            migrated_group_member_conversations: db_report.migrated_group_member_conversations,
             warnings: db_report.warnings,
             ..Default::default()
         };

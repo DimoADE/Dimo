@@ -29,9 +29,12 @@ import {
   requeueDesktopOpenFiles,
   subscribeDesktopOpenFiles,
 } from '@/lib/desktopOpenFiles';
+import { useOptionalProject } from '@/contexts/ProjectContext';
+import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import { registerImagePreviewSource } from '@/lib/imagePreviewRegistry';
 import { getCanvasWorkspaceController } from '@/components/kanban/canvas/canvasWorkspaceBridge';
+import type { Project } from 'shared/types';
 import {
   buildDiffPreviewPanelId,
   buildImagePreviewPanelId,
@@ -107,6 +110,98 @@ function readDiffViewMode(
   const mode = readTrimmedString(record, 'diffViewMode', 'diff_view_mode');
   if (mode === 'inline' || mode === 'split') return mode;
   return undefined;
+}
+
+function normalizeComparablePath(path: string): string {
+  const normalized = normalizeFilePath(path);
+  return /^[a-zA-Z]:(?:\/|$)/.test(normalized)
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
+function isPathInsideDirectory(candidate: string, directory: string): boolean {
+  const normCandidate = normalizeComparablePath(candidate);
+  const normDir = normalizeComparablePath(directory);
+  if (!normCandidate || !normDir) return false;
+  return normCandidate === normDir || normCandidate.startsWith(`${normDir}/`);
+}
+
+export interface ActiveWorkbenchScope {
+  projectId: string | undefined;
+  project: Project | undefined;
+  projectsById: Record<string, Project>;
+  activeWorktreeId: string | null;
+}
+
+export function shouldHandleWorkbenchIntent(
+  payload: Record<string, unknown>,
+  resolvedPaths: readonly string[],
+  scope: ActiveWorkbenchScope,
+  currentRootPath: string | null
+): boolean {
+  const intentProjectId = readTrimmedString(payload, 'projectId', 'project_id');
+  if (intentProjectId && scope.projectId && intentProjectId !== scope.projectId) {
+    return false;
+  }
+
+  const intentWorkspaceId = readTrimmedString(
+    payload,
+    'workspaceId',
+    'workspace_id'
+  );
+  if (
+    intentWorkspaceId &&
+    scope.activeWorktreeId &&
+    intentWorkspaceId !== scope.activeWorktreeId &&
+    !(intentProjectId && scope.projectId && intentProjectId === scope.projectId)
+  ) {
+    return false;
+  }
+
+  const intentRoot = readTrimmedString(
+    payload,
+    'workspaceRoot',
+    'workspace_root',
+    'rootPath',
+    'root_path'
+  );
+  if (
+    intentRoot &&
+    currentRootPath &&
+    normalizeComparablePath(intentRoot) !==
+      normalizeComparablePath(currentRootPath)
+  ) {
+    return false;
+  }
+
+  if (scope.projectId && resolvedPaths.length > 0) {
+    const activeRoots = [
+      currentRootPath,
+      scope.project?.root_path?.trim() || null,
+    ].filter((root): root is string => Boolean(root));
+    const otherProjectRoots = Object.values(scope.projectsById)
+      .filter((item) => item.id !== scope.projectId)
+      .map((item) => item.root_path?.trim() || null)
+      .filter((root): root is string => Boolean(root));
+
+    if (otherProjectRoots.length > 0) {
+      for (const candidate of resolvedPaths) {
+        if (!isAbsoluteFilePath(candidate)) continue;
+        const insideActive = activeRoots.some((root) =>
+          isPathInsideDirectory(candidate, root)
+        );
+        if (insideActive) continue;
+        const insideOtherProject = otherProjectRoots.some((root) =>
+          isPathInsideDirectory(candidate, root)
+        );
+        if (insideOtherProject) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
 }
 
 function resolveIntentPath(rawPath: string): {
@@ -645,6 +740,21 @@ export function usePreviewAndDiffPanelActions(
     return subscribeDesktopOpenFiles(flushPendingOpenFiles);
   }, [apiRef, dockviewEpoch, openFilePreview]);
 
+  const projectContext = useOptionalProject();
+  const worktreeContext = useOptionalWorktree();
+  const activeScopeRef = useRef<ActiveWorkbenchScope>({
+    projectId: projectContext?.projectId,
+    project: projectContext?.project,
+    projectsById: projectContext?.projectsById ?? {},
+    activeWorktreeId: worktreeContext?.activeWorktreeId ?? null,
+  });
+  activeScopeRef.current = {
+    projectId: projectContext?.projectId,
+    project: projectContext?.project,
+    projectsById: projectContext?.projectsById ?? {},
+    activeWorktreeId: worktreeContext?.activeWorktreeId ?? null,
+  };
+
   const uiIntentActionsRef = useRef({
     openFilePreview,
     openDiffPreviewAtPath,
@@ -691,6 +801,16 @@ export function usePreviewAndDiffPanelActions(
             }
           : undefined;
       const { resolvedPath, defaultDisplayPath } = resolveIntentPath(rawPath);
+      if (
+        !shouldHandleWorkbenchIntent(
+          payload,
+          [resolvedPath],
+          activeScopeRef.current,
+          useFileTreeStore.getState().rootPath
+        )
+      ) {
+        return;
+      }
       const displayPath =
         readTrimmedString(payload, 'displayPath', 'display_path') ??
         defaultDisplayPath;
@@ -712,6 +832,16 @@ export function usePreviewAndDiffPanelActions(
 
       const focus = readBoolean(payload, 'focus', 'activate') ?? false;
       const { resolvedPath, defaultDisplayPath } = resolveIntentPath(rawPath);
+      if (
+        !shouldHandleWorkbenchIntent(
+          payload,
+          [resolvedPath],
+          activeScopeRef.current,
+          useFileTreeStore.getState().rootPath
+        )
+      ) {
+        return;
+      }
       const displayPath =
         readTrimmedString(payload, 'displayPath', 'display_path') ??
         defaultDisplayPath;
@@ -741,6 +871,7 @@ export function usePreviewAndDiffPanelActions(
 
     const handleOpenChangedFilesIntent = (payload: unknown) => {
       if (!isRecord(payload)) return;
+      const currentRootPath = useFileTreeStore.getState().rootPath;
       const focus = readBoolean(payload, 'focus', 'activate') ?? false;
       const rawMode = readTrimmedString(payload, 'mode')?.toLowerCase() ?? 'diff';
       const mode =
@@ -757,6 +888,16 @@ export function usePreviewAndDiffPanelActions(
         payload.changed_files;
 
       if (rawList === undefined) {
+        if (
+          !shouldHandleWorkbenchIntent(
+            payload,
+            [],
+            activeScopeRef.current,
+            currentRootPath
+          )
+        ) {
+          return;
+        }
         if (mode !== 'edit') {
           ensureWorkspaceTabWhenFocused(focus);
           uiIntentActionsRef.current.openDiffPreview();
@@ -765,6 +906,30 @@ export function usePreviewAndDiffPanelActions(
       }
 
       if (!Array.isArray(rawList) || rawList.length === 0) {
+        return;
+      }
+
+      const candidateResolvedPaths: string[] = [];
+      for (const entry of rawList) {
+        const entryRecord = isRecord(entry) ? entry : null;
+        const rawPath =
+          typeof entry === 'string'
+            ? entry.trim()
+            : entryRecord
+              ? readTrimmedString(entryRecord, 'path', 'filePath', 'file_path')
+              : null;
+        if (rawPath) {
+          candidateResolvedPaths.push(resolveIntentPath(rawPath).resolvedPath);
+        }
+      }
+      if (
+        !shouldHandleWorkbenchIntent(
+          payload,
+          candidateResolvedPaths,
+          activeScopeRef.current,
+          currentRootPath
+        )
+      ) {
         return;
       }
 

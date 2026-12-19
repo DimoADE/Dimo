@@ -208,6 +208,8 @@ impl BotRuntime {
             bot_id: dispatched.result.bot_id,
             conversation_id: dispatched.result.conversation_id,
             turn_id: dispatched.result.turn_id,
+            fallback_content: None,
+            fallback_sender_name: None,
         };
         let message_id = Uuid::new_v4().to_string();
         GroupChatMessageV2Db::insert(
@@ -413,7 +415,7 @@ impl BotRuntime {
         }
         for group in groups.iter_mut() {
             let row = sqlx::query(
-                "SELECT sender_name, content, created_at
+                "SELECT sender_name, content, dispatched_turns_json, created_at
                  FROM group_chat_messages_v2
                  WHERE group_id = ?
                  ORDER BY created_at DESC, id DESC
@@ -431,9 +433,33 @@ impl BotRuntime {
                 .try_get::<String, _>("sender_name")
                 .unwrap_or_default();
             let content = row.try_get::<String, _>("content").unwrap_or_default();
+            let dispatched_turns_json = row
+                .try_get::<String, _>("dispatched_turns_json")
+                .unwrap_or_default();
             let created_at = row.try_get::<String, _>("created_at").ok();
             let trimmed_sender = sender_name.trim();
-            let raw_preview = if trimmed_sender.is_empty()
+            let raw_preview = if trimmed_sender == GROUP_INTERNAL_EVENT_SENDER {
+                let turns: Vec<GroupChatDispatchedTurn> =
+                    serde_json::from_str(&dispatched_turns_json).unwrap_or_default();
+                if let Some(turn) = turns.iter().rev().find(|t| {
+                    t.fallback_content
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())
+                }) {
+                    let body = turn.fallback_content.as_deref().unwrap_or_default();
+                    match turn
+                        .fallback_sender_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(label) => format!("{label}: {body}"),
+                        None => body.to_string(),
+                    }
+                } else {
+                    content
+                }
+            } else if trimmed_sender.is_empty()
                 || trimmed_sender.eq_ignore_ascii_case("you")
                 || trimmed_sender.eq_ignore_ascii_case("user")
                 || trimmed_sender == "我"

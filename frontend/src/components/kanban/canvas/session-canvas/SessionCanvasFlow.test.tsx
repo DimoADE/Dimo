@@ -17,8 +17,6 @@ import {
   type SessionCanvasViewContextValue,
 } from '../CanvasViewContext';
 import {
-  CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD,
-  CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD,
   CANVAS_OFFSCREEN_CULL_MARGIN_PX,
   CANVAS_OFFSCREEN_LEAVE_MARGIN_PX,
   isLiveCanvasNode,
@@ -844,63 +842,53 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     expect(second).toBe(first);
   });
 
-  it('applies lowZoomLod hysteresis only to non-selected expanded windows and keeps selected windows live', () => {
-    expect(CANVAS_LOW_ZOOM_LOD_ENTER_THRESHOLD).toBe(0.35);
-    expect(CANVAS_LOW_ZOOM_LOD_EXIT_THRESHOLD).toBe(0.38);
-
-    const expandedA = expandNode(
+  it('keeps visible expanded session and panel windows live when zoomed below 30%', () => {
+    const expandedSession = expandNode(
       createCanvasNode('s-a', { x: 100, y: 100 }, 'n-a')
     );
-    const expandedB = expandNode(
-      createCanvasNode('s-b', { x: 900, y: 100 }, 'n-b')
-    );
-    const collapsedC = createCanvasNode('s-c', { x: 100, y: 900 }, 'n-c');
-    const layoutNodes: SessionCanvasNode[] = [expandedA, expandedB, collapsedC];
+    const expandedPanel = createCanvasPanelNode({
+      id: 'n-panel',
+      panelId: 'preview:1',
+      panelComponent: 'preview',
+      panelTitle: 'index.html',
+      position: { x: 1200, y: 100 },
+      expanded: true,
+    });
+    const collapsedCard = createCanvasNode('s-c', { x: 100, y: 900 }, 'n-c');
+    const layoutNodes: SessionCanvasNode[] = [
+      expandedSession,
+      expandedPanel,
+      collapsedCard,
+    ];
     const flowNodes: Node[] = layoutNodes.map((n) => ({
       id: `session-${n.id}`,
       type: n.expanded ? 'sessionDetail' : 'sessionCard',
       position: { x: n.x, y: n.y },
-      data: { instanceId: n.id, sessionId: n.sessionId },
+      data: {
+        instanceId: n.id,
+        sessionId: n.sessionId,
+        panelId: n.panelId,
+        panelComponent: n.panelComponent,
+        panelTitle: n.panelTitle,
+      },
     }));
 
-    // Zoom below 0.35: non-selected expanded window enters lowZoomLod; selected window and collapsed card stay false.
-    const zoomedOut = markOffscreenNonLiveFlowNodes({
-      flowNodes,
-      layoutNodes,
-      runningSessionIds: new Set(),
-      selectedIds: new Set(['n-b']),
-      viewport: { x: 0, y: 0, zoom: 0.3 },
-      surfaceSize: { width: 1000, height: 800 },
-    });
-    expect(Boolean(zoomedOut[0].data?.lowZoomLod)).toBe(true);
-    expect(Boolean(zoomedOut[1].data?.lowZoomLod)).toBe(false);
-    expect(Boolean(zoomedOut[2].data?.lowZoomLod)).toBe(false);
+    for (const zoom of [0.34, 0.3, 0.25, 0.15, 0.1]) {
+      const marked = markOffscreenNonLiveFlowNodes({
+        flowNodes,
+        layoutNodes,
+        runningSessionIds: new Set(),
+        selectedIds: new Set(),
+        viewport: { x: 0, y: 0, zoom },
+        surfaceSize: { width: 1000, height: 800 },
+      });
 
-    // Zoom into hysteresis band (0.36): previously lowZoomLod window stays true (no flicker) and array ref is preserved.
-    const hysteresisStay = markOffscreenNonLiveFlowNodes({
-      flowNodes,
-      layoutNodes,
-      runningSessionIds: new Set(),
-      selectedIds: new Set(['n-b']),
-      viewport: { x: 0, y: 0, zoom: 0.36 },
-      surfaceSize: { width: 1000, height: 800 },
-      previousResult: zoomedOut,
-    });
-    expect(Boolean(hysteresisStay[0].data?.lowZoomLod)).toBe(true);
-    expect(hysteresisStay).toBe(zoomedOut);
-
-    // Zoom to >= 0.38: exits lowZoomLod.
-    const zoomedIn = markOffscreenNonLiveFlowNodes({
-      flowNodes,
-      layoutNodes,
-      runningSessionIds: new Set(),
-      selectedIds: new Set(['n-b']),
-      viewport: { x: 0, y: 0, zoom: 0.38 },
-      surfaceSize: { width: 1000, height: 800 },
-      previousResult: hysteresisStay,
-    });
-    expect(Boolean(zoomedIn[0].data?.lowZoomLod)).toBe(false);
-    expect(Boolean(zoomedIn[1].data?.lowZoomLod)).toBe(false);
+      for (const node of marked) {
+        expect(Boolean(node.data?.offscreen)).toBe(false);
+        expect(Boolean(node.data?.contentHidden)).toBe(false);
+        expect(Boolean(node.data?.lowZoomLod)).toBe(false);
+      }
+    }
   });
 
   it('does not mount ImportRecentSessionsDialog when importMode is closed', () => {
@@ -919,7 +907,7 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     expect(importDialogRenderCount).toBe(0);
   });
 
-  it('protects a focused unselected canvas node from offscreen, contentHidden, and lowZoomLod culling', () => {
+  it('protects a focused unselected canvas node from offscreen and contentHidden culling', () => {
     const offscreenIdle = expandNode(
       createCanvasNode('s-a', { x: 9000, y: 100 }, 'n-a')
     );
@@ -947,10 +935,8 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     // Focused unselected node A stays fully mounted and interactive.
     expect(Boolean(marked[0].data?.offscreen)).toBe(false);
     expect(Boolean(marked[0].data?.contentHidden)).toBe(false);
-    expect(Boolean(marked[0].data?.lowZoomLod)).toBe(false);
 
-    // Unfocused offscreen running node B still gets contentHidden and lowZoomLod.
+    // Unfocused offscreen running node B still gets contentHidden.
     expect(Boolean(marked[1].data?.contentHidden)).toBe(true);
-    expect(Boolean(marked[1].data?.lowZoomLod)).toBe(true);
   });
 });

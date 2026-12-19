@@ -374,6 +374,8 @@ mod tests {
                     bot_id: "bot-1".into(),
                     conversation_id: "conv-1".into(),
                     turn_id: "turn-1".into(),
+                    fallback_content: None,
+                    fallback_sender_name: None,
                 }],
             },
         )

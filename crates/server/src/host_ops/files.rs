@@ -509,17 +509,32 @@ pub(super) fn path_is_host_image_cache_file(requested: &Path, cache_root: &Path)
 }
 
 pub(super) async fn existing_local_path_at(path: &str) -> Result<PathBuf, ApplicationError> {
-    let sanitized = sanitize_absolute(path)?;
-    let canonical = tokio::fs::canonicalize(&sanitized).await.map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ApplicationError::not_found(format!("File not found: {path}"))
-        } else {
-            ApplicationError::not_found(format!("Unable to access path {path}: {err}"))
+    let sanitized = normalize_local_path_input(path)?;
+    match tokio::fs::canonicalize(&sanitized).await {
+        Ok(canonical) => Ok(utils::path::normalize_windows_extended_path_prefix(
+            canonical,
+        )),
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound
+                && let Some(decoded) = percent_decode_utf8(path)
+                && let Ok(decoded_sanitized) = normalize_local_path_input(&decoded)
+                && let Ok(canonical) = tokio::fs::canonicalize(&decoded_sanitized).await
+            {
+                return Ok(utils::path::normalize_windows_extended_path_prefix(
+                    canonical,
+                ));
+            }
+            if err.kind() == std::io::ErrorKind::NotFound {
+                Err(ApplicationError::not_found(format!(
+                    "File not found: {path}"
+                )))
+            } else {
+                Err(ApplicationError::not_found(format!(
+                    "Unable to access path {path}: {err}"
+                )))
+            }
         }
-    })?;
-    Ok(utils::path::normalize_windows_extended_path_prefix(
-        canonical,
-    ))
+    }
 }
 
 pub(super) async fn existing_local_file_at(path: &str) -> Result<PathBuf, ApplicationError> {
@@ -533,8 +548,99 @@ pub(super) async fn existing_local_file_at(path: &str) -> Result<PathBuf, Applic
     Ok(path)
 }
 
-pub(crate) fn sanitize_absolute(path: &str) -> Result<PathBuf, ApplicationError> {
-    let path = PathBuf::from(path);
+pub(crate) fn percent_decode_utf8(input: &str) -> Option<String> {
+    if !input.contains('%') {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            changed = true;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    if !changed {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn normalize_local_path_input(raw: &str) -> Result<PathBuf, ApplicationError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApplicationError::bad_request(
+            "only absolute paths are accepted",
+        ));
+    }
+
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
+        if let Ok(parsed) = url::Url::parse(trimmed)
+            && let Ok(file_path) = parsed.to_file_path()
+        {
+            return sanitize_absolute_path(file_path);
+        }
+        let stripped = trimmed
+            .get(7..)
+            .unwrap_or_default()
+            .strip_prefix("localhost")
+            .unwrap_or_else(|| trimmed.get(7..).unwrap_or_default());
+        let decoded = percent_decode_utf8(stripped).unwrap_or_else(|| stripped.to_string());
+        let normalized = strip_leading_slash_before_windows_drive(&decoded);
+        return sanitize_absolute(normalized);
+    }
+
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        let home =
+            dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
+        let rest = trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\"))
+            .unwrap_or("");
+        let candidate = if rest.is_empty() {
+            home
+        } else {
+            home.join(rest)
+        };
+        return sanitize_absolute_path(candidate);
+    }
+
+    sanitize_absolute(trimmed)
+}
+
+fn strip_leading_slash_before_windows_drive(path: &str) -> &str {
+    let trimmed = path.trim_start_matches('/');
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+    {
+        trimmed
+    } else {
+        path
+    }
+}
+
+fn sanitize_absolute_path(path: PathBuf) -> Result<PathBuf, ApplicationError> {
     if !path.is_absolute() {
         return Err(ApplicationError::bad_request(
             "only absolute paths are accepted",
@@ -549,6 +655,10 @@ pub(crate) fn sanitize_absolute(path: &str) -> Result<PathBuf, ApplicationError>
         ));
     }
     Ok(path)
+}
+
+pub(crate) fn sanitize_absolute(path: &str) -> Result<PathBuf, ApplicationError> {
+    sanitize_absolute_path(PathBuf::from(path))
 }
 
 fn unique_copy_path(source: &Path) -> Result<PathBuf, ApplicationError> {

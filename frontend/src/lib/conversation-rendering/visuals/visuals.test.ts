@@ -141,13 +141,26 @@ describe('VisualHeightGovernor', () => {
 });
 
 describe('visualImages', () => {
-  it('resolves local relative images inside workspace and rejects escapes', () => {
+  it('resolves workspace, external, Chinese, home, and file:// images while ignoring remote URLs', () => {
     expect(
       resolveLocalVisualImagePath('assets/plot.png', '/repo/reports/a.html', '/repo')
     ).toBe('/repo/reports/assets/plot.png');
     expect(
-      resolveLocalVisualImagePath('../../outside.png', '/repo/reports/a.html', '/repo')
-    ).toBeNull();
+      resolveLocalVisualImagePath('../../outside/图表.png', '/repo/reports/a.html', '/repo')
+    ).toBe('/outside/图表.png');
+    expect(
+      resolveLocalVisualImagePath('D:/外部目录/截图.png', '/repo/reports/a.html', '/repo')
+    ).toBe('D:/外部目录/截图.png');
+    expect(
+      resolveLocalVisualImagePath(
+        'file:///D:/外部目录/%E4%B8%AD%E6%96%87%201.png',
+        '/repo/reports/a.html',
+        '/repo'
+      )
+    ).toBe('D:/外部目录/中文 1.png');
+    expect(
+      resolveLocalVisualImagePath('~/Desktop/测试.png', '/repo/reports/a.html', '/repo')
+    ).toBe('~/Desktop/测试.png');
     expect(
       resolveLocalVisualImagePath('https://example.com/a.png', '/repo/a.html', '/repo')
     ).toBeNull();

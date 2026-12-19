@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_AUTO_OPEN_CREATED_PREVIEWS } from '@/lib/autoOpenCreatedPreviews';
 import type { FileTreeChange } from '@/lib/fileTreeChangeStream';
 
 const stream = vi.hoisted(() => ({ subscribeFileTreeChanges: vi.fn() }));
@@ -8,7 +11,14 @@ const panelActions = vi.hoisted(() => ({ openFilePreview: vi.fn() }));
 const store = vi.hoisted(() => ({ rootPath: '/workspace' as string | null }));
 const toastInfo = vi.hoisted(() => vi.fn());
 
-vi.mock('@/lib/fileTreeChangeStream', () => stream);
+vi.mock('@/lib/fileTreeChangeStream', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/fileTreeChangeStream')>();
+  return {
+    ...actual,
+    subscribeFileTreeChanges: stream.subscribeFileTreeChanges,
+  };
+});
 vi.mock('@/hooks/usePanelActions', () => ({
   // A fresh function identity every render, as a real hook would produce.
   usePanelActions: () => ({
@@ -16,11 +26,13 @@ vi.mock('@/hooks/usePanelActions', () => ({
       panelActions.openFilePreview(...args),
   }),
 }));
-vi.mock('@/stores/useFileTreeStore', () => ({
-  useFileTreeStore: (
+vi.mock('@/stores/useFileTreeStore', () => {
+  const useFileTreeStore = (
     selector: (state: { rootPath: string | null }) => unknown
-  ) => selector({ rootPath: store.rootPath }),
-}));
+  ) => selector({ rootPath: store.rootPath });
+  useFileTreeStore.getState = () => ({ rootPath: store.rootPath });
+  return { useFileTreeStore };
+});
 vi.mock('@/components/ui/toast', () => ({
   toast: { info: toastInfo },
 }));
@@ -198,5 +210,33 @@ describe('useAutoOpenCreatedFilePreviews', () => {
     } finally {
       composer.remove();
     }
+  });
+
+  it('ignores file-tree events from a different project root or after rootPath has switched', () => {
+    store.rootPath = 'D:/projects/project-b';
+    render(<Harness />);
+
+    emit?.({
+      root_path: 'D:/projects/project-a',
+      added_paths: ['page.html', 'diagram.svg'],
+    });
+    expect(panelActions.openFilePreview).not.toHaveBeenCalled();
+
+    // Even if a delayed event arrives for the old root after the store switched
+    store.rootPath = 'D:/projects/project-c';
+    emit?.({
+      root_path: 'D:/projects/project-b',
+      added_paths: ['stale.html'],
+    });
+    expect(panelActions.openFilePreview).not.toHaveBeenCalled();
+  });
+
+  it('keeps automatic HTML/SVG opening disabled by default and unwired from IDELayout', () => {
+    expect(DEFAULT_AUTO_OPEN_CREATED_PREVIEWS).toBe(false);
+    const ideLayoutSource = readFileSync(
+      resolve(process.cwd(), 'src/components/layout/IDELayout.tsx'),
+      'utf8'
+    );
+    expect(ideLayoutSource).not.toContain('useAutoOpenCreatedFilePreviews');
   });
 });

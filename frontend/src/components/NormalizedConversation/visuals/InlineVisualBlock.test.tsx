@@ -189,6 +189,41 @@ describe('InlineVisualBlock & VisualSandboxFrame', () => {
     });
     expect(openExternalUrl).toHaveBeenCalledWith('https://allowed.example/ok');
   });
+
+  it('inlines external-directory Chinese images in inline HTML visuals and downgrades CSP to isolated', async () => {
+    const readBinarySpy = vi
+      .spyOn(fileTreeApi, 'readBinaryAsset')
+      .mockResolvedValue({
+        data_base64: 'iVBORw0KGgo=',
+        mime_type: 'image/png',
+      });
+
+    render(
+      <InlineVisualBlock
+        code='<html><body><img src="D:/外部目录/中文图.png" alt="外部图" /></body></html>'
+        title="External Image Visual"
+        workspacePath="C:/workspace/project"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('inline-visual-block')).toHaveAttribute(
+        'data-csp-mode',
+        'isolated'
+      );
+    });
+
+    expect(readBinarySpy).toHaveBeenCalledWith(
+      'D:/外部目录/中文图.png',
+      expect.any(Number)
+    );
+    const iframe = screen.getByTestId(
+      'visual-sandbox-iframe'
+    ) as HTMLIFrameElement;
+    expect(iframe.getAttribute('srcdoc')).toContain(
+      'data:image/png;base64,iVBORw0KGgo='
+    );
+  });
 });
 
 describe('HtmlCodeBlock dual-mode switching', () => {

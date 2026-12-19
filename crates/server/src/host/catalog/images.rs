@@ -291,6 +291,38 @@ pub(super) async fn task_images(
     )
 }
 
+fn vibe_image_file_name_candidates(raw_path: &str) -> Vec<String> {
+    let normalized = raw_path.trim().replace('\\', "/");
+    let stripped = normalized.strip_prefix("./").unwrap_or(normalized.as_str());
+    let file_name = stripped
+        .strip_prefix(".vibe-images/")
+        .unwrap_or(stripped)
+        .to_string();
+    let mut candidates = vec![file_name.clone()];
+    if let Some(decoded) = crate::host_ops::percent_decode_utf8(&file_name)
+        && decoded != file_name
+    {
+        candidates.push(decoded);
+    }
+    candidates
+}
+
+async fn find_image_by_vibe_path(
+    domains: &ServerApplicationDomains,
+    raw_path: &str,
+) -> Result<(String, Option<Image>), ApplicationError> {
+    let candidates = vibe_image_file_name_candidates(raw_path);
+    for candidate in &candidates {
+        if let Some(image) = Image::find_by_file_path(&domains.pool, candidate)
+            .await
+            .map_err(internal_error)?
+        {
+            return Ok((candidate.clone(), Some(image)));
+        }
+    }
+    Ok((candidates.into_iter().next().unwrap_or_default(), None))
+}
+
 pub(super) async fn task_metadata(
     domains: &ServerApplicationDomains,
     args: Value,
@@ -300,14 +332,7 @@ pub(super) async fn task_metadata(
         .await
         .map_err(internal_error)?
         .ok_or_else(|| ApplicationError::not_found(format!("Task {} not found", args.task_id)))?;
-    let file_name = args
-        .path
-        .strip_prefix(".vibe-images/")
-        .unwrap_or(args.path.as_str())
-        .to_string();
-    let image = Image::find_by_file_path(&domains.pool, &file_name)
-        .await
-        .map_err(internal_error)?;
+    let (_, image) = find_image_by_vibe_path(domains, &args.path).await?;
     serialize(metadata_for(domains.deployment.image(), image))
 }
 
@@ -322,14 +347,7 @@ pub(super) async fn workspace_metadata(
         .ok_or_else(|| {
             ApplicationError::not_found(format!("Workspace {} not found", args.workspace_id))
         })?;
-    let file_name = args
-        .path
-        .strip_prefix(".vibe-images/")
-        .unwrap_or(args.path.as_str())
-        .to_string();
-    let image = Image::find_by_file_path(&domains.pool, &file_name)
-        .await
-        .map_err(internal_error)?;
+    let (file_name, image) = find_image_by_vibe_path(domains, &args.path).await?;
     let mut metadata = metadata_for(domains.deployment.image(), image.clone());
     if !metadata.exists {
         return serialize(metadata);
@@ -368,9 +386,8 @@ pub(super) async fn workspace_metadata(
                     .map_err(internal_error)?;
             }
         }
-        // Thumbnails load via ReadBinaryAsset, which only sandboxes repos and
-        // workspace folders. The host image cache is outside that sandbox, so
-        // the workspace copy must win when it exists.
+        // Prefer the staged workspace copy when present, falling back to the
+        // host image cache path returned by `metadata_for`.
         metadata = prefer_workspace_copy(metadata, &candidate);
     }
     serialize(metadata)
@@ -590,7 +607,7 @@ mod tests {
 
     #[test]
     fn resolve_workspace_image_dir_falls_back_to_repo_path_when_direct_workspace_has_no_container_ref()
-    {
+     {
         let now = chrono::Utc::now();
         let workspace = Workspace {
             id: Uuid::new_v4(),
@@ -634,6 +651,30 @@ mod tests {
         assert_eq!(
             resolve_workspace_image_dir_for_members(&workspace, &[member]),
             Some(PathBuf::from("/repos/Dimo").join("frontend"))
+        );
+    }
+
+    #[test]
+    fn vibe_image_file_name_candidates_decode_percent_encoded_chinese_names() {
+        assert_eq!(
+            vibe_image_file_name_candidates(
+                ".vibe-images/abc123_%E6%B5%8B%E8%AF%95%E6%88%AA%E5%9B%BE.png"
+            ),
+            vec![
+                "abc123_%E6%B5%8B%E8%AF%95%E6%88%AA%E5%9B%BE.png".to_string(),
+                "abc123_测试截图.png".to_string(),
+            ]
+        );
+        assert_eq!(
+            vibe_image_file_name_candidates("./.vibe-images/abc123_100%25_%E5%9B%BE.png"),
+            vec![
+                "abc123_100%25_%E5%9B%BE.png".to_string(),
+                "abc123_100%_图.png".to_string(),
+            ]
+        );
+        assert_eq!(
+            vibe_image_file_name_candidates(".vibe-images/plain.png"),
+            vec!["plain.png".to_string()]
         );
     }
 }

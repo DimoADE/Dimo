@@ -1,15 +1,10 @@
 import { safeDecodeURIComponent as safeDecodeUriComponent } from '@/lib/safeDecode';
-import { resolveFilePathFromRoot } from '@/utils/filePaths';
 import {
-  isAbsoluteLocalPath,
-  trimFilePathCandidate,
-} from './MarkdownResourceLink';
-
-function stripFileUrlPrefix(value: string): string {
-  const withoutScheme = value.replace(/^file:\/\/(?:localhost)?/i, '');
-  // On Windows, `file:///E:/path/img.png` leaves a leading slash before the drive letter.
-  return withoutScheme.replace(/^\/+([a-zA-Z]:[\\/])/, '$1');
-}
+  isAbsoluteFilePath,
+  normalizeLocalFilePathInput,
+  resolveFilePathFromRoot,
+} from '@/utils/filePaths';
+import { trimFilePathCandidate } from './MarkdownResourceLink';
 
 /** Remote / inline / blob images render as-is (no local file resolution). */
 export function isRenderableRemoteImage(src: string): boolean {
@@ -23,11 +18,14 @@ export function isRenderableRemoteImage(src: string): boolean {
 
 export function isMarkdownImagePath(value: string): boolean {
   const candidate = trimFilePathCandidate(value);
-  return /\.(png|jpe?g|gif|webp|svg|bmp|ico)(?:[?#].*)?$/i.test(candidate);
+  return /\.(png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?|ico)(?:[?#].*)?$/i.test(
+    candidate
+  );
 }
 
 /**
- * Resolve an image destination from markdown to an absolute local path.
+ * Resolve an image destination from markdown to an absolute (or `~`-prefixed)
+ * local path.
  *
  * `workspacePath` is the base directory relative markdown paths are resolved
  * against (the containing directory of a markdown file, or a task workspace
@@ -46,10 +44,8 @@ export function resolveLocalMarkdownImagePath(
   if (!withoutQueryOrHash) return null;
 
   if (/^file:\/\//i.test(withoutQueryOrHash)) {
-    const decoded = safeDecodeUriComponent(
-      stripFileUrlPrefix(withoutQueryOrHash)
-    );
-    return decoded ? resolveFilePathFromRoot(decoded, null) : null;
+    const normalized = normalizeLocalFilePathInput(withoutQueryOrHash);
+    return normalized ? resolveFilePathFromRoot(normalized, null) : null;
   }
 
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(withoutQueryOrHash)) {
@@ -57,7 +53,7 @@ export function resolveLocalMarkdownImagePath(
   }
 
   const decoded = safeDecodeUriComponent(withoutQueryOrHash);
-  if (isAbsoluteLocalPath(decoded)) {
+  if (isAbsoluteFilePath(decoded)) {
     return resolveFilePathFromRoot(decoded, null);
   }
   if (!workspacePath) {
