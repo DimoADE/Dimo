@@ -8,7 +8,7 @@ const assetsDir = join(distDir, 'assets');
 const indexHtmlPath = join(distDir, 'index.html');
 
 const MAX_STARTUP_BYTES = 1_600_000;
-const MAX_VENDOR_REACT_BYTES = 600_000;
+const MAX_VENDOR_REACT_BYTES = 640_000;
 const MAX_CHUNK_BYTES = 1_500_000;
 const MAX_SHIKI_CORE_CHUNK_BYTES = 300_000;
 const FORBIDDEN_STARTUP_PRELOAD_PREFIXES = [

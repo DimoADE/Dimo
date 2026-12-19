@@ -143,6 +143,10 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
       auto_select_linked_repo_limit: 8,
       allow_primary_checkout_access: false,
       keep_unmerged_branches_on_cleanup: true,
+      auto_cleanup_completed_enabled: true,
+      auto_cleanup_inactive_enabled: true,
+      auto_cleanup_inactive_days: 3,
+      protect_uncommitted_changes: true,
     },
     ...overrides,
   };
