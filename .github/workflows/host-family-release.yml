@@ -81,7 +81,7 @@ jobs:
         run: node frontend/scripts/check-bundle-budget.mjs
 
       - name: Build Host binaries
-        run: cargo build --release --target ${{ matrix.target }} -p server -p dimo-mcp --bin dimo-server --bin dimo-mcp
+        run: cargo build --release --target ${{ matrix.target }} -p server -p dimo-cli -p dimo-mcp --bin dimo-server --bin dimo --bin dimo-mcp
 
       - name: Package Server
         shell: bash
