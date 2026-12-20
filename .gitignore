@@ -143,3 +143,7 @@ logs/
 .impeccable/review/
 .impeccable/verify/
 .impeccable/critique/
+
+# Business plans / investor decks (local private documents)
+*-BP-*.pptx
+/Dimo-Angel-Round-BP-*.pptx
