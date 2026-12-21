@@ -533,6 +533,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn wait_rechecks_immediately_when_wake_arrives_during_stale_snapshot() {
+        let conversation_id = Uuid::new_v4();
+        let (wake_tx, wake_rx) = broadcast::channel(16);
+        let sequence = Arc::new(AtomicI64::new(5));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut snapshot = snapshot_fn(conversation_id, 5, sequence.clone(), calls.clone());
+
+        let start = Instant::now();
+        let result = wait_until_ready(
+            conversation_id,
+            Some(30_000),
+            Some(wake_rx),
+            WAKE_FALLBACK_POLL,
+            || {
+                let captured = snapshot();
+                // Commit after the first read but before its stale result reaches the waiter.
+                if calls.load(Ordering::SeqCst) == 1 {
+                    sequence.store(6, Ordering::SeqCst);
+                    wake_tx.send(conversation_id).unwrap();
+                }
+                captured
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(result.ready);
+        assert_eq!(result.last_sequence, 6);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn wait_wakes_on_own_conversation_signal_only() {
         let (wake_tx, wake_rx) = broadcast::channel(16);
         let waiter = Waiter::spawn(Some(30_000), Some(wake_rx), Duration::from_secs(30));
