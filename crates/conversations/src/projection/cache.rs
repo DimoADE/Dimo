@@ -345,18 +345,23 @@ fn current_projector_generation(conversation_id: Uuid) -> u64 {
         .unwrap_or(0)
 }
 
+fn is_turn_terminal_event(event: &ConversationEvent) -> bool {
+    matches!(
+        event,
+        ConversationEvent::TurnCompleted { .. }
+            | ConversationEvent::TurnFailed { .. }
+            | ConversationEvent::TurnCancelled { .. }
+            | ConversationEvent::TurnInterrupted { .. }
+    )
+}
+
 fn is_turn_terminal_event_record(record: &ConversationEventRecord) -> bool {
     matches!(
         record.event_kind.as_str(),
         "turn_completed" | "turn_failed" | "turn_cancelled" | "turn_interrupted"
     ) || matches!(
         conversation_event_from_record(record),
-        ParsedEvent::Known(
-            ConversationEvent::TurnCompleted { .. }
-                | ConversationEvent::TurnFailed { .. }
-                | ConversationEvent::TurnCancelled { .. }
-                | ConversationEvent::TurnInterrupted { .. }
-        )
+        ParsedEvent::Known(ref event) if is_turn_terminal_event(event)
     )
 }
 
@@ -384,13 +389,14 @@ async fn hydrate_turn_state_before(
         ConversationEventRecord::events_since_before(pool, conversation_id, 0, before_sequence)
             .await?
     } else {
-        let turn_events =
-            ConversationEventRecord::events_for_turn(pool, conversation_id, turn_id).await?;
-        let min_turn_seq = turn_events
-            .iter()
-            .filter(|ev| ev.sequence < before_sequence)
-            .map(|ev| ev.sequence)
-            .min();
+        let min_turn_seq: Option<i64> = sqlx::query_scalar(
+            "SELECT MIN(sequence) FROM conversation_events WHERE conversation_id = ?1 AND turn_id = ?2 AND sequence < ?3",
+        )
+        .bind(conversation_id)
+        .bind(turn_id)
+        .bind(before_sequence)
+        .fetch_one(pool)
+        .await?;
         if let Some(min_seq) = min_turn_seq {
             ConversationEventRecord::events_for_turn_with_unassigned_before(
                 pool,
@@ -577,7 +583,8 @@ impl IncrementalRowProjector {
         event: &ConversationEvent,
     ) -> Result<Vec<ConversationRowOp>, sqlx::Error> {
         if self.partial_turns
-            && let Some(turn_id) = target_turn_id_for_fold(&self.fold, None, record)
+            && let Some(turn_id) =
+                target_turn_id_for_fold_with_parsed(&self.fold, None, record, Some(event))
         {
             self.loaded_turns.insert(turn_id);
         }
@@ -648,11 +655,31 @@ pub(super) fn target_turn_id_for_fold(
     fallback_turn_ordinals: Option<&HashMap<Uuid, i64>>,
     record: &ConversationEventRecord,
 ) -> Option<Uuid> {
+    target_turn_id_for_fold_with_parsed(fold, fallback_turn_ordinals, record, None)
+}
+
+pub(super) fn target_turn_id_for_fold_with_parsed(
+    fold: &ProjectionFold,
+    fallback_turn_ordinals: Option<&HashMap<Uuid, i64>>,
+    record: &ConversationEventRecord,
+    parsed: Option<&ConversationEvent>,
+) -> Option<Uuid> {
     if let Some(turn_id) = record.turn_id {
         return Some(turn_id);
     }
-    match conversation_event_from_record(record) {
-        ParsedEvent::Known(ConversationEvent::ConversationSteering { event }) => match event {
+    let fallback_parsed;
+    let event = match parsed {
+        Some(ev) => ev,
+        None => match conversation_event_from_record(record) {
+            ParsedEvent::Known(ev) => {
+                fallback_parsed = ev;
+                &fallback_parsed
+            }
+            ParsedEvent::Unknown { .. } => return None,
+        },
+    };
+    match event {
+        ConversationEvent::ConversationSteering { event } => match event {
             agents::ConversationSteeringEvent::Requested {
                 expected_turn_id, ..
             }
@@ -664,19 +691,17 @@ pub(super) fn target_turn_id_for_fold(
             }
             | agents::ConversationSteeringEvent::Unknown {
                 expected_turn_id, ..
-            } => Some(expected_turn_id),
+            } => Some(*expected_turn_id),
         },
-        ParsedEvent::Known(
-            ConversationEvent::AssistantTextDelta { .. }
-            | ConversationEvent::AssistantReasoningDelta { .. }
-            | ConversationEvent::AssistantContentAppended { .. }
-            | ConversationEvent::ToolCallUpsert { .. }
-            | ConversationEvent::UsageUpdated { .. }
-            | ConversationEvent::TurnCompleted { .. }
-            | ConversationEvent::TurnCancelled { .. }
-            | ConversationEvent::TurnFailed { .. }
-            | ConversationEvent::TurnInterrupted { .. },
-        ) => fold
+        ConversationEvent::AssistantTextDelta { .. }
+        | ConversationEvent::AssistantReasoningDelta { .. }
+        | ConversationEvent::AssistantContentAppended { .. }
+        | ConversationEvent::ToolCallUpsert { .. }
+        | ConversationEvent::UsageUpdated { .. }
+        | ConversationEvent::TurnCompleted { .. }
+        | ConversationEvent::TurnCancelled { .. }
+        | ConversationEvent::TurnFailed { .. }
+        | ConversationEvent::TurnInterrupted { .. } => fold
             .turn_order
             .last()
             .copied()
@@ -832,7 +857,7 @@ impl CachedRowProjector {
             }
         }
         self.db_cursor = record.sequence;
-        if is_turn_terminal_event_record(record) {
+        if is_turn_terminal_event(event) {
             self.has_unpersisted = false;
             self.unpersisted_row_ids.clear();
         }

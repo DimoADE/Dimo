@@ -1,10 +1,13 @@
 import {
   estimateVirtualEntrySize,
+  remeasureVirtualRowsForUpdate,
   restoreTimelineScrollPositionAfterReveal,
   shouldUpdatePaintedWindowHeight,
   syncVirtualWindowGeometryBeforePaint,
   useTimelineExternalScrollEvents,
   useTimelinePortalReattach,
+  type TimelineRemeasureSnapshot,
+  type UseTimelineScrollControllerProps,
 } from './timelineScrollHelpers';
 import {
   useCallback,
@@ -14,16 +17,9 @@ import {
   useMemo,
   useRef,
   useState,
-  type ForwardedRef,
-  type RefObject,
   type UIEvent,
 } from 'react';
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
-import type { ContextCompactPresentation } from '@/components/NormalizedConversation/MessageTurnView';
-import type {
-  ConversationTimelineItem,
-  ConversationTimelineTurn,
-} from '@/features/conversation/conversationStore';
 import { computeAnchoredTimelineStartIndex } from '@/features/conversation/timelinePaging';
 import { findInConversationTimeline } from '@/lib/conversationFind';
 import { bindConversationSummaryMarquee } from '@/components/logs/conversationSummaryMarquee';
@@ -52,17 +48,13 @@ import {
   scrollTopToRevealVirtualWindow,
   virtualListHeightPx,
   type TimelineReadingAnchor,
-  type VirtualizedListRef,
 } from '@/components/logs/VirtualizedList';
 import {
   getExpandableRevision,
   isExpandableOpen,
   useScopedProcessExpandableSignature,
 } from '@/stores/useExpandableStore';
-import {
-  findActiveConversationMessageNavEntry,
-  type ConversationMessageNavEntry,
-} from './thread/messageNavEntries';
+import { findActiveConversationMessageNavEntry } from './thread/messageNavEntries';
 import {
   shouldLoadOlderTimelinePage,
   timelineItemAsMessage,
@@ -90,25 +82,7 @@ export function useTimelineScrollController({
   onAtBottomChange,
   surfaceActive = true,
   isLoadingSkeleton = false,
-}: {
-  ref: ForwardedRef<VirtualizedListRef>;
-  panelRef: RefObject<HTMLDivElement | null>;
-  sessionId: string | null;
-  timeline: ConversationTimelineTurn[];
-  timelineItems: ConversationTimelineItem[];
-  navEntries: ConversationMessageNavEntry[];
-  sideRowsLength: number;
-  hasEarlier: boolean;
-  loadOlder: () => Promise<void>;
-  olderTurnsPrependEpoch: number;
-  collapseProcess: boolean;
-  hideThinking: boolean;
-  contextCompactByRowKey: Map<string, ContextCompactPresentation | null>;
-  scrollBehavior: ScrollBehavior;
-  onAtBottomChange?: (isAtBottom: boolean) => void;
-  surfaceActive?: boolean;
-  isLoadingSkeleton?: boolean;
-}) {
+}: UseTimelineScrollControllerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const virtualListRef = useRef<HTMLDivElement | null>(null);
   const virtualWindowRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +109,9 @@ export function useTimelineScrollController({
   const rowsRemeasuredThisFrameRef = useRef(false);
   const rowsRemeasureResetRafRef = useRef<number | null>(null);
   const lastMeasuredWindowHeightRef = useRef(0);
+  const prevRemeasureSnapshotRef = useRef<TimelineRemeasureSnapshot | null>(
+    null
+  );
   const revealScrollRef = useRef<number | null>(null);
   const revealRestoreRafRef = useRef<number | null>(null);
   const pinToBottomRafRef = useRef<number | null>(null);
@@ -1204,8 +1181,33 @@ export function useTimelineScrollController({
   useLayoutEffect(() => {
     const list = virtualListRef.current;
     const win = virtualWindowRef.current;
+    const height = win?.offsetHeight ?? 0;
     if (list && virtualEntries.length > 0) {
-      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+      const nextSnapshot: TimelineRemeasureSnapshot = {
+        sessionId,
+        entryCount: virtualEntries.length,
+        virtualStartIndex,
+        virtualEndIndex,
+        virtualStartOffset,
+        scrollMargin,
+        firstEntryKey: virtualEntries[0]?.key ?? null,
+        lastEntryKey: virtualEntries[virtualEntries.length - 1]?.key ?? null,
+        expandableRevision: getExpandableRevision(),
+        scopedProcessExpandableSignature,
+        olderTurnsPrependEpoch,
+        revealEpoch: effectiveRevealEpoch,
+        collapseProcess,
+        hideThinking,
+        winHeight: height,
+        tailHeight: 0,
+      };
+      nextSnapshot.tailHeight = remeasureVirtualRowsForUpdate(
+        list,
+        rowVirtualizer.resizeItem,
+        prevRemeasureSnapshotRef.current,
+        nextSnapshot
+      );
+      prevRemeasureSnapshotRef.current = nextSnapshot;
       rowsRemeasuredThisFrameRef.current = true;
       if (
         typeof requestAnimationFrame === 'function' &&
@@ -1216,8 +1218,9 @@ export function useTimelineScrollController({
           rowsRemeasuredThisFrameRef.current = false;
         });
       }
+    } else {
+      prevRemeasureSnapshotRef.current = null;
     }
-    const height = win?.offsetHeight ?? 0;
     lastMeasuredWindowHeightRef.current = height;
     const liveTotalSize = rowVirtualizer.getTotalSize();
     if (list) {
@@ -1243,8 +1246,14 @@ export function useTimelineScrollController({
         : current
     );
   }, [
+    collapseProcess,
+    effectiveRevealEpoch,
+    hideThinking,
+    olderTurnsPrependEpoch,
     rowVirtualizer,
+    scopedProcessExpandableSignature,
     scrollMargin,
+    sessionId,
     virtualEntries,
     virtualRows.length,
     virtualStartIndex,

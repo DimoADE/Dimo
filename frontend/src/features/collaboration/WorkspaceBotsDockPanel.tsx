@@ -79,6 +79,7 @@ import {
   type ContactTypeFilter,
 } from '@/features/collaboration/contactChrome';
 import { CONTACT_ROW_MENU_COPY } from '@/features/collaboration/contactRowMenu';
+import { useDockContactGroups } from './useDockContactGroups';
 import { DEFAULT_MASTER_BOT_AVATAR } from '@/features/collaboration/MemberBotAvatar';
 import {
   DEFAULT_MASTER_BOT_NAME,
@@ -287,6 +288,17 @@ export default function WorkspaceBotsDockPanel() {
     updateBotMutate,
     userSystem?.config?.executor_profile?.executor,
   ]);
+
+  const closeCreateDialogs = useCallback(() => {
+    setCreateBotOpen(false);
+    setCreateGroupOpen(false);
+  }, []);
+
+  const dockFolders = useDockContactGroups({
+    t,
+    onBeforeStartCreate: closeCreateDialogs,
+    setContextMenu,
+  });
 
   const updateChrome = useCallback(
     (updater: (prev: ContactChromeState) => ContactChromeState) => {
@@ -653,6 +665,7 @@ export default function WorkspaceBotsDockPanel() {
         name: group.name,
         slug: group.slug,
         updatedAt: group.lastMessageAt ?? group.updatedAt,
+        groupId: dockFolders.assignments[`group:${group.id}`] ?? null,
         group,
       })),
       ...bots
@@ -664,6 +677,7 @@ export default function WorkspaceBotsDockPanel() {
           name: bot.name,
           slug: bot.slug,
           updatedAt: bot.lastMessageAt ?? bot.updatedAt,
+          groupId: dockFolders.assignments[`bot:${bot.id}`] ?? null,
           bot,
         })),
     ];
@@ -707,11 +721,17 @@ export default function WorkspaceBotsDockPanel() {
     bots,
     chrome.hidden,
     chrome.pinned,
+    dockFolders.assignments,
     groups,
     listSort,
     supervisorBot?.id,
     typeFilter,
   ]);
+
+  const contactSections = useMemo(
+    () => dockFolders.buildSections(visibleEntries),
+    [dockFolders, visibleEntries]
+  );
 
   const globalSearchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -793,6 +813,7 @@ export default function WorkspaceBotsDockPanel() {
         setSearchOpen(false);
         setSearchQuery('');
         setInlineRename(null);
+        dockFolders.resetInlineFolderEditors();
       }
       return !prev;
     });
@@ -1049,6 +1070,17 @@ export default function WorkspaceBotsDockPanel() {
         onSelect: () =>
           updateChrome((prev) => togglePinnedThread(prev, entry.key)),
       },
+    ];
+
+    const moveToFolderItem = dockFolders.buildMoveToFolderMenuItem(
+      entry,
+      isHidden
+    );
+    if (moveToFolderItem) {
+      items.push(moveToFolderItem);
+    }
+
+    items.push(
       {
         id: 'unread',
         label: isUnread
@@ -1091,8 +1123,8 @@ export default function WorkspaceBotsDockPanel() {
             void handleCopyGroupThreadId(entry.group);
           }
         },
-      },
-    ];
+      }
+    );
 
     if (entry.kind === 'bot') {
       items.push(
@@ -1303,12 +1335,16 @@ export default function WorkspaceBotsDockPanel() {
       botSessionsById={botSessionsById}
       bots={bots}
       chrome={chrome}
+      collapsedContactSections={dockFolders.collapsedSections}
       collapsedSessionLists={collapsedSessionLists}
       commitInlineRename={commitInlineRename}
+      contactGroups={dockFolders.groups}
+      contactSections={contactSections}
       contextMenu={contextMenu}
       countsByBotId={countsByBotId}
       createBotOpen={createBotOpen}
       createGroupOpen={createGroupOpen}
+      creatingContactGroup={dockFolders.creatingFolder}
       deleteBotTarget={deleteBotTarget}
       deleteGroupMutation={deleteGroupMutation}
       deleteGroupTarget={deleteGroupTarget}
@@ -1319,16 +1355,21 @@ export default function WorkspaceBotsDockPanel() {
       groupSessionsById={groupSessionsById}
       groups={groups}
       handleConfirmBatchDelete={handleConfirmBatchDelete}
+      handleCreateContactGroup={dockFolders.createFolder}
       handleDeleteChildSession={handleDeleteChildSession}
       handleGroupDropBot={handleGroupDropBot}
       handleInlineRenameKeyDown={handleInlineRenameKeyDown}
+      handleMoveEntryToContactGroup={dockFolders.moveEntryToSection}
+      handleRenameContactGroup={dockFolders.renameFolder}
       handleSelectBotChildSession={handleSelectBotChildSession}
       handleSelectBotPrimary={handleSelectBotPrimary}
       handleSelectGroupChildSession={handleSelectGroupChildSession}
       handleSelectGroupPrimary={handleSelectGroupPrimary}
+      handleStartCreateContactGroup={dockFolders.startCreateFolder}
       handleSupervisorDragLeave={handleSupervisorDragLeave}
       handleSupervisorDragOver={handleSupervisorDragOver}
       handleSupervisorDrop={handleSupervisorDrop}
+      handleToggleContactSection={dockFolders.toggleSection}
       handleToggleDeleteMode={handleToggleDeleteMode}
       hasActiveFilter={hasActiveFilter}
       hiddenEntries={hiddenEntries}
@@ -1341,12 +1382,14 @@ export default function WorkspaceBotsDockPanel() {
       loadingGroups={loadingGroups}
       openBot={openBot}
       openChildSessionContextMenu={openChildSessionContextMenu}
+      openContactSectionContextMenu={dockFolders.openSectionContextMenu}
       openCreateBot={openCreateBot}
       openCreateGroup={openCreateGroup}
       openEntryContextMenu={openEntryContextMenu}
       openGroup={openGroup}
       openSupervisorContextMenu={openSupervisorContextMenu}
       panelActions={panelActions}
+      renamingContactGroupId={dockFolders.renamingFolderId}
       resolveGroupMemberAvatars={resolveGroupMemberAvatars}
       searchOpen={searchOpen}
       searchQuery={searchQuery}
@@ -1358,12 +1401,14 @@ export default function WorkspaceBotsDockPanel() {
       setContextMenu={setContextMenu}
       setCreateBotOpen={setCreateBotOpen}
       setCreateGroupOpen={setCreateGroupOpen}
+      setCreatingContactGroup={dockFolders.setCreatingFolder}
       setDeleteBotTarget={setDeleteBotTarget}
       setDeleteGroupTarget={setDeleteGroupTarget}
       setGroupDropTargetId={setGroupDropTargetId}
       setInlineRename={setInlineRename}
       setIsSupervisorDropTarget={setIsSupervisorDropTarget}
       setListSort={setListSort}
+      setRenamingContactGroupId={dockFolders.setRenamingFolderId}
       setSearchOpen={setSearchOpen}
       setSearchQuery={setSearchQuery}
       setTypeFilter={setTypeFilter}

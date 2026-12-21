@@ -41,7 +41,7 @@ pub const PROJECT_SUMMARIES_TASK_KEY: &str = "project-summaries";
 const SUMMARY_COALESCE_DELAY: Duration = Duration::from_millis(250);
 
 /// Periodic fallback poll interval while subscribers are attached.
-const SUMMARY_SAFETY_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const SUMMARY_SAFETY_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -179,9 +179,7 @@ pub fn aggregate_project_summaries(inputs: ProjectSummaryInputs<'_>) -> Vec<Proj
         entry.running_count = running_sessions_by_project
             .get(project_id)
             .map_or(0, HashSet::len);
-        entry.in_review_count = in_review_by_project
-            .get(project_id)
-            .map_or(0, HashSet::len);
+        entry.in_review_count = in_review_by_project.get(project_id).map_or(0, HashSet::len);
         entry.error_count = error_by_project.get(project_id).map_or(0, HashSet::len);
         entry.unread_count = unread_by_project.get(project_id).map_or(0, HashSet::len);
         if entry.running_count > 0
@@ -664,7 +662,9 @@ mod tests {
         };
         bus.emit(PROJECT_SUMMARIES_CHANNEL, &snapshot);
 
-        let event = rx.try_recv().expect("single bus subscription receives event");
+        let event = rx
+            .try_recv()
+            .expect("single bus subscription receives event");
         assert_eq!(event.channel, PROJECT_SUMMARIES_CHANNEL);
         let decoded: ProjectSummariesEvent =
             serde_json::from_value(event.payload).expect("valid summary event");
@@ -682,10 +682,11 @@ mod tests {
             format!("conversation-events:{conv_id}"),
             serde_json::json!({ "kind": "rowOps" }),
         );
-        let received = tokio::time::timeout(Duration::from_millis(50), recv_summary_topic(&mut subs))
-            .await
-            .expect("topic delivery timeout")
-            .expect("topic delivery ok");
+        let received =
+            tokio::time::timeout(Duration::from_millis(50), recv_summary_topic(&mut subs))
+                .await
+                .expect("topic delivery timeout")
+                .expect("topic delivery ok");
         assert!(is_summary_invalidation_channel(&received.channel));
 
         // Unrelated channels (e.g. logs://appended) never wake summary topic subscriptions.
@@ -695,7 +696,10 @@ mod tests {
         }
 
         // Self-channel projects-stream:summaries is filtered out to prevent feedback loops.
-        bus.emit(PROJECT_SUMMARIES_CHANNEL, serde_json::json!({ "kind": "delta" }));
+        bus.emit(
+            PROJECT_SUMMARIES_CHANNEL,
+            serde_json::json!({ "kind": "delta" }),
+        );
         let self_event =
             tokio::time::timeout(Duration::from_millis(50), recv_summary_topic(&mut subs))
                 .await

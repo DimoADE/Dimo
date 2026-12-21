@@ -11,6 +11,8 @@ const LIGHT_THEME = 'github-light';
 const DARK_THEME = 'github-dark-default';
 const PLAIN_LANGUAGE = 'text';
 const TOKEN_CACHE_LIMIT = 64;
+const TOKEN_CACHE_MAX_CHARS = 512 * 1024;
+const TOKEN_CACHE_HASH_KEY_THRESHOLD = 1024;
 
 const LANGUAGE_ALIASES: Record<string, string> = {
   cjs: 'javascript',
@@ -38,11 +40,17 @@ export type ShikiTokenCssProperties = CSSProperties & {
   '--shiki-token-dark'?: string;
 };
 
+type TokenCacheEntry = {
+  tokens: ShikiTokenLines;
+  chars: number;
+};
+
 let highlighterPromise: Promise<HighlighterCore> | null = null;
 let shikiLangsPromise: Promise<ShikiLangs> | null = null;
 const loadedLanguages = new Set<string>([PLAIN_LANGUAGE]);
 const loadingLanguagePromises = new Map<string, Promise<void>>();
-const tokenCache = new Map<string, ShikiTokenLines>();
+const tokenCache = new Map<string, TokenCacheEntry>();
+let tokenCacheChars = 0;
 
 export function languageFromPath(path?: string | null) {
   return resolvePreviewLanguageFromPath(path);
@@ -122,7 +130,7 @@ export async function highlightCodeToTokens(
   options?: { cache?: boolean }
 ) {
   const cacheKey = getTokenCacheKey(value, language);
-  const cachedTokens = tokenCache.get(cacheKey);
+  const cachedTokens = readTokenCache(cacheKey);
   if (cachedTokens) return cachedTokens;
 
   const { highlighter, resolvedLanguage } = await ensureLanguage(language);
@@ -137,7 +145,7 @@ export async function highlightCodeToTokens(
   });
 
   if (options?.cache !== false) {
-    writeTokenCache(cacheKey, tokens);
+    writeTokenCache(cacheKey, tokens, value.length);
   }
   return tokens;
 }
@@ -155,12 +163,12 @@ export function useShikiTokens(
     tokens: ShikiTokenLines;
   } | null>(null);
   const [tokens, setTokens] = useState<ShikiTokenLines>(
-    () => tokenCache.get(cacheKey) ?? createPlainTokenLines(value)
+    () => readTokenCache(cacheKey) ?? createPlainTokenLines(value)
   );
 
   useEffect(() => {
     let isCurrent = true;
-    const cachedTokens = tokenCache.get(cacheKey);
+    const cachedTokens = readTokenCache(cacheKey);
 
     if (cachedTokens) {
       previousRef.current = { value, language, tokens: cachedTokens };
@@ -338,17 +346,58 @@ async function resolveBundledLanguage(language: ShikiCodeLanguage) {
   }
 }
 
-function getTokenCacheKey(value: string, language: ShikiCodeLanguage) {
-  return `${language}\u0000${value}`;
+function hashLongSource(value: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ code;
+  }
+  return `${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
-function writeTokenCache(key: string, tokens: ShikiTokenLines) {
-  if (tokenCache.size >= TOKEN_CACHE_LIMIT) {
-    const oldestKey = tokenCache.keys().next().value;
-    if (oldestKey) tokenCache.delete(oldestKey);
+function getTokenCacheKey(value: string, language: ShikiCodeLanguage) {
+  if (value.length <= TOKEN_CACHE_HASH_KEY_THRESHOLD) {
+    return `${language}\u0000${value}`;
+  }
+  return `${language}\u0000h:${value.length}:${hashLongSource(value)}:${value.slice(0, 64)}\u0000${value.slice(-64)}`;
+}
+
+function readTokenCache(key: string): ShikiTokenLines | undefined {
+  const entry = tokenCache.get(key);
+  if (!entry) return undefined;
+  tokenCache.delete(key);
+  tokenCache.set(key, entry);
+  return entry.tokens;
+}
+
+function writeTokenCache(
+  key: string,
+  tokens: ShikiTokenLines,
+  chars: number
+) {
+  if (chars > TOKEN_CACHE_MAX_CHARS) {
+    return;
+  }
+  const existing = tokenCache.get(key);
+  if (existing) {
+    tokenCacheChars = Math.max(0, tokenCacheChars - existing.chars);
+    tokenCache.delete(key);
+  }
+  while (
+    tokenCache.size >= TOKEN_CACHE_LIMIT ||
+    tokenCacheChars + chars > TOKEN_CACHE_MAX_CHARS
+  ) {
+    const oldest = tokenCache.entries().next().value;
+    if (!oldest) break;
+    tokenCache.delete(oldest[0]);
+    tokenCacheChars = Math.max(0, tokenCacheChars - oldest[1].chars);
   }
 
-  tokenCache.set(key, tokens);
+  tokenCache.set(key, { tokens, chars });
+  tokenCacheChars += chars;
 }
 
 function getSharedVariantFontStyle(

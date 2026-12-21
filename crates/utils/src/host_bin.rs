@@ -1,4 +1,4 @@
-//! Locate Host-family sidecar binaries (`dimo`, `dimo-mcp`, `dimo-computer-helper`).
+//! Locate Host-family sidecar binaries (`dimo`, `dimo-computer-helper`).
 //!
 //! Binaries resolved out of a Cargo or desktop build tree (`target/debug`,
 //! `target/release`, `CARGO_TARGET_DIR`, `electron/resources/bin`, or legacy
@@ -22,7 +22,7 @@ const KNOWN_TARGET_ARCH_PREFIXES: &[&str] =
 
 /// Resolve a Host-family sidecar, skipping empty stubs and non-executable build artifacts.
 ///
-/// Order: `DIMO_CLI_BIN` / `DIMO_MCP_BIN` / `DIMO_COMPUTER_HELPER_BIN` → current-exe
+/// Order: `DIMO_CLI_BIN` / `DIMO_COMPUTER_HELPER_BIN` → current-exe
 /// directory and ancestors (including `debug`/`release`/`binaries`) → `CARGO_TARGET_DIR`
 /// → `PATH` → previously staged `~/.local/share/dimo/host-bin` copy (for known
 /// Host-family sidecars when the build tree was cleaned). Non-runnable files are
@@ -106,7 +106,7 @@ fn locate_runnable_host_family_binary_with(
 }
 
 fn is_known_host_family_binary(base: &str) -> bool {
-    matches!(base, "dimo" | "dimo-mcp" | "dimo-computer-helper")
+    matches!(base, "dimo" | "dimo-computer-helper")
 }
 
 fn should_stage_host_family_binary(
@@ -121,9 +121,8 @@ fn should_stage_host_family_binary(
     if is_build_tree_binary(source) {
         return true;
     }
-    // On Windows, external MCP hosts (codex, grokbuild, agy, etc.) keep
-    // `dimo-mcp.exe` running continuously. Running directly from `$INSTDIR`
-    // locks the install directory and breaks NSIS updates and uninstalls.
+    // On Windows, child processes running directly from `$INSTDIR` lock the
+    // install directory and break NSIS updates and uninstalls.
     // Stage packaged host-family binaries into the user-owned runtime dir
     // unless the caller explicitly pinned a custom non-build-tree override.
     cfg!(windows) && explicit_override.is_none() && is_known_host_family_binary(base)
@@ -315,7 +314,6 @@ fn sweep_retired_binaries(stage_dir: &Path, file_name: &str) {
 fn env_override(base: &str) -> Option<PathBuf> {
     let key = match base {
         "dimo" => "DIMO_CLI_BIN",
-        "dimo-mcp" => "DIMO_MCP_BIN",
         "dimo-computer-helper" => "DIMO_COMPUTER_HELPER_BIN",
         _ => return None,
     };
@@ -562,13 +560,13 @@ mod tests {
     #[test]
     fn empty_stub_and_non_executable_text_are_not_runnable() {
         let dir = tempfile::tempdir().unwrap();
-        let stub = dir.path().join(binary_file_name("dimo-mcp"));
+        let stub = dir.path().join(binary_file_name("dimo"));
         fs::write(&stub, []).unwrap();
         assert!(!is_runnable(&stub));
 
         fs::write(
             &stub,
-            b"target/debug/dimo-mcp.exe: crates/dimo-mcp/src/main.rs",
+            b"target/debug/dimo.exe: crates/dimo-cli/src/main.rs",
         )
         .unwrap();
         assert!(
@@ -576,14 +574,14 @@ mod tests {
             "Cargo .d text masquerading as executable must not be runnable"
         );
 
-        let dep_file = dir.path().join("dimo-mcp.d");
+        let dep_file = dir.path().join("dimo.d");
         write_fake_executable(&dep_file, b"even-with-magic");
         assert!(
             !is_runnable(&dep_file),
             ".d metadata file must never be runnable"
         );
 
-        write_fake_executable(&stub, b"mcp");
+        write_fake_executable(&stub, b"cli");
         assert!(is_runnable(&stub));
     }
 
@@ -592,16 +590,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let macos = root.path().join("bundle/macos/app/dimo.app/Contents/MacOS");
         fs::create_dir_all(&macos).unwrap();
-        let app_name = binary_file_name("dimo");
-        let mcp_name = binary_file_name("dimo-mcp");
+        let app_name = binary_file_name("dimo-server");
+        let cli_name = binary_file_name("dimo");
         write_fake_executable(&macos.join(&app_name), b"app");
-        fs::write(macos.join(&mcp_name), []).unwrap();
+        fs::write(macos.join(&cli_name), []).unwrap();
         let debug = root.path().join("debug");
         fs::create_dir_all(&debug).unwrap();
-        let real = debug.join(&mcp_name);
-        write_fake_executable(&real, b"real-mcp");
+        let real = debug.join(&cli_name);
+        write_fake_executable(&real, b"real-cli");
 
-        let found = search_from(&macos.join(&app_name), "dimo-mcp", &mcp_name).unwrap();
+        let found = search_from(&macos.join(&app_name), "dimo", &cli_name).unwrap();
         assert_eq!(found, real);
     }
 
@@ -613,31 +611,31 @@ mod tests {
         fs::create_dir_all(&debug_dir).unwrap();
         fs::create_dir_all(&release_dir).unwrap();
         let server_name = binary_file_name("dimo-server");
-        let mcp_name = binary_file_name("dimo-mcp");
+        let cli_name = binary_file_name("dimo");
         let debug_server = debug_dir.join(&server_name);
         write_fake_executable(&debug_server, b"debug-server");
-        write_fake_executable(&release_dir.join(&mcp_name), b"stale-release-mcp");
+        write_fake_executable(&release_dir.join(&cli_name), b"stale-release-cli");
 
         assert!(
-            search_from(&debug_server, "dimo-mcp", &mcp_name).is_none(),
-            "debug dimo-server must never silently fall back to target/release/dimo-mcp"
+            search_from(&debug_server, "dimo", &cli_name).is_none(),
+            "debug dimo-server must never silently fall back to target/release/dimo"
         );
 
-        let debug_mcp = debug_dir.join(&mcp_name);
-        write_fake_executable(&debug_mcp, b"fresh-debug-mcp");
+        let debug_cli = debug_dir.join(&cli_name);
+        write_fake_executable(&debug_cli, b"fresh-debug-cli");
         assert_eq!(
-            search_from(&debug_server, "dimo-mcp", &mcp_name),
-            Some(debug_mcp)
+            search_from(&debug_server, "dimo", &cli_name),
+            Some(debug_cli)
         );
     }
 
     #[test]
     fn runnable_locator_does_not_return_a_path_basename() {
-        assert!(locate_runnable_host_family_binary("dimo-mcp-missing-binary").is_none());
-        let fallback = locate_host_family_binary("dimo-mcp-missing-binary");
+        assert!(locate_runnable_host_family_binary("dimo-missing-binary").is_none());
+        let fallback = locate_host_family_binary("dimo-missing-binary");
         assert_eq!(
             fallback.file_name().and_then(|name| name.to_str()),
-            Some(binary_file_name("dimo-mcp-missing-binary").as_str())
+            Some(binary_file_name("dimo-missing-binary").as_str())
         );
         assert!(!fallback.is_absolute() || !is_runnable(&fallback));
     }
@@ -842,41 +840,39 @@ mod tests {
 
     #[test]
     fn build_tree_detection_distinguishes_cargo_outputs_from_installs() {
+        assert!(is_build_tree_binary(Path::new("/repo/target/debug/dimo")));
         assert!(is_build_tree_binary(Path::new(
-            "/repo/target/debug/dimo-mcp"
+            "/repo/target/release/dimo.exe"
         )));
         assert!(is_build_tree_binary(Path::new(
-            "/repo/target/release/dimo-mcp.exe"
+            "/repo/target/x86_64-pc-windows-msvc/debug/dimo.exe"
         )));
         assert!(is_build_tree_binary(Path::new(
-            "/repo/target/x86_64-pc-windows-msvc/debug/dimo-mcp.exe"
+            "/repo/src-tauri/binaries/dimo-x86_64-pc-windows-msvc.exe"
         )));
         assert!(is_build_tree_binary(Path::new(
-            "/repo/src-tauri/binaries/dimo-mcp-x86_64-pc-windows-msvc.exe"
+            "/repo/electron/resources/bin/dimo"
         )));
         assert!(is_build_tree_binary(Path::new(
-            "/repo/electron/resources/bin/dimo-mcp"
+            r"C:\repo\electron\resources\bin\dimo.exe"
         )));
         assert!(is_build_tree_binary(Path::new(
-            r"C:\repo\electron\resources\bin\dimo-mcp.exe"
-        )));
-        assert!(is_build_tree_binary(Path::new(
-            "/custom-cargo-target/debug/dimo-mcp.exe"
+            "/custom-cargo-target/debug/dimo.exe"
         )));
 
         assert!(!is_build_tree_binary(Path::new(
-            "/Applications/Dimo.app/Contents/MacOS/dimo-mcp"
+            "/Applications/Dimo.app/Contents/MacOS/dimo"
         )));
         assert!(!is_build_tree_binary(Path::new(
-            "/Applications/Dimo.app/Contents/Resources/bin/dimo-mcp"
+            "/Applications/Dimo.app/Contents/Resources/bin/dimo"
         )));
         assert!(!is_build_tree_binary(Path::new(
-            r"C:\Users\alice\AppData\Local\Dimo\dimo-mcp.exe"
+            r"C:\Users\alice\AppData\Local\Dimo\dimo.exe"
         )));
         assert!(!is_build_tree_binary(Path::new(
-            r"C:\Program Files\Dimo\resources\bin\dimo-mcp.exe"
+            r"C:\Program Files\Dimo\resources\bin\dimo.exe"
         )));
-        assert!(!is_build_tree_binary(Path::new("/usr/local/bin/dimo-mcp")));
+        assert!(!is_build_tree_binary(Path::new("/usr/local/bin/dimo")));
     }
 
     #[test]
@@ -887,7 +883,7 @@ mod tests {
         fs::create_dir_all(&build_dir).unwrap();
         fs::create_dir_all(&stage_dir).unwrap();
 
-        let file_name = binary_file_name("dimo-mcp");
+        let file_name = binary_file_name("dimo");
         let source = build_dir.join(&file_name);
         let stale_old = stage_dir.join(format!("{file_name}.old-123-1"));
         fs::write(&stale_old, b"retired").unwrap();
@@ -919,40 +915,40 @@ mod tests {
         fs::create_dir_all(&stage_dir).unwrap();
 
         let server_exe = install_bin.join(binary_file_name("dimo-server"));
-        let mcp_exe = install_bin.join(binary_file_name("dimo-mcp"));
+        let cli_exe = install_bin.join(binary_file_name("dimo"));
         write_fake_executable(&server_exe, b"server");
-        write_fake_executable(&mcp_exe, b"packaged-mcp");
+        write_fake_executable(&cli_exe, b"packaged-cli");
 
         let resolved = locate_runnable_host_family_binary_with(
-            "dimo-mcp",
+            "dimo",
             None,
             Some(&server_exe),
             None,
             Some(&stage_dir),
             false,
         )
-        .expect("packaged dimo-mcp should resolve");
+        .expect("packaged dimo should resolve");
 
         if cfg!(windows) {
-            assert_eq!(resolved, stage_dir.join(binary_file_name("dimo-mcp")));
+            assert_eq!(resolved, stage_dir.join(binary_file_name("dimo")));
             assert_eq!(
                 fs::read(&resolved).unwrap(),
-                fake_executable_bytes(b"packaged-mcp")
+                fake_executable_bytes(b"packaged-cli")
             );
         } else {
-            assert_eq!(resolved, mcp_exe);
+            assert_eq!(resolved, cli_exe);
         }
 
         // Explicit non-build-tree override is respected as-is.
         let explicit = locate_runnable_host_family_binary_with(
-            "dimo-mcp",
-            Some(&mcp_exe),
+            "dimo",
+            Some(&cli_exe),
             Some(&server_exe),
             None,
             Some(&stage_dir),
             false,
         )
         .expect("explicit override should resolve");
-        assert_eq!(explicit, mcp_exe);
+        assert_eq!(explicit, cli_exe);
     }
 }

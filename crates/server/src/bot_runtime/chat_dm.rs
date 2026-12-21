@@ -148,7 +148,6 @@ impl BotRuntime {
         })
     }
 
-
     pub(super) async fn ensure_bot_home_workspace(
         &self,
         bot: &api_types::bot_v2::BotRecord,
@@ -173,14 +172,19 @@ impl BotRuntime {
             );
         }
 
-        let project = if let Some(existing) =
-            Project::find_any_by_root_path(&self.pool, &home_path)
-                .await
-                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        let project = if let Some(existing) = Project::find_any_by_root_path(&self.pool, &home_path)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
         {
-            existing
+            if existing.hidden {
+                existing
+            } else {
+                Project::set_hidden(&self.pool, existing.id, true)
+                    .await
+                    .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+            }
         } else {
-            let created = Project::create(
+            Project::create_hidden(
                 &self.pool,
                 &CreateProject {
                     name: format!("Bot Home: {}", bot.slug),
@@ -191,9 +195,7 @@ impl BotRuntime {
                 Uuid::new_v4(),
             )
             .await
-            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
-            let _ = Project::set_hidden(&self.pool, created.id, true).await;
-            created
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
         };
 
         let existing_workspaces = Workspace::find_by_project_id_with_status(&self.pool, project.id)
@@ -488,8 +490,10 @@ impl BotRuntime {
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
         if !skip_skill_sync
-            && let Err(err) =
-                agents::skills::sync_bot_home_skills(Path::new(&bot.home_path), Some(agent_id.as_str()))
+            && let Err(err) = agents::skills::sync_bot_home_skills(
+                Path::new(&bot.home_path),
+                Some(agent_id.as_str()),
+            )
         {
             tracing::warn!(
                 bot_id = %bot.id,
@@ -507,16 +511,16 @@ impl BotRuntime {
         )
         .await;
 
-        let has_pinned_mode = db::models::conversation::ConversationAgentBindingRecord::active_for_conversation(
-            &self.pool,
-            conv_uuid,
-        )
-        .await
-        .ok()
-        .flatten()
-        .filter(|binding| binding.agent_id == agent_id)
-        .and_then(|binding| binding.current_mode)
-        .is_some_and(|mode| !mode.trim().is_empty());
+        let has_pinned_mode =
+            db::models::conversation::ConversationAgentBindingRecord::active_for_conversation(
+                &self.pool, conv_uuid,
+            )
+            .await
+            .ok()
+            .flatten()
+            .filter(|binding| binding.agent_id == agent_id)
+            .and_then(|binding| binding.current_mode)
+            .is_some_and(|mode| !mode.trim().is_empty());
         let mode_override = if has_pinned_mode {
             None
         } else {
@@ -603,9 +607,7 @@ impl BotRuntime {
         };
         let service = ConversationSessionService::new(self.conversations.clone());
         if let Some(mode) = mode_id.map(str::trim).filter(|s| !s.is_empty())
-            && let Err(error) = service
-                .set_session_mode(conv_uuid, mode.to_string())
-                .await
+            && let Err(error) = service.set_session_mode(conv_uuid, mode.to_string()).await
         {
             tracing::debug!(
                 conversation_id = %conv_uuid,
@@ -672,18 +674,18 @@ impl BotRuntime {
             },
         };
 
-        let target_agent_id =
-            match self.resolve_effective_agent_id(bot.default_agent_id.as_deref()) {
-                Ok(id) => id,
-                Err(error) => {
-                    tracing::debug!(
-                        bot_id = %bot.id,
-                        %error,
-                        "skipping bot bootstrap greeting: invalid default agent id"
-                    );
-                    return;
-                }
-            };
+        let target_agent_id = match self.resolve_effective_agent_id(bot.default_agent_id.as_deref())
+        {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::debug!(
+                    bot_id = %bot.id,
+                    %error,
+                    "skipping bot bootstrap greeting: invalid default agent id"
+                );
+                return;
+            }
+        };
 
         let agent_ready = AgentManagementApplicationService::new(self.pool.clone())
             .is_agent_ready(&target_agent_id)
@@ -722,11 +724,13 @@ impl BotRuntime {
         }
     }
 
-
     /// Lists all private 1-on-1 Coordinator conversation sessions for `bot_id` (active session
     /// and historical DM sessions under the bot's home workspace), strictly excluding isolated
     /// GroupSpace conversations and dispatched Worker run conversations, ordered newest activity first.
-    pub async fn list_bot_chat_sessions(&self, bot_id: &str) -> BotResult<Vec<BotChatSessionSummary>> {
+    pub async fn list_bot_chat_sessions(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<Vec<BotChatSessionSummary>> {
         let bot = self.homes.get_bot(bot_id).await?;
         ensure_migration_state_table(&self.pool)
             .await
@@ -734,11 +738,12 @@ impl BotRuntime {
         let _ = ensure_bot_v2_schema(&self.pool).await;
 
         let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
-        let active_conv_id = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|mapping| mapping.primary_conversation_id);
+        let active_conv_id =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|mapping| mapping.primary_conversation_id);
 
         let primary_key = format!("{COORDINATOR_PRIMARY_CHAT_KEY_PREFIX}{}", bot.id);
         let stored_primary_conv_id =
@@ -842,7 +847,11 @@ impl BotRuntime {
         if resolved_primary_id.is_none() {
             resolved_primary_id = sessions_by_id
                 .values()
-                .min_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)))
+                .min_by(|a, b| {
+                    a.created_at
+                        .cmp(&b.created_at)
+                        .then_with(|| a.id.cmp(&b.id))
+                })
                 .map(|s| s.id.to_string())
                 .or_else(|| active_conv_id.clone());
         }
@@ -894,8 +903,12 @@ impl BotRuntime {
                 name: session.name,
                 agent_id: resolved_agent_id,
                 status: Some(session.status.to_string()),
-                created_at: session.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-                updated_at: session.updated_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                created_at: session
+                    .created_at
+                    .to_rfc3339_opts(SecondsFormat::Millis, true),
+                updated_at: session
+                    .updated_at
+                    .to_rfc3339_opts(SecondsFormat::Millis, true),
                 message_count: message_count.max(0) as usize,
             });
         }
@@ -1033,7 +1046,9 @@ impl BotRuntime {
     ) -> BotResult<BotChatEnsureResult> {
         let bot = self.homes.get_bot(bot_id).await?;
         let conv_uuid = Uuid::parse_str(conversation_id.trim()).map_err(|err| {
-            BotError::InvalidInput(format!("invalid conversation_id `{conversation_id}`: {err}"))
+            BotError::InvalidInput(format!(
+                "invalid conversation_id `{conversation_id}`: {err}"
+            ))
         })?;
         let Some(existing_session) = Session::find_by_id(&self.pool, conv_uuid)
             .await
@@ -1076,7 +1091,11 @@ impl BotRuntime {
                 if let Some(mapped_bot_id) = entry
                     .legacy_id
                     .strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
-                    .or_else(|| entry.legacy_id.strip_prefix(COORDINATOR_PRIMARY_CHAT_KEY_PREFIX))
+                    .or_else(|| {
+                        entry
+                            .legacy_id
+                            .strip_prefix(COORDINATOR_PRIMARY_CHAT_KEY_PREFIX)
+                    })
                 {
                     if mapped_bot_id != bot.id {
                         return Err(BotError::InvalidInput(format!(
@@ -1169,7 +1188,9 @@ impl BotRuntime {
     ) -> BotResult<BotChatEnsureResult> {
         let bot = self.homes.get_bot(bot_id).await?;
         let conv_uuid = Uuid::parse_str(conversation_id.trim()).map_err(|err| {
-            BotError::InvalidInput(format!("invalid conversation_id `{conversation_id}`: {err}"))
+            BotError::InvalidInput(format!(
+                "invalid conversation_id `{conversation_id}`: {err}"
+            ))
         })?;
         let Some(_existing_session) = Session::find_by_id(&self.pool, conv_uuid)
             .await
@@ -1214,18 +1235,18 @@ impl BotRuntime {
             .await
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
         if let Ok(mut conn) = self.pool.acquire().await
-            && let Err(error) =
-                conversations::search::delete_from_index(&mut conn, conv_uuid).await
+            && let Err(error) = conversations::search::delete_from_index(&mut conn, conv_uuid).await
         {
             tracing::warn!("failed to remove deleted bot child session from search index: {error}");
         }
 
         let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
-        let current_active = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|mapping| mapping.primary_conversation_id);
+        let current_active =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|mapping| mapping.primary_conversation_id);
 
         let next_active_id = if current_active.as_deref() == Some(conv_id_str.as_str())
             || current_active.is_none()
@@ -1303,7 +1324,11 @@ impl BotRuntime {
                 } else if let Some(bot_id) = entry
                     .legacy_id
                     .strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
-                    .or_else(|| entry.legacy_id.strip_prefix(COORDINATOR_PRIMARY_CHAT_KEY_PREFIX))
+                    .or_else(|| {
+                        entry
+                            .legacy_id
+                            .strip_prefix(COORDINATOR_PRIMARY_CHAT_KEY_PREFIX)
+                    })
                 {
                     candidate_convs_by_bot_id
                         .entry(bot_id.to_string())
@@ -1389,7 +1414,6 @@ impl BotRuntime {
         }
     }
 
-
     /// Returns whether legacy connector inheritance selection is required and the number
     /// of migrated Bots and Connector Accounts.
     pub async fn migration_status(&self) -> BotResult<BotMigrationStatusResult> {
@@ -1423,5 +1447,4 @@ impl BotRuntime {
         self.migrator.mark_connector_inheritance_resolved().await?;
         Ok(true)
     }
-
 }

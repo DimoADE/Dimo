@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { backendListen } from '@/lib/backendTransport';
 import {
   contributionMetadata,
@@ -8,24 +8,48 @@ import {
   pluginSurfaceId,
   shouldOpenContributedPanel,
 } from '@/lib/hostSurfaceIds';
+import {
+  GLOBAL_PROJECT_SCOPE,
+  getProjectScopeKey,
+} from '@/lib/projectScope';
+import { getWorkspaceStageStyle } from '@/lib/workspaceStageStyle';
 import { useBackendTransport } from '@/lib/transport';
+import { useOptionalProject } from '@/contexts/ProjectContext';
+import { useLayoutStore } from '@/stores/useLayoutStore';
 import { resolveHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import { applyBrowserHostEvent } from '@/features/host-browser/browserChromeStore';
 import { BROWSER_HOST_EVENT } from '@/features/host-browser/browserHostEvent';
 import {
   ensureBrowserTabOpenBridge,
   setBrowserTabOpenHandler,
+  type BrowserTabOpenRequest,
 } from '@/features/host-browser/openBrowserTab';
-import { getCanvasWorkspaceController } from '@/components/kanban/canvas/canvasWorkspaceBridge';
+import {
+  getCanvasWorkspaceController,
+  subscribeCanvasWorkspaceController,
+} from '@/components/kanban/canvas/canvasWorkspaceBridge';
 import type { DockviewCore, OpenPluginPanelOptions } from './types';
+
+let nextCanvasPanelSeq = 0;
+
+function projectIdFromScopeKey(projectKey: string): string | null {
+  if (!projectKey || projectKey === GLOBAL_PROJECT_SCOPE) return null;
+  return projectKey;
+}
 
 export function usePluginPanelActions(core: DockviewCore) {
   const { apiRef, dockviewEpoch, addPanelToActiveEditorGroup } = core;
+  const currentProjectKey = useLayoutStore((state) => state.currentProjectKey);
+  const projectContext = useOptionalProject();
+  const projectContextRef = useRef(projectContext);
+  projectContextRef.current = projectContext;
+  const [canvasControllerEpoch, setCanvasControllerEpoch] = useState(0);
 
   const offeredPluginPanelsRef = useRef(new Set<string>());
-  const pendingBrowserOpensRef = useRef<
-    Array<{ url?: string | null; nativeTabId?: string | null }>
-  >([]);
+  const pendingBrowserOpensRef = useRef<BrowserTabOpenRequest[]>([]);
+  const pendingBrowserOpensByProjectRef = useRef(
+    new Map<string, BrowserTabOpenRequest[]>()
+  );
   const openPluginPanelRef = useRef<
     ((options: OpenPluginPanelOptions) => void) | null
   >(null);
@@ -33,12 +57,20 @@ export function usePluginPanelActions(core: DockviewCore) {
   const pluginPanelsRef = useRef(pluginPanels);
   pluginPanelsRef.current = pluginPanels;
 
+  useEffect(() => {
+    return subscribeCanvasWorkspaceController(() => {
+      setCanvasControllerEpoch((value) => value + 1);
+    });
+  }, []);
+
   const transport = useBackendTransport();
   const canOpenWebPreview = transport.environment === 'desktop';
 
   const openPluginPanel = useCallback(
     (options: OpenPluginPanelOptions) => {
-      const canvasController = getCanvasWorkspaceController();
+      const canvasController = options.projectId
+        ? getCanvasWorkspaceController(options.projectId)
+        : getCanvasWorkspaceController();
       const dockviewApi = apiRef.current;
       if (!dockviewApi && !canvasController) return;
       const activate = options.activate !== false;
@@ -51,7 +83,7 @@ export function usePluginPanelActions(core: DockviewCore) {
           let next = 1;
           while (dockviewApi?.getPanel(`${prefix}:${next}`)) next += 1;
           panelId = canvasController
-            ? `${prefix}:${Date.now().toString(36)}`
+            ? `${prefix}:${Date.now().toString(36)}-${++nextCanvasPanelSeq}`
             : `${prefix}:${next}`;
         } else if (options.multiInstance && mode === 'focus') {
           const matches =
@@ -77,6 +109,7 @@ export function usePluginPanelActions(core: DockviewCore) {
           component: 'plugin-panel',
           title: options.title,
           params,
+          ...(options.parentNodeId ? { parentNodeId: options.parentNodeId } : {}),
         });
         return;
       }
@@ -166,21 +199,123 @@ export function usePluginPanelActions(core: DockviewCore) {
     }
   }, [apiRef, dockviewEpoch, openPluginPanel, pluginPanels]);
 
-  useEffect(() => {
-    if (!canOpenWebPreview) return undefined;
-    const openFromEvent = (request: {
-      url?: string | null;
-      nativeTabId?: string | null;
-    }) => {
-      const canvasController = getCanvasWorkspaceController();
-      if (
-        (!apiRef.current && !canvasController) ||
-        !openPluginPanelRef.current
-      ) {
-        pendingBrowserOpensRef.current.push(request);
-        return;
+  const enqueueScopedBrowserOpen = useCallback(
+    (targetProjectKey: string, request: BrowserTabOpenRequest) => {
+      const queue =
+        pendingBrowserOpensByProjectRef.current.get(targetProjectKey) ?? [];
+      const nativeTabId = request.nativeTabId ?? request.tabId ?? null;
+      if (nativeTabId) {
+        const existingIndex = queue.findIndex(
+          (item) => (item.nativeTabId ?? item.tabId ?? null) === nativeTabId
+        );
+        if (existingIndex !== -1) {
+          queue[existingIndex] = { ...queue[existingIndex], ...request };
+          pendingBrowserOpensByProjectRef.current.set(targetProjectKey, queue);
+          return;
+        }
       }
-      const nativeTabId = request.nativeTabId ?? null;
+      queue.push(request);
+      pendingBrowserOpensByProjectRef.current.set(targetProjectKey, queue);
+    },
+    []
+  );
+
+  const openBrowserTabRequest = useCallback(
+    (request: BrowserTabOpenRequest): boolean => {
+      const open = openPluginPanelRef.current;
+      const nativeTabId = request.nativeTabId ?? request.tabId ?? null;
+      const rawTargetProjectId = request.projectId?.trim() || null;
+      const knownProjects = projectContextRef.current;
+      const isHiddenOrUnknownProject =
+        Boolean(rawTargetProjectId) &&
+        Boolean(knownProjects) &&
+        !knownProjects!.isLoading &&
+        Object.keys(knownProjects!.projectsById).length > 0 &&
+        !knownProjects!.projectsById[rawTargetProjectId!];
+      const targetProjectId = isHiddenOrUnknownProject
+        ? null
+        : rawTargetProjectId;
+
+      if (targetProjectId) {
+        const targetProjectKey = getProjectScopeKey(targetProjectId);
+        const activeProjectKey = useLayoutStore.getState().currentProjectKey;
+        const stageStyle = getWorkspaceStageStyle();
+
+        if (targetProjectKey !== activeProjectKey || !open) {
+          enqueueScopedBrowserOpen(targetProjectKey, request);
+          return false;
+        }
+
+        if (stageStyle === 'canvas') {
+          const targetCanvas = getCanvasWorkspaceController(targetProjectId);
+          if (!targetCanvas) {
+            enqueueScopedBrowserOpen(targetProjectKey, request);
+            return false;
+          }
+          if (nativeTabId && targetCanvas.hasNativeBrowserTab?.(nativeTabId)) {
+            return true;
+          }
+          const parentNodeId = request.conversationId
+            ? (targetCanvas.findSessionNodeId?.(request.conversationId) ?? null)
+            : null;
+          const browser = resolveHostBrowserContribution(
+            pluginPanelsRef.current
+          );
+          const metadata = contributionMetadata(browser);
+          open({
+            title: browser.label,
+            pluginId: browser.pluginId,
+            contributionId: browser.id,
+            icon: typeof metadata.icon === 'string' ? metadata.icon : 'globe',
+            multiInstance: true,
+            instance: 'new',
+            requestedUrl: request.url ?? null,
+            nativeTabId,
+            projectId: targetProjectId,
+            parentNodeId,
+          });
+          return true;
+        }
+
+        if (!apiRef.current) {
+          enqueueScopedBrowserOpen(targetProjectKey, request);
+          return false;
+        }
+        if (nativeTabId) {
+          const existing = apiRef.current.panels.find((panel) => {
+            const params = panel.params as { nativeTabId?: string | null };
+            return params?.nativeTabId === nativeTabId;
+          });
+          if (existing) {
+            existing.group.api.setVisible(true);
+            existing.api.setActive();
+            return true;
+          }
+        }
+        const browser = resolveHostBrowserContribution(pluginPanelsRef.current);
+        const metadata = contributionMetadata(browser);
+        open({
+          title: browser.label,
+          pluginId: browser.pluginId,
+          contributionId: browser.id,
+          icon: typeof metadata.icon === 'string' ? metadata.icon : 'globe',
+          multiInstance: true,
+          instance: 'new',
+          requestedUrl: request.url ?? null,
+          nativeTabId,
+          projectId: targetProjectId,
+        });
+        return true;
+      }
+
+      const canvasController = getCanvasWorkspaceController();
+      if ((!apiRef.current && !canvasController) || !open) {
+        pendingBrowserOpensRef.current.push(request);
+        return false;
+      }
+      if (nativeTabId && canvasController?.hasNativeBrowserTab?.(nativeTabId)) {
+        return true;
+      }
       if (nativeTabId && apiRef.current && !canvasController) {
         const existing = apiRef.current.panels.find((panel) => {
           const params = panel.params as { nativeTabId?: string | null };
@@ -189,47 +324,16 @@ export function usePluginPanelActions(core: DockviewCore) {
         if (existing) {
           existing.group.api.setVisible(true);
           existing.api.setActive();
-          return;
+          return true;
         }
       }
+      const parentNodeId =
+        canvasController && request.conversationId
+          ? (canvasController.findSessionNodeId?.(request.conversationId) ??
+            null)
+          : null;
       const browser = resolveHostBrowserContribution(pluginPanelsRef.current);
       const metadata = contributionMetadata(browser);
-      openPluginPanelRef.current({
-        title: browser.label,
-        pluginId: browser.pluginId,
-        contributionId: browser.id,
-        icon: typeof metadata.icon === 'string' ? metadata.icon : 'globe',
-        multiInstance: true,
-        instance: 'new',
-        requestedUrl: request.url ?? null,
-        nativeTabId: request.nativeTabId ?? null,
-      });
-    };
-    setBrowserTabOpenHandler(openFromEvent);
-    ensureBrowserTabOpenBridge();
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    void backendListen<Parameters<typeof applyBrowserHostEvent>[0]>(
-      BROWSER_HOST_EVENT, applyBrowserHostEvent
-    ).then((unlisten) => {
-      if (disposed) unlisten();
-      else stop = unlisten;
-    });
-    return () => {
-      disposed = true;
-      stop?.();
-      setBrowserTabOpenHandler(null);
-    };
-  }, [apiRef, canOpenWebPreview]);
-
-  useEffect(() => {
-    const open = openPluginPanelRef.current;
-    if (!apiRef.current || !open) return;
-    const queued = pendingBrowserOpensRef.current.splice(0);
-    if (queued.length === 0) return;
-    const browser = resolveHostBrowserContribution(pluginPanels);
-    const metadata = contributionMetadata(browser);
-    for (const request of queued) {
       open({
         title: browser.label,
         pluginId: browser.pluginId,
@@ -238,10 +342,96 @@ export function usePluginPanelActions(core: DockviewCore) {
         multiInstance: true,
         instance: 'new',
         requestedUrl: request.url ?? null,
-        nativeTabId: request.nativeTabId ?? null,
+        nativeTabId,
+        ...(parentNodeId ? { parentNodeId } : {}),
       });
+      return true;
+    },
+    [apiRef, enqueueScopedBrowserOpen]
+  );
+
+  useEffect(() => {
+    if (!canOpenWebPreview) return undefined;
+    const openFromEvent = (request: BrowserTabOpenRequest) => {
+      openBrowserTabRequest(request);
+    };
+    setBrowserTabOpenHandler(openFromEvent);
+    ensureBrowserTabOpenBridge();
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void backendListen<
+      Parameters<typeof applyBrowserHostEvent>[0] & {
+        kind?: string;
+        tabId?: string;
+      }
+    >(BROWSER_HOST_EVENT, (payload) => {
+      applyBrowserHostEvent(payload);
+      if (payload?.kind === 'tab.closed' && payload.tabId) {
+        const closedId = payload.tabId;
+        if (pendingBrowserOpensRef.current.length > 0) {
+          pendingBrowserOpensRef.current =
+            pendingBrowserOpensRef.current.filter(
+              (item) => (item.nativeTabId ?? item.tabId ?? null) !== closedId
+            );
+        }
+        for (const [key, queue] of pendingBrowserOpensByProjectRef.current) {
+          const remaining = queue.filter(
+            (item) => (item.nativeTabId ?? item.tabId ?? null) !== closedId
+          );
+          if (remaining.length === 0) {
+            pendingBrowserOpensByProjectRef.current.delete(key);
+          } else if (remaining.length !== queue.length) {
+            pendingBrowserOpensByProjectRef.current.set(key, remaining);
+          }
+        }
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      disposed = true;
+      stop?.();
+      setBrowserTabOpenHandler(null);
+    };
+  }, [canOpenWebPreview, openBrowserTabRequest]);
+
+  useEffect(() => {
+    const open = openPluginPanelRef.current;
+    if (!open) return;
+    if (
+      pendingBrowserOpensRef.current.length > 0 &&
+      (apiRef.current || getCanvasWorkspaceController())
+    ) {
+      const queued = pendingBrowserOpensRef.current.splice(0);
+      for (const request of queued) {
+        openBrowserTabRequest(request);
+      }
     }
-  }, [apiRef, dockviewEpoch, pluginPanels]);
+    const scopedQueue =
+      pendingBrowserOpensByProjectRef.current.get(currentProjectKey);
+    if (!scopedQueue || scopedQueue.length === 0) return;
+    const stageStyle = getWorkspaceStageStyle();
+    const activeProjectId = projectIdFromScopeKey(currentProjectKey);
+    const surfaceReady =
+      stageStyle === 'canvas'
+        ? Boolean(
+            activeProjectId && getCanvasWorkspaceController(activeProjectId)
+          )
+        : Boolean(apiRef.current);
+    if (!surfaceReady) return;
+    pendingBrowserOpensByProjectRef.current.delete(currentProjectKey);
+    for (const request of scopedQueue) {
+      openBrowserTabRequest(request);
+    }
+  }, [
+    apiRef,
+    canvasControllerEpoch,
+    currentProjectKey,
+    dockviewEpoch,
+    openBrowserTabRequest,
+    pluginPanels,
+  ]);
 
   return {
     openPluginPanel,

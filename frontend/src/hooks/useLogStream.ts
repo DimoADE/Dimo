@@ -124,44 +124,74 @@ export const useLogStream = (processId: string): UseLogStreamResult => {
       }
     };
 
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
     const setup = async () => {
       const transport = getBackendTransport();
       if (!transport.subscribe) {
         setError('patch stream subscribe_log_stream is not available');
         return;
       }
-      try {
-        const subscription = transport.subscribe({
-          subscription_id: randomUUID(),
-          resource: 'patch_stream',
-          stream: 'log',
-          args: { processId },
-        });
-        iterator = subscription[Symbol.asyncIterator]();
-        if (cancelled) {
-          void iterator.return?.();
-          return;
-        }
-        setError(null);
-        while (!cancelled) {
-          const next = await iterator.next();
-          if (next.done || cancelled) break;
-          const event = next.value as RemoteEvent;
-          if (event.kind === STREAM_RECONNECT_EVENT_KIND) {
-            setLogs([]);
-            continue;
+      let retryAttempt = 0;
+      let finished = false;
+      while (!cancelled && !finished) {
+        try {
+          const subscription = transport.subscribe({
+            subscription_id: randomUUID(),
+            resource: 'patch_stream',
+            stream: 'log',
+            args: { processId },
+          });
+          iterator = subscription[Symbol.asyncIterator]();
+          if (cancelled) {
+            void iterator.return?.();
+            return;
           }
-          const payload = event.payload;
-          applyMessage(payload);
-          if (payload === 'Finished') break;
+          setError(null);
+          while (!cancelled) {
+            const next = await iterator.next();
+            if (next.done || cancelled) break;
+            retryAttempt = 0;
+            const event = next.value as RemoteEvent;
+            if (event.kind === STREAM_RECONNECT_EVENT_KIND) {
+              setLogs([]);
+              continue;
+            }
+            const payload = event.payload;
+            applyMessage(payload);
+            if (payload === 'Finished') {
+              finished = true;
+              break;
+            }
+          }
+        } catch (err) {
+          if (cancelled) break;
+          const retryable =
+            typeof err === 'object' &&
+            err !== null &&
+            'retryable' in err &&
+            Boolean((err as { retryable?: unknown }).retryable);
+          if (!retryable) {
+            console.error('Failed to subscribe to log stream:', err);
+            setError(err instanceof Error ? err.message : 'Failed to connect');
+            break;
+          }
+        } finally {
+          void iterator?.return?.();
+          iterator = undefined;
         }
-      } catch (err) {
+        if (cancelled || finished) break;
+        const delayMs = Math.min(2000, 150 * 2 ** retryAttempt);
+        retryAttempt += 1;
+        await new Promise<void>((resolve) => {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            resolve();
+          }, delayMs);
+        });
         if (!cancelled) {
-          console.error('Failed to subscribe to log stream:', err);
-          setError(err instanceof Error ? err.message : 'Failed to connect');
+          setLogs([]);
         }
-      } finally {
-        void iterator?.return?.();
       }
     };
 
@@ -169,6 +199,10 @@ export const useLogStream = (processId: string): UseLogStreamResult => {
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       if (flushFrame != null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(flushFrame);
         flushFrame = null;

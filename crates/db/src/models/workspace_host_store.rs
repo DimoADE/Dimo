@@ -44,41 +44,56 @@ pub struct AttentionInboxSources {
 /// Typed SQLite repository for Host conversation, product, and workspace parity operations.
 #[derive(Clone, Debug)]
 pub struct WorkspaceHostStore {
-    pool: DbPool,
+    writer: DbPool,
+    reader: DbPool,
 }
 
 impl WorkspaceHostStore {
-    /// Construct a store backed by the canonical writer pool of `db`.
+    /// Construct a store backed by the canonical writer and read-only pools of `db`.
     pub fn new(db: &DBService) -> Self {
         Self {
-            pool: db.writer().as_pool().clone(),
+            writer: db.writer().as_pool().clone(),
+            reader: db.reader().as_pool().clone(),
         }
     }
 
-    /// Construct a store directly from a SQLite pool handle.
+    /// Construct a store directly from a single SQLite pool handle.
     pub fn from_pool(pool: &DbPool) -> Self {
-        Self { pool: pool.clone() }
+        Self {
+            writer: pool.clone(),
+            reader: pool.clone(),
+        }
     }
 
-    /// Borrow the underlying SQLite pool for upper-crate services that still accept `&DbPool`.
+    /// Borrow the underlying writer SQLite pool for upper-crate services that still accept `&DbPool`.
     pub fn pool(&self) -> &DbPool {
-        &self.pool
+        &self.writer
     }
 
-    /// Clone the underlying SQLite pool for upper-crate controllers that own a `DbPool`.
+    /// Clone the underlying writer SQLite pool for upper-crate controllers that own a `DbPool`.
     pub fn cloned_pool(&self) -> DbPool {
-        self.pool.clone()
+        self.writer.clone()
     }
 
-    /// Acquire a single SQLite connection for upper-crate FTS or streaming queries.
+    /// Borrow the read-only SQLite pool for upper-crate read-only queries.
+    pub fn read_pool(&self) -> &DbPool {
+        &self.reader
+    }
+
+    /// Clone the read-only SQLite pool for upper-crate read-only services.
+    pub fn cloned_read_pool(&self) -> DbPool {
+        self.reader.clone()
+    }
+
+    /// Acquire a single read-only SQLite connection for upper-crate FTS or streaming queries.
     pub async fn acquire(&self) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
-        self.pool.acquire().await
+        self.reader.acquire().await
     }
 
     // ── Workspace & WorkspaceRepo ───────────────────────────────────────────
 
     pub async fn find_workspace_by_id(&self, id: Uuid) -> Result<Option<Workspace>, sqlx::Error> {
-        Workspace::find_by_id(&self.pool, id).await
+        Workspace::find_by_id(&self.reader, id).await
     }
 
     pub async fn create_workspace(
@@ -87,7 +102,7 @@ impl WorkspaceHostStore {
         id: Uuid,
         task_id: Uuid,
     ) -> Result<Workspace, WorkspaceError> {
-        Workspace::create(&self.pool, data, id, task_id).await
+        Workspace::create(&self.writer, data, id, task_id).await
     }
 
     pub async fn update_workspace(
@@ -97,11 +112,11 @@ impl WorkspaceHostStore {
         pinned: Option<bool>,
         name: Option<&str>,
     ) -> Result<(), sqlx::Error> {
-        Workspace::update(&self.pool, workspace_id, archived, pinned, name).await
+        Workspace::update(&self.writer, workspace_id, archived, pinned, name).await
     }
 
     pub async fn touch_workspace(&self, workspace_id: Uuid) -> Result<(), sqlx::Error> {
-        Workspace::touch(&self.pool, workspace_id).await
+        Workspace::touch(&self.writer, workspace_id).await
     }
 
     pub async fn update_workspace_branch_name(
@@ -109,35 +124,35 @@ impl WorkspaceHostStore {
         workspace_id: Uuid,
         new_branch_name: &str,
     ) -> Result<(), WorkspaceError> {
-        Workspace::update_branch_name(&self.pool, workspace_id, new_branch_name).await
+        Workspace::update_branch_name(&self.writer, workspace_id, new_branch_name).await
     }
 
     pub async fn find_workspace_parent_task(
         &self,
         workspace: &Workspace,
     ) -> Result<Option<Task>, sqlx::Error> {
-        workspace.parent_task(&self.pool).await
+        workspace.parent_task(&self.reader).await
     }
 
     pub async fn find_repos_for_workspace(
         &self,
         workspace_id: Uuid,
     ) -> Result<Vec<Repo>, sqlx::Error> {
-        WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace_id).await
+        WorkspaceRepo::find_repos_for_workspace(&self.reader, workspace_id).await
     }
 
     pub async fn find_repos_with_target_branch_for_workspace(
         &self,
         workspace_id: Uuid,
     ) -> Result<Vec<RepoWithTargetBranch>, sqlx::Error> {
-        WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.pool, workspace_id).await
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.reader, workspace_id).await
     }
 
     pub async fn find_workspace_repos(
         &self,
         workspace_id: Uuid,
     ) -> Result<Vec<WorkspaceRepo>, sqlx::Error> {
-        WorkspaceRepo::find_by_workspace_id(&self.pool, workspace_id).await
+        WorkspaceRepo::find_by_workspace_id(&self.reader, workspace_id).await
     }
 
     pub async fn find_workspace_repo(
@@ -145,7 +160,7 @@ impl WorkspaceHostStore {
         workspace_id: Uuid,
         repo_id: Uuid,
     ) -> Result<Option<WorkspaceRepo>, sqlx::Error> {
-        WorkspaceRepo::find_by_workspace_and_repo_id(&self.pool, workspace_id, repo_id).await
+        WorkspaceRepo::find_by_workspace_and_repo_id(&self.reader, workspace_id, repo_id).await
     }
 
     pub async fn update_workspace_repo_target_branch(
@@ -154,7 +169,7 @@ impl WorkspaceHostStore {
         repo_id: Uuid,
         new_target_branch: &str,
     ) -> Result<(), sqlx::Error> {
-        WorkspaceRepo::update_target_branch(&self.pool, workspace_id, repo_id, new_target_branch)
+        WorkspaceRepo::update_target_branch(&self.writer, workspace_id, repo_id, new_target_branch)
             .await
     }
 
@@ -163,7 +178,7 @@ impl WorkspaceHostStore {
         workspace_id: Uuid,
         members: &[CreateWorkspaceRepoMember],
     ) -> Result<Vec<WorkspaceRepo>, sqlx::Error> {
-        WorkspaceRepo::create_many_members(&self.pool, workspace_id, members).await
+        WorkspaceRepo::create_many_members(&self.writer, workspace_id, members).await
     }
 
     pub async fn find_reusable_non_worktree_workspace_id(
@@ -171,34 +186,35 @@ impl WorkspaceHostStore {
         project_id: Uuid,
         repos: &[CreateWorkspaceRepoMember],
     ) -> Result<Option<Uuid>, sqlx::Error> {
-        WorkspaceRepo::find_reusable_non_worktree_workspace_id(&self.pool, project_id, repos).await
+        WorkspaceRepo::find_reusable_non_worktree_workspace_id(&self.reader, project_id, repos)
+            .await
     }
 
     // ── Repo & ProjectRepo ──────────────────────────────────────────────────
 
     pub async fn find_repo_by_id(&self, id: Uuid) -> Result<Option<Repo>, sqlx::Error> {
-        Repo::find_by_id(&self.pool, id).await
+        Repo::find_by_id(&self.reader, id).await
     }
 
     pub async fn update_repo(&self, id: Uuid, payload: &UpdateRepo) -> Result<Repo, RepoError> {
-        Repo::update(&self.pool, id, payload).await
+        Repo::update(&self.writer, id, payload).await
     }
 
     pub async fn find_project_repos_by_repo_id(
         &self,
         repo_id: Uuid,
     ) -> Result<Vec<ProjectRepo>, sqlx::Error> {
-        ProjectRepo::find_by_repo_id(&self.pool, repo_id).await
+        ProjectRepo::find_by_repo_id(&self.reader, repo_id).await
     }
 
     // ── Task & TaskImage ────────────────────────────────────────────────────
 
     pub async fn find_task_by_id(&self, id: Uuid) -> Result<Option<Task>, sqlx::Error> {
-        Task::find_by_id(&self.pool, id).await
+        Task::find_by_id(&self.reader, id).await
     }
 
     pub async fn create_task(&self, data: &CreateTask, id: Uuid) -> Result<Task, sqlx::Error> {
-        Task::create(&self.pool, data, id).await
+        Task::create(&self.writer, data, id).await
     }
 
     pub async fn update_task(
@@ -211,7 +227,7 @@ impl WorkspaceHostStore {
         parent_workspace_id: Option<Uuid>,
     ) -> Result<Task, sqlx::Error> {
         Task::update(
-            &self.pool,
+            &self.writer,
             id,
             project_id,
             title,
@@ -223,14 +239,14 @@ impl WorkspaceHostStore {
     }
 
     pub async fn delete_task(&self, id: Uuid) -> Result<u64, sqlx::Error> {
-        Task::delete(&self.pool, id).await
+        Task::delete(&self.writer, id).await
     }
 
     pub async fn find_task_relationships_for_workspace(
         &self,
         workspace: &Workspace,
     ) -> Result<TaskRelationships, sqlx::Error> {
-        Task::find_relationships_for_workspace(&self.pool, workspace).await
+        Task::find_relationships_for_workspace(&self.reader, workspace).await
     }
 
     pub async fn associate_task_images_dedup(
@@ -238,7 +254,7 @@ impl WorkspaceHostStore {
         task_id: Uuid,
         image_ids: &[Uuid],
     ) -> Result<(), sqlx::Error> {
-        TaskImage::associate_many_dedup(&self.pool, task_id, image_ids).await
+        TaskImage::associate_many_dedup(&self.writer, task_id, image_ids).await
     }
 
     pub async fn replace_task_images(
@@ -246,8 +262,8 @@ impl WorkspaceHostStore {
         task_id: Uuid,
         image_ids: &[Uuid],
     ) -> Result<(), sqlx::Error> {
-        TaskImage::delete_by_task_id(&self.pool, task_id).await?;
-        TaskImage::associate_many_dedup(&self.pool, task_id, image_ids).await
+        TaskImage::delete_by_task_id(&self.writer, task_id).await?;
+        TaskImage::associate_many_dedup(&self.writer, task_id, image_ids).await
     }
 
     // ── Scratch & Tag ───────────────────────────────────────────────────────
@@ -257,7 +273,7 @@ impl WorkspaceHostStore {
         id: Uuid,
         scratch_type: &ScratchType,
     ) -> Result<Option<Scratch>, ScratchError> {
-        Scratch::find_by_id(&self.pool, id, scratch_type).await
+        Scratch::find_by_id(&self.reader, id, scratch_type).await
     }
 
     pub async fn create_scratch(
@@ -265,7 +281,7 @@ impl WorkspaceHostStore {
         id: Uuid,
         data: &CreateScratch,
     ) -> Result<Scratch, ScratchError> {
-        Scratch::create(&self.pool, id, data).await
+        Scratch::create(&self.writer, id, data).await
     }
 
     pub async fn update_scratch(
@@ -274,7 +290,7 @@ impl WorkspaceHostStore {
         scratch_type: &ScratchType,
         data: &UpdateScratch,
     ) -> Result<ScratchUpdateOutcome, ScratchError> {
-        Scratch::update(&self.pool, id, scratch_type, data).await
+        Scratch::update(&self.writer, id, scratch_type, data).await
     }
 
     pub async fn delete_scratch(
@@ -282,23 +298,23 @@ impl WorkspaceHostStore {
         id: Uuid,
         scratch_type: &ScratchType,
     ) -> Result<u64, sqlx::Error> {
-        Scratch::delete(&self.pool, id, scratch_type).await
+        Scratch::delete(&self.writer, id, scratch_type).await
     }
 
     pub async fn list_tags(&self) -> Result<Vec<Tag>, sqlx::Error> {
-        Tag::find_all(&self.pool).await
+        Tag::find_all(&self.reader).await
     }
 
     pub async fn create_tag(&self, data: &CreateTag) -> Result<Tag, sqlx::Error> {
-        Tag::create(&self.pool, data).await
+        Tag::create(&self.writer, data).await
     }
 
     pub async fn update_tag(&self, id: Uuid, data: &UpdateTag) -> Result<Tag, sqlx::Error> {
-        Tag::update(&self.pool, id, data).await
+        Tag::update(&self.writer, id, data).await
     }
 
     pub async fn delete_tag(&self, id: Uuid) -> Result<u64, sqlx::Error> {
-        Tag::delete(&self.pool, id).await
+        Tag::delete(&self.writer, id).await
     }
 
     // ── Merge & ExecutionProcess ────────────────────────────────────────────
@@ -307,7 +323,7 @@ impl WorkspaceHostStore {
         &self,
         workspace_id: Uuid,
     ) -> Result<Vec<Merge>, sqlx::Error> {
-        Merge::find_by_workspace_id(&self.pool, workspace_id).await
+        Merge::find_by_workspace_id(&self.reader, workspace_id).await
     }
 
     pub async fn create_pr_merge(
@@ -319,7 +335,7 @@ impl WorkspaceHostStore {
         pr_url: &str,
     ) -> Result<PrMerge, sqlx::Error> {
         Merge::create_pr(
-            &self.pool,
+            &self.writer,
             workspace_id,
             repo_id,
             target_branch_name,
@@ -334,7 +350,7 @@ impl WorkspaceHostStore {
         workspace_id: Uuid,
     ) -> Result<bool, sqlx::Error> {
         ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
-            &self.pool,
+            &self.reader,
             workspace_id,
         )
         .await
@@ -343,7 +359,7 @@ impl WorkspaceHostStore {
     // ── Session & Attention ─────────────────────────────────────────────────
 
     pub async fn find_session_by_id(&self, id: Uuid) -> Result<Option<Session>, sqlx::Error> {
-        Session::find_by_id(&self.pool, id).await
+        Session::find_by_id(&self.reader, id).await
     }
 
     pub async fn create_session(
@@ -352,7 +368,7 @@ impl WorkspaceHostStore {
         id: Uuid,
         workspace_id: Uuid,
     ) -> Result<Session, SessionError> {
-        Session::create(&self.pool, data, id, workspace_id).await
+        Session::create(&self.writer, data, id, workspace_id).await
     }
 
     pub async fn ensure_workspace_session(
@@ -360,12 +376,12 @@ impl WorkspaceHostStore {
         workspace_id: Uuid,
     ) -> Result<Session, SessionError> {
         if let Some(session) =
-            Session::find_latest_by_workspace_id(&self.pool, workspace_id).await?
+            Session::find_latest_by_workspace_id(&self.reader, workspace_id).await?
         {
             return Ok(session);
         }
         Session::create(
-            &self.pool,
+            &self.writer,
             &CreateSession {
                 executor: None,
                 agent_id: None,
@@ -386,9 +402,9 @@ impl WorkspaceHostStore {
         pending_session_ids: &[Uuid],
     ) -> Result<AttentionInboxSources, sqlx::Error> {
         let (pending_contexts, failed_last_turns, sessions_in_review) = tokio::try_join!(
-            attention::session_contexts(&self.pool, pending_session_ids),
-            attention::failed_last_turns(&self.pool),
-            attention::sessions_in_review(&self.pool),
+            attention::session_contexts(&self.reader, pending_session_ids),
+            attention::failed_last_turns(&self.reader),
+            attention::sessions_in_review(&self.reader),
         )?;
         Ok(AttentionInboxSources {
             pending_contexts,
@@ -403,39 +419,39 @@ impl WorkspaceHostStore {
         &self,
         id: Uuid,
     ) -> Result<Option<DbConversationSummary>, sqlx::Error> {
-        DbConversationSummary::find_by_id(&self.pool, id).await
+        DbConversationSummary::find_by_id(&self.reader, id).await
     }
 
     pub async fn set_conversation_title(&self, id: Uuid, title: &str) -> Result<(), sqlx::Error> {
-        DbConversationSummary::set_title(&self.pool, id, title).await
+        DbConversationSummary::set_title(&self.writer, id, title).await
     }
 
     pub async fn active_conversation_binding(
         &self,
         conversation_id: Uuid,
     ) -> Result<Option<ConversationAgentBindingRecord>, sqlx::Error> {
-        ConversationAgentBindingRecord::active_for_conversation(&self.pool, conversation_id).await
+        ConversationAgentBindingRecord::active_for_conversation(&self.reader, conversation_id).await
     }
 
     pub async fn latest_conversation_binding(
         &self,
         conversation_id: Uuid,
     ) -> Result<Option<ConversationAgentBindingRecord>, sqlx::Error> {
-        ConversationAgentBindingRecord::latest_for_conversation(&self.pool, conversation_id).await
+        ConversationAgentBindingRecord::latest_for_conversation(&self.reader, conversation_id).await
     }
 
     pub async fn list_conversation_turns(
         &self,
         conversation_id: Uuid,
     ) -> Result<Vec<ConversationTurnRecord>, sqlx::Error> {
-        ConversationTurnRecord::list_for_conversation(&self.pool, conversation_id).await
+        ConversationTurnRecord::list_for_conversation(&self.reader, conversation_id).await
     }
 
     pub async fn latest_conversation_turn(
         &self,
         conversation_id: Uuid,
     ) -> Result<Option<ConversationTurnRecord>, sqlx::Error> {
-        ConversationTurnRecord::latest_for_conversation(&self.pool, conversation_id).await
+        ConversationTurnRecord::latest_for_conversation(&self.reader, conversation_id).await
     }
 
     pub async fn find_conversation_turn_by_ordinal(
@@ -443,21 +459,21 @@ impl WorkspaceHostStore {
         conversation_id: Uuid,
         ordinal: i64,
     ) -> Result<Option<ConversationTurnRecord>, sqlx::Error> {
-        ConversationTurnRecord::find_by_ordinal(&self.pool, conversation_id, ordinal).await
+        ConversationTurnRecord::find_by_ordinal(&self.reader, conversation_id, ordinal).await
     }
 
     pub async fn find_active_turn_for_session(
         &self,
         conversation_id: Uuid,
     ) -> Result<Option<ConversationTurnRecord>, sqlx::Error> {
-        ConversationTurnRecord::find_active_for_session(&self.pool, conversation_id).await
+        ConversationTurnRecord::find_active_for_session(&self.reader, conversation_id).await
     }
 
     pub async fn in_flight_conversation_ids_for_workspace(
         &self,
         workspace_id: Uuid,
     ) -> Result<HashSet<Uuid>, sqlx::Error> {
-        ConversationTurnRecord::in_flight_conversation_ids_for_workspace(&self.pool, workspace_id)
+        ConversationTurnRecord::in_flight_conversation_ids_for_workspace(&self.reader, workspace_id)
             .await
     }
 
@@ -465,7 +481,7 @@ impl WorkspaceHostStore {
         &self,
         conversation_id: Uuid,
     ) -> Result<Option<ConversationUsageSnapshotRecord>, sqlx::Error> {
-        ConversationUsageSnapshotRecord::find(&self.pool, conversation_id).await
+        ConversationUsageSnapshotRecord::find(&self.reader, conversation_id).await
     }
 
     pub async fn latest_conversation_event_of_kind(
@@ -473,14 +489,14 @@ impl WorkspaceHostStore {
         conversation_id: Uuid,
         event_kind: &str,
     ) -> Result<Option<ConversationEventRecord>, sqlx::Error> {
-        ConversationEventRecord::latest_of_kind(&self.pool, conversation_id, event_kind).await
+        ConversationEventRecord::latest_of_kind(&self.reader, conversation_id, event_kind).await
     }
 
     pub async fn list_session_defaults_for_agent(
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<SessionDefaultRecord>, AgentManagementRepositoryError> {
-        SessionDefaultRepository::new(self.pool.clone())
+        SessionDefaultRepository::new(self.reader.clone())
             .list_for_agent(agent_id)
             .await
     }

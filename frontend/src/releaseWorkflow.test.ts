@@ -31,7 +31,7 @@ function cargoBinaryNames(packageDirectory: string): string[] {
 
 describe('release workflow contract', () => {
   it('builds and packages the Cargo binary targets that actually exist', () => {
-    const packages = ['crates/server', 'crates/dimo-mcp'].map((directory) => ({
+    const packages = ['crates/server', 'crates/dimo-cli'].map((directory) => ({
       directory,
       packageName: cargoPackageName(directory),
       binaryNames: cargoBinaryNames(directory),
@@ -44,9 +44,9 @@ describe('release workflow contract', () => {
         binaryNames: ['dimo-server', 'generate_types'],
       },
       {
-        directory: 'crates/dimo-mcp',
-        packageName: 'dimo-mcp',
-        binaryNames: ['dimo-mcp'],
+        directory: 'crates/dimo-cli',
+        packageName: 'dimo-cli',
+        binaryNames: ['dimo'],
       },
     ]);
 

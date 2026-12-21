@@ -166,17 +166,22 @@ export async function setThreadGroup(
 }
 
 /**
- * Split the flat chat list into sections. Returns null when there are no
- * user-defined groups (render the flat list as before). Entries pointing at
- * unknown groups fall into 未分组, which is always last.
+ * Split the flat chat list into sections. By default returns null when there
+ * are no user-defined groups (flat list); pass `{ alwaysShowUngrouped: true }`
+ * to always render the default "未分组" section. Entries pointing at unknown
+ * groups fall into 未分组, which is always last.
  */
 export function buildContactSections<E extends { groupId?: string | null }>(
   entries: readonly E[],
   groups: readonly ContactGroup[] | null | undefined,
-  ungroupedName: string
+  ungroupedName: string,
+  options?: { alwaysShowUngrouped?: boolean }
 ): ContactSection<E>[] | null {
-  if (!groups || groups.length === 0) return null;
-  const ordered = sortContactGroups(groups);
+  const normalizedGroups = groups ?? [];
+  if (normalizedGroups.length === 0 && !options?.alwaysShowUngrouped) {
+    return null;
+  }
+  const ordered = sortContactGroups(normalizedGroups);
   const byId = new Map<string, ContactSection<E>>();
   const sections: ContactSection<E>[] = ordered.map((group) => {
     const section = {
@@ -240,4 +245,190 @@ export function writeCollapsedSections(
   } catch {
     // Storage unavailable: collapsed state just won't persist.
   }
+}
+
+export type LocalContactGroupsState = {
+  groups: ContactGroup[];
+  assignments: Record<string, string>;
+};
+
+export function localContactGroupsStorageKey(scope: string): string {
+  return `dimo.collaboration.contactGroups.state.${scope}`;
+}
+
+export function readLocalContactGroups(
+  scope: string,
+  storage: Pick<Storage, 'getItem'> | undefined = typeof window !== 'undefined'
+    ? window.localStorage
+    : undefined
+): LocalContactGroupsState {
+  if (!storage || !scope) return { groups: [], assignments: {} };
+  try {
+    const raw = storage.getItem(localContactGroupsStorageKey(scope));
+    if (!raw) return { groups: [], assignments: {} };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { groups: [], assignments: {} };
+    }
+    const record = parsed as Record<string, unknown>;
+    const rawGroups = Array.isArray(record.groups) ? record.groups : [];
+    const seenIds = new Set<string>();
+    const groups: ContactGroup[] = [];
+    for (const candidate of rawGroups) {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        continue;
+      }
+      const g = candidate as Record<string, unknown>;
+      const groupId = typeof g.group_id === 'string' ? g.group_id.trim() : '';
+      const name = typeof g.name === 'string' ? g.name.trim() : '';
+      if (!groupId || !name || seenIds.has(groupId)) continue;
+      seenIds.add(groupId);
+      groups.push({
+        group_id: groupId,
+        workspace_id:
+          typeof g.workspace_id === 'string' ? g.workspace_id : scope,
+        name,
+        sort_order:
+          typeof g.sort_order === 'number' && Number.isFinite(g.sort_order)
+            ? g.sort_order
+            : groups.length,
+        created_at:
+          typeof g.created_at === 'string'
+            ? g.created_at
+            : new Date(0).toISOString(),
+        updated_at:
+          typeof g.updated_at === 'string'
+            ? g.updated_at
+            : new Date(0).toISOString(),
+      });
+    }
+    const sorted = sortContactGroups(groups);
+    const validIds = new Set(sorted.map((item) => item.group_id));
+    const assignments: Record<string, string> = {};
+    if (
+      record.assignments &&
+      typeof record.assignments === 'object' &&
+      !Array.isArray(record.assignments)
+    ) {
+      for (const [entryKey, groupId] of Object.entries(
+        record.assignments as Record<string, unknown>
+      )) {
+        if (
+          typeof groupId === 'string' &&
+          entryKey.trim() &&
+          validIds.has(groupId)
+        ) {
+          assignments[entryKey] = groupId;
+        }
+      }
+    }
+    return { groups: sorted, assignments };
+  } catch {
+    return { groups: [], assignments: {} };
+  }
+}
+
+export function writeLocalContactGroups(
+  scope: string,
+  state: LocalContactGroupsState,
+  storage: Pick<Storage, 'setItem'> | undefined = typeof window !== 'undefined'
+    ? window.localStorage
+    : undefined
+): void {
+  if (!storage || !scope) return;
+  try {
+    storage.setItem(
+      localContactGroupsStorageKey(scope),
+      JSON.stringify({
+        groups: sortContactGroups(state.groups),
+        assignments: state.assignments,
+      })
+    );
+  } catch {
+    // Storage quota: local folders will not persist.
+  }
+}
+
+export function addLocalContactGroup(
+  state: LocalContactGroupsState,
+  scope: string,
+  name: string
+): LocalContactGroupsState {
+  const trimmed = name.trim();
+  if (!trimmed) return state;
+  const now = new Date().toISOString();
+  const nextOrder =
+    state.groups.reduce(
+      (maxOrder, item) => Math.max(maxOrder, item.sort_order),
+      -1
+    ) + 1;
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `folder-${crypto.randomUUID()}`
+      : `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    ...state,
+    groups: [
+      ...state.groups,
+      {
+        group_id: id,
+        workspace_id: scope,
+        name: trimmed,
+        sort_order: nextOrder,
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+  };
+}
+
+export function renameLocalContactGroup(
+  state: LocalContactGroupsState,
+  groupId: string,
+  name: string
+): LocalContactGroupsState {
+  const trimmed = name.trim();
+  if (!trimmed) return state;
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    groups: state.groups.map((item) =>
+      item.group_id === groupId
+        ? { ...item, name: trimmed, updated_at: now }
+        : item
+    ),
+  };
+}
+
+export function deleteLocalContactGroup(
+  state: LocalContactGroupsState,
+  groupId: string
+): LocalContactGroupsState {
+  const groups = state.groups.filter((item) => item.group_id !== groupId);
+  const assignments: Record<string, string> = {};
+  for (const [entryKey, assignedId] of Object.entries(state.assignments)) {
+    if (assignedId !== groupId) {
+      assignments[entryKey] = assignedId;
+    }
+  }
+  return { groups, assignments };
+}
+
+export function assignLocalContactGroup(
+  state: LocalContactGroupsState,
+  entryKey: string,
+  sectionId: string | null
+): LocalContactGroupsState {
+  const key = entryKey.trim();
+  if (!key) return state;
+  const nextAssignments = { ...state.assignments };
+  if (!sectionId || sectionId === UNGROUPED_SECTION_ID) {
+    delete nextAssignments[key];
+    return { ...state, assignments: nextAssignments };
+  }
+  if (!state.groups.some((item) => item.group_id === sectionId)) {
+    return state;
+  }
+  nextAssignments[key] = sectionId;
+  return { ...state, assignments: nextAssignments };
 }

@@ -199,12 +199,54 @@ impl WorkerHost {
         grants: &[CapabilityGrant],
         broker: Arc<dyn CapabilityBroker>,
     ) -> Result<Self, WorkerHostError> {
-        let package_root = package
-            .content_root()
-            .canonicalize()
-            .unwrap_or_else(|_| package.content_root().to_path_buf());
-        let package_digest = crate::package_content_digest(&package_root)
-            .unwrap_or_else(|_| format!("sha256:{}:{generation}", package.id.as_str()));
+        let content_root = package.content_root().to_path_buf();
+        let compute_digest = || {
+            let package_root = content_root
+                .canonicalize()
+                .unwrap_or_else(|_| content_root.clone());
+            crate::package_content_digest(&package_root)
+        };
+        let package_digest = match tokio::runtime::Handle::try_current() {
+            Ok(handle)
+                if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+            {
+                tokio::task::block_in_place(compute_digest)
+            }
+            _ => compute_digest(),
+        }
+        .unwrap_or_else(|_| format!("sha256:{}:{generation}", package.id.as_str()));
+        Self::finish_lightweight(package, generation, grants, broker, package_digest)
+    }
+
+    /// Async variant of [`Self::spawn_lightweight`] that offloads directory hashing
+    /// onto `tokio::task::spawn_blocking`.
+    pub async fn spawn_lightweight_async(
+        package: &PluginPackage,
+        generation: u64,
+        grants: &[CapabilityGrant],
+        broker: Arc<dyn CapabilityBroker>,
+    ) -> Result<Self, WorkerHostError> {
+        let content_root = package.content_root().to_path_buf();
+        let package_digest = tokio::task::spawn_blocking(move || {
+            let package_root = content_root
+                .canonicalize()
+                .unwrap_or_else(|_| content_root.clone());
+            crate::package_content_digest(&package_root)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| format!("sha256:{}:{generation}", package.id.as_str()));
+        Self::finish_lightweight(package, generation, grants, broker, package_digest)
+    }
+
+    fn finish_lightweight(
+        package: &PluginPackage,
+        generation: u64,
+        grants: &[CapabilityGrant],
+        broker: Arc<dyn CapabilityBroker>,
+        package_digest: String,
+    ) -> Result<Self, WorkerHostError> {
         let scoped_broker = Arc::new(ScopedCapabilityBroker::new(
             package, generation, grants, broker,
         )?);

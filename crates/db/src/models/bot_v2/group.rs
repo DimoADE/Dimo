@@ -46,18 +46,18 @@ impl TryFrom<GroupSpaceV2SqlRow> for GroupSpaceV2Record {
     type Error = BotV2DbError;
 
     fn try_from(row: GroupSpaceV2SqlRow) -> Result<Self, Self::Error> {
-        let governance_mode = GroupGovernanceMode::from_str(&row.governance_mode).map_err(
-            |reason| BotV2DbError::InvalidRow {
-                column: "group_spaces_v2.governance_mode",
-                reason,
-            },
-        )?;
-        let status = BotStatus::from_str(&row.status).map_err(|reason| {
-            BotV2DbError::InvalidRow {
+        let governance_mode =
+            GroupGovernanceMode::from_str(&row.governance_mode).map_err(|reason| {
+                BotV2DbError::InvalidRow {
+                    column: "group_spaces_v2.governance_mode",
+                    reason,
+                }
+            })?;
+        let status =
+            BotStatus::from_str(&row.status).map_err(|reason| BotV2DbError::InvalidRow {
                 column: "group_spaces_v2.status",
                 reason,
-            }
-        })?;
+            })?;
         Ok(Self {
             id: row.id,
             slug: row.slug,
@@ -221,12 +221,11 @@ impl TryFrom<GroupMembershipV2SqlRow> for GroupMembershipV2Record {
     type Error = BotV2DbError;
 
     fn try_from(row: GroupMembershipV2SqlRow) -> Result<Self, Self::Error> {
-        let role = GroupMemberRole::from_str(&row.role).map_err(|reason| {
-            BotV2DbError::InvalidRow {
+        let role =
+            GroupMemberRole::from_str(&row.role).map_err(|reason| BotV2DbError::InvalidRow {
                 column: "group_memberships_v2.role",
                 reason,
-            }
-        })?;
+            })?;
         Ok(Self {
             id: row.id,
             group_id: row.group_id,
@@ -324,13 +323,12 @@ impl GroupMembershipV2Db {
         group_id: &str,
         bot_id: &str,
     ) -> Result<bool, BotV2DbError> {
-        let result = sqlx::query(
-            "DELETE FROM group_memberships_v2 WHERE group_id = ? AND bot_id = ?",
-        )
-        .bind(group_id)
-        .bind(bot_id)
-        .execute(pool)
-        .await?;
+        let result =
+            sqlx::query("DELETE FROM group_memberships_v2 WHERE group_id = ? AND bot_id = ?")
+                .bind(group_id)
+                .bind(bot_id)
+                .execute(pool)
+                .await?;
         Ok(result.rows_affected() > 0)
     }
 }
@@ -361,10 +359,12 @@ impl TryFrom<GroupChatMessageV2SqlRow> for GroupChatMessageRecord {
     type Error = BotV2DbError;
 
     fn try_from(row: GroupChatMessageV2SqlRow) -> Result<Self, Self::Error> {
-        let routed_bot_ids: Vec<String> = serde_json::from_str(&row.routed_bot_ids_json)
-            .map_err(|err| BotV2DbError::InvalidRow {
-                column: "group_chat_messages_v2.routed_bot_ids_json",
-                reason: err.to_string(),
+        let routed_bot_ids: Vec<String> =
+            serde_json::from_str(&row.routed_bot_ids_json).map_err(|err| {
+                BotV2DbError::InvalidRow {
+                    column: "group_chat_messages_v2.routed_bot_ids_json",
+                    reason: err.to_string(),
+                }
             })?;
         let dispatched_turns: Vec<GroupChatDispatchedTurn> =
             serde_json::from_str(&row.dispatched_turns_json).map_err(|err| {
@@ -373,8 +373,8 @@ impl TryFrom<GroupChatMessageV2SqlRow> for GroupChatMessageRecord {
                     reason: err.to_string(),
                 }
             })?;
-        let is_internal_event = row.sender_name.as_deref()
-            == Some(api_types::bot_v2::GROUP_INTERNAL_EVENT_SENDER);
+        let is_internal_event =
+            row.sender_name.as_deref() == Some(api_types::bot_v2::GROUP_INTERNAL_EVENT_SENDER);
         Ok(Self {
             id: row.id,
             group_id: row.group_id,
@@ -424,8 +424,8 @@ impl GroupChatMessageV2Db {
         .execute(pool)
         .await?;
 
-        let is_internal_event = input.sender_name.as_deref()
-            == Some(api_types::bot_v2::GROUP_INTERNAL_EVENT_SENDER);
+        let is_internal_event =
+            input.sender_name.as_deref() == Some(api_types::bot_v2::GROUP_INTERNAL_EVENT_SENDER);
         Ok(GroupChatMessageRecord {
             id: input.id,
             group_id: input.group_id,
@@ -585,13 +585,12 @@ impl GroupChatMessageV2Db {
         group_id: &str,
         session_id: &str,
     ) -> Result<u64, BotV2DbError> {
-        let result = sqlx::query(
-            "DELETE FROM group_chat_messages_v2 WHERE group_id = ? AND session_id = ?",
-        )
-        .bind(group_id)
-        .bind(session_id)
-        .execute(pool)
-        .await?;
+        let result =
+            sqlx::query("DELETE FROM group_chat_messages_v2 WHERE group_id = ? AND session_id = ?")
+                .bind(group_id)
+                .bind(session_id)
+                .execute(pool)
+                .await?;
         Ok(result.rows_affected())
     }
 }

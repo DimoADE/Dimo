@@ -59,25 +59,32 @@ async fn has_sqlite_recorded_history(
 ) -> bool {
     let resolved_id = match conversation_id {
         Some(id) => Some(id),
-        None if !acp_session_id.trim().is_empty() => sqlx::query_scalar::<_, Uuid>(
-            "SELECT conversation_id FROM conversation_agent_bindings
-              WHERE acp_session_id = ?
-              ORDER BY created_at DESC
-              LIMIT 1",
-        )
-        .bind(acp_session_id.trim())
-        .fetch_optional(read_pool)
-        .await
-        .ok()
-        .flatten()
-        .or(sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM sessions WHERE external_session_id = ? LIMIT 1",
-        )
-        .bind(acp_session_id.trim())
-        .fetch_optional(read_pool)
-        .await
-        .ok()
-        .flatten()),
+        None if !acp_session_id.trim().is_empty() => {
+            let trimmed = acp_session_id.trim();
+            let found = sqlx::query_scalar::<_, Uuid>(
+                "SELECT conversation_id FROM conversation_agent_bindings
+                  WHERE acp_session_id = ?
+                  ORDER BY created_at DESC
+                  LIMIT 1",
+            )
+            .bind(trimmed)
+            .fetch_optional(read_pool)
+            .await
+            .ok()
+            .flatten();
+            if found.is_some() {
+                found
+            } else {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM sessions WHERE external_session_id = ? LIMIT 1",
+                )
+                .bind(trimmed)
+                .fetch_optional(read_pool)
+                .await
+                .ok()
+                .flatten()
+            }
+        }
         None => None,
     };
 

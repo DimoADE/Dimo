@@ -3,14 +3,17 @@ use super::*;
 // Remote windows display the Host owner, while account authorization and
 // automatic pairing settings belong to the Host's own desktop.
 fn filter_remote_preferences(value: &mut serde_json::Value, writing: bool) {
-    let Some(prefs) = value.as_object_mut() else { return };
+    let Some(prefs) = value.as_object_mut() else {
+        return;
+    };
     prefs.remove("__account_token_v1");
     if writing {
         prefs.remove("__account_owner_v1");
         prefs.remove("__same_account_auto_connect_v1");
     } else if let Some(owner) = prefs.get_mut("__account_owner_v1") {
         if let Some(fields) = owner.as_object_mut() {
-            fields.retain(|key, _| matches!(key.as_str(), "username" | "displayName" | "avatarUrl"));
+            fields
+                .retain(|key, _| matches!(key.as_str(), "username" | "displayName" | "avatarUrl"));
         } else {
             *owner = serde_json::Value::Null;
         }
@@ -28,7 +31,10 @@ fn remote_preferences_keep_display_fields_and_protect_local_account() {
     let mut update = prefs.clone();
     filter_remote_preferences(&mut prefs, false);
     assert!(prefs.get("__account_token_v1").is_none());
-    assert_eq!(prefs["__account_owner_v1"], json!({"username":"a","displayName":"A"}));
+    assert_eq!(
+        prefs["__account_owner_v1"],
+        json!({"username":"a","displayName":"A"})
+    );
     filter_remote_preferences(&mut update, true);
     assert_eq!(update, json!({"theme":"dark"}));
 }
@@ -55,7 +61,10 @@ where
     }
 
     let remote_preferences = !credential.is_host_console_owner()
-        && matches!(command, "get_frontend_preferences" | "update_frontend_preferences");
+        && matches!(
+            command,
+            "get_frontend_preferences" | "update_frontend_preferences"
+        );
     let mut args = args;
     if remote_preferences && let Some(prefs) = args.get_mut("preferences") {
         filter_remote_preferences(prefs, true);
@@ -178,7 +187,10 @@ pub(super) async fn capabilities<R>(
     Json(capabilities).into_response()
 }
 
-pub(super) fn extract_client_ip(headers: &HeaderMap, listen_addr: std::net::SocketAddr) -> Option<String> {
+pub(super) fn extract_client_ip(
+    headers: &HeaderMap,
+    listen_addr: std::net::SocketAddr,
+) -> Option<String> {
     if let Some(forwarded) = headers
         .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
@@ -216,7 +228,8 @@ pub(super) fn extract_client_ip(headers: &HeaderMap, listen_addr: std::net::Sock
 pub(super) type DeviceConnRecordMap =
     std::collections::HashMap<(DeviceId, Option<String>), std::time::Instant>;
 
-pub(super) static RECENT_DEVICE_CONN_RECORD: OnceLock<RwLock<DeviceConnRecordMap>> = OnceLock::new();
+pub(super) static RECENT_DEVICE_CONN_RECORD: OnceLock<RwLock<DeviceConnRecordMap>> =
+    OnceLock::new();
 
 pub(super) fn should_record_device_connection(device_id: DeviceId, ip: Option<&str>) -> bool {
     let map_lock =
@@ -335,8 +348,7 @@ pub(super) async fn issue_ws_ticket<R>(
         Ok(request) => request,
         Err(message) => return bad_request(&message),
     };
-    let e2ee_session_id =
-        crate::ws_ticket::resolve_requested_e2ee_session_id(&request, &headers);
+    let e2ee_session_id = crate::ws_ticket::resolve_requested_e2ee_session_id(&request, &headers);
     let issued = state.ws_tickets.issue_with_credential(
         credential,
         e2ee_session_id,
@@ -691,7 +703,9 @@ pub(super) fn status_for_error_code(code: ErrorCode) -> StatusCode {
     }
 }
 
-pub(super) fn account_link_error_response(error: &crate::account_link::AccountLinkError) -> Response {
+pub(super) fn account_link_error_response(
+    error: &crate::account_link::AccountLinkError,
+) -> Response {
     use crate::account_link::AccountLinkError;
     let (status, code) = match error {
         AccountLinkError::Mismatch => (StatusCode::FORBIDDEN, ErrorCode::Forbidden),

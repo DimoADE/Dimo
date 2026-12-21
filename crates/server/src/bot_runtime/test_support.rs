@@ -157,12 +157,7 @@ async fn bot_v2_list_enriches_last_message_preview_stably_across_session_switche
 
     let listed = harness
         .commands
-        .execute_name(
-            &principal,
-            "bot_v2.list",
-            OperationId::new(),
-            json!({}),
-        )
+        .execute_name(&principal, "bot_v2.list", OperationId::new(), json!({}))
         .await
         .expect("bot_v2.list");
     let entry = listed
@@ -204,12 +199,7 @@ async fn bot_v2_list_enriches_last_message_preview_stably_across_session_switche
 
     let listed_after_new = harness
         .commands
-        .execute_name(
-            &principal,
-            "bot_v2.list",
-            OperationId::new(),
-            json!({}),
-        )
+        .execute_name(&principal, "bot_v2.list", OperationId::new(), json!({}))
         .await
         .expect("bot_v2.list after new session");
     let entry_after_new = listed_after_new
@@ -266,12 +256,7 @@ async fn bot_v2_list_enriches_last_message_preview_stably_across_session_switche
 
     let listed_after_newer = harness
         .commands
-        .execute_name(
-            &principal,
-            "bot_v2.list",
-            OperationId::new(),
-            json!({}),
-        )
+        .execute_name(&principal, "bot_v2.list", OperationId::new(), json!({}))
         .await
         .expect("bot_v2.list after newer msg");
     let entry_after_newer = listed_after_newer
@@ -307,12 +292,7 @@ async fn bot_v2_list_enriches_last_message_preview_stably_across_session_switche
 
     let listed_after_switch = harness
         .commands
-        .execute_name(
-            &principal,
-            "bot_v2.list",
-            OperationId::new(),
-            json!({}),
-        )
+        .execute_name(&principal, "bot_v2.list", OperationId::new(), json!({}))
         .await
         .expect("bot_v2.list after switch");
     let entry_after_switch = listed_after_switch
@@ -412,12 +392,8 @@ fn worker_settlement_wake_prompt_reports_settled_and_remaining_workers() {
     let w1 = make_worker("w-1", "backend", BotWorkerStatus::Completed);
     let w2 = make_worker("w-2", "frontend", BotWorkerStatus::Running);
 
-    let partial = build_worker_settlement_wake_prompt(
-        &w1,
-        true,
-        Some("API ready"),
-        &[w1.clone(), w2],
-    );
+    let partial =
+        build_worker_settlement_wake_prompt(&w1, true, Some("API ready"), &[w1.clone(), w2]);
     assert!(partial.contains("settled_workers: 1/2"));
     assert!(partial.contains("remaining_workers: 1 [w-2 (frontend: running)]"));
     assert!(partial.contains("while sibling workers continue running"));
@@ -607,8 +583,7 @@ async fn bootstrap_greeting_prompt_uses_private_tags_and_preview_extractor_skips
     .await
     .expect("insert greeting row");
 
-    let preview =
-        extract_latest_conversation_message_preview(&harness.bots.pool, conv_id).await;
+    let preview = extract_latest_conversation_message_preview(&harness.bots.pool, conv_id).await;
     assert_eq!(
         preview.map(|(text, _)| text),
         Some("Hi! I'm Nova. What should we tackle first?".to_string())
@@ -769,8 +744,16 @@ async fn sequential_group_round_dispatches_single_seat_advances_on_pass_and_hand
     let group_id = detail.group.id.clone();
 
     // Pre-verify DM conversations remain untouched throughout the group round
-    let alpha_dm = harness.bots.ensure_bot_chat(&alpha.id).await.expect("alpha dm");
-    let beta_dm = harness.bots.ensure_bot_chat(&beta.id).await.expect("beta dm");
+    let alpha_dm = harness
+        .bots
+        .ensure_bot_chat(&alpha.id)
+        .await
+        .expect("alpha dm");
+    let beta_dm = harness
+        .bots
+        .ensure_bot_chat(&beta.id)
+        .await
+        .expect("beta dm");
 
     // 1. Broadcast `@all`: must dispatch ONLY the first active seat initially (NOT all 3 concurrently!)
     let sent = harness
@@ -804,7 +787,11 @@ async fn sequential_group_round_dispatches_single_seat_advances_on_pass_and_hand
         persisted_cursor
     );
 
-    let helper_insert_reply = |pool: SqlitePool, conv_id: Uuid, turn_id: Uuid, sort_idx: i64, text: String| async move {
+    let helper_insert_reply = |pool: SqlitePool,
+                               conv_id: Uuid,
+                               turn_id: Uuid,
+                               sort_idx: i64,
+                               text: String| async move {
         let now = Utc::now();
         let row = TimelineRow {
             row_id: turn_id.to_string(),
@@ -1427,10 +1414,7 @@ async fn inspect_conversation_returns_pending_permission_and_pending_question_id
         pending["pendingPermission"]["reason"],
         "Need to run cargo check"
     );
-    assert_eq!(
-        pending["pendingQuestion"]["questionId"],
-        "q_deploy_env_99"
-    );
+    assert_eq!(pending["pendingQuestion"]["questionId"], "q_deploy_env_99");
     assert_eq!(
         pending["pendingQuestion"]["prompt"],
         "Deploy to staging or production?"
@@ -1849,12 +1833,41 @@ async fn group_home_files_and_isolated_usage_summary() {
         .await
         .expect("beta group chat");
 
-    let mut conn = harness.bots.pool.acquire().await.expect("acquire sqlite conn");
+    let mut conn = harness
+        .bots
+        .pool
+        .acquire()
+        .await
+        .expect("acquire sqlite conn");
     for (conv_str, input_toks, output_toks, total_toks, turn_total) in [
-        (&alpha_dm.conversation_id, 50_000_i64, 49_999_i64, 99_999_i64, 7_i64),
-        (&beta_dm.conversation_id, 40_000_i64, 10_000_i64, 50_000_i64, 5_i64),
-        (&alpha_group_chat.conversation_id, 100_i64, 50_i64, 150_i64, 2_i64),
-        (&beta_group_chat.conversation_id, 200_i64, 80_i64, 280_i64, 1_i64),
+        (
+            &alpha_dm.conversation_id,
+            50_000_i64,
+            49_999_i64,
+            99_999_i64,
+            7_i64,
+        ),
+        (
+            &beta_dm.conversation_id,
+            40_000_i64,
+            10_000_i64,
+            50_000_i64,
+            5_i64,
+        ),
+        (
+            &alpha_group_chat.conversation_id,
+            100_i64,
+            50_i64,
+            150_i64,
+            2_i64,
+        ),
+        (
+            &beta_group_chat.conversation_id,
+            200_i64,
+            80_i64,
+            280_i64,
+            1_i64,
+        ),
     ] {
         let conv_uuid = Uuid::parse_str(conv_str).expect("parse conv uuid");
         ConversationUsageSnapshotRecord::upsert(
@@ -1922,9 +1935,7 @@ async fn group_home_files_and_isolated_usage_summary() {
 #[tokio::test]
 async fn global_default_agent_fallback_and_archived_guards() {
     use api_types::bot_v2::{CreateBotRequest, GroupMemberRole, UpdateBotRequest};
-    use bots::group::{
-        CreateGroupSpaceV2Input, GroupMemberAssignment, UpdateGroupSpaceV2Input,
-    };
+    use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment, UpdateGroupSpaceV2Input};
 
     let harness = build_bot_host_test_harness().await;
 
@@ -2053,9 +2064,7 @@ async fn global_default_agent_fallback_and_archived_guards() {
 #[tokio::test]
 async fn paused_and_archived_group_and_member_guards() {
     use api_types::bot_v2::{CreateBotRequest, GroupMemberRole, UpdateBotRequest};
-    use bots::group::{
-        CreateGroupSpaceV2Input, GroupMemberAssignment, UpdateGroupSpaceV2Input,
-    };
+    use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment, UpdateGroupSpaceV2Input};
 
     let harness = build_bot_host_test_harness().await;
 
@@ -2438,7 +2447,12 @@ async fn extract_assistant_reply_for_turn_does_not_leak_prior_round_on_tool_only
     let round_2_turn = Uuid::new_v4();
     let now = Utc::now();
 
-    let insert_row = |pool: SqlitePool, sort_idx: i64, row_id: String, role: TurnRole, turn_id: String, blocks: Vec<ContentBlock>| async move {
+    let insert_row = |pool: SqlitePool,
+                      sort_idx: i64,
+                      row_id: String,
+                      role: TurnRole,
+                      turn_id: String,
+                      blocks: Vec<ContentBlock>| async move {
         let row = TimelineRow {
             row_id: row_id.clone(),
             revision: 1,
@@ -2636,7 +2650,11 @@ async fn group_round_queued_second_message_ignores_first_turn_completion() {
         "msg2 slot must ignore superseded in-flight turn_1_id"
     );
 
-    let insert_reply = |pool: SqlitePool, conv_id: Uuid, turn_id: Uuid, sort_idx: i64, text: String| async move {
+    let insert_reply = |pool: SqlitePool,
+                        conv_id: Uuid,
+                        turn_id: Uuid,
+                        sort_idx: i64,
+                        text: String| async move {
         let now = Utc::now();
         let row = TimelineRow {
             row_id: turn_id.to_string(),
@@ -2765,8 +2783,8 @@ async fn group_round_queued_second_message_ignores_first_turn_completion() {
 #[tokio::test]
 async fn bot_chat_sessions_excludes_worker_runs_and_preserves_stable_primary() {
     use api_types::bot_v2::{
-        BotItemPriority, BotItemSourceKind, BotItemStatus, BotWorkerStatus,
-        CreateBotItemRequest, CreateBotRequest,
+        BotItemPriority, BotItemSourceKind, BotItemStatus, BotWorkerStatus, CreateBotItemRequest,
+        CreateBotRequest,
     };
 
     let harness = build_bot_host_test_harness().await;
@@ -3045,11 +3063,7 @@ async fn group_chat_sessions_isolate_messages_and_member_conversations() {
         .expect("ensure primary group bot conv");
     let secondary_bot_conv = harness
         .bots
-        .ensure_bot_group_chat_for_session(
-            &group_a.group.id,
-            Some(&created.session_id),
-            &alpha.id,
-        )
+        .ensure_bot_group_chat_for_session(&group_a.group.id, Some(&created.session_id), &alpha.id)
         .await
         .expect("ensure secondary group bot conv");
     assert_ne!(
@@ -3484,7 +3498,8 @@ async fn spawn_mock_remote_host(
             .pointer("/params/arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        st.calls.push((tool_name.clone(), args.clone(), mode_limit.clone()));
+        st.calls
+            .push((tool_name.clone(), args.clone(), mode_limit.clone()));
 
         let structured = match tool_name.as_str() {
             "project_list" => json!({
@@ -3807,19 +3822,31 @@ async fn remote_worker_full_lifecycle_launch_inspect_steer_respond_cancel_and_gu
             Some(project_uuid.to_string().as_str())
         );
         assert_eq!(
-            launch_call.1.pointer("/workspace_strategy/kind").and_then(Value::as_str),
+            launch_call
+                .1
+                .pointer("/workspace_strategy/kind")
+                .and_then(Value::as_str),
             Some("worktree")
         );
         assert_eq!(
-            launch_call.1.pointer("/workspace_strategy/branch").and_then(Value::as_str),
+            launch_call
+                .1
+                .pointer("/workspace_strategy/branch")
+                .and_then(Value::as_str),
             Some("feat/remote-test")
         );
         assert_eq!(
-            launch_call.1.pointer("/target/agent_id").and_then(Value::as_str),
+            launch_call
+                .1
+                .pointer("/target/agent_id")
+                .and_then(Value::as_str),
             Some("codex")
         );
         assert_eq!(
-            launch_call.1.pointer("/target/model").and_then(Value::as_str),
+            launch_call
+                .1
+                .pointer("/target/model")
+                .and_then(Value::as_str),
             Some("gpt-5.4")
         );
     }
@@ -3938,7 +3965,11 @@ async fn remote_worker_full_lifecycle_launch_inspect_steer_respond_cancel_and_gu
 
     let st = remote_state.lock().await;
     assert!(st.calls.iter().any(|(name, _, _)| name == "thread_send"));
-    assert!(st.calls.iter().any(|(name, _, _)| name == "thread_interrupt"));
+    assert!(
+        st.calls
+            .iter()
+            .any(|(name, _, _)| name == "thread_interrupt")
+    );
 
     server_handle.abort();
 }
@@ -4050,7 +4081,11 @@ async fn remote_worker_poller_reconciles_waiting_running_completion_and_unreacha
         st.pending_requests = vec![json!({ "request_id": "perm-1", "title": "Approve" })];
     }
     reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
-    let w_waiting = bots.workers.get_worker(&dispatched.id).await.expect("get worker");
+    let w_waiting = bots
+        .workers
+        .get_worker(&dispatched.id)
+        .await
+        .expect("get worker");
     assert_eq!(w_waiting.status, BotWorkerStatus::WaitingForInput);
 
     // Phase 2: Remote thread resumes `running` and exposes worktree/branch -> backfill + Running.
@@ -4062,7 +4097,11 @@ async fn remote_worker_poller_reconciles_waiting_running_completion_and_unreacha
         st.branch = Some("gpu/bench-1".to_string());
     }
     reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
-    let w_running = bots.workers.get_worker(&dispatched.id).await.expect("get worker");
+    let w_running = bots
+        .workers
+        .get_worker(&dispatched.id)
+        .await
+        .expect("get worker");
     assert_eq!(w_running.status, BotWorkerStatus::Running);
     assert_eq!(
         w_running.worktree_path.as_deref(),
@@ -4076,7 +4115,11 @@ async fn remote_worker_poller_reconciles_waiting_running_completion_and_unreacha
         st.turn_status = "completed".to_string();
     }
     reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
-    let w_done = bots.workers.get_worker(&dispatched.id).await.expect("get worker");
+    let w_done = bots
+        .workers
+        .get_worker(&dispatched.id)
+        .await
+        .expect("get worker");
     assert_eq!(w_done.status, BotWorkerStatus::Completed);
     assert_eq!(
         w_done.result_summary.as_deref(),
@@ -4157,7 +4200,11 @@ async fn remote_worker_poller_reconciles_waiting_running_completion_and_unreacha
         assert_eq!(current.status, BotWorkerStatus::Running);
     }
     reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
-    let w2_failed = bots.workers.get_worker(&w2.id).await.expect("get w2 failed");
+    let w2_failed = bots
+        .workers
+        .get_worker(&w2.id)
+        .await
+        .expect("get w2 failed");
     assert_eq!(w2_failed.status, BotWorkerStatus::Failed);
     assert!(
         w2_failed
@@ -4220,8 +4267,8 @@ async fn stage_vibe_images_for_workspace_copies_cached_image_and_resolves_prompt
         .expect("ensure bot home workspace");
 
     let png_bytes: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
-        b'D', b'R',
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R',
     ];
     let file_name = "c7e393aa-235e-4748-9a96-1917e7c5d02f_image.png";
     let cache_dir = harness.bots.data_dir.join("images");

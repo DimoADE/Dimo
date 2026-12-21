@@ -12,7 +12,7 @@ use super::control_plane::PluginControlPlane;
 use crate::PluginSourceKind;
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
-const RESYNC: Duration = Duration::from_secs(5);
+const RESYNC: Duration = Duration::from_secs(30);
 const POLL_FALLBACK: Duration = Duration::from_secs(2);
 
 pub(super) async fn run_developer_link_watch(plane: Arc<PluginControlPlane>) {
@@ -136,15 +136,22 @@ async fn resync_watches(
     let Ok(plugins) = plane.catalog().await else {
         return;
     };
-    let mut desired: HashSet<PathBuf> = plugins
-        .into_iter()
-        .filter(|plugin| plugin.source.kind == PluginSourceKind::DeveloperLink)
-        .filter(|plugin| plugin.source.path.is_dir())
-        .map(|plugin| plugin.source.path.clone())
-        .collect();
+    let mut desired = HashSet::new();
+    for plugin in plugins {
+        if plugin.source.kind == PluginSourceKind::DeveloperLink
+            && tokio::fs::metadata(&plugin.source.path)
+                .await
+                .is_ok_and(|meta| meta.is_dir())
+        {
+            desired.insert(plugin.source.path.clone());
+        }
+    }
     if let Some(user_dir) = user_plugins_dir() {
-        let _ = std::fs::create_dir_all(&user_dir);
-        if user_dir.is_dir() {
+        let exists_dir = tokio::fs::metadata(&user_dir)
+            .await
+            .is_ok_and(|meta| meta.is_dir());
+        if exists_dir || (!desired.is_empty() && tokio::fs::create_dir_all(&user_dir).await.is_ok())
+        {
             desired.insert(user_dir);
         }
     }

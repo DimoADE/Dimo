@@ -3,7 +3,7 @@ use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -68,6 +68,13 @@ pub struct ContentAddressedRuntimeHost {
     staged_entrypoint: Mutex<Option<PathBuf>>,
 }
 
+const CACHED_RUNTIME_REPROBE_TTL: Duration = Duration::from_secs(5 * 60);
+
+struct CachedRuntime {
+    path: PathBuf,
+    verified_at: Instant,
+}
+
 /// Resolves the pinned Node.js runtime used exclusively by sandboxed Plugin
 /// Workers. The runtime is checksum verified and stored below a Host-owned,
 /// content-addressed directory; user PATH is never an authority for production
@@ -75,7 +82,8 @@ pub struct ContentAddressedRuntimeHost {
 pub struct PluginWorkerRuntimeProvider {
     data_root: PathBuf,
     root: PathBuf,
-    resolved: AsyncMutex<Option<PathBuf>>,
+    resolved: AsyncMutex<Option<CachedRuntime>>,
+    resolved_python: AsyncMutex<Option<CachedRuntime>>,
 }
 
 impl PluginWorkerRuntimeProvider {
@@ -84,6 +92,7 @@ impl PluginWorkerRuntimeProvider {
             root: data_root.join("plugins/worker-runtimes"),
             data_root,
             resolved: AsyncMutex::new(None),
+            resolved_python: AsyncMutex::new(None),
         }
     }
 
@@ -122,6 +131,26 @@ impl PluginWorkerRuntimeProvider {
     }
 
     pub async fn resolve_python(&self) -> Result<PathBuf, PluginError> {
+        let mut resolved = self.resolved_python.lock().await;
+        if let Some(cached) = resolved.as_ref() {
+            let is_file = tokio::fs::metadata(&cached.path)
+                .await
+                .is_ok_and(|metadata| metadata.is_file());
+            if is_file {
+                if cached.verified_at.elapsed() < CACHED_RUNTIME_REPROBE_TTL {
+                    return Ok(cached.path.clone());
+                }
+                if worker_python_is_healthy(&cached.path).await {
+                    let path = cached.path.clone();
+                    *resolved = Some(CachedRuntime {
+                        path: path.clone(),
+                        verified_at: Instant::now(),
+                    });
+                    return Ok(path);
+                }
+            }
+            *resolved = None;
+        }
         self.prepare_storage()?;
         let lock = crate::plugin_worker_cpython_lock().ok_or_else(|| {
             PluginError::runtime_not_ready(
@@ -148,6 +177,10 @@ impl PluginWorkerRuntimeProvider {
         let host = ContentAddressedRuntimeHost::new(self.root.clone(), &runtime)?;
         let expected = host.artifact_directory().join(lock.entrypoint);
         if worker_python_is_healthy(&expected).await {
+            *resolved = Some(CachedRuntime {
+                path: expected.clone(),
+                verified_at: Instant::now(),
+            });
             return Ok(expected);
         }
         let installation = GlobalRuntimeInstaller::new(&host)
@@ -159,17 +192,35 @@ impl PluginWorkerRuntimeProvider {
                 "the checksum-verified CPython artifact failed its version probe",
             ));
         }
+        *resolved = Some(CachedRuntime {
+            path: installation.executable_path.clone(),
+            verified_at: Instant::now(),
+        });
         Ok(installation.executable_path)
     }
 
     pub async fn resolve(&self) -> Result<PathBuf, PluginError> {
-        self.prepare_storage()?;
         let mut resolved = self.resolved.lock().await;
-        if let Some(path) = resolved.as_ref()
-            && worker_node_is_healthy(path).await
-        {
-            return Ok(path.clone());
+        if let Some(cached) = resolved.as_ref() {
+            let is_file = tokio::fs::metadata(&cached.path)
+                .await
+                .is_ok_and(|metadata| metadata.is_file());
+            if is_file {
+                if cached.verified_at.elapsed() < CACHED_RUNTIME_REPROBE_TTL {
+                    return Ok(cached.path.clone());
+                }
+                if worker_node_is_healthy(&cached.path).await {
+                    let path = cached.path.clone();
+                    *resolved = Some(CachedRuntime {
+                        path: path.clone(),
+                        verified_at: Instant::now(),
+                    });
+                    return Ok(path);
+                }
+            }
+            *resolved = None;
         }
+        self.prepare_storage()?;
         let runtime = plugin_worker_node_runtime().ok_or_else(|| {
             PluginError::runtime_not_ready(
                 "dimo-plugin-worker-node",
@@ -183,7 +234,10 @@ impl PluginWorkerRuntimeProvider {
         let host = ContentAddressedRuntimeHost::new(self.root.clone(), &runtime)?;
         let expected = host.artifact_directory().join(&runtime.command);
         if worker_node_is_healthy(&expected).await {
-            *resolved = Some(expected.clone());
+            *resolved = Some(CachedRuntime {
+                path: expected.clone(),
+                verified_at: Instant::now(),
+            });
             return Ok(expected);
         }
         if tokio::fs::try_exists(&expected).await.unwrap_or(false) {
@@ -203,7 +257,10 @@ impl PluginWorkerRuntimeProvider {
                 "the checksum-verified Node.js artifact failed its version probe",
             ));
         }
-        *resolved = Some(installation.executable_path.clone());
+        *resolved = Some(CachedRuntime {
+            path: installation.executable_path.clone(),
+            verified_at: Instant::now(),
+        });
         Ok(installation.executable_path)
     }
 }

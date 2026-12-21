@@ -250,9 +250,7 @@ pub(super) fn normalize_legacy_timestamp(published: Option<&str>, row_created_at
             "%Y-%m-%dT%H:%M:%S",
         ] {
             if let Ok(naive) = NaiveDateTime::parse_from_str(candidate, fmt) {
-                return naive
-                    .and_utc()
-                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                return naive.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true);
             }
         }
     }
@@ -291,9 +289,13 @@ pub(super) async fn migrate_legacy_group_chat_history(
 ) -> Result<(), BotV2DbError> {
     let has_state_table = table_exists(pool, "bot_v2_migration_state").await?;
     let already_backfilled = if has_state_table {
-        get_migration_mapping(pool, MigrationEntityKind::Run, LEGACY_GROUP_CHAT_MIGRATED_KEY)
-            .await?
-            .is_some()
+        get_migration_mapping(
+            pool,
+            MigrationEntityKind::Run,
+            LEGACY_GROUP_CHAT_MIGRATED_KEY,
+        )
+        .await?
+        .is_some()
     } else {
         false
     };
@@ -368,7 +370,8 @@ pub(super) async fn migrate_legacy_group_chat_history(
         }
 
         for group_entry in &report.group_mappings {
-            let Some(group_snap) = group_snap_by_legacy_id.get(group_entry.legacy_space_id.as_str())
+            let Some(group_snap) =
+                group_snap_by_legacy_id.get(group_entry.legacy_space_id.as_str())
             else {
                 continue;
             };
@@ -540,9 +543,7 @@ pub(super) async fn migrate_legacy_group_chat_history(
                     continue;
                 };
                 if let Some(cid) = conv_id {
-                    let norm_cid = Uuid::parse_str(&cid)
-                        .map(|u| u.to_string())
-                        .unwrap_or(cid);
+                    let norm_cid = Uuid::parse_str(&cid).map(|u| u.to_string()).unwrap_or(cid);
                     space_seat_conv_to_bot
                         .entry(space_id.clone())
                         .or_default()
@@ -595,7 +596,8 @@ pub(super) async fn migrate_legacy_group_chat_history(
                 .get(&group_entry.legacy_space_id)
                 .cloned()
                 .unwrap_or_default();
-            if let Some(group_snap) = group_snap_by_legacy_id.get(group_entry.legacy_space_id.as_str())
+            if let Some(group_snap) =
+                group_snap_by_legacy_id.get(group_entry.legacy_space_id.as_str())
             {
                 for member in &group_snap.members {
                     let Some(v2_bot_id) = legacy_to_v2_bot_id.get(&member.legacy_member_id) else {
@@ -654,13 +656,12 @@ pub(super) async fn migrate_legacy_group_chat_history(
                         reason: err.to_string(),
                     }
                 })?;
-                let turns_json =
-                    serde_json::to_string(&entry.dispatched_turns).map_err(|err| {
-                        BotV2DbError::InvalidRow {
-                            column: "group_chat_messages_v2.dispatched_turns_json",
-                            reason: err.to_string(),
-                        }
-                    })?;
+                let turns_json = serde_json::to_string(&entry.dispatched_turns).map_err(|err| {
+                    BotV2DbError::InvalidRow {
+                        column: "group_chat_messages_v2.dispatched_turns_json",
+                        reason: err.to_string(),
+                    }
+                })?;
 
                 let result = if has_session_id_col {
                     sqlx::query(
@@ -871,7 +872,8 @@ fn group_legacy_space_messages(
                 if entries
                     .get(target_idx)
                     .is_some_and(|entry| entry.is_user_entry)
-                    && entries.len().saturating_sub(target_idx) <= MAX_RETROACTIVE_ATTACH_WINDOW =>
+                    && entries.len().saturating_sub(target_idx)
+                        <= MAX_RETROACTIVE_ATTACH_WINDOW =>
             {
                 Some(target_idx)
             }

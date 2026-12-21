@@ -24,6 +24,7 @@ export type DockListEntry =
       name: string;
       slug: string;
       updatedAt: string;
+      groupId?: string | null;
       group: GroupSpaceV2Record;
     }
   | {
@@ -33,6 +34,7 @@ export type DockListEntry =
       name: string;
       slug: string;
       updatedAt: string;
+      groupId?: string | null;
       bot: BotRecord;
     };
 

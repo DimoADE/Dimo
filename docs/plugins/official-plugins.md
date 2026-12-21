@@ -35,13 +35,13 @@
 - **定位**：从 Agent 对话与可视化编辑页中设计、检查、调试并安全改写 `*.dimo-workflow.json` DAG 工作流。
 - **核心能力**：
   - 通过 `file.opener` + `app.surface(slot: artifact.editor)` 打开 `*.dimo-workflow.json` 进入 **Workflow Studio** 可视化编排器，按修订号保存防盲覆盖，显式 `publish` 生成不可变版本；
-  - 投影 `dimo-workflow-creator` Skill，并配合宿主内置 `Dimo-superagent-mcp`（`dimo-mcp`）向 Agent 暴露完整的读写、校验、发布、断点调试、暂停恢复与候选输出接受工具。
+  - 投影 `dimo-workflow-creator` Skill，并配合原生 `dimo workflow` CLI 向 Agent 暴露完整的读写、校验、发布、断点调试、暂停恢复与候选输出接受能力。
 
 ### 5. 会话增强（`dimo.session-enhance`）
 
 - **源码**：[`plugins/session-enhance`](../../plugins/session-enhance)
 - **定位**：向 Agent 会话提供结构化提问、实时中途纠偏、跨会话只读查询与子会话控制。
-- **核心能力**：配置页提供 4 个独立开关（默认全开），映射宿主 `dimo-mcp` 对应工具：
+- **核心能力**：配置页提供 4 个独立开关（默认全开），映射原生 `dimo` CLI 对应能力：
   - `question` → `ask_user_question`（遇到关键分歧时弹出多选卡片等待用户决策）；
   - `feedback` → `check_user_feedback`（阶段性拉取用户的实时备注纠偏）；
   - `sessionInfo` → `get_session_info`（解析 `@会话` 引用并只读查询上下文）；

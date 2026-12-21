@@ -275,6 +275,8 @@ export function useBrowserHostEvents({
           url: payload.url,
           nativeTabId: payload.tabId,
           sourceTabId: payload.sourceTabId,
+          projectId: payload.projectId,
+          conversationId: payload.conversationId,
         });
         return;
       }

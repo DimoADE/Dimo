@@ -6,6 +6,8 @@ export type BrowserTabOpenRequest = {
   nativeTabId?: string | null;
   tabId?: string | null;
   sourceTabId?: string | null;
+  projectId?: string | null;
+  conversationId?: string | null;
 };
 
 type BrowserTabOpenHandler = (request: BrowserTabOpenRequest) => void;
@@ -16,8 +18,8 @@ let handler: BrowserTabOpenHandler | null = null;
 
 function requestKey(request: BrowserTabOpenRequest): string {
   // Same click can emit a JS `tab.open` (no native id) and an adopted
-  // engine view (`nativeTabId`). Collapse those to one panel.
-  return `${request.url ?? ''}|${request.sourceTabId ?? ''}`;
+  // engine view (`nativeTabId`). Collapse those to one panel within a project.
+  return `${request.url ?? ''}|${request.sourceTabId ?? ''}|${request.projectId ?? ''}`;
 }
 
 function isDuplicate(
@@ -73,6 +75,8 @@ function onBrowserTabOpenEvent(event: Event): void {
     url: detail.url,
     nativeTabId: detail.nativeTabId ?? detail.tabId,
     sourceTabId: detail.sourceTabId,
+    projectId: detail.projectId,
+    conversationId: detail.conversationId,
   });
 }
 
@@ -86,12 +90,16 @@ export function ensureBrowserTabOpenBridge(): void {
     tabId?: string;
     nativeTabId?: string;
     sourceTabId?: string;
+    projectId?: string;
+    conversationId?: string;
   }>(BROWSER_HOST_EVENT, (payload) => {
     if (payload?.kind !== 'tab.open') return;
     requestBrowserTabOpen({
       url: payload.url,
       nativeTabId: payload.nativeTabId ?? payload.tabId,
       sourceTabId: payload.sourceTabId,
+      projectId: payload.projectId,
+      conversationId: payload.conversationId,
     });
   });
 }

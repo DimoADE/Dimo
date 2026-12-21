@@ -1,20 +1,23 @@
 use std::{
     collections::BTreeSet,
+    io::Write as _,
     net::IpAddr,
     path::{Component, Path as FsPath},
     sync::{Arc, OnceLock, RwLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use application::{ApplicationCore, CommandRegistry, ConversationRepository};
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, HttpBody},
     extract::{DefaultBodyLimit, Extension, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
+use flate2::{Compression, write::GzEncoder};
 use local_deployment::pty::PtyService;
 use remote_protocol::{
     CapabilityId, CommandRequest, ConversationId, CreateDeviceConnectRequest, CreatePairingRequest,
@@ -442,7 +445,10 @@ where
         let app = Router::new()
             .route("/health", get(health::<R>))
             .route("/api/v1/health", get(health::<R>))
-            .route("/mcp", post(crate::secret_routes::dual_auth_mcp_handler::<R>))
+            .route(
+                "/mcp",
+                post(crate::secret_routes::dual_auth_mcp_handler::<R>),
+            )
             .route(
                 "/api/v1/mcp",
                 post(crate::secret_routes::dual_auth_mcp_handler::<R>),
@@ -474,13 +480,12 @@ where
                 "/api/pulse",
                 crate::pulse_http::pulse_router::<R>(Arc::clone(&self.state)),
             );
-        let mcp_oauth_admin = crate::mcp_oauth::mcp_oauth_admin_router(Arc::clone(
-            &self.state.mcp_oauth,
-        ))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&self.state),
-            require_token::<R>,
-        ));
+        let mcp_oauth_admin =
+            crate::mcp_oauth::mcp_oauth_admin_router(Arc::clone(&self.state.mcp_oauth))
+                .route_layer(middleware::from_fn_with_state(
+                    Arc::clone(&self.state),
+                    require_token::<R>,
+                ));
         let mut app = app
             .fallback(get(static_asset::<R>))
             .with_state(Arc::clone(&self.state))
@@ -508,6 +513,7 @@ where
             Arc::<str>::from(self.config.host_id.as_str()),
             crate::e2ee::e2ee_middleware_with_host_id,
         ))
+        .layer(middleware::from_fn(gzip_response_middleware))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&self.state),
             enforce_origin::<R>,
@@ -546,9 +552,246 @@ fn host_listen_page(path: &str) -> Response {
         .into_response()
 }
 
+const GZIP_MIN_BODY_BYTES: usize = 1024;
+const GZIP_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|header_val| {
+            header_val.split(',').any(|entry| {
+                let mut parts = entry.split(';').map(str::trim);
+                let Some(coding) = parts.next() else {
+                    return false;
+                };
+                if !coding.eq_ignore_ascii_case("gzip") {
+                    return false;
+                }
+                for param in parts {
+                    if let Some(q_val) = param
+                        .strip_prefix("q=")
+                        .or_else(|| param.strip_prefix("Q="))
+                        && let Ok(q) = q_val.trim().parse::<f32>()
+                        && q <= 0.0
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
+        })
+}
+
+fn is_compressible_content_type(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let mime = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if mime == "text/event-stream" {
+        return false;
+    }
+    mime.starts_with("text/")
+        || mime == "application/json"
+        || mime.ends_with("+json")
+        || mime == "application/javascript"
+        || mime == "application/x-javascript"
+        || mime == "image/svg+xml"
+        || mime == "application/xml"
+}
+
+fn append_vary_header(headers: &mut HeaderMap, token: &str) {
+    let already_present = headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|val| {
+            val.split(',')
+                .any(|part| part.trim() == "*" || part.trim().eq_ignore_ascii_case(token))
+        });
+    if already_present {
+        return;
+    }
+    if let Some(existing) = headers
+        .get(header::VARY)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+    {
+        let combined = format!("{existing}, {token}");
+        if let Ok(value) = HeaderValue::from_str(&combined) {
+            headers.insert(header::VARY, value);
+        }
+    } else if let Ok(value) = HeaderValue::from_str(token) {
+        headers.insert(header::VARY, value);
+    }
+}
+
+async fn gzip_response_middleware(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let should_consider_gzip = method != Method::HEAD
+        && method != Method::OPTIONS
+        && !request.headers().contains_key(header::UPGRADE)
+        && accepts_gzip(request.headers());
+
+    let response = next.run(request).await;
+    let status = response.status();
+    if status.is_informational()
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::PARTIAL_CONTENT
+        || response.headers().contains_key(header::CONTENT_RANGE)
+        || response.headers().contains_key(header::CONTENT_ENCODING)
+        || response.headers().contains_key(header::UPGRADE)
+        || response.headers().contains_key(crate::e2ee::HEADER_E2EE)
+    {
+        return response;
+    }
+    if status == StatusCode::NOT_MODIFIED {
+        let mut response = response;
+        append_vary_header(response.headers_mut(), "Accept-Encoding");
+        return response;
+    }
+    if !is_compressible_content_type(response.headers()) {
+        return response;
+    }
+    if !should_consider_gzip {
+        let mut response = response;
+        append_vary_header(response.headers_mut(), "Accept-Encoding");
+        return response;
+    }
+
+    // Only compress complete, known-size responses; leave streaming / SSE / chunked bodies untouched.
+    let Some(exact_len) = HttpBody::size_hint(response.body()).exact() else {
+        return response;
+    };
+    if exact_len < GZIP_MIN_BODY_BYTES as u64 || exact_len > GZIP_MAX_BODY_BYTES as u64 {
+        let mut response = response;
+        append_vary_header(response.headers_mut(), "Accept-Encoding");
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    append_vary_header(&mut parts.headers, "Accept-Encoding");
+    let Ok(raw_bytes) = axum::body::to_bytes(body, GZIP_MAX_BODY_BYTES).await else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to read response body for compression",
+        )
+            .into_response();
+    };
+    if raw_bytes.len() < GZIP_MIN_BODY_BYTES {
+        return Response::from_parts(parts, Body::from(raw_bytes));
+    }
+
+    const GZIP_SPAWN_BLOCKING_THRESHOLD_BYTES: usize = 64 * 1024;
+    let compress_bytes = |input: &[u8]| -> Option<Vec<u8>> {
+        let mut encoder = GzEncoder::new(Vec::with_capacity(input.len() / 2), Compression::fast());
+        encoder.write_all(input).ok()?;
+        encoder.finish().ok()
+    };
+    let compressed_opt = if raw_bytes.len() > GZIP_SPAWN_BLOCKING_THRESHOLD_BYTES {
+        let input = raw_bytes.clone();
+        tokio::task::spawn_blocking(move || compress_bytes(&input))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        compress_bytes(&raw_bytes)
+    };
+    let Some(compressed) = compressed_opt else {
+        return Response::from_parts(parts, Body::from(raw_bytes));
+    };
+    if compressed.len() >= raw_bytes.len() {
+        return Response::from_parts(parts, Body::from(raw_bytes));
+    }
+
+    parts
+        .headers
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+    if let Some(etag) = parts
+        .headers
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|val| !val.starts_with("W/"))
+        .map(|val| format!("W/{val}"))
+        && let Ok(weak_etag) = HeaderValue::from_str(&etag)
+    {
+        parts.headers.insert(header::ETAG, weak_etag);
+    }
+
+    Response::from_parts(parts, Body::from(compressed))
+}
+
+fn static_cache_control(relative: &str, is_index_html: bool) -> &'static str {
+    if is_index_html {
+        "no-cache"
+    } else if relative.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=3600"
+    }
+}
+
+fn etag_from_metadata(len: u64, modified: Option<SystemTime>) -> String {
+    let (secs, nanos) = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| (duration.as_secs(), duration.subsec_nanos()))
+        .unwrap_or((0, 0));
+    format!("W/\"{len:x}-{secs:x}-{nanos:x}\"")
+}
+
+fn etag_from_bytes(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("W/\"{:x}-{hash:016x}\"", bytes.len())
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let target = etag.trim().strip_prefix("W/").unwrap_or(etag.trim());
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|header_val| {
+            header_val.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == target
+            })
+        })
+}
+
+fn not_modified_response(etag: &str, cache_control: &'static str) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    if let Ok(etag_val) = HeaderValue::from_str(etag) {
+        response.headers_mut().insert(header::ETAG, etag_val);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    response
+}
+
 async fn static_asset<R>(
     State(state): State<Arc<ServerState<R>>>,
     OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
 ) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path == "api" || path.starts_with("api/") {
@@ -576,6 +819,20 @@ async fn static_asset<R>(
         if !selected.starts_with(&root) || !selected.is_file() {
             return StatusCode::NOT_FOUND.into_response();
         }
+        let is_index_html = selected
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("index.html"));
+        let cache_control = static_cache_control(relative, is_index_html);
+        let etag = tokio::fs::metadata(&selected)
+            .await
+            .ok()
+            .map(|meta| etag_from_metadata(meta.len(), meta.modified().ok()));
+        if let Some(ref etag) = etag
+            && if_none_match_matches(&headers, etag)
+        {
+            return not_modified_response(etag, cache_control);
+        }
         let bytes = match tokio::fs::read(&selected).await {
             Ok(bytes) => bytes,
             Err(_) => return StatusCode::NOT_FOUND.into_response(),
@@ -596,23 +853,57 @@ async fn static_asset<R>(
             "woff2" => "font/woff2",
             _ => "application/octet-stream",
         };
-        return (
-            [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+        let mut response = (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(cache_control),
+                ),
+            ],
             Body::from(bytes),
         )
             .into_response();
+        if let Some(etag) = etag
+            && let Ok(etag_val) = HeaderValue::from_str(&etag)
+        {
+            response.headers_mut().insert(header::ETAG, etag_val);
+        }
+        return response;
     }
     if let Some(resolver) = state.config.static_asset_resolver.as_ref() {
-        let Some(asset) = resolver(relative).or_else(|| resolver("index.html")) else {
+        let Some((resolved_rel, asset)) = resolver(relative)
+            .map(|asset| (relative, asset))
+            .or_else(|| resolver("index.html").map(|asset| ("index.html", asset)))
+        else {
             return StatusCode::NOT_FOUND.into_response();
         };
+        let is_index_html = FsPath::new(resolved_rel)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("index.html"));
+        let cache_control = static_cache_control(resolved_rel, is_index_html);
+        let etag = etag_from_bytes(&asset.bytes);
+        if if_none_match_matches(&headers, &etag) {
+            return not_modified_response(&etag, cache_control);
+        }
         let content_type = HeaderValue::from_str(&asset.mime_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-        return (
-            [(header::CONTENT_TYPE, content_type)],
+        let mut response = (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(cache_control),
+                ),
+            ],
             Body::from(asset.bytes),
         )
             .into_response();
+        if let Ok(etag_val) = HeaderValue::from_str(&etag) {
+            response.headers_mut().insert(header::ETAG, etag_val);
+        }
+        return response;
     }
     host_listen_page(uri.path())
 }
@@ -865,7 +1156,7 @@ fn apply_cors_headers(headers: &mut HeaderMap, origin: &str) {
             "x-dimo-incarnation, x-dimo-e2ee, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-version, x-dimo-e2ee-host-id, x-dimo-e2ee-host-pub, x-dimo-e2ee-ts, x-dimo-e2ee-server-sig",
         ),
     );
-    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    append_vary_header(headers, "Origin");
 }
 
 mod handlers;
@@ -876,7 +1167,6 @@ mod origin_allowed_tests;
 
 #[allow(unused_imports)]
 use handlers::*;
-
 #[allow(unused_imports)]
 pub(crate) use handlers::{
     application_error_response, execute_authenticated_command, require_token,

@@ -29,7 +29,7 @@ pub const DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_KIND: &str = "DimoCliSandboxTranspo
 
 /// Actionable recovery hint surfaced when `DIMO_SANDBOX_TRANSPORT_BLOCKED` is
 /// detected in a failed shell tool result.
-pub const DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT: &str = "The OS sandbox blocked `dimo` CLI from reaching Dimo Host over local IPC and loopback HTTP. Allow local IPC/loopback access in sandbox policy, switch to a less restrictive sandbox mode, or fall back to `agent_tooling_mode = mcp_legacy`.";
+pub const DIMO_CLI_SANDBOX_TRANSPORT_BLOCKED_HINT: &str = "The OS sandbox blocked `dimo` CLI from reaching Dimo Host over local IPC and loopback HTTP. Allow local IPC/loopback access in sandbox policy or switch to a less restrictive sandbox mode.";
 
 /// Structured payload describing a `dimo` CLI call blocked by the OS sandbox
 /// from reaching Dimo Host over Local IPC and loopback HTTP.
@@ -1111,7 +1111,7 @@ mod tests {
 
         assert_eq!(detected.marker, DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER);
         assert!(detected.reason.contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER));
-        assert!(detected.hint.contains("mcp_legacy"));
+        assert!(detected.hint.contains("Dimo Host"));
         assert_eq!(detected.tool_name.as_deref(), Some("commandExecution"));
         assert_eq!(detected.tool_call_id.as_deref(), Some("call-dimo-blocked"));
 

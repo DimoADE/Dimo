@@ -635,8 +635,13 @@ pub async fn migrate_legacy_db_with_options(
             )
             .await?;
             for alias_id in &bot_snap.collapsed_legacy_member_ids {
-                upsert_collapsed_bot_migration_mapping(pool, alias_id, &inserted.id, "legacy_alias")
-                    .await?;
+                upsert_collapsed_bot_migration_mapping(
+                    pool,
+                    alias_id,
+                    &inserted.id,
+                    "legacy_alias",
+                )
+                .await?;
             }
             inserted
         };
@@ -878,4 +883,3 @@ pub async fn migrate_legacy_db_with_options(
 
     Ok(report)
 }
-

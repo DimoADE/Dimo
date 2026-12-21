@@ -180,9 +180,21 @@ pub(super) async fn mcp_jsonrpc(
             .await
             .unwrap_or_else(|| Arc::new(browser_host::BrowserService::unavailable()));
         let conv_id = (!ctx.caller_conversation_id.is_nil()).then_some(ctx.caller_conversation_id);
-        let outcome =
-            call_browser_mcp_tool(&browser, &state.secret_vault, conv_id, tool_name, arguments)
-                .await;
+        let project_id = match conv_id {
+            Some(cid) if tool_name == "browser_open_tab" => {
+                state.sessions.resolve_project_id(cid).await
+            }
+            _ => None,
+        };
+        let outcome = call_browser_mcp_tool_with_project(
+            &browser,
+            &state.secret_vault,
+            conv_id,
+            project_id,
+            tool_name,
+            arguments,
+        )
+        .await;
         return jsonrpc_ok(id, outcome);
     }
 

@@ -905,7 +905,7 @@ async fn scenario_3_per_bot_connector_isolation_and_zero_credential_leakage() {
         Arc::new(TokenRegistry::new()),
         PathBuf::from("dimo-e2e.sock"),
         Arc::new(OfficialMcpRuntime::default()),
-        |_bin| Some(PathBuf::from("dimo-mcp")),
+        |_bin| Some(PathBuf::from("dimo")),
         SpaceSessionLookup::sync(|_| false),
     )
     .with_bot_sessions(BotSessionLookup::pool_with_registry(

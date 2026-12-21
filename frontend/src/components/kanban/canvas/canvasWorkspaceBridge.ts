@@ -16,9 +16,12 @@ export interface OpenCanvasSessionRequest {
 }
 
 export interface CanvasWorkspaceController {
+  projectId?: string;
   createSession?: () => void;
   openOrFocusPanel: (request: OpenCanvasPanelRequest) => string;
   openOrFocusSession: (request: OpenCanvasSessionRequest) => string;
+  findSessionNodeId?: (sessionId: string) => string | null;
+  hasNativeBrowserTab?: (nativeTabId: string) => boolean;
   dropSessionAt: (
     sessionId: string,
     client: { x: number; y: number },
@@ -76,7 +79,18 @@ export function registerCanvasWorkspaceController(
   };
 }
 
-export function getCanvasWorkspaceController(): CanvasWorkspaceController | null {
+export function getCanvasWorkspaceController(
+  projectId?: string | null
+): CanvasWorkspaceController | null {
+  if (projectId) {
+    for (let index = registeredControllers.length - 1; index >= 0; index -= 1) {
+      const candidate = registeredControllers[index];
+      if (candidate?.projectId === projectId) {
+        return candidate;
+      }
+    }
+    return null;
+  }
   return registeredControllers.length > 0
     ? (registeredControllers[registeredControllers.length - 1] ?? null)
     : null;

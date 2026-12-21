@@ -47,6 +47,8 @@ export interface OpenPluginPanelOptions {
   instance?: 'new' | 'focus';
   requestedUrl?: string | null;
   nativeTabId?: string | null;
+  projectId?: string | null;
+  parentNodeId?: string | null;
 }
 
 export interface OpenSessionTabOptions {

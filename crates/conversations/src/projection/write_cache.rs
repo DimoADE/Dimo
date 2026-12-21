@@ -4,7 +4,7 @@ use std::{
 };
 
 use agents::conversation::{
-    ConversationRowOp, ConversationTimelineRow, cap_timeline_row_for_storage,
+    ConversationEvent, ConversationRowOp, ConversationTimelineRow, cap_timeline_row_for_storage,
 };
 use db::models::{
     conversation_event::ConversationEventRecord,
@@ -17,13 +17,14 @@ use uuid::Uuid;
 use super::{
     CONVERSATION_PROJECTION_VERSION, ConversationProjector, ProjectionFold,
     ProjectionSnapshotState, TurnMetricsSummary,
-    cache::{antigravity_conversation, json_decode_error, target_turn_id_for_fold},
+    cache::{antigravity_conversation, json_decode_error, target_turn_id_for_fold_with_parsed},
     rows::message_rows,
     session_stats_from_metrics, summarize_turn_metrics,
 };
 
 const MAX_WRITE_PROJECTORS: usize = 96;
 const MAX_WRITE_RESIDENT_TURNS: usize = 8;
+const MAX_KNOWN_ACTIVE_ROWS: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct WriteSideProjectorState {
@@ -33,6 +34,8 @@ pub(crate) struct WriteSideProjectorState {
     pub(super) loaded_turns: HashSet<Uuid>,
     pub(super) full_history_loaded: bool,
     pub(super) initial_prompt: Option<String>,
+    pub(super) total_rows: Option<i64>,
+    pub(super) known_active_rows: HashSet<String>,
     pub(super) last_used: std::time::Instant,
 }
 
@@ -135,14 +138,15 @@ pub(crate) async fn get_or_load_write_projector_on_conn(
     .fetch_one(&mut *conn)
     .await?;
 
-    if let Some(cached) = write_side_projectors()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&conversation_id)
-        .cloned()
-        && cached.fold.last_sequence == prev_max_seq
     {
-        return Ok(cached);
+        let mut map = write_side_projectors()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = map.remove(&conversation_id)
+            && cached.fold.last_sequence == prev_max_seq
+        {
+            return Ok(cached);
+        }
     }
 
     let complete_antigravity_reads = antigravity_conversation(&mut *conn, conversation_id).await?;
@@ -165,6 +169,8 @@ pub(crate) async fn get_or_load_write_projector_on_conn(
             loaded_turns: HashSet::new(),
             full_history_loaded: true,
             initial_prompt,
+            total_rows: Some(0),
+            known_active_rows: HashSet::new(),
             last_used: std::time::Instant::now(),
         });
     }
@@ -177,6 +183,7 @@ pub(crate) async fn get_or_load_write_projector_on_conn(
         })
         && let Ok(snap_state) = serde_json::from_str::<ProjectionSnapshotState>(&snapshot.fold_json)
     {
+        let cached_total_rows = (snapshot.total_rows > 0).then_some(snapshot.total_rows);
         if snap_state.full_fold {
             let snap_metrics = snap_state.turn_metrics.clone();
             let mut fold = ProjectionFold::from_snapshot_state(snap_state);
@@ -194,6 +201,8 @@ pub(crate) async fn get_or_load_write_projector_on_conn(
                 loaded_turns,
                 full_history_loaded: true,
                 initial_prompt,
+                total_rows: cached_total_rows,
+                known_active_rows: HashSet::new(),
                 last_used: std::time::Instant::now(),
             });
         }
@@ -221,6 +230,8 @@ pub(crate) async fn get_or_load_write_projector_on_conn(
             loaded_turns: HashSet::new(),
             full_history_loaded: false,
             initial_prompt,
+            total_rows: cached_total_rows,
+            known_active_rows: HashSet::new(),
             last_used: std::time::Instant::now(),
         });
     }
@@ -262,6 +273,8 @@ pub(crate) async fn get_or_load_write_projector_on_conn(
         loaded_turns,
         full_history_loaded: true,
         initial_prompt,
+        total_rows: None,
+        known_active_rows: HashSet::new(),
         last_used: std::time::Instant::now(),
     })
 }
@@ -271,11 +284,13 @@ async fn ensure_turn_loaded_on_conn(
     conversation_id: Uuid,
     state: &mut WriteSideProjectorState,
     record: &ConversationEventRecord,
+    parsed: Option<&ConversationEvent>,
 ) -> Result<(), sqlx::Error> {
     if state.full_history_loaded {
         return Ok(());
     }
-    let Some(turn_id) = target_turn_id_for_fold(&state.fold, Some(&state.turn_ordinals), record)
+    let Some(turn_id) =
+        target_turn_id_for_fold_with_parsed(&state.fold, Some(&state.turn_ordinals), record, parsed)
     else {
         return Ok(());
     };
@@ -283,13 +298,14 @@ async fn ensure_turn_loaded_on_conn(
         return Ok(());
     }
 
-    let turn_events =
-        ConversationEventRecord::events_for_turn(&mut *conn, conversation_id, turn_id).await?;
-    let min_turn_seq = turn_events
-        .iter()
-        .filter(|ev| ev.sequence < record.sequence)
-        .map(|ev| ev.sequence)
-        .min();
+    let min_turn_seq: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(sequence) FROM conversation_events WHERE conversation_id = ?1 AND turn_id = ?2 AND sequence < ?3",
+    )
+    .bind(conversation_id)
+    .bind(turn_id)
+    .bind(record.sequence)
+    .fetch_one(&mut *conn)
+    .await?;
 
     if let Some(min_seq) = min_turn_seq {
         let tail = ConversationEventRecord::events_for_turn_with_unassigned_before(
@@ -494,25 +510,114 @@ pub(crate) fn merge_dirty_rows(target: &mut DirtyRowMap, source: DirtyRowMap) {
     }
 }
 
+async fn upsert_timeline_row_tracked_on_conn(
+    conn: &mut SqliteConnection,
+    state: &mut WriteSideProjectorState,
+    conversation_id: Uuid,
+    turn_ordinal: Option<i64>,
+    row_id: &str,
+    revision: i64,
+    row_json: &str,
+) -> Result<i64, sqlx::Error> {
+    let mut was_active = true;
+    if state.total_rows.is_some() && !state.known_active_rows.contains(row_id) {
+        let existing_deleted: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT deleted_sequence FROM conversation_timeline_rows WHERE conversation_id = ?1 AND row_id = ?2",
+        )
+        .bind(conversation_id)
+        .bind(row_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        was_active = matches!(existing_deleted, Some(None));
+    }
+    let sort_index = ConversationTimelineRowRecord::upsert_row_on_conn(
+        conn,
+        conversation_id,
+        turn_ordinal,
+        row_id,
+        revision,
+        row_json,
+    )
+    .await?;
+    if !was_active
+        && let Some(total_rows) = state.total_rows.as_mut()
+    {
+        *total_rows += 1;
+    }
+    if state.known_active_rows.len() >= MAX_KNOWN_ACTIVE_ROWS
+        && !state.known_active_rows.contains(row_id)
+    {
+        state.known_active_rows.clear();
+    }
+    state.known_active_rows.insert(row_id.to_owned());
+    Ok(sort_index)
+}
+
+async fn soft_delete_timeline_row_tracked_on_conn(
+    conn: &mut SqliteConnection,
+    state: Option<&mut WriteSideProjectorState>,
+    conversation_id: Uuid,
+    row_id: &str,
+    deleted_sequence: i64,
+) -> Result<u64, sqlx::Error> {
+    let was_active = if let Some(state_ref) = state.as_deref()
+        && state_ref.total_rows.is_some()
+    {
+        if state_ref.known_active_rows.contains(row_id) {
+            true
+        } else {
+            let existing_deleted: Option<Option<i64>> = sqlx::query_scalar(
+                "SELECT deleted_sequence FROM conversation_timeline_rows WHERE conversation_id = ?1 AND row_id = ?2",
+            )
+            .bind(conversation_id)
+            .bind(row_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            matches!(existing_deleted, Some(None))
+        }
+    } else {
+        false
+    };
+    let affected = ConversationTimelineRowRecord::soft_delete_row_on_conn(
+        conn,
+        conversation_id,
+        row_id,
+        deleted_sequence,
+    )
+    .await?;
+    if let Some(state_ref) = state {
+        state_ref.known_active_rows.remove(row_id);
+        if was_active
+            && let Some(total_rows) = state_ref.total_rows.as_mut()
+        {
+            *total_rows = (*total_rows - 1).max(0);
+        }
+    }
+    Ok(affected)
+}
+
 pub(crate) async fn apply_and_persist_incremental_on_conn(
     conn: &mut SqliteConnection,
     state: &mut WriteSideProjectorState,
     record: &ConversationEventRecord,
+    parsed: Option<&ConversationEvent>,
 ) -> Result<(), sqlx::Error> {
-    apply_and_persist_incremental_with_dirty_on_conn(conn, state, record, None).await
+    apply_and_persist_incremental_with_dirty_on_conn(conn, state, record, parsed, None).await
 }
 
 pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
     conn: &mut SqliteConnection,
     state: &mut WriteSideProjectorState,
     record: &ConversationEventRecord,
+    parsed: Option<&ConversationEvent>,
     mut dirty_rows: Option<&mut DirtyRowMap>,
 ) -> Result<(), sqlx::Error> {
     let cid = record.conversation_id;
-    ensure_turn_loaded_on_conn(conn, cid, state, record).await?;
+    ensure_turn_loaded_on_conn(conn, cid, state, record, parsed).await?;
     let prev_turn_count = state.fold.turn_order.len();
-    let target_tid = target_turn_id_for_fold(&state.fold, Some(&state.turn_ordinals), record);
-    let ops = state.fold.apply(record)?;
+    let target_tid =
+        target_turn_id_for_fold_with_parsed(&state.fold, Some(&state.turn_ordinals), record, parsed);
+    let ops = state.fold.apply_with_parsed(record, parsed)?;
 
     let mut seeded_first_turn_id = None;
     if state.turn_ordinals.is_empty()
@@ -543,8 +648,9 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
                 )
                 .await?;
                 let row_json = serde_json::to_string(&seeded_user).map_err(json_decode_error)?;
-                ConversationTimelineRowRecord::upsert_row_on_conn(
+                upsert_timeline_row_tracked_on_conn(
                     conn,
+                    state,
                     cid,
                     Some(ord),
                     &seeded_user.row_id,
@@ -630,8 +736,12 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
     for op in &ops {
         match op {
             ConversationRowOp::Delete { row_id, revision } => {
-                ConversationTimelineRowRecord::soft_delete_row_on_conn(
-                    conn, cid, row_id, *revision,
+                soft_delete_timeline_row_tracked_on_conn(
+                    conn,
+                    Some(state),
+                    cid,
+                    row_id,
+                    *revision,
                 )
                 .await?;
                 if let Err(error) = crate::search::delete_fts_row_on_conn(conn, cid, row_id).await {
@@ -651,8 +761,9 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
                 )
                 .await?;
                 let row_json = serde_json::to_string(&full_row).map_err(json_decode_error)?;
-                ConversationTimelineRowRecord::upsert_row_on_conn(
+                upsert_timeline_row_tracked_on_conn(
                     conn,
+                    state,
                     cid,
                     turn_ordinal,
                     &full_row.row_id,
@@ -681,8 +792,9 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
                     )
                     .await?;
                     let row_json = serde_json::to_string(&full_row).map_err(json_decode_error)?;
-                    ConversationTimelineRowRecord::upsert_row_on_conn(
+                    upsert_timeline_row_tracked_on_conn(
                         conn,
+                        state,
                         cid,
                         turn_ordinal,
                         &full_row.row_id,
@@ -706,8 +818,12 @@ pub(crate) async fn flush_dirty_rows_on_conn(
     for ((cid, row_id), action) in dirty_rows {
         match action {
             DirtyRowAction::Delete { revision } => {
-                ConversationTimelineRowRecord::soft_delete_row_on_conn(
-                    conn, cid, &row_id, revision,
+                soft_delete_timeline_row_tracked_on_conn(
+                    conn,
+                    states.get_mut(&cid),
+                    cid,
+                    &row_id,
+                    revision,
                 )
                 .await?;
                 if let Err(error) = crate::search::delete_fts_row_on_conn(conn, cid, &row_id).await
@@ -737,8 +853,9 @@ pub(crate) async fn flush_dirty_rows_on_conn(
                 )
                 .await?;
                 let row_json = serde_json::to_string(&full_row).map_err(json_decode_error)?;
-                ConversationTimelineRowRecord::upsert_row_on_conn(
+                upsert_timeline_row_tracked_on_conn(
                     conn,
+                    state,
                     cid,
                     turn_ordinal,
                     &full_row.row_id,
@@ -763,9 +880,16 @@ pub(crate) async fn flush_dirty_rows_on_conn(
 pub(crate) async fn flush_write_projector_snapshot_on_conn(
     conn: &mut SqliteConnection,
     conversation_id: Uuid,
-    state: &WriteSideProjectorState,
+    state: &mut WriteSideProjectorState,
 ) -> Result<(), sqlx::Error> {
-    let total_rows = ConversationTimelineRowRecord::count(&mut *conn, conversation_id).await?;
+    let total_rows = match state.total_rows {
+        Some(count) => count,
+        None => {
+            let count = ConversationTimelineRowRecord::count(&mut *conn, conversation_id).await?;
+            state.total_rows = Some(count);
+            count
+        }
+    };
     let session_stats_json = session_stats_from_metrics(&state.turn_metrics)
         .map(|stats| serde_json::to_string(&stats))
         .transpose()

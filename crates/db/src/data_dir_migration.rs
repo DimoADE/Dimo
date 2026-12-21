@@ -1083,4 +1083,3 @@ mod tests {
         check_pool.close().await;
     }
 }
-

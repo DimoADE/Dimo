@@ -66,6 +66,7 @@ impl ScopedConversationControl {
             })),
             input_edit_locks: Some(self.context.input_edit_locks.clone()),
             space_changed: None,
+            read_pool: Some(self.context.deployment.db().reader().as_pool().clone()),
         }
     }
 

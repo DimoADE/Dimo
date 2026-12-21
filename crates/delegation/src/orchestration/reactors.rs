@@ -279,6 +279,7 @@ fn spawn_event_reactor(
                 continue;
             };
             let pool = &context.deployment.db().pool;
+            let read_pool = context.deployment.db().reader().as_pool();
 
             match &envelope.event {
                 AgentEvent::MessageChunk {
@@ -315,8 +316,10 @@ fn spawn_event_reactor(
                     let (summary, _) = truncate_utf8_bytes(&raw_text, max_bytes);
 
                     let Ok(Some(record)) =
-                        ConversationDelegationRecord::find_by_child_conversation(pool, child_id)
-                            .await
+                        ConversationDelegationRecord::find_by_child_conversation(
+                            read_pool, child_id,
+                        )
+                        .await
                     else {
                         continue;
                     };
@@ -382,8 +385,10 @@ fn spawn_event_reactor(
                     pending_permissions.clear_conversation(child_id).await;
                     replies.remove(&child_id);
                     let Ok(Some(record)) =
-                        ConversationDelegationRecord::find_by_child_conversation(pool, child_id)
-                            .await
+                        ConversationDelegationRecord::find_by_child_conversation(
+                            read_pool, child_id,
+                        )
+                        .await
                     else {
                         continue;
                     };
@@ -423,14 +428,20 @@ fn spawn_deadline_watchdog(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            let pool = &context.deployment.db().pool;
+            let read_pool = context.deployment.db().reader().as_pool();
             let expired =
-                match ConversationDelegationRecord::list_expired_active(pool, Utc::now()).await {
+                match ConversationDelegationRecord::list_expired_active(read_pool, Utc::now()).await
+                {
                     Ok(rows) => rows,
                     Err(_) => continue,
                 };
+            if expired.is_empty() {
+                continue;
+            }
+            let pool = &context.deployment.db().pool;
             for row in expired {
                 preparations.cancel(row.child_conversation_id).await;
                 if row.target_environment_id.is_none() {
@@ -528,8 +539,8 @@ async fn notify_parent_of_pending_permission(
     record: &ConversationDelegationRecord,
     request: &AgentPermissionRequest,
 ) {
-    let pool = &context.deployment.db().pool;
-    if !has_local_parent_session(pool, record.parent_conversation_id).await {
+    let read_pool = context.deployment.db().reader().as_pool();
+    if !has_local_parent_session(read_pool, record.parent_conversation_id).await {
         return;
     }
     let options_text = request
@@ -958,8 +969,8 @@ async fn notify_parent_of_remote_pending_requests(
     environment_id: &str,
     remote_payload: &Value,
 ) {
-    let pool = &context.deployment.db().pool;
-    if !has_local_parent_session(pool, record.parent_conversation_id).await {
+    let read_pool = context.deployment.db().reader().as_pool();
+    if !has_local_parent_session(read_pool, record.parent_conversation_id).await {
         return;
     }
     let summary = remote_payload

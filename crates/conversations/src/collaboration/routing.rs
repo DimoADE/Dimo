@@ -1040,6 +1040,7 @@ pub async fn sweep_expired_turns_with(
     pool: &SqlitePool,
     delivery: &DeliveryContext,
 ) -> Result<u64, CollaborationError> {
+    let read_pool = delivery.reader_or(pool);
     let now = now_stamp();
     let overdue_turns: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT id, space_id, space_message_id, conversation_id, round_id
@@ -1047,51 +1048,58 @@ pub async fn sweep_expired_turns_with(
            WHERE state <> 'finished' AND deadline_at <= ?"#,
     )
     .bind(&now)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
-    let finished = sqlx::query(
-        r#"UPDATE collaboration_turns
-           SET outcome = 'timed_out', state = 'finished', updated_at = ?
-           WHERE state <> 'finished' AND deadline_at <= ?"#,
-    )
-    .bind(&now)
-    .bind(&now)
-    .execute(pool)
-    .await
-    .map_err(db)?;
-    sqlx::query(
-        r#"UPDATE collaboration_space_deliveries
-           SET receipt_state = 'timed_out', receipt_updated_at = ?
-           WHERE receipt_state IN ('queued', 'processing')
-             AND turn_id IN (
-               SELECT id FROM collaboration_turns
-               WHERE outcome = 'timed_out' AND state = 'finished'
-             )"#,
-    )
-    .bind(&now)
-    .execute(pool)
+    .fetch_all(read_pool)
     .await
     .map_err(db)?;
 
+    let mut finished_count = 0u64;
     let mut rounds_to_advance = std::collections::BTreeSet::new();
-    for (turn_id, space_id, message_id, conversation_id, round_id) in &overdue_turns {
-        let _ = append_space_event_pool(
-            pool,
-            space_id,
-            "turn",
-            Some(message_id),
-            &json!({
-                "action": "timed_out",
-                "turn_id": turn_id,
-                "conversation_id": conversation_id,
-                "outcome": "timed_out",
-                "receipt_state": "timed_out",
-            }),
+    if !overdue_turns.is_empty() {
+        let mut tx = db::begin_immediate_tx(pool).await.map_err(db)?;
+        let finished = sqlx::query(
+            r#"UPDATE collaboration_turns
+               SET outcome = 'timed_out', state = 'finished', updated_at = ?
+               WHERE state <> 'finished' AND deadline_at <= ?"#,
         )
-        .await;
-        if let Some(rid) = round_id {
-            rounds_to_advance.insert(rid.clone());
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        finished_count = finished.rows_affected();
+        sqlx::query(
+            r#"UPDATE collaboration_space_deliveries
+               SET receipt_state = 'timed_out', receipt_updated_at = ?
+               WHERE receipt_state IN ('queued', 'processing')
+                 AND turn_id IN (
+                   SELECT id FROM collaboration_turns
+                   WHERE outcome = 'timed_out' AND state = 'finished'
+                 )"#,
+        )
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+
+        for (turn_id, space_id, message_id, conversation_id, round_id) in &overdue_turns {
+            let _ = append_space_event_pool(
+                pool,
+                space_id,
+                "turn",
+                Some(message_id),
+                &json!({
+                    "action": "timed_out",
+                    "turn_id": turn_id,
+                    "conversation_id": conversation_id,
+                    "outcome": "timed_out",
+                    "receipt_state": "timed_out",
+                }),
+            )
+            .await;
+            if let Some(rid) = round_id {
+                rounds_to_advance.insert(rid.clone());
+            }
         }
     }
 
@@ -1100,7 +1108,7 @@ pub async fn sweep_expired_turns_with(
            WHERE state IN ('open', 'closing') AND deadline_at <= ?"#,
     )
     .bind(&now)
-    .fetch_all(pool)
+    .fetch_all(read_pool)
     .await
     .map_err(db)?;
     for rid in overdue_rounds {
@@ -1111,7 +1119,50 @@ pub async fn sweep_expired_turns_with(
         let _ = advance_round(pool, &rid, delivery).await;
     }
 
-    Ok(finished.rows_affected())
+    Ok(finished_count)
+}
+
+async fn has_idle_sleep_candidates(
+    read_pool: &SqlitePool,
+    idle_minutes: i64,
+) -> Result<bool, CollaborationError> {
+    if idle_minutes <= 0 {
+        return Ok(false);
+    }
+    let cutoff = stamp(Utc::now() - Duration::minutes(idle_minutes));
+    let found: Option<i64> = sqlx::query_scalar(
+        r#"SELECT 1 FROM collaboration_thread_members
+           WHERE asleep_since IS NULL
+             AND COALESCE(last_active_at, joined_at) < ?
+             AND NOT EXISTS (
+               SELECT 1 FROM sessions s
+               WHERE lower(hex(s.id)) = replace(collaboration_thread_members.conversation_id, '-', '')
+                 AND s.active_turn_id IS NOT NULL)
+             AND NOT EXISTS (
+               SELECT 1 FROM conversation_inputs i
+               WHERE lower(hex(i.conversation_id))
+                       = replace(collaboration_thread_members.conversation_id, '-', '')
+                 AND i.status IN ('queued', 'claimed'))
+           LIMIT 1"#,
+    )
+    .bind(cutoff)
+    .fetch_optional(read_pool)
+    .await
+    .map_err(db)?;
+    Ok(found.is_some())
+}
+
+async fn has_expired_space_events(
+    read_pool: &SqlitePool,
+    cutoff: &str,
+) -> Result<bool, CollaborationError> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM collaboration_space_events WHERE created_at < ? LIMIT 1")
+            .bind(cutoff)
+            .fetch_optional(read_pool)
+            .await
+            .map_err(db)?;
+    Ok(found.is_some())
 }
 
 /// Background sweeper, once every 10s: puts idle sessions to sleep
@@ -1127,9 +1178,18 @@ pub fn spawn_idle_session_sweeper(
     let grace_delivery = delivery.clone();
     let idle_handle = tokio::spawn(async move {
         loop {
+            let read_pool = delivery.reader_or(&pool);
             let minutes = idle_sleep_minutes();
-            if let Err(error) = sleep_idle_sessions(&pool, minutes).await {
-                tracing::warn!(%error, "idle member session sweep failed");
+            match has_idle_sleep_candidates(read_pool, minutes).await {
+                Ok(true) => {
+                    if let Err(error) = sleep_idle_sessions(&pool, minutes).await {
+                        tracing::warn!(%error, "idle member session sweep failed");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "idle member session probe failed");
+                }
             }
             if let Err(error) = sweep_expired_turns_with(&pool, &delivery).await {
                 tracing::warn!(%error, "expired collaboration turn sweep failed");
@@ -1137,8 +1197,19 @@ pub fn spawn_idle_session_sweeper(
             if let Err(error) = redeliver_deferred(&pool, &delivery).await {
                 tracing::warn!(%error, "deferred delivery sweep failed");
             }
-            if let Err(error) = sweep_expired_space_events(&pool).await {
-                tracing::warn!(%error, "expired space events sweep failed");
+            let event_cutoff = stamp(Utc::now() - Duration::days(space_event_retention_days()));
+            match has_expired_space_events(read_pool, &event_cutoff).await {
+                Ok(true) => {
+                    if let Err(error) =
+                        sweep_expired_space_events_before(&pool, &event_cutoff).await
+                    {
+                        tracing::warn!(%error, "expired space events sweep failed");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "expired space events probe failed");
+                }
             }
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
@@ -1151,7 +1222,8 @@ pub fn spawn_idle_session_sweeper(
             if let Err(error) = sweep_round_grace_detach(&grace_pool, &grace_delivery).await {
                 tracing::warn!(%error, "round grace detach sweep failed");
             }
-            let wait = if has_active_collaboration_rounds(&grace_pool).await {
+            let grace_read_pool = grace_delivery.reader_or(&grace_pool);
+            let wait = if has_active_collaboration_rounds(grace_read_pool).await {
                 std::time::Duration::from_secs(1)
             } else {
                 std::time::Duration::from_secs(30)

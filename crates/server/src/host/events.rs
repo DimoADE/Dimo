@@ -356,7 +356,9 @@ fn for_each_matching_topic(channel: &str, mut visit: impl FnMut(&str)) {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum DurableWakeTarget {
     Conversation(Uuid),
+    Conversations,
     WorkflowRun(Uuid),
+    WorkflowRuns,
     All,
 }
 

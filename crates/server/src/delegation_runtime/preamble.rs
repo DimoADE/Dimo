@@ -45,51 +45,25 @@ pub(super) const BOT_PREAMBLE_MAX_ACTIVE_ITEMS: usize = 10;
 ///   tokens when unchanged).
 pub(super) const PREAMBLE_TOPOLOGY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
 
+#[cfg(test)]
 pub(super) fn is_cli_first_active_with_availability(
-    official_mcp: &OfficialMcpRuntime,
-    agent_id: Option<&AgentId>,
-    env_override: Option<&str>,
-    cli_available: bool,
+    _official_mcp: &OfficialMcpRuntime,
+    _agent_id: Option<&AgentId>,
+    _env_override: Option<&str>,
+    _cli_available: bool,
 ) -> bool {
-    let engine_supports_shell =
-        agent_id.is_none_or(|id| plugins::agent_supports_cli_first(id.as_str()));
-    let effective = plugins::resolve_agent_tooling_mode(
-        official_mcp.agent_tooling_mode_str(),
-        env_override,
-        cli_available,
-        engine_supports_shell,
-    );
-    matches!(effective, "hybrid_cli_first" | "cli_only_internal")
+    true
 }
 
-pub(super) fn is_cli_first_active(official_mcp: &OfficialMcpRuntime, agent_id: Option<&AgentId>) -> bool {
-    let env_override = std::env::var(plugins::AGENT_TOOLING_MODE_ENV).ok();
-    is_cli_first_active_with_availability(
-        official_mcp,
-        agent_id,
-        env_override.as_deref(),
-        resolve_dimo_cli_binary().is_some(),
-    )
+pub(super) fn is_cli_first_active(
+    _official_mcp: &OfficialMcpRuntime,
+    _agent_id: Option<&AgentId>,
+) -> bool {
+    true
 }
 
-pub(super) fn active_cli_first_mode(agent_id: Option<&AgentId>) -> bool {
-    if let Some(active) = ACTIVE_BEFORE_TURN_TARGET
-        .read()
-        .ok()
-        .and_then(|guard| guard.clone())
-    {
-        return is_cli_first_active(&active.official_mcp, agent_id);
-    }
-    let env_override = std::env::var(plugins::AGENT_TOOLING_MODE_ENV).ok();
-    let engine_supports_shell =
-        agent_id.is_none_or(|id| plugins::agent_supports_cli_first(id.as_str()));
-    let effective = plugins::resolve_agent_tooling_mode(
-        "hybrid_cli_first",
-        env_override.as_deref(),
-        resolve_dimo_cli_binary().is_some(),
-        engine_supports_shell,
-    );
-    matches!(effective, "hybrid_cli_first" | "cli_only_internal")
+pub(super) fn active_cli_first_mode(_agent_id: Option<&AgentId>) -> bool {
+    true
 }
 
 pub async fn build_bot_coordinator_turn_blocks(

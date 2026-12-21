@@ -150,9 +150,6 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
     fallbackResolution?.sourcePath === initialResolvedFilePath
       ? fallbackResolution.resolvedPath
       : null) ?? initialResolvedFilePath;
-  useEffect(() => {
-    void preloadMonacoEditor();
-  }, []);
   const [pluginResolution, setPluginResolution] = useState<{
     filePath: string;
     opener: ResolvedPluginFileOpener | null;
@@ -184,6 +181,15 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
     };
   }, [filePath]);
   const previewKind = useMemo(() => getFilePreviewKind(filePath), [filePath]);
+  const shouldPreloadMonaco =
+    Boolean(filePath) &&
+    !pluginResolutionPending &&
+    !pluginOpener &&
+    previewKind === 'text';
+  useEffect(() => {
+    if (!shouldPreloadMonaco) return;
+    void preloadMonacoEditor();
+  }, [shouldPreloadMonaco]);
   const shouldFetchFileContent =
     !pluginResolutionPending &&
     !pluginOpener &&

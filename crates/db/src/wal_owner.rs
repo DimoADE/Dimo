@@ -311,10 +311,9 @@ pub async fn detect_sqlite_wal_probe_strategy(
 /// Execute `PRAGMA shrink_memory` across idle connections of `write_pool` and `read_pool`
 /// without blocking active concurrent readers.
 ///
-/// Returns `(total_connections_shrunk, write_pool_acquires)`.
-async fn shrink_pools_memory_detailed(writer: &WritePool, reader: &ReadPool) -> (usize, u64) {
+/// Returns the number of pooled connections that successfully executed `PRAGMA shrink_memory`.
+pub async fn shrink_pools_memory(writer: &WritePool, reader: &ReadPool) -> usize {
     let mut shrunk = 0usize;
-    let mut write_acquires = 0_u64;
 
     // Only shrink WritePool when it is idle so we never contend with an active writer.
     let write_pool = writer.as_pool();
@@ -322,15 +321,12 @@ async fn shrink_pools_memory_detailed(writer: &WritePool, reader: &ReadPool) -> 
         && write_pool.num_idle() > 0
         && let Ok(Ok(mut conn)) =
             tokio::time::timeout(SHRINK_ACQUIRE_TIMEOUT, write_pool.acquire()).await
-    {
-        write_acquires += 1;
-        if sqlx::query("PRAGMA shrink_memory")
+        && sqlx::query("PRAGMA shrink_memory")
             .execute(&mut *conn)
             .await
             .is_ok()
-        {
-            shrunk += 1;
-        }
+    {
+        shrunk += 1;
     }
 
     // Shrink idle ReadPool connections opportunistically; never block concurrent readers.
@@ -358,15 +354,7 @@ async fn shrink_pools_memory_detailed(writer: &WritePool, reader: &ReadPool) -> 
         drop(held);
     }
 
-    (shrunk, write_acquires)
-}
-
-/// Execute `PRAGMA shrink_memory` across idle connections of `write_pool` and `read_pool`
-/// without blocking active concurrent readers.
-///
-/// Returns the number of pooled connections that successfully executed `PRAGMA shrink_memory`.
-pub async fn shrink_pools_memory(writer: &WritePool, reader: &ReadPool) -> usize {
-    shrink_pools_memory_detailed(writer, reader).await.0
+    shrunk
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -375,8 +363,6 @@ struct WalProbeReading {
     wal_frames: i64,
     /// If `NOOP` unexpectedly failed, caller should downgrade strategy.
     noop_failed: bool,
-    /// Number of `WritePool` acquisitions performed by this probe.
-    write_acquires: u64,
 }
 
 /// Open a dedicated single-connection maintenance pool for off-writer WAL checkpoints.
@@ -419,7 +405,6 @@ async fn open_checkpoint_maintenance_pool(db_file_path: &Path) -> Option<SqliteP
 async fn probe_wal_state(
     strategy: WalProbeStrategy,
     checkpoint_pool: &SqlitePool,
-    uses_write_pool: bool,
     db_file_path: Option<&Path>,
 ) -> WalProbeReading {
     let wal_bytes = db_file_path.map(wal_file_size_bytes).unwrap_or(0);
@@ -435,7 +420,6 @@ async fn probe_wal_state(
                     // until TRUNCATE) does not re-trigger on every 5s probe tick.
                     wal_frames: log_frames.saturating_sub(checkpointed).max(0),
                     noop_failed: false,
-                    write_acquires: u64::from(uses_write_pool),
                 },
                 Err(error) => {
                     tracing::debug!(
@@ -446,7 +430,6 @@ async fn probe_wal_state(
                         wal_bytes,
                         wal_frames: 0,
                         noop_failed: true,
-                        write_acquires: u64::from(uses_write_pool),
                     }
                 }
             }
@@ -455,7 +438,6 @@ async fn probe_wal_state(
             wal_bytes,
             wal_frames: 0,
             noop_failed: false,
-            write_acquires: 0,
         },
     }
 }
@@ -485,14 +467,13 @@ async fn run_wal_owner_loop(
         Some(path) => open_checkpoint_maintenance_pool(path).await,
         None => None,
     };
-    let uses_write_pool_for_ckpt = maintenance_pool.is_none();
     let checkpoint_pool = maintenance_pool.as_ref().unwrap_or(writer.as_pool());
 
-    // Count our own WritePool releases so background maintenance pragmas never fool
-    // the external write-activity tracker or idle timer.
-    let mut self_write_releases: u64 = 0;
-    let mut last_external_gen = commit_fence.current_generation();
-    let mut last_checkpoint_external_gen = last_external_gen;
+    // Track real SQLite write commits (not read-only `WritePool` releases or maintenance
+    // `PRAGMA`s) so periodic readers never starve idle WAL truncation or `PRAGMA shrink_memory`.
+    let mut self_write_commits: u64 = 0;
+    let mut last_write_gen = commit_fence.write_generation();
+    let mut last_checkpoint_write_gen = last_write_gen;
     let mut last_passive_wal_bytes: i64 = 0;
     let mut last_activity_at = Instant::now();
     let mut truncated_since_last_write = false;
@@ -517,17 +498,17 @@ async fn run_wal_owner_loop(
                 }
 
                 if writer.is_disk_full() {
-                    let gen_before = commit_fence.current_generation();
+                    let gen_before = commit_fence.write_generation();
                     let outcome = crate::probe_write_recovery_if_due(
                         writer.as_pool(),
                         writer.circuit_breaker(),
                     )
                     .await;
-                    let gen_after = commit_fence.current_generation();
-                    self_write_releases = self_write_releases
+                    let gen_after = commit_fence.write_generation();
+                    self_write_commits = self_write_commits
                         .saturating_add(gen_after.saturating_sub(gen_before));
                     if outcome == crate::RecoveryProbeOutcome::Recovered {
-                        last_checkpoint_external_gen = last_external_gen;
+                        last_checkpoint_write_gen = last_write_gen;
                         last_passive_wal_bytes = db_file_path
                             .as_deref()
                             .map(wal_file_size_bytes)
@@ -537,26 +518,24 @@ async fn run_wal_owner_loop(
                     }
                 }
 
-                let external_gen = commit_fence
-                    .current_generation()
-                    .saturating_sub(self_write_releases);
-                if external_gen > last_external_gen {
-                    last_external_gen = external_gen;
+                let current_write_gen = commit_fence
+                    .write_generation()
+                    .saturating_sub(self_write_commits);
+                if current_write_gen > last_write_gen {
+                    last_write_gen = current_write_gen;
                     last_activity_at = Instant::now();
                     truncated_since_last_write = false;
                     shrunk_since_last_write = false;
                 }
 
                 let writes_since_checkpoint =
-                    last_external_gen.saturating_sub(last_checkpoint_external_gen);
+                    last_write_gen.saturating_sub(last_checkpoint_write_gen);
                 let reading = probe_wal_state(
                     strategy,
                     checkpoint_pool,
-                    uses_write_pool_for_ckpt,
                     db_file_path.as_deref(),
                 )
                 .await;
-                self_write_releases = self_write_releases.saturating_add(reading.write_acquires);
                 if reading.noop_failed {
                     strategy = WalProbeStrategy::WalFileAndGeneration;
                     stats.set_strategy(strategy);
@@ -588,15 +567,12 @@ async fn run_wal_owner_loop(
                 if (over_byte_threshold || over_frame_threshold || over_write_threshold)
                     && !writer.is_disk_full()
                 {
-                    if uses_write_pool_for_ckpt {
-                        self_write_releases = self_write_releases.saturating_add(1);
-                    }
                     match sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(PASSIVE)")
                         .fetch_one(checkpoint_pool)
                         .await
                     {
                         Ok((busy, log_frames, checkpointed_frames)) => {
-                            last_checkpoint_external_gen = last_external_gen;
+                            last_checkpoint_write_gen = last_write_gen;
                             stats.passive_checkpoints.fetch_add(1, Ordering::AcqRel);
                             let after_bytes = db_file_path
                                 .as_deref()
@@ -636,9 +612,6 @@ async fn run_wal_owner_loop(
                     && writer.as_pool().num_idle() > 0
                     && !writer.is_disk_full()
                 {
-                    if uses_write_pool_for_ckpt {
-                        self_write_releases = self_write_releases.saturating_add(1);
-                    }
                     match tokio::time::timeout(
                         TRUNCATE_ATTEMPT_TIMEOUT,
                         sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -649,7 +622,7 @@ async fn run_wal_owner_loop(
                         Ok(Ok((busy, _log, _checkpointed))) => {
                             if busy == 0 {
                                 truncated_since_last_write = true;
-                                last_checkpoint_external_gen = last_external_gen;
+                                last_checkpoint_write_gen = last_write_gen;
                                 last_passive_wal_bytes = 0;
                                 stats.truncate_checkpoints.fetch_add(1, Ordering::AcqRel);
                                 let after_bytes = db_file_path
@@ -675,8 +648,7 @@ async fn run_wal_owner_loop(
 
                 // 3. After 30s of idle, return unused SQLite page-cache memory to the OS.
                 if !shrunk_since_last_write && idle_elapsed >= config.idle_shrink_after {
-                    let (shrunk, write_acqs) = shrink_pools_memory_detailed(&writer, &reader).await;
-                    self_write_releases = self_write_releases.saturating_add(write_acqs);
+                    let shrunk = shrink_pools_memory(&writer, &reader).await;
                     if let Some(maint) = maintenance_pool.as_ref()
                         && !maint.is_closed()
                         && maint.num_idle() > 0
@@ -727,7 +699,7 @@ mod tests {
 
     #[tokio::test]
     async fn wal_owner_probes_version_checkpoints_passive_and_shrinks_memory_without_blocking_readers()
-    {
+     {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = DBService::new_at(dir.path())
             .await
@@ -954,6 +926,72 @@ mod tests {
             owner.snapshot().passive_checkpoints,
             checkpoints_after_first,
             "a single write on a flat WAL must not re-trigger PASSIVE every probe tick"
+        );
+
+        owner.stop().await;
+        db.close_reader().await;
+        db.write_pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn wal_owner_read_releases_on_write_pool_do_not_starve_idle_shrink_or_truncate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DBService::new_at(dir.path())
+            .await
+            .expect("open disk DBService");
+
+        sqlx::query(
+            "INSERT INTO conversation_fts (conversation_id, row_id, role, text)
+             VALUES ('read-idle-conv', 'read-idle-row', 'assistant', 'seed wal frame')",
+        )
+        .execute(db.write_pool())
+        .await
+        .expect("seed write");
+
+        // Allow after_release to finish observing total_changes for the seed write.
+        let _ = db.write_pool().acquire().await.expect("sync writer pool");
+        let write_gen_after_insert = db.commit_fence().write_generation();
+        assert!(
+            write_gen_after_insert >= 1,
+            "real write must advance write_generation"
+        );
+
+        let owner = WalCheckpointOwner::spawn(
+            &db,
+            Some(dir.path().to_path_buf()),
+            WalOwnerConfig {
+                probe_interval: Duration::from_millis(20),
+                wal_size_threshold_bytes: 16 * 1024 * 1024,
+                wal_frames_threshold: 10_000,
+                write_count_threshold: 1_000,
+                quiet_truncate_after: Duration::from_millis(60),
+                idle_shrink_after: Duration::from_millis(80),
+            },
+        );
+
+        // Continuously run read-only SELECTs on WritePool(1); these advance release generation
+        // but must NEVER advance write_generation or reset WalCheckpointOwner's idle timer.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let _: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts")
+                .fetch_one(db.write_pool())
+                .await
+                .expect("read-only select on write pool");
+            let snap = owner.snapshot();
+            if snap.shrink_memory_runs >= 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "read-only SELECTs on WritePool(1) must not starve idle shrink_memory: {snap:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        assert_eq!(
+            db.commit_fence().write_generation(),
+            write_gen_after_insert,
+            "read-only SELECTs on WritePool(1) must not increment write_generation"
         );
 
         owner.stop().await;

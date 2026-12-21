@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { hasElectronDesktopRuntime } from '@/lib/desktopShell';
 import { getInvokeErrorMessage } from '@/lib/errors';
 import {
   attachPickedBrowserElementImage,
@@ -103,30 +104,75 @@ export function useBrowserElementPicking({
 
   useEffect(() => {
     if (!picking) return undefined;
-    const poll = window.setInterval(() => {
+    // Electron main pushes `pick` events immediately via `console-message` ->
+    // `useBrowserHostEvents`, so a relaxed non-overlapping fallback poll is
+    // plenty there; WebUI/non-Electron relies on `pick.take` polling.
+    const pollIntervalMs = hasElectronDesktopRuntime() ? 500 : 150;
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || !pickingRef.current) return;
+      timer = window.setTimeout(runPoll, pollIntervalMs);
+    };
+
+    const runPoll = () => {
+      timer = null;
+      if (cancelled || !pickingRef.current) return;
       const tabId = tabIdRef.current;
-      if (!tabId || !pickingRef.current) return;
-      void dispatch('pick.take', { tabId }).then((result) => {
-        const messages = (result as { messages?: unknown[] })?.messages;
-        if (!Array.isArray(messages)) return;
-        for (const message of messages) {
-          const parsed =
-            typeof message === 'string'
-              ? (JSON.parse(message) as {
-                  kind?: string;
-                  payload?: BrowserHostEvent['payload'];
-                })
-              : (message as {
-                  kind?: string;
-                  payload?: BrowserHostEvent['payload'];
-                });
-          if (parsed?.kind !== 'pick') continue;
-          acceptPickedElementRef.current(parsed.payload);
-        }
-      });
-    }, 80);
-    return () => window.clearInterval(poll);
+      if (!tabId) {
+        scheduleNext();
+        return;
+      }
+      void dispatch('pick.take', { tabId })
+        .then((result) => {
+          if (cancelled || !pickingRef.current) return;
+          const messages = (result as { messages?: unknown[] })?.messages;
+          if (!Array.isArray(messages)) return;
+          for (const message of messages) {
+            let parsed: {
+              kind?: string;
+              payload?: BrowserHostEvent['payload'];
+            } | null = null;
+            try {
+              parsed =
+                typeof message === 'string'
+                  ? (JSON.parse(message) as {
+                      kind?: string;
+                      payload?: BrowserHostEvent['payload'];
+                    })
+                  : (message as {
+                      kind?: string;
+                      payload?: BrowserHostEvent['payload'];
+                    });
+            } catch {
+              continue;
+            }
+            if (parsed?.kind !== 'pick') continue;
+            acceptPickedElementRef.current(parsed.payload);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          scheduleNext();
+        });
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
   }, [dispatch, picking, tabIdRef]);
+
+  useEffect(() => {
+    return () => {
+      pickingRef.current = false;
+    };
+  }, []);
 
   return {
     picking,

@@ -12,7 +12,7 @@ use agents::conversation::{ConversationEvent, ConversationEventEnvelope};
 use api_types::bot_v2::{ConnectorBindingKind, ConnectorOwnerKind};
 use async_trait::async_trait;
 use chrono::Utc;
-use conversations::ConversationEventPublisher;
+use conversations::{ConversationEventPublisher, TypedLiveEvent};
 use db::models::{
     bot_v2::{BotConnectorBindingDb, ConnectorAccountDb, ensure_bot_v2_schema},
     conversation_event::ConversationEventRecord,
@@ -213,8 +213,28 @@ impl ConversationEventPublisher for ChatDeliveryPublisher {
         }
     }
 
+    async fn publish_typed_batch(&self, items: &[TypedLiveEvent]) {
+        self.inner.publish_typed_batch(items).await;
+        if items.is_empty() {
+            return;
+        }
+        let Ok(store) = load_store_cached().await else {
+            return;
+        };
+        if !store.has_active_targets() {
+            return;
+        }
+        for item in items {
+            self.enqueue_record_with_store(&item.record, &store);
+        }
+    }
+
     async fn publish_unpersisted(&self, record: &ConversationEventRecord) {
         self.inner.publish_unpersisted(record).await;
+    }
+
+    async fn publish_unpersisted_typed(&self, item: &TypedLiveEvent) {
+        self.inner.publish_unpersisted_typed(item).await;
     }
 
     async fn publish_reset(&self, conversation_id: uuid::Uuid, last_sequence: i64) {

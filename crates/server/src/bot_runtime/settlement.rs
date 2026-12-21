@@ -61,8 +61,7 @@ pub(super) async fn load_worker_completion_wake(
         return BotWorkerCompletionWake::Always;
     }
     let key = format!("{WORKER_WAKE_KEY_PREFIX}{worker_run_id}");
-    if let Ok(Some(mapping)) =
-        get_migration_mapping(pool, MigrationEntityKind::Run, &key).await
+    if let Ok(Some(mapping)) = get_migration_mapping(pool, MigrationEntityKind::Run, &key).await
         && let Some(raw) = mapping
             .metadata_json
             .get("completionWake")
@@ -105,7 +104,10 @@ pub(super) fn build_worker_settlement_wake_prompt(
         .as_deref()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or("worker");
-    let settled_count = all_workers.iter().filter(|w| w.status.is_terminal()).count();
+    let settled_count = all_workers
+        .iter()
+        .filter(|w| w.status.is_terminal())
+        .count();
     let remaining_workers: Vec<String> = all_workers
         .iter()
         .filter(|w| !w.status.is_terminal())
@@ -276,11 +278,13 @@ pub(super) async fn settle_worker_run(
 }
 
 pub(super) async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: AfterTurnEvent) {
-    let pool = &runtime.pool;
     let conv_id_str = event.conversation_id.to_string();
-    let Ok(Some(worker)) = BotWorkerRunDb::get_by_conversation_id(pool, &conv_id_str).await else {
+    let Ok(Some(worker)) =
+        BotWorkerRunDb::get_by_conversation_id(&runtime.read_pool, &conv_id_str).await
+    else {
         return;
     };
+    let pool = &runtime.pool;
     if worker.status.is_terminal() {
         return;
     }
@@ -312,11 +316,23 @@ pub(super) async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: 
 /// and `thread_read`) to reconcile `waiting_for_input` / `running` transitions, backfill
 /// `worktree_path` / `git_branch`, and settle terminal runs through the exact same
 /// `settle_worker_run` path used by local workers.
+#[cfg(test)]
 pub(crate) async fn reconcile_active_remote_workers(
     runtime: &BotRuntime,
     forwarder: &PairedHostMcpForwarder,
     consecutive_errors: &mut HashMap<String, u32>,
 ) {
+    let _ = reconcile_active_remote_workers_count(runtime, forwarder, consecutive_errors).await;
+}
+
+/// Same as [`reconcile_active_remote_workers`], returning the number of remote workers that
+/// remain non-terminal after this reconciliation pass so callers can keep 2s polling while
+/// active and relax to idle polling when empty.
+pub(super) async fn reconcile_active_remote_workers_count(
+    runtime: &BotRuntime,
+    forwarder: &PairedHostMcpForwarder,
+    consecutive_errors: &mut HashMap<String, u32>,
+) -> usize {
     let active_ids: Vec<String> = match sqlx::query_scalar(
         "SELECT id FROM bot_worker_runs
          WHERE status IN ('preparing', 'running', 'waiting_for_input')
@@ -326,26 +342,28 @@ pub(crate) async fn reconcile_active_remote_workers(
            AND conversation_id IS NOT NULL
            AND TRIM(conversation_id) != ''",
     )
-    .fetch_all(&runtime.pool)
+    .fetch_all(&runtime.read_pool)
     .await
     {
         Ok(ids) => ids,
         Err(error) => {
             tracing::debug!(%error, "failed to query active remote bot worker runs");
-            return;
+            return 0;
         }
     };
 
     if active_ids.is_empty() {
         consecutive_errors.clear();
-        return;
+        return 0;
     }
 
     let active_set: HashSet<&str> = active_ids.iter().map(String::as_str).collect();
     consecutive_errors.retain(|worker_id, _| active_set.contains(worker_id.as_str()));
 
+    let mut remaining_active = 0usize;
     for worker_id in active_ids {
-        let Ok(Some(worker)) = BotWorkerRunDb::get_by_id(&runtime.pool, &worker_id).await else {
+        let Ok(Some(worker)) = BotWorkerRunDb::get_by_id(&runtime.read_pool, &worker_id).await
+        else {
             consecutive_errors.remove(&worker_id);
             continue;
         };
@@ -400,6 +418,8 @@ pub(crate) async fn reconcile_active_remote_workers(
                         "remote host `{env_id}` unreachable after {REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS} poll attempts: {error}"
                     );
                     settle_worker_run(runtime, &worker, false, false, Some(err_msg)).await;
+                } else {
+                    remaining_active += 1;
                 }
                 continue;
             }
@@ -420,6 +440,7 @@ pub(crate) async fn reconcile_active_remote_workers(
             })
             .or_else(|| (threads.len() == 1).then(|| &threads[0]));
         let Some(thread) = thread else {
+            remaining_active += 1;
             continue;
         };
 
@@ -556,6 +577,7 @@ pub(crate) async fn reconcile_active_remote_workers(
                     "failed to mark remote worker as waiting_for_input"
                 );
             }
+            remaining_active += 1;
             continue;
         }
 
@@ -625,10 +647,16 @@ pub(crate) async fn reconcile_active_remote_workers(
                 });
             }
         }
+        remaining_active += 1;
     }
+    remaining_active
 }
 
-pub(super) async fn deliver_pending_im_reply_for_turn(runtime: &BotRuntime, conv_id: Uuid, turn_id: Uuid) {
+pub(super) async fn deliver_pending_im_reply_for_turn(
+    runtime: &BotRuntime,
+    conv_id: Uuid,
+    turn_id: Uuid,
+) {
     let Some(route) = crate::chat_inbound::take_im_reply_route_for_turn(conv_id, turn_id) else {
         return;
     };
@@ -790,7 +818,6 @@ pub(super) async fn emit_bot_changed_for_coordinator_conversation(
     }
 }
 
-
 pub(super) async fn reconcile_parent_item_after_worker_settlement(
     workers: &Arc<DefaultBotWorkerOrchestrator>,
     items: &Arc<SqliteBotItemService>,
@@ -880,4 +907,3 @@ pub(super) async fn reconcile_parent_item_after_worker_settlement(
     }
     None
 }
-

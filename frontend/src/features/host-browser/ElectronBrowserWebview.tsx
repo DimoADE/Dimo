@@ -378,14 +378,23 @@ export function ElectronBrowserWebview({
 
     checkViewport();
 
+    let disposed = false;
     let rafScheduled = false;
     let rafId: number | null = null;
     const scheduleCheck = () => {
-      if (rafScheduled) return;
+      if (
+        disposed ||
+        rafScheduled ||
+        !panelVisibleRef.current ||
+        !slotRef.current
+      ) {
+        return;
+      }
       rafScheduled = true;
       rafId = window.requestAnimationFrame(() => {
         rafScheduled = false;
         rafId = null;
+        if (disposed || !panelVisibleRef.current) return;
         checkViewport();
       });
     };
@@ -398,9 +407,13 @@ export function ElectronBrowserWebview({
         : null;
     resizeObserver?.observe(el);
     window.addEventListener('resize', checkViewport);
-    window.addEventListener('scroll', checkViewport, true);
+    window.addEventListener('scroll', scheduleCheck, {
+      capture: true,
+      passive: true,
+    });
 
     return () => {
+      disposed = true;
       if (rafScheduled && rafId !== null) {
         window.cancelAnimationFrame(rafId);
       }
@@ -409,7 +422,7 @@ export function ElectronBrowserWebview({
       unsubscribeViewport();
       resizeObserver?.disconnect();
       window.removeEventListener('resize', checkViewport);
-      window.removeEventListener('scroll', checkViewport, true);
+      window.removeEventListener('scroll', scheduleCheck, true);
     };
   }, [panelVisible, surfaceHost, tabId]);
 
@@ -640,6 +653,27 @@ export function ElectronBrowserWebview({
       }
     };
 
+    let disposed = false;
+    let rafId: number | null = null;
+    const scheduleSyncGeometry = () => {
+      if (
+        disposed ||
+        rafId !== null ||
+        !panelVisibleRef.current ||
+        hibernatedRef.current ||
+        !slotRef.current
+      ) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (disposed || !panelVisibleRef.current || hibernatedRef.current) {
+          return;
+        }
+        syncGeometry();
+      });
+    };
+
     syncGeometry();
 
     const resizeObserver =
@@ -655,12 +689,20 @@ export function ElectronBrowserWebview({
     }
 
     window.addEventListener('resize', syncGeometry);
-    window.addEventListener('scroll', syncGeometry, true);
+    window.addEventListener('scroll', scheduleSyncGeometry, {
+      capture: true,
+      passive: true,
+    });
 
     return () => {
+      disposed = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       resizeObserver?.disconnect();
       window.removeEventListener('resize', syncGeometry);
-      window.removeEventListener('scroll', syncGeometry, true);
+      window.removeEventListener('scroll', scheduleSyncGeometry, true);
       lease.release();
       if (leaseRef.current === lease) {
         leaseRef.current = null;

@@ -1205,9 +1205,9 @@ fn serialize_codex_session_mcp_maps_http_headers_and_strips_type_field() {
                 "Empty": "   "
             }
         },
-        "Dimo-bot-mcp": {
+        "demo-stdio-mcp": {
             "type": "stdio",
-            "command": "/usr/local/bin/dimo-mcp",
+            "command": "/usr/local/bin/demo-mcp",
             "args": ["--token", "abc"],
             "env": {}
         },
@@ -1246,11 +1246,11 @@ fn serialize_codex_session_mcp_maps_http_headers_and_strips_type_field() {
             .is_none()
     );
 
-    let stdio = map["Dimo-bot-mcp"].as_object().expect("stdio object");
+    let stdio = map["demo-stdio-mcp"].as_object().expect("stdio object");
     assert_eq!(stdio.get("type"), None);
     assert_eq!(
         stdio.get("command").and_then(Value::as_str),
-        Some("/usr/local/bin/dimo-mcp")
+        Some("/usr/local/bin/demo-mcp")
     );
     assert_eq!(stdio.get("args"), Some(&json!(["--token", "abc"])));
     assert_eq!(stdio.get("env"), None);

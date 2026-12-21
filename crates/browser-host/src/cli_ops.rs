@@ -129,10 +129,7 @@ pub(crate) async fn upload(
         ));
     }
 
-    let mut total_bytes: u64 = 0;
-    let mut prepared_files = Vec::with_capacity(files_raw.len());
-    let mut metadata_out = Vec::with_capacity(files_raw.len());
-
+    let mut raw_paths = Vec::with_capacity(files_raw.len());
     for item in files_raw {
         let raw_path = item
             .as_str()
@@ -144,53 +141,72 @@ pub(crate) async fn upload(
                     "each entry in `files` must be a string path",
                 )
             })?;
-        let path = Path::new(raw_path);
-        let meta = std::fs::metadata(path).map_err(|err| {
-            BrowserHostError::new(
-                "browser_invalid",
-                format!("upload file `{raw_path}` is not accessible: {err}"),
-            )
-        })?;
-        if !meta.is_file() {
-            return Err(BrowserHostError::new(
-                "browser_invalid",
-                format!("upload path `{raw_path}` is not a regular file"),
-            ));
-        }
-        total_bytes = total_bytes.saturating_add(meta.len());
-        if total_bytes > MAX_UPLOAD_TOTAL_BYTES {
-            return Err(BrowserHostError::new(
-                "browser_invalid",
-                format!(
-                    "total upload size exceeds maximum allowed {} bytes",
-                    MAX_UPLOAD_TOTAL_BYTES
-                ),
-            ));
-        }
-        let bytes = std::fs::read(path).map_err(|err| {
-            BrowserHostError::new(
-                "browser_read_failed",
-                format!("failed to read upload file `{raw_path}`: {err}"),
-            )
-        })?;
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file")
-            .to_owned();
-        let mime = guess_mime_type(&file_name).to_owned();
-        prepared_files.push(json!({
-            "name": file_name,
-            "mime": mime,
-            "base64": BASE64.encode(&bytes),
-        }));
-        metadata_out.push(json!({
-            "path": raw_path,
-            "name": file_name,
-            "size": bytes.len(),
-            "mime": mime,
-        }));
+        raw_paths.push(raw_path.to_owned());
     }
+
+    let (prepared_files, metadata_out) = tokio::task::spawn_blocking(move || {
+        let mut total_bytes: u64 = 0;
+        let mut prepared_files = Vec::with_capacity(raw_paths.len());
+        let mut metadata_out = Vec::with_capacity(raw_paths.len());
+
+        for raw_path in raw_paths {
+            let path = Path::new(&raw_path);
+            let meta = std::fs::metadata(path).map_err(|err| {
+                BrowserHostError::new(
+                    "browser_invalid",
+                    format!("upload file `{raw_path}` is not accessible: {err}"),
+                )
+            })?;
+            if !meta.is_file() {
+                return Err(BrowserHostError::new(
+                    "browser_invalid",
+                    format!("upload path `{raw_path}` is not a regular file"),
+                ));
+            }
+            total_bytes = total_bytes.saturating_add(meta.len());
+            if total_bytes > MAX_UPLOAD_TOTAL_BYTES {
+                return Err(BrowserHostError::new(
+                    "browser_invalid",
+                    format!(
+                        "total upload size exceeds maximum allowed {} bytes",
+                        MAX_UPLOAD_TOTAL_BYTES
+                    ),
+                ));
+            }
+            let bytes = std::fs::read(path).map_err(|err| {
+                BrowserHostError::new(
+                    "browser_read_failed",
+                    format!("failed to read upload file `{raw_path}`: {err}"),
+                )
+            })?;
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            let mime = guess_mime_type(&file_name).to_owned();
+            prepared_files.push(json!({
+                "name": file_name,
+                "mime": mime,
+                "base64": BASE64.encode(&bytes),
+            }));
+            metadata_out.push(json!({
+                "path": raw_path,
+                "name": file_name,
+                "size": bytes.len(),
+                "mime": mime,
+            }));
+        }
+
+        Ok::<_, BrowserHostError>((prepared_files, metadata_out))
+    })
+    .await
+    .map_err(|err| {
+        BrowserHostError::new(
+            "browser_read_failed",
+            format!("upload worker task failed: {err}"),
+        )
+    })??;
 
     let files_json = serde_json::to_string(&prepared_files)
         .map_err(|err| BrowserHostError::new("browser_invalid", err.to_string()))?;
@@ -903,7 +919,11 @@ pub(crate) async fn pdf(
     let pdf_bytes = if let Some(native_pdf) = service.native_handle().print_to_pdf(&tab_id).await? {
         native_pdf
     } else if let Ok(png_bytes) = service.native_handle().capture_png(&tab_id).await {
-        build_pdf_from_png(&png_bytes).unwrap_or_else(|_| build_text_pdf(&tab.title, &tab.url))
+        tokio::task::spawn_blocking(move || build_pdf_from_png(&png_bytes))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(|| build_text_pdf(&tab.title, &tab.url))
     } else {
         build_text_pdf(&tab.title, &tab.url)
     };
@@ -915,14 +935,14 @@ pub(crate) async fn pdf(
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|err| {
+            tokio::fs::create_dir_all(parent).await.map_err(|err| {
                 BrowserHostError::new(
                     "browser_action_failed",
                     format!("failed to create PDF output directory: {err}"),
                 )
             })?;
         }
-        std::fs::write(path, &pdf_bytes).map_err(|err| {
+        tokio::fs::write(path, &pdf_bytes).await.map_err(|err| {
             BrowserHostError::new(
                 "browser_action_failed",
                 format!("failed to write PDF to `{path_str}`: {err}"),

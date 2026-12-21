@@ -239,7 +239,11 @@ impl SqlitePulseStore {
         self.finish_bot_turn(id, "failed").await
     }
 
-    pub(super) async fn finish_bot_turn(&self, id: &str, next_status: &str) -> Result<bool, sqlx::Error> {
+    pub(super) async fn finish_bot_turn(
+        &self,
+        id: &str,
+        next_status: &str,
+    ) -> Result<bool, sqlx::Error> {
         let res = sqlx::query(
             "UPDATE pulse_bot_mailbox SET status = ? WHERE id = ? AND status = 'claimed'",
         )

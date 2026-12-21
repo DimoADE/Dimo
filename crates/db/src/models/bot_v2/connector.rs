@@ -129,23 +129,19 @@ impl ConnectorAccountDb {
         provider: Option<&str>,
     ) -> Result<Vec<ConnectorAccountRecord>, BotV2DbError> {
         let rows = match provider {
-            Some(provider) => {
-                sqlx::query_as::<_, ConnectorAccountSqlRow>(
-                    "SELECT id, provider, label, vault_key, auth_kind, status, created_at, updated_at
+            Some(provider) => sqlx::query_as::<_, ConnectorAccountSqlRow>(
+                "SELECT id, provider, label, vault_key, auth_kind, status, created_at, updated_at
                      FROM connector_accounts WHERE provider = ? ORDER BY updated_at DESC, id ASC",
-                )
-                .bind(provider)
-                .fetch_all(pool)
-                .await?
-            }
-            None => {
-                sqlx::query_as::<_, ConnectorAccountSqlRow>(
-                    "SELECT id, provider, label, vault_key, auth_kind, status, created_at, updated_at
+            )
+            .bind(provider)
+            .fetch_all(pool)
+            .await?,
+            None => sqlx::query_as::<_, ConnectorAccountSqlRow>(
+                "SELECT id, provider, label, vault_key, auth_kind, status, created_at, updated_at
                      FROM connector_accounts ORDER BY updated_at DESC, id ASC",
-                )
-                .fetch_all(pool)
-                .await?
-            }
+            )
+            .fetch_all(pool)
+            .await?,
         };
         rows.into_iter()
             .map(ConnectorAccountRecord::try_from)
@@ -158,14 +154,13 @@ impl ConnectorAccountDb {
         status: ConnectorAccountStatus,
     ) -> Result<ConnectorAccountRecord, BotV2DbError> {
         let now = now_rfc3339();
-        let result = sqlx::query(
-            "UPDATE connector_accounts SET status = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(status.as_str())
-        .bind(&now)
-        .bind(id)
-        .execute(pool)
-        .await?;
+        let result =
+            sqlx::query("UPDATE connector_accounts SET status = ?, updated_at = ? WHERE id = ?")
+                .bind(status.as_str())
+                .bind(&now)
+                .bind(id)
+                .execute(pool)
+                .await?;
         if result.rows_affected() == 0 {
             return Err(BotV2DbError::NotFound(format!("connector_account `{id}`")));
         }
@@ -337,16 +332,21 @@ impl BotConnectorBindingDb {
         .execute(pool)
         .await?;
 
-        Self::get_by_owner_and_binding_id(pool, input.owner_kind, &input.owner_id, &input.binding_id)
-            .await?
-            .ok_or_else(|| {
-                BotV2DbError::NotFound(format!(
-                    "bot_connector_binding `{}:{}:{}`",
-                    input.owner_kind.as_str(),
-                    input.owner_id,
-                    input.binding_id
-                ))
-            })
+        Self::get_by_owner_and_binding_id(
+            pool,
+            input.owner_kind,
+            &input.owner_id,
+            &input.binding_id,
+        )
+        .await?
+        .ok_or_else(|| {
+            BotV2DbError::NotFound(format!(
+                "bot_connector_binding `{}:{}:{}`",
+                input.owner_kind.as_str(),
+                input.owner_id,
+                input.binding_id
+            ))
+        })
     }
 
     pub async fn get_by_id(

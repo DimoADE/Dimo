@@ -81,7 +81,7 @@ jobs:
         run: node frontend/scripts/check-bundle-budget.mjs
 
       - name: Build Host binaries
-        run: cargo build --release --target ${{ matrix.target }} -p server -p dimo-cli -p dimo-mcp --bin dimo-server --bin dimo --bin dimo-mcp
+        run: cargo build --release --target ${{ matrix.target }} -p server -p dimo-cli --bin dimo-server --bin dimo
 
       - name: Package Server
         shell: bash
@@ -95,7 +95,7 @@ jobs:
           echo "SERVER_ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
           node scripts/package-host-family.js \
             --server "target/${{ matrix.target }}/release/dimo-server${ext}" \
-            --mcp "target/${{ matrix.target }}/release/dimo-mcp${ext}" \
+            --cli "target/${{ matrix.target }}/release/dimo${ext}" \
             --web frontend/dist \
             --plugins assets/plugins \
             --output "dist/server/${{ matrix.release_name }}"

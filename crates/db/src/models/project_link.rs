@@ -319,13 +319,12 @@ impl SessionExtraDirectory {
         session_id: Uuid,
         id: Uuid,
     ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
-            "DELETE FROM session_extra_directories WHERE id = ? AND session_id = ?",
-        )
-        .bind(id)
-        .bind(session_id)
-        .execute(pool)
-        .await?;
+        let result =
+            sqlx::query("DELETE FROM session_extra_directories WHERE id = ? AND session_id = ?")
+                .bind(id)
+                .bind(session_id)
+                .execute(pool)
+                .await?;
         Ok(result.rows_affected())
     }
 
@@ -334,13 +333,12 @@ impl SessionExtraDirectory {
         session_id: Uuid,
         path: &str,
     ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
-            "DELETE FROM session_extra_directories WHERE session_id = ? AND path = ?",
-        )
-        .bind(session_id)
-        .bind(path)
-        .execute(pool)
-        .await?;
+        let result =
+            sqlx::query("DELETE FROM session_extra_directories WHERE session_id = ? AND path = ?")
+                .bind(session_id)
+                .bind(path)
+                .execute(pool)
+                .await?;
         Ok(result.rows_affected())
     }
 }
@@ -382,15 +380,13 @@ mod tests {
 
     async fn insert_project(pool: &SqlitePool, name: &str, root_path: &str) -> Uuid {
         let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO projects (id, name, root_path, hidden) VALUES (?, ?, ?, 0)",
-        )
-        .bind(id)
-        .bind(name)
-        .bind(root_path)
-        .execute(pool)
-        .await
-        .expect("insert project");
+        sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?, ?, ?, 0)")
+            .bind(id)
+            .bind(name)
+            .bind(root_path)
+            .execute(pool)
+            .await
+            .expect("insert project");
         id
     }
 
@@ -553,7 +549,10 @@ mod tests {
             0,
         )
         .await;
-        assert!(self_link.is_err(), "self-link must violate CHECK constraint");
+        assert!(
+            self_link.is_err(),
+            "self-link must violate CHECK constraint"
+        );
 
         // Neither target_project_id nor external_path set
         let neither = ProjectLink::create(

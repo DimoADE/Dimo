@@ -475,11 +475,7 @@ pub(crate) async fn refresh_official_product_runtime_with(
     config: &services::services::config::Config,
 ) -> Result<(), ApplicationError> {
     refresh_official_product_runtime_with_inner(plane, broker, config).await?;
-    sync_host_delegation_native_mcp(
-        plane.official_product_mcp_gate().as_ref(),
-        config.multi_agent_enabled,
-    )
-    .await;
+    sync_host_delegation_native_mcp().await;
     Ok(())
 }
 
@@ -500,21 +496,7 @@ pub(crate) async fn refresh_official_product_runtime_with_inner(
     Ok(())
 }
 
-fn should_sync_superagent_native_mcp(
-    gate: &plugins::OfficialMcpRuntime,
-    env_override: Option<&str>,
-    cli_binary_available: bool,
-) -> bool {
-    let effective_mode = plugins::resolve_agent_tooling_mode(
-        gate.agent_tooling_mode_str(),
-        env_override,
-        cli_binary_available,
-        true,
-    );
-    effective_mode == "mcp_legacy"
-}
-
-async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, enabled: bool) {
+async fn sync_host_delegation_native_mcp() {
     let removed =
         services::services::mcp::uninstall_servers_best_effort(plugins::RETIRED_PRODUCT_MCP_NAMES);
     if !removed.is_empty() {
@@ -523,47 +505,13 @@ async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, ena
             "removed retired or pre-rename product MCP entries"
         );
     }
-    let env_override = std::env::var(plugins::AGENT_TOOLING_MODE_ENV).ok();
-    let cli_available = crate::delegation_runtime::resolve_dimo_cli_binary().is_some();
-    if !should_sync_superagent_native_mcp(gate, env_override.as_deref(), cli_available) {
-        let removed_superagent =
-            services::services::mcp::uninstall_servers_best_effort(&[plugins::SUPERAGENT_MCP_NAME]);
-        if !removed_superagent.is_empty() {
-            tracing::info!(
-                ?removed_superagent,
-                agent_tooling_mode = gate.agent_tooling_mode_str(),
-                "removed stale superagent native MCP entry under CLI-first agent tooling mode"
-            );
-        }
-        return;
-    }
-    let Some(http_base) = gate.http_base().filter(|value| !value.trim().is_empty()) else {
-        return;
-    };
-    let Some(command) = utils::host_bin::locate_runnable_host_family_binary("dimo-mcp") else {
-        tracing::warn!("skipping superagent native MCP sync; dimo-mcp sidecar is missing");
-        return;
-    };
-    let token = gate.superagent_token();
-    let features = plugins::superagent_mcp_features(enabled, false, gate.session_features());
-    let exposure_mode = plugins::resolve_mcp_exposure_mode(gate.mcp_exposure_mode_str(), "native");
-    let spec = plugins::host_family_stdio_spec_with_exposure(
-        &command.to_string_lossy(),
-        "superagent",
-        &features,
-        Some(&http_base),
-        Some(&token),
-        Some(exposure_mode),
-    );
-    if let Err(error) = services::services::mcp::upsert_local_server(
-        plugins::SUPERAGENT_MCP_NAME.to_string(),
-        spec,
-        true,
-        Vec::new(),
-    )
-    .await
-    {
-        tracing::warn!(%error, "host superagent native MCP sync failed");
+    let removed_superagent =
+        services::services::mcp::uninstall_servers_best_effort(&[plugins::SUPERAGENT_MCP_NAME]);
+    if !removed_superagent.is_empty() {
+        tracing::info!(
+            ?removed_superagent,
+            "removed retired superagent native MCP entry (dimo-mcp retired)"
+        );
     }
 }
 

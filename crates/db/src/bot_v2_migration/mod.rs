@@ -330,13 +330,12 @@ pub async fn delete_migration_mapping(
     if !table_exists(pool, "bot_v2_migration_state").await? {
         return Ok(false);
     }
-    let result = sqlx::query(
-        "DELETE FROM bot_v2_migration_state WHERE entity_kind = ? AND legacy_id = ?",
-    )
-    .bind(entity_kind.as_str())
-    .bind(legacy_id)
-    .execute(pool)
-    .await?;
+    let result =
+        sqlx::query("DELETE FROM bot_v2_migration_state WHERE entity_kind = ? AND legacy_id = ?")
+            .bind(entity_kind.as_str())
+            .bind(legacy_id)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() > 0)
 }
 

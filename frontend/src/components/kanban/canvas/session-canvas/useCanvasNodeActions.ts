@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { isSessionNode } from '../canvasGrouping';
+import { isPanelCanvasNode } from '../canvasModel';
 import { registerCanvasWorkspaceController } from '../canvasWorkspaceBridge';
 import type { SessionCanvasApi } from './types';
 import {
@@ -129,6 +130,7 @@ export function useCanvasNodeActions({
       return undefined;
     }
     return registerCanvasWorkspaceController({
+      projectId,
       createSession: hasCreateSession
         ? () => {
             onCreateSessionRef.current?.();
@@ -136,6 +138,16 @@ export function useCanvasNodeActions({
         : undefined,
       openOrFocusPanel: (request) => openOrFocusPanelNode(request),
       openOrFocusSession: (request) => openOrFocusSessionNode(request),
+      findSessionNodeId: (sessionId) =>
+        documentRef.current.nodes.find(
+          (node) => isSessionNode(node) && node.sessionId === sessionId
+        )?.id ?? null,
+      hasNativeBrowserTab: (nativeTabId) =>
+        documentRef.current.nodes.some(
+          (node) =>
+            isPanelCanvasNode(node) &&
+            node.panelParams?.nativeTabId === nativeTabId
+        ),
       dropSessionAt: (sessionId, client, cardWidth) =>
         dropSessionAt(sessionId, client, cardWidth),
       dropPanelAt: (request, client) => dropPanelAt(request, client),
@@ -169,6 +181,7 @@ export function useCanvasNodeActions({
     hasCreateSession,
     openOrFocusPanelNode,
     openOrFocusSessionNode,
+    projectId,
     registerWorkspaceController,
     removeCard,
     selectedIdsRef,

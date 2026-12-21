@@ -87,13 +87,11 @@ pub(crate) async fn backfill_group_message_dispatched_turn(
     if trimmed_id.is_empty() {
         return Ok(false);
     }
-    let row = sqlx::query(
-        "SELECT dispatched_turns_json FROM group_chat_messages_v2 WHERE id = ?",
-    )
-    .bind(trimmed_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let row = sqlx::query("SELECT dispatched_turns_json FROM group_chat_messages_v2 WHERE id = ?")
+        .bind(trimmed_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| err.to_string())?;
     let Some(row) = row else {
         return Ok(false);
     };
@@ -123,7 +121,10 @@ pub(crate) async fn backfill_group_message_dispatched_turn(
     Ok(true)
 }
 
-pub(super) fn format_multiline_im_reply(blocks: &[ContentBlock], max_chars: usize) -> Option<String> {
+pub(super) fn format_multiline_im_reply(
+    blocks: &[ContentBlock],
+    max_chars: usize,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for block in blocks {
         if let ContentBlock::Text { text } = block {
@@ -241,7 +242,12 @@ impl ImReplyRouteStore {
         });
     }
 
-    pub(super) fn register(&mut self, key: impl Into<String>, route: ImReplyRouteContext, now: Instant) {
+    pub(super) fn register(
+        &mut self,
+        key: impl Into<String>,
+        route: ImReplyRouteContext,
+        now: Instant,
+    ) {
         self.prune_routes(now);
         let key = key.into();
         let trimmed = key.trim();
@@ -253,9 +259,7 @@ impl ImReplyRouteStore {
 
     pub(super) fn get(&mut self, key: &str, now: Instant) -> Option<ImReplyRouteContext> {
         self.prune_routes(now);
-        self.routes
-            .get(key.trim())
-            .map(|(_, route)| route.clone())
+        self.routes.get(key.trim()).map(|(_, route)| route.clone())
     }
 
     pub(super) fn take(&mut self, key: &str, now: Instant) -> Option<ImReplyRouteContext> {
@@ -263,7 +267,12 @@ impl ImReplyRouteStore {
         self.routes.remove(key.trim()).map(|(_, route)| route)
     }
 
-    pub(super) fn enqueue_conv(&mut self, conversation_id: &str, route: ImReplyRouteContext, now: Instant) {
+    pub(super) fn enqueue_conv(
+        &mut self,
+        conversation_id: &str,
+        route: ImReplyRouteContext,
+        now: Instant,
+    ) {
         self.prune_conv_queues(now);
         let conv_id = conversation_id.trim();
         if conv_id.is_empty() {
@@ -464,7 +473,10 @@ pub(super) fn binding_id_set(config: &Value, keys: &[&str]) -> HashSet<String> {
     out
 }
 
-pub(super) fn merge_binding_and_channel_config(binding_config: &Value, channel_config: &Value) -> Value {
+pub(super) fn merge_binding_and_channel_config(
+    binding_config: &Value,
+    channel_config: &Value,
+) -> Value {
     let mut merged = binding_config.as_object().cloned().unwrap_or_default();
     if let Some(ch_obj) = channel_config.as_object() {
         for (k, v) in ch_obj {
@@ -692,7 +704,10 @@ pub(super) fn select_group_target_bots(
     }
 }
 
-pub(super) fn format_inbound_im_prompt(msg: &InboundImMessage, group: Option<&GroupSpaceV2Record>) -> String {
+pub(super) fn format_inbound_im_prompt(
+    msg: &InboundImMessage,
+    group: Option<&GroupSpaceV2Record>,
+) -> String {
     let sender = match msg.sender_display_name.as_deref() {
         Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), msg.sender_id),
         _ => msg.sender_id.clone(),

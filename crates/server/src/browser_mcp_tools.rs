@@ -55,6 +55,29 @@ pub async fn call_browser_mcp_tool(
     tool_name: &str,
     arguments: Value,
 ) -> Value {
+    call_browser_mcp_tool_with_project(
+        service,
+        secret_vault,
+        conversation_id,
+        None,
+        tool_name,
+        arguments,
+    )
+    .await
+}
+
+/// Execute one built-in `browser_*` MCP tool with optional authoritative
+/// `project_id` resolved from the calling conversation so UI-opened tabs
+/// route to the conversation's project rather than whichever project is
+/// currently focused.
+pub async fn call_browser_mcp_tool_with_project(
+    service: &BrowserService,
+    secret_vault: &SecretVault,
+    conversation_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+    tool_name: &str,
+    arguments: Value,
+) -> Value {
     let settings = service.settings();
     if !settings.tools_enabled {
         return tool_error(
@@ -147,7 +170,15 @@ pub async fn call_browser_mcp_tool(
             // `new_tab_profile` authoritatively.
             args.remove("grant");
             args.remove("bounds");
+            args.remove("projectId");
+            args.remove("conversationId");
             args.insert("openInUi".into(), json!(true));
+            if let Some(pid) = project_id {
+                args.insert("projectId".into(), json!(pid.to_string()));
+            }
+            if let Some(cid) = conversation_id {
+                args.insert("conversationId".into(), json!(cid.to_string()));
+            }
             if !args.contains_key("waitForLoad") {
                 args.insert("waitForLoad".into(), json!(true));
             }
@@ -718,6 +749,40 @@ mod tests {
         assert_eq!(
             redact_secret_string("failed: my%20secret%20token", "my secret token"),
             "failed: [REDACTED]"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_open_tab_injects_authoritative_project_and_conversation_scope() {
+        let service = BrowserService::new(Arc::new(FakeNative::new("ok")), true);
+        let vault = SecretVault::new();
+        let conversation_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        let opened = call_browser_mcp_tool_with_project(
+            &service,
+            &vault,
+            Some(conversation_id),
+            Some(project_id),
+            "browser_open_tab",
+            json!({
+                "url": "https://example.com/",
+                "waitForLoad": false,
+                "projectId": "spoofed-project",
+                "conversationId": "spoofed-conversation"
+            }),
+        )
+        .await;
+        assert_eq!(opened["isError"], false);
+
+        let list = browser_host::dispatch(&service, BUILTIN_BROWSER_CALLER_ID, "tab.list", json!({}))
+            .await
+            .unwrap();
+        let tab_id = list["tabs"][0]["tabId"].as_str().unwrap();
+        assert_eq!(
+            service.tab_project_id(tab_id),
+            Some(project_id.to_string()),
+            "tab must record the authoritative server-resolved project_id"
         );
     }
 }

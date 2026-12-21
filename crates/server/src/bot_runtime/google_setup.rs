@@ -1,7 +1,10 @@
 use super::*;
 
 impl BotRuntime {
-    pub(super) async fn load_google_setup_run(&self, bot_id: &str) -> BotResult<Option<GoogleSetupRunRecord>> {
+    pub(super) async fn load_google_setup_run(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<Option<GoogleSetupRunRecord>> {
         ensure_migration_state_table(&self.pool)
             .await
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
@@ -265,7 +268,10 @@ impl BotRuntime {
                 self.save_google_setup_run(&existing).await?;
                 self.emit_google_setup_updated(&existing);
                 if let Some(prev_gid) = previous_group_id
-                    && existing.origin.as_ref().and_then(|o| o.effective_group_id())
+                    && existing
+                        .origin
+                        .as_ref()
+                        .and_then(|o| o.effective_group_id())
                         != Some(prev_gid.as_str())
                 {
                     self.emit_event(BotHostEvent::GroupSpaceChanged { group_id: prev_gid });
@@ -301,23 +307,20 @@ impl BotRuntime {
             Some(existing) => existing,
             None => {
                 let existing_client = load_host_google_client(&self.vault).await.unwrap_or(None);
-                new_google_setup_run(
-                    &request.bot_id,
-                    None,
-                    existing_client.as_ref(),
-                    false,
-                    None,
-                )
+                new_google_setup_run(&request.bot_id, None, existing_client.as_ref(), false, None)
             }
         };
 
-        let mut outcome = apply_owner_answer(&mut run, &request.card, &request.values, request.step)
-            .map_err(BotError::InvalidInput)?;
+        let mut outcome =
+            apply_owner_answer(&mut run, &request.card, &request.values, request.step)
+                .map_err(BotError::InvalidInput)?;
 
         if outcome.should_dismiss_offer
             && let Some(offer_id) = run.offer_id.clone()
         {
-            let _ = self.remove_connector_offer(&request.bot_id, &offer_id).await;
+            let _ = self
+                .remove_connector_offer(&request.bot_id, &offer_id)
+                .await;
         }
 
         if outcome.should_scan_downloads {
@@ -341,7 +344,12 @@ impl BotRuntime {
                             .to_string(),
                     );
                 }
-                emit_card(&mut run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Client), &now);
+                emit_card(
+                    &mut run,
+                    GoogleSetupCardKind::Step,
+                    Some(GoogleSetupStep::Client),
+                    &now,
+                );
                 bump_revision(&mut run, &now);
             }
         }
@@ -368,7 +376,9 @@ impl BotRuntime {
     ) -> BotResult<GoogleSetupSnapshot> {
         let _ = self.homes.get_bot(&request.bot_id).await?;
         let Some(mut run) = self.load_google_setup_run(&request.bot_id).await? else {
-            return self.build_google_setup_snapshot(&request.bot_id, None).await;
+            return self
+                .build_google_setup_snapshot(&request.bot_id, None)
+                .await;
         };
         if let Some(expected_id) = request.run_id.as_deref()
             && !expected_id.trim().is_empty()
@@ -407,35 +417,40 @@ impl BotRuntime {
             None => new_google_setup_run(&request.bot_id, None, None, true, None),
         };
 
-        let parsed_result: Result<(Option<String>, crate::google_setup_run::ParsedGoogleClientKey), String> =
-            if let Some(raw_json) = request
-                .json_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                parse_google_client_json(raw_json).map(|key| (None, key))
-            } else if request.scan_downloads.unwrap_or(true) {
-                let since = DateTime::parse_from_rfc3339(&run.created_at)
-                    .ok()
-                    .map(|dt| dt.with_timezone(&Utc));
-                match user_downloads_dir().and_then(|dir| {
-                    find_downloaded_google_client_key(&dir, since, run.project_id.as_deref())
-                }) {
-                    Some((path, key)) => Ok((
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(ToOwned::to_owned),
-                        key,
-                    )),
-                    None => Err(
-                        "No recent Google OAuth client_secret_*.json file found in Downloads."
-                            .to_string(),
-                    ),
-                }
-            } else {
-                Err("Please select a Google OAuth client_secret_*.json file.".to_string())
-            };
+        let parsed_result: Result<
+            (
+                Option<String>,
+                crate::google_setup_run::ParsedGoogleClientKey,
+            ),
+            String,
+        > = if let Some(raw_json) = request
+            .json_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parse_google_client_json(raw_json).map(|key| (None, key))
+        } else if request.scan_downloads.unwrap_or(true) {
+            let since = DateTime::parse_from_rfc3339(&run.created_at)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc));
+            match user_downloads_dir().and_then(|dir| {
+                find_downloaded_google_client_key(&dir, since, run.project_id.as_deref())
+            }) {
+                Some((path, key)) => Ok((
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(ToOwned::to_owned),
+                    key,
+                )),
+                None => Err(
+                    "No recent Google OAuth client_secret_*.json file found in Downloads."
+                        .to_string(),
+                ),
+            }
+        } else {
+            Err("Please select a Google OAuth client_secret_*.json file.".to_string())
+        };
 
         match parsed_result {
             Ok((source_file, key)) => {
@@ -550,9 +565,7 @@ impl BotRuntime {
         let (_, bot_connected_email, _, bot_account_id) =
             self.resolve_google_connection_info(bot_id).await;
         let Some(account_id) = bot_account_id else {
-            return self
-                .build_google_setup_snapshot(bot_id, Some(run))
-                .await;
+            return self.build_google_setup_snapshot(bot_id, Some(run)).await;
         };
 
         let (readiness, key_gone_error) = match resolve_valid_provider_credentials(
@@ -601,12 +614,7 @@ impl BotRuntime {
         };
 
         let signed_in_email = bot_connected_email.or_else(|| run.connected_email.clone());
-        let outcome = apply_readiness_outcome(
-            &mut run,
-            signed_in_email,
-            readiness,
-            key_gone_error,
-        );
+        let outcome = apply_readiness_outcome(&mut run, signed_in_email, readiness, key_gone_error);
         if outcome.should_dismiss_offer
             && let Some(offer_id) = run.offer_id.clone()
         {
@@ -735,10 +743,9 @@ impl BotRuntime {
                     )
                 })?;
                 ensure_run_scope(&run)?;
-                let step_raw = args
-                    .get("step")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| BotError::InvalidInput("`step` is required for action='step'".to_string()))?;
+                let step_raw = args.get("step").and_then(Value::as_str).ok_or_else(|| {
+                    BotError::InvalidInput("`step` is required for action='step'".to_string())
+                })?;
                 let step = GoogleSetupStep::from_str(step_raw).map_err(BotError::InvalidInput)?;
                 let status_raw = args
                     .get("status")
@@ -777,9 +784,7 @@ impl BotRuntime {
                         let _ = apply_imported_client_key(&mut run, &key, false);
                         self.save_google_setup_run(&run).await?;
                         self.emit_google_setup_updated(&run);
-                        let snapshot = self
-                            .build_google_setup_snapshot(bot_id, Some(run))
-                            .await?;
+                        let snapshot = self.build_google_setup_snapshot(bot_id, Some(run)).await?;
                         let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
                         return Ok(json!({
                             "ok": true,
@@ -799,13 +804,16 @@ impl BotRuntime {
                                     .to_string(),
                             );
                         }
-                        emit_card(&mut run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Client), &now);
+                        emit_card(
+                            &mut run,
+                            GoogleSetupCardKind::Step,
+                            Some(GoogleSetupStep::Client),
+                            &now,
+                        );
                         bump_revision(&mut run, &now);
                         self.save_google_setup_run(&run).await?;
                         self.emit_google_setup_updated(&run);
-                        let snapshot = self
-                            .build_google_setup_snapshot(bot_id, Some(run))
-                            .await?;
+                        let snapshot = self.build_google_setup_snapshot(bot_id, Some(run)).await?;
                         let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
                         return Ok(json!({
                             "ok": false,
@@ -832,18 +840,26 @@ impl BotRuntime {
                 if let Some(entry) = step_entry_mut(&mut run, step) {
                     entry.status = new_status;
                     entry.note = note;
-                    if matches!(new_status, GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped) {
+                    if matches!(
+                        new_status,
+                        GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped
+                    ) {
                         entry.by = Some(by);
                         entry.at = Some(now.clone());
                     }
                 }
                 if run.person_step == Some(step)
-                    && matches!(new_status, GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped)
+                    && matches!(
+                        new_status,
+                        GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped
+                    )
                 {
                     run.person_step = None;
                 }
-                if matches!(new_status, GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped)
-                    && step != GoogleSetupStep::Connect
+                if matches!(
+                    new_status,
+                    GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped
+                ) && step != GoogleSetupStep::Connect
                 {
                     advance_to_next_step(&mut run, &now);
                 }
@@ -851,9 +867,7 @@ impl BotRuntime {
                 bump_revision(&mut run, &now);
                 self.save_google_setup_run(&run).await?;
                 self.emit_google_setup_updated(&run);
-                let snapshot = self
-                    .build_google_setup_snapshot(bot_id, Some(run))
-                    .await?;
+                let snapshot = self.build_google_setup_snapshot(bot_id, Some(run)).await?;
                 let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
                 Ok(json!({
                     "ok": true,
@@ -867,12 +881,9 @@ impl BotRuntime {
                     BotError::InvalidInput("No active Google setup run.".to_string())
                 })?;
                 ensure_run_scope(&run)?;
-                let step_raw = args
-                    .get("step")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        BotError::InvalidInput("`step` is required for action='need_user'".to_string())
-                    })?;
+                let step_raw = args.get("step").and_then(Value::as_str).ok_or_else(|| {
+                    BotError::InvalidInput("`step` is required for action='need_user'".to_string())
+                })?;
                 let step = GoogleSetupStep::from_str(step_raw).map_err(BotError::InvalidInput)?;
                 let note = args
                     .get("note")
@@ -892,9 +903,7 @@ impl BotRuntime {
                 bump_revision(&mut run, &now);
                 self.save_google_setup_run(&run).await?;
                 self.emit_google_setup_updated(&run);
-                let snapshot = self
-                    .build_google_setup_snapshot(bot_id, Some(run))
-                    .await?;
+                let snapshot = self.build_google_setup_snapshot(bot_id, Some(run)).await?;
                 let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
                 Ok(json!({
                     "ok": true,
@@ -910,7 +919,8 @@ impl BotRuntime {
                 ensure_run_scope(&run)?;
                 let now = Utc::now().to_rfc3339();
                 if let Some(mode_raw) = args.get("mode").and_then(Value::as_str) {
-                    run.mode = GoogleSetupMode::from_str(mode_raw).map_err(BotError::InvalidInput)?;
+                    run.mode =
+                        GoogleSetupMode::from_str(mode_raw).map_err(BotError::InvalidInput)?;
                 }
                 if let Some(account_raw) = args
                     .get("account")
@@ -994,9 +1004,7 @@ impl BotRuntime {
                 bump_revision(&mut run, &now);
                 self.save_google_setup_run(&run).await?;
                 self.emit_google_setup_updated(&run);
-                let snapshot = self
-                    .build_google_setup_snapshot(bot_id, Some(run))
-                    .await?;
+                let snapshot = self.build_google_setup_snapshot(bot_id, Some(run)).await?;
                 let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
                 Ok(json!({
                     "ok": true,
@@ -1051,9 +1059,7 @@ impl BotRuntime {
                 bump_revision(&mut run, &now);
                 self.save_google_setup_run(&run).await?;
                 self.emit_google_setup_updated(&run);
-                let snapshot = self
-                    .build_google_setup_snapshot(bot_id, Some(run))
-                    .await?;
+                let snapshot = self.build_google_setup_snapshot(bot_id, Some(run)).await?;
                 let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
                 Ok(json!({
                     "ok": true,
@@ -1067,5 +1073,4 @@ impl BotRuntime {
             ))),
         }
     }
-
 }

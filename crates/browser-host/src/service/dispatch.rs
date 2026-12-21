@@ -148,13 +148,35 @@ pub async fn dispatch(
                 .get("waitForLoad")
                 .and_then(Value::as_bool)
                 .unwrap_or(open_in_ui);
+            let project_id = input
+                .get("projectId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let conversation_id = input
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
             let tab = service.create_tab(url, profile_id, bounds, grant).await?;
+            if project_id.is_some() {
+                service.set_tab_project_id(&tab.tab_id, project_id.clone());
+            }
             if open_in_ui {
-                service.native.notify(json!({
+                let mut event = json!({
                     "kind": "tab.open",
                     "url": tab.url,
                     "tabId": tab.tab_id,
-                }));
+                });
+                if let Some(pid) = project_id {
+                    event["projectId"] = json!(pid);
+                }
+                if let Some(cid) = conversation_id {
+                    event["conversationId"] = json!(cid);
+                }
+                service.native.notify(event);
             }
             if wait_for_load && tab.url != "about:blank" {
                 service
@@ -177,6 +199,10 @@ pub async fn dispatch(
                 None
             };
             service.native.close(&tab_id).await?;
+            service.native.notify(json!({
+                "kind": "tab.closed",
+                "tabId": tab_id,
+            }));
             Ok(json!({ "ok": true, "tabId": tab_id }))
         }
         "tab.list" => {
@@ -1211,11 +1237,13 @@ pub(super) async fn screenshot(service: &BrowserService, input: &Value) -> Resul
             tokio::time::sleep(Duration::from_millis(u64::from(every))).await;
             ts += every;
         }
-        capture::compose_contact_sheet(&frames, url, &viewport, region, &request, over, every)
+        capture::compose_contact_sheet_async(frames, url, viewport, region, request, over, every)
+            .await
             .map_err(|error| BrowserHostError::new("browser_read_failed", error))?
     } else {
         let png_bytes = service.native.capture_png(&tab_id).await?;
-        capture::finish_capture(&png_bytes, url, &viewport, region, &request)
+        capture::finish_capture_async(png_bytes, url, viewport, region, request)
+            .await
             .map_err(|error| BrowserHostError::new("browser_read_failed", error))?
     };
     service.note_activity(&tab_id, "read", "done");
@@ -1240,14 +1268,14 @@ pub(super) async fn screenshot(service: &BrowserService, input: &Value) -> Resul
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|err| {
+            tokio::fs::create_dir_all(parent).await.map_err(|err| {
                 BrowserHostError::new(
                     "browser_action_failed",
                     format!("failed to create screenshot output directory: {err}"),
                 )
             })?;
         }
-        std::fs::write(path, &bytes).map_err(|err| {
+        tokio::fs::write(path, &bytes).await.map_err(|err| {
             BrowserHostError::new(
                 "browser_action_failed",
                 format!("failed to write screenshot to `{path_str}`: {err}"),

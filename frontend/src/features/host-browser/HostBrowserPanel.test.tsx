@@ -688,6 +688,107 @@ describe('HostBrowserPanel', () => {
     expect(screen.queryByText(/镜像站|releases/)).not.toBeInTheDocument();
   });
 
+  it('navigates to the typed URL on Enter instead of auto-selecting the first suggestion', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      ADDRESS_HISTORY_KEY,
+      JSON.stringify([
+        {
+          url: 'https://github.com/DimoADE/Dimo',
+          title: 'DimoADE/Dimo: IADE',
+          visitedAt: 40,
+        },
+      ])
+    );
+    backendCall.mockResolvedValue({
+      tabId: 'tab-typed',
+      url: 'https://github.com/',
+      title: 'GitHub',
+      grant: { level: 'none' },
+    });
+    render(
+      <HostBrowserPanel
+        pluginId="dimo.browser"
+        panelVisible
+        requestedUrl={null}
+      />
+    );
+
+    const input = screen.getByRole('combobox');
+    await user.type(input, 'github.com');
+    const options = await screen.findAllByRole('option');
+    expect(options[0]).toHaveTextContent('github.com/DimoADE/Dimo');
+    expect(options[0]).toHaveAttribute('aria-selected', 'false');
+
+    // Hovering a suggestion must not hijack keyboard Enter.
+    await user.hover(options[0]);
+    expect(options[0]).toHaveAttribute('aria-selected', 'false');
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(backendCall).toHaveBeenCalledWith(
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'tab.create',
+          input: expect.objectContaining({
+            url: 'https://github.com/',
+          }),
+        })
+      );
+    });
+  });
+
+  it('navigates to a suggestion only after explicit keyboard arrow selection', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      ADDRESS_HISTORY_KEY,
+      JSON.stringify([
+        {
+          url: 'https://github.com/DimoADE/Dimo',
+          title: 'DimoADE/Dimo: IADE',
+          visitedAt: 40,
+        },
+      ])
+    );
+    backendCall.mockResolvedValue({
+      tabId: 'tab-suggested',
+      url: 'https://github.com/DimoADE/Dimo',
+      title: 'DimoADE/Dimo',
+      grant: { level: 'none' },
+    });
+    render(
+      <HostBrowserPanel
+        pluginId="dimo.browser"
+        panelVisible
+        requestedUrl={null}
+      />
+    );
+
+    const input = screen.getByRole('combobox');
+    await user.type(input, 'github.com');
+    const options = await screen.findAllByRole('option');
+    expect(options[0]).toHaveAttribute('aria-selected', 'false');
+
+    // ArrowDown highlights first suggestion; ArrowUp returns to typed URL; ArrowDown again selects it.
+    await user.keyboard('{ArrowDown}');
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{ArrowUp}');
+    expect(options[0]).toHaveAttribute('aria-selected', 'false');
+    await user.keyboard('{ArrowDown}{Enter}');
+
+    await waitFor(() => {
+      expect(backendCall).toHaveBeenCalledWith(
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'tab.create',
+          input: expect.objectContaining({
+            url: 'https://github.com/DimoADE/Dimo',
+          }),
+        })
+      );
+    });
+  });
+
   it('updates the address bar from an in-page navigation even while focused', async () => {
     const user = userEvent.setup();
     backendCall.mockResolvedValue({

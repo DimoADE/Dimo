@@ -13,7 +13,6 @@ const {
 } = require('./prune-rust-target-cache');
 const {
   DIMO_CLI_SOURCE_DIRS,
-  DIMO_MCP_SOURCE_DIRS,
   applySidecarDevEnv,
   freeLockedSidecarOutputs,
   rebuildHostSidecars,
@@ -165,14 +164,6 @@ function isDimoserverStale(serverBin, workspaceRoot = WORKSPACE_ROOT) {
   );
 }
 
-function isDimoMcpStale(mcpBin, workspaceRoot = WORKSPACE_ROOT) {
-  return isBinaryStaleAgainst(
-    mcpBin,
-    DIMO_MCP_SOURCE_DIRS.map((dir) => path.join(workspaceRoot, dir)),
-    workspaceRoot
-  );
-}
-
 function isDimoCliStale(cliBin, workspaceRoot = WORKSPACE_ROOT) {
   return isBinaryStaleAgainst(
     cliBin,
@@ -189,7 +180,6 @@ function planDevCargoBuild({
   platform = process.platform,
   existsSync = fs.existsSync,
   isServerStaleFn = (bin) => isDimoserverStale(bin, workspaceRoot),
-  isMcpStaleFn = (bin) => isDimoMcpStale(bin, workspaceRoot),
   isCliStaleFn = (bin) => isDimoCliStale(bin, workspaceRoot),
 } = {}) {
   const defaultServerBin = resolveDimoserverBinary(workspaceRoot, platform, env);
@@ -202,19 +192,6 @@ function planDevCargoBuild({
     forceRebuildServer ||
     !existsSync(serverBin) ||
     (!skipServerBuild && serverStale);
-
-  const defaultMcpBin = sidecarDebugBinary('dimo-mcp', {
-    repo: workspaceRoot,
-    env,
-    platform,
-  });
-  const mcpBin = env.DIMO_MCP_BIN || defaultMcpBin;
-  const usingDefaultMcpBin = path.resolve(mcpBin) === path.resolve(defaultMcpBin);
-  const mcpStale = usingDefaultMcpBin && isMcpStaleFn(mcpBin);
-  const shouldBuildMcp =
-    forceRebuildServer ||
-    !existsSync(mcpBin) ||
-    (!skipServerBuild && mcpStale);
 
   const defaultCliBin = sidecarDebugBinary('dimo', {
     repo: workspaceRoot,
@@ -231,28 +208,22 @@ function planDevCargoBuild({
 
   const staleTargets = [
     serverStale ? 'dimo-server' : null,
-    mcpStale ? 'dimo-mcp' : null,
     cliStale ? 'dimo' : null,
   ].filter(Boolean);
 
-  const anyNeedsBuild = shouldBuildServer || shouldBuildMcp || shouldBuildCli;
-  // Always compile default-location dimo-server, dimo-mcp, and dimo together
+  const anyNeedsBuild = shouldBuildServer || shouldBuildCli;
+  // Always compile default-location dimo-server and dimo together
   // in one Cargo invocation so dev sidecars never drift out of sync.
   const buildServerTogether = anyNeedsBuild && usingDefaultServerBin;
-  const buildMcpTogether = anyNeedsBuild && usingDefaultMcpBin;
   const buildCliTogether = anyNeedsBuild && usingDefaultCliBin;
 
   const sidecarBinsToFree = [
     buildCliTogether ? 'dimo' : null,
-    buildMcpTogether ? 'dimo-mcp' : null,
   ].filter(Boolean);
 
   const cargoArgs = ['build'];
   if (buildServerTogether) {
     cargoArgs.push('-p', 'server', '--bin', 'dimo-server');
-  }
-  if (buildMcpTogether) {
-    cargoArgs.push('-p', 'dimo-mcp', '--bin', 'dimo-mcp');
   }
   if (buildCliTogether) {
     cargoArgs.push('-p', 'dimo-cli', '--bin', 'dimo');
@@ -260,31 +231,25 @@ function planDevCargoBuild({
 
   const targets = [
     buildServerTogether ? 'dimo-server' : null,
-    buildMcpTogether ? 'dimo-mcp' : null,
     buildCliTogether ? 'dimo' : null,
   ].filter(Boolean);
 
   return {
     serverBin,
-    mcpBin,
     cliBin,
     usingDefaultServerBin,
-    usingDefaultMcpBin,
     usingDefaultCliBin,
     serverStale,
-    mcpStale,
     cliStale,
     shouldBuildServer,
-    shouldBuildMcp,
     shouldBuildCli,
     buildServerTogether,
-    buildMcpTogether,
     buildCliTogether,
     staleTargets,
     sidecarBinsToFree,
     cargoArgs: targets.length > 0 ? cargoArgs : [],
     targets,
-    shouldWatchSidecars: usingDefaultMcpBin || usingDefaultCliBin,
+    shouldWatchSidecars: usingDefaultCliBin,
   };
 }
 
@@ -470,7 +435,6 @@ async function main() {
     DIMO_DEV_URL: devUrl,
     DIMO_DEV_MODE: '1',
     DIMO_SERVER_BIN: buildPlan.serverBin,
-    DIMO_MCP_BIN: buildPlan.mcpBin,
     DIMO_CLI_BIN: buildPlan.cliBin,
     DIMO_ALLOW_MULTI_INSTANCE: env.DIMO_ALLOW_MULTI_INSTANCE || '1',
   };
@@ -502,7 +466,6 @@ module.exports = {
   ensureWindowsElectronIntegrity,
   resolveDimoserverBinary,
   isDimoserverStale,
-  isDimoMcpStale,
   isDimoCliStale,
   planDevCargoBuild,
 };

@@ -1,17 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  addLocalContactGroup,
+  assignLocalContactGroup,
   buildContactSections,
   createContactGroup,
   deleteContactGroup,
+  deleteLocalContactGroup,
   listContactGroups,
   nextNewContactGroupName,
   readCollapsedSections,
+  readLocalContactGroups,
   renameContactGroup,
+  renameLocalContactGroup,
   reorderContactGroups,
   setThreadGroup,
   UNGROUPED_SECTION_ID,
   withThreadGroup,
   writeCollapsedSections,
+  writeLocalContactGroups,
 } from './contactGroups';
 import type { CollaborationCaller } from './threadApi';
 
@@ -144,9 +150,20 @@ describe('buildContactSections', () => {
     { key: 'd', groupId: 'g1' },
   ];
 
-  it('returns null without groups (flat list)', () => {
+  it('returns null without groups (flat list) unless alwaysShowUngrouped is set', () => {
     expect(buildContactSections(entries, [], '未分组')).toBeNull();
     expect(buildContactSections(entries, null, '未分组')).toBeNull();
+    const defaultSections = buildContactSections(entries, [], '未分组', {
+      alwaysShowUngrouped: true,
+    });
+    expect(defaultSections).toEqual([
+      {
+        id: UNGROUPED_SECTION_ID,
+        name: '未分组',
+        ungrouped: true,
+        entries,
+      },
+    ]);
   });
 
   it('orders groups by sort_order and puts 未分组 last', () => {
@@ -195,5 +212,32 @@ describe('local state helpers', () => {
       '{bad'
     );
     expect(readCollapsedSections('w3').size).toBe(0);
+  });
+
+  it('creates, renames, assigns, persists, and deletes local contact folders', () => {
+    let state = readLocalContactGroups('global-bot-v2');
+    expect(state).toEqual({ groups: [], assignments: {} });
+
+    state = addLocalContactGroup(state, 'global-bot-v2', '核心工作');
+    expect(state.groups).toHaveLength(1);
+    const folderId = state.groups[0].group_id;
+    expect(state.groups[0].name).toBe('核心工作');
+
+    state = assignLocalContactGroup(state, 'bot:b1', folderId);
+    expect(state.assignments['bot:b1']).toBe(folderId);
+
+    state = renameLocalContactGroup(state, folderId, '研发');
+    expect(state.groups[0].name).toBe('研发');
+
+    writeLocalContactGroups('global-bot-v2', state);
+    expect(readLocalContactGroups('global-bot-v2')).toEqual(state);
+
+    state = assignLocalContactGroup(state, 'bot:b1', UNGROUPED_SECTION_ID);
+    expect(state.assignments['bot:b1']).toBeUndefined();
+
+    state = assignLocalContactGroup(state, 'bot:b1', folderId);
+    state = deleteLocalContactGroup(state, folderId);
+    expect(state.groups).toEqual([]);
+    expect(state.assignments).toEqual({});
   });
 });

@@ -537,7 +537,7 @@ impl WorkflowAgentDispatcher {
         Ok(true)
     }
 
-    async fn has_active_runs(&self) -> Result<bool, ApplicationError> {
+    pub async fn has_active_runs(&self) -> Result<bool, ApplicationError> {
         let active = db::workflow_queries::workflow_has_active_runs(
             self.context.deployment.db().read_pool(),
         )

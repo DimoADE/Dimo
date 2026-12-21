@@ -15,7 +15,7 @@ export default defineConfig({
           [
             'babel-plugin-react-compiler',
             {
-              target: '18',
+              target: '19',
               sources: (filename: string) => {
                 const normalized = path.normalize(filename);
                 return (

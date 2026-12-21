@@ -66,15 +66,21 @@ pub fn apply_host_upgrade(plan: &HostUpgradePlan) -> Result<PathBuf, HostUpgrade
     }
     for name in [
         "dimo-server",
-        "dimo-mcp",
+        "dimo",
         "dimo-computer-helper",
         "dimo-server.exe",
-        "dimo-mcp.exe",
+        "dimo.exe",
         "dimo-computer-helper.exe",
     ] {
         let source = plan.release_dir.join(name);
         if source.is_file() {
             replace_binary(&source, &plan.install_dir.join(name))?;
+        }
+    }
+    for retired in ["dimo-mcp", "dimo-mcp.exe"] {
+        let stale = plan.install_dir.join(retired);
+        if stale.is_file() {
+            let _ = fs::remove_file(&stale);
         }
     }
     if plan.release_dir.join("web").is_dir() {
@@ -208,15 +214,16 @@ mod tests {
         fs::create_dir_all(&install).unwrap();
         fs::create_dir_all(&data).unwrap();
         fs::write(release.join("dimo-server"), "server-v2").unwrap();
-        fs::write(release.join("dimo-mcp"), "mcp-v2").unwrap();
+        fs::write(release.join("dimo"), "cli-v2").unwrap();
         let digest_server = hex_sha256(b"server-v2");
-        let digest_mcp = hex_sha256(b"mcp-v2");
+        let digest_cli = hex_sha256(b"cli-v2");
         fs::write(
             release.join("SHA256SUMS"),
-            format!("{digest_server}  dimo-server\n{digest_mcp}  dimo-mcp\n"),
+            format!("{digest_server}  dimo-server\n{digest_cli}  dimo\n"),
         )
         .unwrap();
         fs::write(install.join("dimo-server"), "server-v1").unwrap();
+        fs::write(install.join("dimo-mcp"), "legacy-mcp").unwrap();
         fs::write(data.join("db.sqlite"), "state").unwrap();
 
         let plan = plan_host_upgrade(&release, &install, &data).unwrap();
@@ -225,6 +232,8 @@ mod tests {
             fs::read_to_string(install.join("dimo-server")).unwrap(),
             "server-v2"
         );
+        assert_eq!(fs::read_to_string(install.join("dimo")).unwrap(), "cli-v2");
+        assert!(!install.join("dimo-mcp").exists());
         assert_eq!(
             fs::read_to_string(snapshot.join("db.sqlite")).unwrap(),
             "state"

@@ -264,6 +264,38 @@ function trimTrailingSeparators(
   return result;
 }
 
+const MAX_CANONICAL_HOME_CACHE = 32;
+const canonicalHomeCache = new Map<string, string>();
+
+function getNormalizedCanonicalHome(
+  effectiveHome: string,
+  platform: NodeJS.Platform
+): string | null {
+  const key = `${platform}\0${effectiveHome}`;
+  const cached = canonicalHomeCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const canonicalHome = canonicalizeExisting(effectiveHome, platform);
+  const normalized = canonicalHome
+    ? trimTrailingSeparators(
+        normalizeForCompare(canonicalHome, platform),
+        platform
+      )
+    : null;
+  if (normalized === null) {
+    return null;
+  }
+  if (canonicalHomeCache.size >= MAX_CANONICAL_HOME_CACHE) {
+    const oldest = canonicalHomeCache.keys().next().value;
+    if (oldest !== undefined) {
+      canonicalHomeCache.delete(oldest);
+    }
+  }
+  canonicalHomeCache.set(key, normalized);
+  return normalized;
+}
+
 export function isBlockedPreviewAssetPath(
   targetPath: string,
   platform: NodeJS.Platform = process.platform,
@@ -330,15 +362,12 @@ export function isBlockedPreviewAssetPath(
     if (norm === normHome) {
       return true;
     }
-    const canonicalHome = canonicalizeExisting(effectiveHome, platform);
-    if (canonicalHome) {
-      const normCanonicalHome = trimTrailingSeparators(
-        normalizeForCompare(canonicalHome, platform),
-        platform
-      );
-      if (norm === normCanonicalHome) {
-        return true;
-      }
+    const normCanonicalHome = getNormalizedCanonicalHome(
+      effectiveHome,
+      platform
+    );
+    if (normCanonicalHome && norm === normCanonicalHome) {
+      return true;
     }
   }
 

@@ -147,11 +147,15 @@ window.__vite_plugin_react_preamble_installed__ = true;`,
           [
             'babel-plugin-react-compiler',
             {
-              target: '18',
+              target: '19',
               sources: [path.resolve(__dirname, 'src')],
-              environment: {
-                enableResetCacheOnSourceFileChanges: true,
-              },
+              ...(command === 'serve'
+                ? {
+                    environment: {
+                      enableResetCacheOnSourceFileChanges: true,
+                    },
+                  }
+                : {}),
             },
           ],
         ],

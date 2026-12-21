@@ -37,10 +37,7 @@ use delegation::{
     InMemoryCompanionFeatures, ParentSessionLookup, ResolverEntry, SpawnerError, TaskStatus,
     TokenEntry, TokenPermissions, TokenRegistry, process_resolver_event,
 };
-use plugins::{
-    OfficialMcpRuntime, SESSION_FEAT_ASK, SESSION_FEAT_FEEDBACK, SESSION_FEAT_SESSION_CONTROL,
-    SESSION_FEAT_SESSIONS,
-};
+use plugins::OfficialMcpRuntime;
 use sqlx::SqlitePool;
 use tokio::{
     sync::{Mutex, RwLock as AsyncRwLock, broadcast::error::RecvError},
@@ -452,6 +449,41 @@ impl crate::ProductMcpSessionLookup for RuntimeConversationLookup {
             .await
             .unwrap_or(false)
     }
+
+    async fn resolve_project_id(&self, conversation_id: Uuid) -> Option<Uuid> {
+        resolve_visible_project_id_for_conversation(&self.pool, conversation_id).await
+    }
+}
+
+pub(crate) async fn resolve_visible_project_id_for_conversation(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+) -> Option<Uuid> {
+    let workspace_id = if let Ok(Some(session)) =
+        db::models::session::Session::find_by_id(pool, conversation_id).await
+        && !session.workspace_id.is_nil()
+    {
+        Some(session.workspace_id)
+    } else if let Ok(Some(conv)) =
+        db::models::conversation::ConversationRecord::find_by_id(pool, conversation_id).await
+    {
+        (!conv.workspace_id.is_nil()).then_some(conv.workspace_id)
+    } else {
+        None
+    }?;
+    let workspace = db::models::workspace::Workspace::find_by_id(pool, workspace_id)
+        .await
+        .ok()??;
+    if workspace.project_id.is_nil() {
+        return None;
+    }
+    // Hidden projects (e.g. synthetic Bot Home projects) and plugin scratch
+    // projects are never selectable in the UI; returning their IDs would
+    // strand browser tab opens in a frontend per-project queue forever.
+    let visible = db::models::project::Project::is_ui_visible(pool, workspace.project_id)
+        .await
+        .unwrap_or(false);
+    visible.then_some(workspace.project_id)
 }
 
 async fn resolve_conversation_working_dir_from_db(
@@ -814,13 +846,6 @@ impl SpaceSessionLookup {
         match self {
             Self::Sync(_) => 0,
             Self::Pool(pool) => compute_conversation_delegation_depth(pool, conversation_id).await,
-        }
-    }
-
-    fn is_space_session_sync(&self, conversation_id: Uuid) -> bool {
-        match self {
-            Self::Sync(lookup) => lookup(conversation_id),
-            Self::Pool(_) => false,
         }
     }
 }

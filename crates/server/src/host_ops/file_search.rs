@@ -1,7 +1,13 @@
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 use application::ApplicationError;
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +52,14 @@ pub struct TextSearchOptions {
 const MAX_SEARCH_MATCHES: usize = 1_000;
 const MAX_SEARCH_FILE_BYTES: u64 = 1_024 * 1_024;
 const MAX_PREVIEW_CHARS: usize = 180;
+const BINARY_SNIFF_BYTES: usize = 8192;
+
+#[derive(Default)]
+struct CollectedSearchResults {
+    files: Vec<TextSearchFileResult>,
+    total_matches: usize,
+    truncated: bool,
+}
 
 pub fn search_workspace_text_at_path(
     root: &Path,
@@ -66,13 +80,16 @@ pub fn search_workspace_text_at_path(
         compile_globs(options.exclude_pattern.as_deref()).map_err(ApplicationError::bad_request)?;
 
     let root_for_filter = root.to_path_buf();
-    let walker = WalkBuilder::new(root)
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+    let mut builder = WalkBuilder::new(root);
+    builder
         .hidden(false)
         .follow_links(false)
         .require_git(false)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
+        .threads(threads)
         .filter_entry(move |entry| {
             if entry.depth() == 0 {
                 return true;
@@ -95,97 +112,145 @@ pub fn search_workspace_text_at_path(
                 }
             }
             name != ".DS_Store"
-        })
-        .build();
+        });
 
-    let mut files = Vec::new();
-    let mut total_files = 0usize;
-    let mut total_matches = 0usize;
-    let mut truncated = false;
+    let remaining_budget = AtomicUsize::new(MAX_SEARCH_MATCHES);
+    let truncated_flag = AtomicBool::new(false);
+    let collected = Mutex::new(CollectedSearchResults::default());
 
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => continue,
-        };
-        if !entry
-            .file_type()
-            .is_some_and(|file_type| file_type.is_file())
-        {
-            continue;
-        }
-        let rel_path = match entry.path().strip_prefix(root) {
-            Ok(path) => path,
-            Err(_) => continue,
-        };
-        let normalized = normalize_path(&rel_path.to_string_lossy());
-        if normalized.is_empty() {
-            continue;
-        }
-        if !include_patterns.is_empty() && !matches_any(&normalized, &include_patterns) {
-            continue;
-        }
-        if !exclude_patterns.is_empty() && matches_any(&normalized, &exclude_patterns) {
-            continue;
-        }
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        if metadata.len() > MAX_SEARCH_FILE_BYTES {
-            continue;
-        }
-        let bytes = match std::fs::read(entry.path()) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
-        };
-        if bytes.contains(&0) {
-            continue;
-        }
-        let content = String::from_utf8_lossy(&bytes);
-        let mut file_matches = Vec::new();
-        let mut file_match_count = 0usize;
+    let regex_ref = &regex;
+    let include_ref = include_patterns.as_slice();
+    let exclude_ref = exclude_patterns.as_slice();
+    let remaining_ref = &remaining_budget;
+    let truncated_ref = &truncated_flag;
+    let collected_ref = &collected;
 
-        for (line_idx, line) in content.lines().enumerate() {
-            for capture in regex.find_iter(line) {
-                file_match_count += 1;
-                total_matches += 1;
-                if file_matches.len() < 50 {
-                    file_matches.push(TextSearchMatch {
-                        line: line_idx + 1,
-                        column: line[..capture.start()].chars().count() + 1,
-                        end_column: line[..capture.end()].chars().count() + 1,
-                        preview: build_preview(line, capture.start(), capture.end()),
-                    });
-                }
-                if total_matches >= MAX_SEARCH_MATCHES {
-                    truncated = true;
-                    break;
+    builder.build_parallel().run(|| {
+        Box::new(move |entry_res| {
+            if truncated_ref.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry_res else {
+                return WalkState::Continue;
+            };
+            if !entry
+                .file_type()
+                .is_some_and(|file_type| file_type.is_file())
+            {
+                return WalkState::Continue;
+            }
+            let Ok(rel_path) = entry.path().strip_prefix(root) else {
+                return WalkState::Continue;
+            };
+            let normalized = normalize_path(&rel_path.to_string_lossy());
+            if normalized.is_empty() {
+                return WalkState::Continue;
+            }
+            if !include_ref.is_empty() && !matches_any(&normalized, include_ref) {
+                return WalkState::Continue;
+            }
+            if !exclude_ref.is_empty() && matches_any(&normalized, exclude_ref) {
+                return WalkState::Continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                return WalkState::Continue;
+            };
+            if metadata.len() > MAX_SEARCH_FILE_BYTES {
+                return WalkState::Continue;
+            }
+            if truncated_ref.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                return WalkState::Continue;
+            };
+            let sniff_len = bytes.len().min(BINARY_SNIFF_BYTES);
+            if bytes[..sniff_len].contains(&0) {
+                return WalkState::Continue;
+            }
+
+            let budget_hint = remaining_ref.load(Ordering::Relaxed);
+            if budget_hint == 0 {
+                truncated_ref.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+
+            let content = String::from_utf8_lossy(&bytes);
+            let mut file_matches = Vec::new();
+            let mut file_match_count = 0usize;
+
+            'lines: for (line_idx, line) in content.lines().enumerate() {
+                for capture in regex_ref.find_iter(line) {
+                    file_match_count += 1;
+                    if file_matches.len() < 50 {
+                        file_matches.push(TextSearchMatch {
+                            line: line_idx + 1,
+                            column: line[..capture.start()].chars().count() + 1,
+                            end_column: line[..capture.end()].chars().count() + 1,
+                            preview: build_preview(line, capture.start(), capture.end()),
+                        });
+                    }
+                    if file_match_count >= budget_hint {
+                        break 'lines;
+                    }
                 }
             }
-            if truncated {
-                break;
-            }
-        }
 
-        if file_match_count > 0 {
-            total_files += 1;
-            files.push(TextSearchFileResult {
+            if file_match_count == 0 {
+                return WalkState::Continue;
+            }
+
+            let mut state = collected_ref
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let remaining = MAX_SEARCH_MATCHES.saturating_sub(state.total_matches);
+            if remaining == 0 {
+                state.truncated = true;
+                truncated_ref.store(true, Ordering::Relaxed);
+                remaining_ref.store(0, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+
+            if file_match_count >= remaining {
+                file_match_count = remaining;
+                file_matches.truncate(remaining.min(50));
+                state.total_matches += file_match_count;
+                state.truncated = true;
+                state.files.push(TextSearchFileResult {
+                    path: normalized,
+                    match_count: file_match_count,
+                    matches: file_matches,
+                });
+                truncated_ref.store(true, Ordering::Relaxed);
+                remaining_ref.store(0, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+
+            state.total_matches += file_match_count;
+            remaining_ref.store(
+                MAX_SEARCH_MATCHES.saturating_sub(state.total_matches),
+                Ordering::Relaxed,
+            );
+            state.files.push(TextSearchFileResult {
                 path: normalized,
                 match_count: file_match_count,
                 matches: file_matches,
             });
-        }
-        if truncated {
-            break;
-        }
-    }
+            WalkState::Continue
+        })
+    });
+
+    let mut state = collected
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.files.sort_by(|left, right| left.path.cmp(&right.path));
+    let file_count = state.files.len();
 
     Ok(TextSearchResponse {
-        files,
-        file_count: total_files,
-        total_matches,
-        truncated,
+        files: state.files,
+        file_count,
+        total_matches: state.total_matches,
+        truncated: state.truncated,
     })
 }
 

@@ -298,6 +298,113 @@ export interface BuildTimelineViewCallbacks {
   loadOlder: (conversationId: string) => Promise<void>;
 }
 
+type TimelineViewActions = Pick<
+  ConversationTimelineView,
+  | 'goalControl'
+  | 'stopAsyncTask'
+  | 'clearPromptSuggestion'
+  | 'sendOptimisticTurn'
+  | 'removeOptimisticTurn'
+  | 'refresh'
+  | 'resetAndReload'
+  | 'reconnectAndReload'
+  | 'rebindAndReload'
+  | 'cancel'
+  | 'respondPermission'
+  | 'respondQuestion'
+  | 'loadOlder'
+>;
+
+type CachedTimelineViewActions = {
+  callbacksRef: { current: BuildTimelineViewCallbacks };
+  actions: TimelineViewActions;
+};
+
+const MAX_CACHED_CONVERSATION_ACTIONS = 256;
+const cachedTimelineActionsByConversationId = new Map<
+  string,
+  CachedTimelineViewActions
+>();
+
+function getStableTimelineViewActions(
+  conversationId: string,
+  callbacks: BuildTimelineViewCallbacks
+): TimelineViewActions {
+  const existing = cachedTimelineActionsByConversationId.get(conversationId);
+  if (existing) {
+    existing.callbacksRef.current = callbacks;
+    cachedTimelineActionsByConversationId.delete(conversationId);
+    cachedTimelineActionsByConversationId.set(conversationId, existing);
+    return existing.actions;
+  }
+
+  const callbacksRef = { current: callbacks };
+  const actions: TimelineViewActions = {
+    goalControl: (action) =>
+      conversationApi.goalControl(conversationId, action),
+    stopAsyncTask: async (taskId) => {
+      const res = await conversationApi.stopAsyncTask(conversationId, taskId);
+      return Boolean(res?.stopped);
+    },
+    clearPromptSuggestion: () => {
+      callbacksRef.current.dispatch({
+        type: 'clear_prompt_suggestion',
+        conversationId,
+      });
+    },
+    sendOptimisticTurn: (turn) => {
+      callbacksRef.current.applyOptimisticTurnAdd(conversationId, turn);
+    },
+    removeOptimisticTurn: (turnId) => {
+      callbacksRef.current.dispatch({
+        type: 'remove_optimistic_turn',
+        conversationId,
+        turnId,
+      });
+    },
+    refresh: () => {
+      const controller =
+        callbacksRef.current.getSlot(conversationId)?.controller;
+      if (controller) {
+        void callbacksRef.current.loadDetail(conversationId, controller);
+      }
+    },
+    resetAndReload: () => callbacksRef.current.resetAndReload(conversationId),
+    reconnectAndReload: () =>
+      callbacksRef.current.reconnectAndReload(conversationId),
+    rebindAndReload: () => callbacksRef.current.rebindAndReload(conversationId),
+    cancel: (reason) => conversationApi.cancel({ conversationId, reason }),
+    respondPermission: (permissionId, response) =>
+      conversationApi.respondPermission({
+        conversationId,
+        permissionId,
+        response,
+      }),
+    respondQuestion: (questionId, response) =>
+      conversationApi.respondQuestion({
+        conversationId,
+        questionId,
+        response,
+      }),
+    loadOlder: () => callbacksRef.current.loadOlder(conversationId),
+  };
+
+  if (
+    cachedTimelineActionsByConversationId.size >=
+    MAX_CACHED_CONVERSATION_ACTIONS
+  ) {
+    const oldestKey = cachedTimelineActionsByConversationId.keys().next().value;
+    if (oldestKey !== undefined) {
+      cachedTimelineActionsByConversationId.delete(oldestKey);
+    }
+  }
+  cachedTimelineActionsByConversationId.set(conversationId, {
+    callbacksRef,
+    actions,
+  });
+  return actions;
+}
+
 export function buildConversationTimelineView(
   conversationId: string,
   entry: ConversationStoreState['byConversationId'][string] | undefined,
@@ -329,6 +436,7 @@ export function buildConversationTimelineView(
       !(entry?.rows ?? []).some(
         (row) => row.row_id === AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID
       ));
+  const actions = getStableTimelineViewActions(conversationId, callbacks);
   return {
     timeline,
     items,
@@ -352,43 +460,8 @@ export function buildConversationTimelineView(
     sessionGoal: entry?.sessionGoal ?? null,
     asyncTasks: entry?.asyncTasks ?? EMPTY_ASYNC_TASKS,
     promptSuggestion: entry?.promptSuggestion ?? null,
-    goalControl: (action) =>
-      conversationApi.goalControl(conversationId, action),
-    stopAsyncTask: async (taskId) => {
-      const res = await conversationApi.stopAsyncTask(conversationId, taskId);
-      return Boolean(res?.stopped);
-    },
-    clearPromptSuggestion: () => {
-      callbacks.dispatch({ type: 'clear_prompt_suggestion', conversationId });
-    },
-    sendOptimisticTurn: (turn) => {
-      callbacks.applyOptimisticTurnAdd(conversationId, turn);
-    },
-    removeOptimisticTurn: (turnId) => {
-      callbacks.dispatch({ type: 'remove_optimistic_turn', conversationId, turnId });
-    },
-    refresh: () => {
-      const controller = callbacks.getSlot(conversationId)?.controller;
-      if (controller) void callbacks.loadDetail(conversationId, controller);
-    },
-    resetAndReload: () => callbacks.resetAndReload(conversationId),
-    reconnectAndReload: () => callbacks.reconnectAndReload(conversationId),
-    rebindAndReload: () => callbacks.rebindAndReload(conversationId),
-    cancel: (reason) => conversationApi.cancel({ conversationId, reason }),
-    respondPermission: (permissionId, response) =>
-      conversationApi.respondPermission({
-        conversationId,
-        permissionId,
-        response,
-      }),
-    respondQuestion: (questionId, response) =>
-      conversationApi.respondQuestion({
-        conversationId,
-        questionId,
-        response,
-      }),
+    ...actions,
     hasEarlier: Boolean(entry?.olderCursor),
-    loadOlder: () => callbacks.loadOlder(conversationId),
     olderTurnsPrependEpoch: entry?.olderTurnsPrependEpoch ?? 0,
     userTurnsBeforeOffset: entry?.userTurnsBeforeOffset ?? 0,
     sessionBindReady: bindReady,

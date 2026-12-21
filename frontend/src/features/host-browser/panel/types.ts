@@ -67,6 +67,8 @@ export type BrowserHostEvent = {
   kind?: string;
   tabId?: string;
   sourceTabId?: string;
+  projectId?: string;
+  conversationId?: string;
   action?: string;
   url?: string;
   origin?: string | null;

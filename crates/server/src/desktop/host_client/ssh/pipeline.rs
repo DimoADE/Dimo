@@ -293,7 +293,7 @@ pub fn remote_unpack_script(archive_path: &str, tag: &str, platform: &str) -> St
         "rm -rf \"$family_root\"".to_string(),
         "mkdir -p \"$(dirname \"$family_root\")\"".to_string(),
         "mv \"$unpacked\" \"$family_root\"".to_string(),
-        "chmod +x \"$family_root/dimo-server\" \"$family_root/dimo-mcp\" 2>/dev/null || true".to_string(),
+        "chmod +x \"$family_root/dimo-server\" \"$family_root/dimo\" 2>/dev/null || true".to_string(),
         "mkdir -p \"$HOME/.local/bin\"".to_string(),
         "printf '#!/bin/sh\\nif [ $# -eq 0 ]; then exec \"%s/dimo-server\" serve; fi\\nexec \"%s/dimo-server\" \"$@\"\\n' \"$family_root\" \"$family_root\" > \"$HOME/.local/bin/dimo\"".to_string(),
         "chmod +x \"$HOME/.local/bin/dimo\"".to_string(),

@@ -38,7 +38,7 @@ use crate::{
         is_bot_v2_tool,
     },
     browser_mcp_tools::{
-        BrowserMcpToolsHost, browser_tool_schemas_for_service, call_browser_mcp_tool,
+        BrowserMcpToolsHost, browser_tool_schemas_for_service, call_browser_mcp_tool_with_project,
     },
 };
 
@@ -162,6 +162,9 @@ pub fn global_bot_session_tokens() -> Arc<BotSessionTokenRegistry> {
 pub trait ProductMcpSessionLookup: Send + Sync {
     async fn resolve(&self, conversation_id: Uuid) -> Option<(String, PathBuf)>;
     async fn is_space_session(&self, conversation_id: Uuid) -> bool;
+    async fn resolve_project_id(&self, _conversation_id: Uuid) -> Option<Uuid> {
+        None
+    }
 }
 
 /// Late-bound application command registry attached once `HostRuntime::build`

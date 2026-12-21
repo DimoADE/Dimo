@@ -55,6 +55,8 @@ impl<C: ContainerService + Send + Sync + 'static> PrMonitorService<C> {
 
         let mut interval = interval(self.poll_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip the immediate t=0 tick so cold start is not contended by background PR polling.
+        interval.tick().await;
 
         loop {
             interval.tick().await;
@@ -66,7 +68,7 @@ impl<C: ContainerService + Send + Sync + 'static> PrMonitorService<C> {
 
     /// Check all open PRs for updates with the provided GitHub token
     async fn check_all_open_prs(&self) -> Result<(), PrMonitorError> {
-        let open_prs = Merge::get_open_prs(&self.db.pool).await?;
+        let open_prs = Merge::get_open_prs(self.db.reader().as_pool()).await?;
 
         if open_prs.is_empty() {
             debug!("No open PRs to check");
@@ -110,7 +112,8 @@ impl<C: ContainerService + Send + Sync + 'static> PrMonitorService<C> {
             // If the PR was merged, update the task status to done
             if matches!(&pr_status.status, MergeStatus::Merged)
                 && let Some(workspace) =
-                    Workspace::find_by_id(&self.db.pool, pr_merge.workspace_id).await?
+                    Workspace::find_by_id(self.db.reader().as_pool(), pr_merge.workspace_id)
+                        .await?
             {
                 info!(
                     "PR #{} was merged, updating task {} to done and archiving workspace",

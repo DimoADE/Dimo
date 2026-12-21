@@ -41,15 +41,18 @@ import WorkspaceCollaborationStagePanel, {
 
 const openOrFocusPanelMock = vi.fn();
 const openSessionTabMock = vi.fn();
+const getWorkspaceSidebarSideMock = vi.fn<() => 'left' | 'right'>(() => 'left');
 
 vi.mock('@/contexts/PanelActionsContext', () => ({
   useOptionalPanelActionsContext: () => ({
     openOrFocusPanel: openOrFocusPanelMock,
     openSessionTab: openSessionTabMock,
+    getWorkspaceSidebarSide: getWorkspaceSidebarSideMock,
   }),
   usePanelActionsContext: () => ({
     openOrFocusPanel: openOrFocusPanelMock,
     openSessionTab: openSessionTabMock,
+    getWorkspaceSidebarSide: getWorkspaceSidebarSideMock,
   }),
 }));
 
@@ -345,9 +348,17 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
   beforeEach(async () => {
     openOrFocusPanelMock.mockReset();
     openSessionTabMock.mockReset();
+    getWorkspaceSidebarSideMock.mockReset();
+    getWorkspaceSidebarSideMock.mockReturnValue('left');
     window.localStorage.removeItem('dimo.botV2.supervisorBotId');
     window.localStorage.removeItem(
       'dimo.collaboration.contactChrome.global-bot-v2'
+    );
+    window.localStorage.removeItem(
+      'dimo.collaboration.contactGroups.state.global-bot-v2'
+    );
+    window.localStorage.removeItem(
+      'dimo.collaboration.contactGroups.collapsed.global-bot-v2'
     );
     window.localStorage.setItem('dimo.botV2.masterBootstrapped', '1');
     setSupervisorBotId(null);
@@ -2490,5 +2501,98 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
         screen.queryByTestId(`dock-group-rename-input-${MOCK_GROUP.id}`)
       ).toBeNull();
     });
+  });
+
+  it('shows a default Ungrouped section, adds New Folder to the + menu, and opens the + menu inward for left and right sidebars', async () => {
+    const user = userEvent.setup();
+    const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+
+    // Left sidebar (default): + menu opens rightward (align="start")
+    const { unmount } = renderWithProviders(
+      <WorkspaceBotsDockPanel />,
+      transport
+    );
+
+    const ungroupedSection = await screen.findByTestId(
+      'collaboration-contact-section-__ungrouped__'
+    );
+    expect(ungroupedSection).toHaveAttribute('data-ungrouped', 'true');
+    expect(
+      within(ungroupedSection).getByTestId(`dock-bot-row-${MOCK_BOT.id}`)
+    ).toBeInTheDocument();
+    expect(
+      within(ungroupedSection).getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('collaboration-create-menu-button'));
+    const leftMenu = await screen.findByTestId(
+      'collaboration-create-menu-content'
+    );
+    expect(leftMenu).toHaveAttribute('data-inward-align', 'start');
+    expect(leftMenu).toHaveAttribute('data-align', 'start');
+    expect(
+      screen.getByTestId('collaboration-create-folder-item')
+    ).toHaveTextContent('New Folder');
+
+    // Create a custom folder from the + menu
+    await user.click(screen.getByTestId('collaboration-create-folder-item'));
+    const createInput = await screen.findByTestId(
+      'collaboration-contact-group-create-input'
+    );
+    await user.type(createInput, 'Ops Team{enter}');
+
+    const opsHeader = await screen.findByRole('button', {
+      name: /Collapse or expand Ops Team/i,
+    });
+    const opsSection = opsHeader.closest('section') as HTMLElement;
+    expect(opsSection).toBeTruthy();
+
+    // Move bot into the new folder via context menu
+    fireEvent.contextMenu(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`));
+    const moveToTrigger = await screen.findByRole('menuitem', {
+      name: /Move to folder/i,
+    });
+    await user.hover(moveToTrigger);
+    const opsTarget = await screen.findByRole('menuitem', {
+      name: 'Ops Team',
+    });
+    await user.click(opsTarget);
+
+    await waitFor(() => {
+      expect(
+        within(opsSection).getByTestId(`dock-bot-row-${MOCK_BOT.id}`)
+      ).toBeInTheDocument();
+    });
+
+    // Delete the custom folder via header context menu; bot returns to Ungrouped
+    fireEvent.contextMenu(opsHeader);
+    const deleteFolderItem = await screen.findByRole('menuitem', {
+      name: /Delete folder/i,
+    });
+    await user.click(deleteFolderItem);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: /Collapse or expand Ops Team/i })
+      ).toBeNull();
+    });
+    expect(
+      within(
+        screen.getByTestId('collaboration-contact-section-__ungrouped__')
+      ).getByTestId(`dock-bot-row-${MOCK_BOT.id}`)
+    ).toBeInTheDocument();
+
+    unmount();
+
+    // Right sidebar: + menu opens leftward (align="end")
+    getWorkspaceSidebarSideMock.mockReturnValue('right');
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+    await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    await user.click(screen.getByTestId('collaboration-create-menu-button'));
+    const rightMenu = await screen.findByTestId(
+      'collaboration-create-menu-content'
+    );
+    expect(rightMenu).toHaveAttribute('data-inward-align', 'end');
+    expect(rightMenu).toHaveAttribute('data-align', 'end');
   });
 });

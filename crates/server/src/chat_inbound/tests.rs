@@ -10,8 +10,7 @@ fn telegram_error_parsing_and_exponential_backoff() {
     assert!(parse_telegram_updates(true, &json!({ "ok": true })).is_none());
     assert!(parse_telegram_updates(true, &json!({ "result": [] })).is_none());
     let ok_payload = json!({ "ok": true, "result": [{ "update_id": 1 }] });
-    let updates =
-        parse_telegram_updates(true, &ok_payload).expect("valid ok=true result array");
+    let updates = parse_telegram_updates(true, &ok_payload).expect("valid ok=true result array");
     assert_eq!(updates.len(), 1);
 
     let mut backoff = TELEGRAM_ERROR_BACKOFF_INITIAL;
@@ -913,7 +912,10 @@ async fn group_im_inbound_emits_group_space_changed_and_backfills_dispatched_tur
     assert_eq!(messages[0].id, group_msg_id);
     assert_eq!(messages[0].dispatched_turns.len(), 1);
     assert_eq!(messages[0].dispatched_turns[0].bot_id, "bot-im-grp-1");
-    assert_eq!(messages[0].dispatched_turns[0].conversation_id, "conv-grp-1");
+    assert_eq!(
+        messages[0].dispatched_turns[0].conversation_id,
+        "conv-grp-1"
+    );
     assert_eq!(messages[0].dispatched_turns[0].turn_id, "turn-grp-1");
 }
 
@@ -1229,7 +1231,11 @@ fn im_reply_route_store_prunes_expired_routes_and_queues() {
     let conv_mixed = Uuid::new_v4();
 
     store.register("thread:stale", make_test_reply_route("stale-thread"), t0);
-    store.register("thread:fresh", make_test_reply_route("fresh-thread"), t_fresh);
+    store.register(
+        "thread:fresh",
+        make_test_reply_route("fresh-thread"),
+        t_fresh,
+    );
     store.enqueue_conv(
         &conv_expired.to_string(),
         make_test_reply_route("expired-q"),
@@ -1389,9 +1395,7 @@ fn chat_inbound_static_maps_enforce_bounded_caps() {
         set_connection_state(&format!("cap-chan-{idx}"), "connected");
         disconnect_chat_channel(&format!("cap-paused-{idx}"));
     }
-    assert!(
-        connection_states().lock().expect("lock").len() <= MAX_IM_CHANNEL_STATE_ENTRIES
-    );
+    assert!(connection_states().lock().expect("lock").len() <= MAX_IM_CHANNEL_STATE_ENTRIES);
     assert!(paused_channels().lock().expect("lock").len() <= MAX_IM_CHANNEL_STATE_ENTRIES);
     prune_removed_channel_state("ch-cap");
 }

@@ -432,7 +432,7 @@ async fn collect_table_sizes(pool: &SqlitePool, page_size: i64) -> HashMap<Strin
         ),
         (
             "conversation_timeline_rows",
-            "SELECT COALESCE(SUM(byte_len + 96), 0) FROM conversation_timeline_rows",
+            "SELECT COALESCE(SUM(COALESCE(LENGTH(row_json), 0) + 96), 0) FROM conversation_timeline_rows",
         ),
         (
             "conversation_projection_snapshots",

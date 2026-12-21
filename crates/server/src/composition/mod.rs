@@ -201,6 +201,7 @@ impl HeadlessServer {
         }
         let deployment = Arc::new(LocalDeployment::new_at(&config.data_dir).await?);
         let pool = deployment.db().pool.clone();
+        let read_pool = deployment.db().reader().as_pool().clone();
         if let Err(error) = crate::reconcile_migrated_data_dir_paths(&pool, &config.data_dir).await
         {
             tracing::warn!(%error, "could not reconcile migrated data directory paths");
@@ -220,9 +221,11 @@ impl HeadlessServer {
         events.mark_durable_wake_producer_attached();
         let durable_commit_wake = {
             let events = events.clone();
-            deployment.events().attach_durable_commit_wake(Arc::new(move || {
-                events.notify_durable_wake(crate::host::events::DurableWakeTarget::All);
-            }))
+            deployment
+                .events()
+                .attach_durable_commit_wake(Arc::new(move || {
+                    events.notify_durable_wake(crate::host::events::DurableWakeTarget::All);
+                }))
         };
         let allow_primary_checkout_access = Arc::new(std::sync::atomic::AtomicBool::new(
             deployment
@@ -258,7 +261,11 @@ impl HeadlessServer {
                 }),
             ),
             event_publisher: Arc::new(crate::chat_notify::ChatDeliveryPublisher::new(Arc::new(
-                crate::host::HostRowOpPublisher::new(pool.clone(), row_projectors, events.clone()),
+                crate::host::HostRowOpPublisher::new(
+                    read_pool.clone(),
+                    row_projectors,
+                    events.clone(),
+                ),
             ))),
         };
         let hot_groups = Arc::new(conversations::HotGroupTracker::default());
@@ -310,7 +317,7 @@ impl HeadlessServer {
             })
         };
         let terminal_task = {
-            let pool = pool.clone();
+            let pool = read_pool.clone();
             let events = events.clone();
             tokio::spawn(async move {
                 use agents::terminal::AgentTerminalLifecycleEvent;
@@ -432,12 +439,11 @@ impl HeadlessServer {
         );
         let bind_prompts = Arc::new(plugins::ProviderBindPrompts::default());
         let confirm_prompts = Arc::new(plugins::PluginConfirmPrompts::default());
-        let user_confirm_host =
-            Arc::new(crate::host::plugin_confirm::HostPluginConfirmHost::new(
-                events.clone(),
-                confirm_prompts.clone(),
-                plugin_control_plane.clone(),
-            ));
+        let user_confirm_host = Arc::new(crate::host::plugin_confirm::HostPluginConfirmHost::new(
+            events.clone(),
+            confirm_prompts.clone(),
+            plugin_control_plane.clone(),
+        ));
         let provider_preset_host =
             Arc::new(crate::host::provider_bind::HostProviderPresetHost::new(
                 pool.clone(),
@@ -803,7 +809,8 @@ impl HeadlessServer {
                     },
                 )
                 .await;
-                crate::desktop::startup_hooks::warm_agent_management(&pool, &runtime, &events).await;
+                crate::desktop::startup_hooks::warm_agent_management(&pool, &runtime, &events)
+                    .await;
                 warm_native_capability_catalogs(&pool, &agent_runtime).await;
             })
         };
@@ -832,9 +839,13 @@ impl HeadlessServer {
                     match workflow_dispatcher.tick().await {
                         Ok(true) => continue,
                         Ok(false) => {
+                            let sleep_duration = match workflow_dispatcher.has_active_runs().await {
+                                Ok(true) | Err(_) => std::time::Duration::from_secs(2),
+                                Ok(false) => std::time::Duration::from_secs(60),
+                            };
                             tokio::select! {
                                 _ = &mut woken => {}
-                                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                                _ = tokio::time::sleep(sleep_duration) => {}
                             }
                         }
                         Err(error) => {
@@ -851,19 +862,18 @@ impl HeadlessServer {
         let mut plugin_dev_server = None;
         let mut plugin_dev_router = None;
         let desktop_state = if config.desktop_mode {
-            let (dev_router, dev_handle) =
-                crate::desktop::plugin_dev_server::prepare_on_main_port(
-                    crate::desktop::plugin_dev_server::PluginDevServerConfig {
-                        plugins: plugin_control_plane.clone(),
-                        pool: pool.clone(),
-                        broker: capability_broker.clone(),
-                        worker_runtime: worker_runtime.clone(),
-                        runtime_root: config.data_dir.join("plugins/runtimes"),
-                        candidate_root: config.data_dir.join("plugins/dev-candidates"),
-                        connection_path: Some(config.data_dir.join("plugin-dev.json")),
-                        events: host.events.clone(),
-                    },
-                );
+            let (dev_router, dev_handle) = crate::desktop::plugin_dev_server::prepare_on_main_port(
+                crate::desktop::plugin_dev_server::PluginDevServerConfig {
+                    plugins: plugin_control_plane.clone(),
+                    pool: pool.clone(),
+                    broker: capability_broker.clone(),
+                    worker_runtime: worker_runtime.clone(),
+                    runtime_root: config.data_dir.join("plugins/runtimes"),
+                    candidate_root: config.data_dir.join("plugins/dev-candidates"),
+                    connection_path: Some(config.data_dir.join("plugin-dev.json")),
+                    events: host.events.clone(),
+                },
+            );
             let plugin_dev = dev_handle.shared_connection();
             plugin_dev_router = Some(dev_router);
             plugin_dev_server = Some(dev_handle);
@@ -1066,10 +1076,9 @@ impl HeadlessServer {
         let product_mcp_base = format!("{loopback_origin}/api/v1/product-mcp");
         plugins::set_artifact_origin(format!("{loopback_origin}/api/v1/plugin-artifacts"));
         crate::product_mcp::bind_main_port_base(product_mcp_base.clone());
-        if let Err(error) = crate::delegation_runtime::persist_runtime_endpoint(
-            &self.data_dir,
-            &product_mcp_base,
-        ) {
+        if let Err(error) =
+            crate::delegation_runtime::persist_runtime_endpoint(&self.data_dir, &product_mcp_base)
+        {
             tracing::warn!(
                 %error,
                 data_dir = %self.data_dir.display(),
@@ -1371,4 +1380,3 @@ impl Drop for HeadlessServer {
         }
     }
 }
-

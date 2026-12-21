@@ -4,7 +4,10 @@ use super::*;
 /// authenticated native engines (`CatalogRefreshPolicy::BackgroundNativeProbe`).
 /// Explicitly skips `PassiveOnly` engines (e.g. Antigravity) so heavy ACP
 /// servers are never auto-spawned on startup.
-pub(super) async fn warm_native_capability_catalogs(pool: &SqlitePool, agent_runtime: &Arc<AgentRuntime>) {
+pub(super) async fn warm_native_capability_catalogs(
+    pool: &SqlitePool,
+    agent_runtime: &Arc<AgentRuntime>,
+) {
     let Ok(views) =
         services::services::agent_management::AgentManagementApplicationService::new(pool.clone())
             .list()
@@ -96,60 +99,57 @@ pub(super) async fn initialize_plugins_and_runtime(
         plugin.activation == plugins::PluginActivation::Enabled
             && plugin.entrypoints.worker.is_some()
     });
-    let has_developer_links = catalog
-        .iter()
-        .any(|plugin| plugin.source.kind == plugins::PluginSourceKind::DeveloperLink);
-    let recovery_failures = if enabled_worker_exists || has_developer_links {
-        match ctx.worker_runtime.resolve().await {
-            Ok(node) => {
-                let activation = plugins::BundledPluginActivation {
-                    node_executable: node.clone(),
-                    broker: ctx.capability_broker.clone(),
-                };
-                if let Err(error) = ctx
-                    .plugin_control_plane
-                    .refresh_installed_bundled_plugins(&bundled_roots, Some(&activation))
-                    .await
-                {
-                    tracing::warn!(%error, "official plugin packages could not be refreshed");
-                }
-                let dev_link_task = plugins::PluginControlPlane::spawn_developer_link_refresh(
-                    ctx.plugin_control_plane.clone(),
-                    node.clone(),
-                    ctx.data_dir.join("plugins").join("dev-candidates"),
-                    ctx.capability_broker.clone(),
-                );
-                if let Some(previous) = ctx.developer_link_slot.lock().await.replace(dev_link_task)
-                {
-                    previous.abort();
-                }
-                if enabled_worker_exists {
-                    ctx.plugin_control_plane
-                        .recover_enabled_workers(
-                            &node,
-                            &ctx.data_dir.join("plugins").join("dev-candidates"),
-                            ctx.capability_broker.clone(),
-                        )
-                        .await
-                        .map_err(|error| ServerBootstrapError::Plugin(error.to_string()))?
-                } else {
-                    Vec::new()
-                }
+    let recovery_failures = match ctx.worker_runtime.resolve().await {
+        Ok(node) => {
+            let activation = plugins::BundledPluginActivation {
+                node_executable: node.clone(),
+                broker: ctx.capability_broker.clone(),
+            };
+            if let Err(error) = ctx
+                .plugin_control_plane
+                .refresh_installed_bundled_plugins(&bundled_roots, Some(&activation))
+                .await
+            {
+                tracing::warn!(%error, "official plugin packages could not be refreshed");
             }
-            Err(error) => {
-                tracing::warn!(%error, "Plugin Worker Runtime could not be provisioned");
+            // Always start developer-link watcher so `~/.dimo/plugins` auto-discovery and
+            // runtime `dimo plugin link` hot-reload work even when no links exist at boot.
+            let dev_link_task = plugins::PluginControlPlane::spawn_developer_link_refresh(
+                ctx.plugin_control_plane.clone(),
+                node.clone(),
+                ctx.data_dir.join("plugins").join("dev-candidates"),
+                ctx.capability_broker.clone(),
+            );
+            if let Some(previous) = ctx.developer_link_slot.lock().await.replace(dev_link_task) {
+                previous.abort();
+            }
+            if enabled_worker_exists {
+                ctx.plugin_control_plane
+                    .recover_enabled_workers(
+                        &node,
+                        &ctx.data_dir.join("plugins").join("dev-candidates"),
+                        ctx.capability_broker.clone(),
+                    )
+                    .await
+                    .map_err(|error| ServerBootstrapError::Plugin(error.to_string()))?
+            } else {
                 Vec::new()
             }
         }
-    } else {
-        if let Err(error) = ctx
-            .plugin_control_plane
-            .refresh_installed_bundled_plugins(&bundled_roots, None)
-            .await
-        {
-            tracing::warn!(%error, "official plugin packages could not be refreshed");
+        Err(error) => {
+            if let Err(refresh_error) = ctx
+                .plugin_control_plane
+                .refresh_installed_bundled_plugins(&bundled_roots, None)
+                .await
+            {
+                tracing::warn!(
+                    %refresh_error,
+                    "official plugin packages could not be refreshed"
+                );
+            }
+            tracing::warn!(%error, "Plugin Worker Runtime could not be provisioned");
+            Vec::new()
         }
-        Vec::new()
     };
     for failure in recovery_failures {
         tracing::warn!(

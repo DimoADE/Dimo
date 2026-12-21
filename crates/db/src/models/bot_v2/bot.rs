@@ -142,12 +142,11 @@ impl TryFrom<BotSqlRow> for BotRecord {
     type Error = BotV2DbError;
 
     fn try_from(row: BotSqlRow) -> Result<Self, Self::Error> {
-        let status = BotStatus::from_str(&row.status).map_err(|reason| {
-            BotV2DbError::InvalidRow {
+        let status =
+            BotStatus::from_str(&row.status).map_err(|reason| BotV2DbError::InvalidRow {
                 column: "bots.status",
                 reason,
-            }
-        })?;
+            })?;
         Ok(Self {
             id: row.id,
             slug: row.slug,
@@ -199,10 +198,7 @@ impl BotDb {
             .ok_or_else(|| BotV2DbError::NotFound(format!("bot `{}`", input.id)))
     }
 
-    pub async fn get_by_id(
-        pool: &SqlitePool,
-        id: &str,
-    ) -> Result<Option<BotRecord>, BotV2DbError> {
+    pub async fn get_by_id(pool: &SqlitePool, id: &str) -> Result<Option<BotRecord>, BotV2DbError> {
         let row = sqlx::query_as::<_, BotSqlRow>(
             "SELECT id, slug, name, home_path, default_agent_id, default_model, avatar_json, is_supervisor, status, created_at, updated_at
              FROM bots WHERE id = ?",
@@ -262,9 +258,7 @@ impl BotDb {
             .await?
             .ok_or_else(|| BotV2DbError::NotFound(format!("bot `{id}`")))?;
         let name = patch.name.unwrap_or(existing.name);
-        let default_agent_id = patch
-            .default_agent_id
-            .unwrap_or(existing.default_agent_id);
+        let default_agent_id = patch.default_agent_id.unwrap_or(existing.default_agent_id);
         let default_model = patch.default_model.unwrap_or(existing.default_model);
         let avatar_json = patch.avatar_json.unwrap_or(existing.avatar_json);
         let is_supervisor = patch
@@ -358,4 +352,3 @@ mod tests {
         }
     }
 }
-

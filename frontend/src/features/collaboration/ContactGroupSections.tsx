@@ -130,6 +130,30 @@ export function ContactGroupSections<E extends { key: string }>({
             data-testid={`collaboration-contact-section-${section.id}`}
             data-collapsed={isCollapsed ? 'true' : 'false'}
             data-ungrouped={section.ungrouped ? 'true' : undefined}
+            onDragOver={(event) => {
+              if (!event.dataTransfer?.types.includes(CONTACT_DRAG_TYPE)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              event.dataTransfer.dropEffect = 'move';
+              if (dropTarget !== section.id) {
+                setDropTarget(section.id);
+              }
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropTarget((current) =>
+                  current === section.id ? null : current
+                );
+              }
+            }}
+            onDrop={(event) => {
+              const threadId = event.dataTransfer?.getData(CONTACT_DRAG_TYPE);
+              setDropTarget(null);
+              if (!threadId) return;
+              event.preventDefault();
+              event.stopPropagation();
+              onDropContact(section.id, threadId);
+            }}
           >
             {renamingId === section.id ? (
               <div
@@ -164,28 +188,6 @@ export function ContactGroupSections<E extends { key: string }>({
                   event.preventDefault();
                   event.stopPropagation();
                   onHeaderContextMenu(event, section);
-                }}
-                onDragOver={(event) => {
-                  if (!event.dataTransfer?.types.includes(CONTACT_DRAG_TYPE))
-                    return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  event.dataTransfer.dropEffect = 'move';
-                  setDropTarget(section.id);
-                }}
-                onDragLeave={() =>
-                  setDropTarget((current) =>
-                    current === section.id ? null : current
-                  )
-                }
-                onDrop={(event) => {
-                  const threadId =
-                    event.dataTransfer?.getData(CONTACT_DRAG_TYPE);
-                  setDropTarget(null);
-                  if (!threadId) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onDropContact(section.id, threadId);
                 }}
               >
                 <ChevronRight

@@ -74,12 +74,11 @@ impl TryFrom<BotWorkerRunSqlRow> for BotWorkerRunRecord {
                     reason,
                 }
             })?;
-        let status = BotWorkerStatus::from_str(&row.status).map_err(|reason| {
-            BotV2DbError::InvalidRow {
+        let status =
+            BotWorkerStatus::from_str(&row.status).map_err(|reason| BotV2DbError::InvalidRow {
                 column: "bot_worker_runs.status",
                 reason,
-            }
-        })?;
+            })?;
         Ok(Self {
             id: row.id,
             item_id: row.item_id,

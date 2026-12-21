@@ -44,4 +44,45 @@ describe('requestBrowserTabOpen', () => {
     ]);
     setBrowserTabOpenHandler(null);
   });
+
+  it('forwards projectId and conversationId without collapsing across distinct projects', () => {
+    setBrowserTabOpenHandler(null);
+    const seen: Array<{
+      url?: string | null;
+      projectId?: string | null;
+      conversationId?: string | null;
+    }> = [];
+    setBrowserTabOpenHandler((request) => {
+      seen.push({
+        url: request.url,
+        projectId: request.projectId,
+        conversationId: request.conversationId,
+      });
+    });
+    requestBrowserTabOpen({
+      url: 'https://example.com/',
+      nativeTabId: 'tab-a',
+      projectId: 'project-a',
+      conversationId: 'conv-a',
+    });
+    requestBrowserTabOpen({
+      url: 'https://example.com/',
+      nativeTabId: 'tab-b',
+      projectId: 'project-b',
+      conversationId: 'conv-b',
+    });
+    expect(seen).toEqual([
+      {
+        url: 'https://example.com/',
+        projectId: 'project-a',
+        conversationId: 'conv-a',
+      },
+      {
+        url: 'https://example.com/',
+        projectId: 'project-b',
+        conversationId: 'conv-b',
+      },
+    ]);
+    setBrowserTabOpenHandler(null);
+  });
 });

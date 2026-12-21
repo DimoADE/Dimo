@@ -294,30 +294,3 @@ async fn stateless_plugin_mcp_converges_to_shared_http_relay_while_stateful_stay
         !crate::bot_mcp_relay::global_shared_plugin_mcp_relay().is_registered(&projected_stateful)
     );
 }
-
-#[test]
-fn superagent_native_mcp_sync_respects_agent_tooling_mode_and_cli_availability() {
-    let gate = plugins::OfficialMcpRuntime::default();
-
-    // Default hybrid_cli_first skips global native MCP sync when dimo CLI binary exists,
-    // and falls back to syncing when dimo CLI binary is missing.
-    assert!(!should_sync_superagent_native_mcp(&gate, None, true));
-    assert!(should_sync_superagent_native_mcp(&gate, None, false));
-
-    // Explicit env override to mcp_legacy re-enables native MCP sync even when dimo CLI exists.
-    assert!(should_sync_superagent_native_mcp(
-        &gate,
-        Some("mcp_legacy"),
-        true
-    ));
-
-    // Configured mcp_legacy syncs native MCP regardless of CLI availability.
-    gate.set_agent_tooling_mode_str("mcp_legacy");
-    assert!(should_sync_superagent_native_mcp(&gate, None, true));
-    assert!(should_sync_superagent_native_mcp(&gate, None, false));
-
-    // cli_only_internal skips native MCP sync when dimo CLI exists, falls back if missing.
-    gate.set_agent_tooling_mode_str("cli_only_internal");
-    assert!(!should_sync_superagent_native_mcp(&gate, None, true));
-    assert!(should_sync_superagent_native_mcp(&gate, None, false));
-}

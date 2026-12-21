@@ -156,6 +156,40 @@ pub fn finish_capture(
     })
 }
 
+/// Async wrapper around [`finish_capture`] that offloads CPU-intensive PNG decode,
+/// crop, resize, re-encode, and Base64 encoding to `tokio::task::spawn_blocking`.
+pub async fn finish_capture_async(
+    png_bytes: Vec<u8>,
+    url: String,
+    viewport: SnapshotViewport,
+    region: Option<CaptureRegion>,
+    request: CaptureRequest,
+) -> Result<PageCapture, String> {
+    tokio::task::spawn_blocking(move || {
+        finish_capture(&png_bytes, url, &viewport, region, &request)
+    })
+    .await
+    .map_err(|err| format!("screenshot worker task failed: {err}"))?
+}
+
+/// Async wrapper around [`compose_contact_sheet`] that offloads multi-frame PNG
+/// decode, scaling, compositing, re-encode, and Base64 encoding to `tokio::task::spawn_blocking`.
+pub async fn compose_contact_sheet_async(
+    frames: Vec<(u32, Vec<u8>)>,
+    url: String,
+    viewport: SnapshotViewport,
+    region: Option<CaptureRegion>,
+    request: CaptureRequest,
+    over_ms: u32,
+    every_ms: u32,
+) -> Result<PageCapture, String> {
+    tokio::task::spawn_blocking(move || {
+        compose_contact_sheet(&frames, url, &viewport, region, &request, over_ms, every_ms)
+    })
+    .await
+    .map_err(|err| format!("contact sheet worker task failed: {err}"))?
+}
+
 pub fn compose_contact_sheet(
     frames: &[(u32, Vec<u8>)],
     url: String,

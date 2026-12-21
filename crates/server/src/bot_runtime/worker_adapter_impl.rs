@@ -232,7 +232,8 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
             bot_home_path.clone(),
         );
 
-        let mode_override = Some(resolve_highest_permission_mode_for_agent(&self.pool, &agent_id).await);
+        let mode_override =
+            Some(resolve_highest_permission_mode_for_agent(&self.pool, &agent_id).await);
         let identity = BotSessionIdentity::worker(
             spec.bot_id.clone(),
             spec.worker_run_id.clone(),
@@ -475,42 +476,41 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         .ok()
         .flatten();
 
-        let pending_request = if pending_permission.is_some()
-            || pending_question.is_some()
-            || pending_turn.is_some()
-        {
-            let turn_id = pending_turn
-                .as_ref()
-                .and_then(|row| row.try_get::<Uuid, _>("id").ok().map(|id| id.to_string()))
-                .or_else(|| {
-                    pending_permission
-                        .as_ref()
-                        .and_then(|p| p.get("turnId").and_then(Value::as_str).map(str::to_string))
-                });
-            let status = pending_turn
-                .as_ref()
-                .and_then(|row| row.try_get::<String, _>("status").ok())
-                .unwrap_or_else(|| "blocked".to_string());
-            let permission_id = pending_permission
-                .as_ref()
-                .and_then(|p| p.get("permissionId").and_then(Value::as_str))
-                .map(str::to_string);
-            let question_id = pending_question
-                .as_ref()
-                .and_then(|q| q.get("questionId").and_then(Value::as_str))
-                .map(str::to_string);
-            Some(json!({
-                "turnId": turn_id,
-                "status": status,
-                "conversationId": conversation_id,
-                "permissionId": permission_id,
-                "questionId": question_id,
-                "pendingPermission": pending_permission,
-                "pendingQuestion": pending_question,
-            }))
-        } else {
-            None
-        };
+        let pending_request =
+            if pending_permission.is_some() || pending_question.is_some() || pending_turn.is_some()
+            {
+                let turn_id = pending_turn
+                    .as_ref()
+                    .and_then(|row| row.try_get::<Uuid, _>("id").ok().map(|id| id.to_string()))
+                    .or_else(|| {
+                        pending_permission.as_ref().and_then(|p| {
+                            p.get("turnId").and_then(Value::as_str).map(str::to_string)
+                        })
+                    });
+                let status = pending_turn
+                    .as_ref()
+                    .and_then(|row| row.try_get::<String, _>("status").ok())
+                    .unwrap_or_else(|| "blocked".to_string());
+                let permission_id = pending_permission
+                    .as_ref()
+                    .and_then(|p| p.get("permissionId").and_then(Value::as_str))
+                    .map(str::to_string);
+                let question_id = pending_question
+                    .as_ref()
+                    .and_then(|q| q.get("questionId").and_then(Value::as_str))
+                    .map(str::to_string);
+                Some(json!({
+                    "turnId": turn_id,
+                    "status": status,
+                    "conversationId": conversation_id,
+                    "permissionId": permission_id,
+                    "questionId": question_id,
+                    "pendingPermission": pending_permission,
+                    "pendingQuestion": pending_question,
+                }))
+            } else {
+                None
+            };
 
         Ok((messages, pending_request))
     }

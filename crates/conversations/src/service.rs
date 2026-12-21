@@ -319,11 +319,24 @@ pub trait ConversationEventPublisher: Send + Sync {
         }
     }
 
+    async fn publish_typed_batch(&self, items: &[crate::TypedLiveEvent]) {
+        if items.is_empty() {
+            return;
+        }
+        let records: Vec<db::models::conversation_event::ConversationEventRecord> =
+            items.iter().map(|item| item.record.clone()).collect();
+        self.publish_batch(&records).await;
+    }
+
     async fn publish_unpersisted(
         &self,
         record: &db::models::conversation_event::ConversationEventRecord,
     ) {
         self.publish(record).await;
+    }
+
+    async fn publish_unpersisted_typed(&self, item: &crate::TypedLiveEvent) {
+        self.publish_unpersisted(&item.record).await;
     }
 
     async fn publish_reset(&self, _conversation_id: Uuid, _last_sequence: i64) {}
@@ -349,6 +362,10 @@ impl ConversationEventPublisher for NoopConversationEventPublisher {
         _records: &[db::models::conversation_event::ConversationEventRecord],
     ) {
     }
+
+    async fn publish_typed_batch(&self, _items: &[crate::TypedLiveEvent]) {}
+
+    async fn publish_unpersisted_typed(&self, _item: &crate::TypedLiveEvent) {}
 }
 
 /// Everything the orchestration core needs from the shell, decoupled from AppState.

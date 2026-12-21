@@ -5,13 +5,15 @@ use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use uuid::Uuid;
 
-use crate::bot_v2_migration::{
-    MigrationEntityKind, ensure_migration_state_table, get_migration_mapping,
-    mark_migration_run_completed, migrate_legacy_db, upsert_migration_mapping,
-};
-use crate::models::bot_v2::{
-    BotDb, GroupChatMessageV2Db, GroupChatSessionV2Db, GroupSpaceV2Db, NewBotRow,
-    NewGroupChatSessionV2Row, NewGroupSpaceV2Row, ensure_bot_v2_schema,
+use crate::{
+    bot_v2_migration::{
+        MigrationEntityKind, ensure_migration_state_table, get_migration_mapping,
+        mark_migration_run_completed, migrate_legacy_db, upsert_migration_mapping,
+    },
+    models::bot_v2::{
+        BotDb, GroupChatMessageV2Db, GroupChatSessionV2Db, GroupSpaceV2Db, NewBotRow,
+        NewGroupChatSessionV2Row, NewGroupSpaceV2Row, ensure_bot_v2_schema,
+    },
 };
 
 async fn memory_pool() -> sqlx::SqlitePool {
@@ -302,7 +304,11 @@ async fn migrates_legacy_group_chat_messages_and_member_conversations_idempotent
         msgs[1].dispatched_turns[1].fallback_content.as_deref(),
         Some("All diffs look solid.")
     );
-    assert!(msgs[1].dispatched_turns[2].bot_id.starts_with("legacy-member:"));
+    assert!(
+        msgs[1].dispatched_turns[2]
+            .bot_id
+            .starts_with("legacy-member:")
+    );
     assert_eq!(
         msgs[1].dispatched_turns[2].fallback_sender_name.as_deref(),
         Some("Old Analyst")
@@ -362,7 +368,7 @@ async fn migrates_legacy_group_chat_messages_and_member_conversations_idempotent
 
 #[tokio::test]
 async fn backfills_legacy_group_chat_on_already_migrated_db_preserving_new_messages_and_active_sessions()
-{
+ {
     let pool = memory_pool().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let bots_root = tmp.path().join("bots");
@@ -486,11 +492,23 @@ async fn backfills_legacy_group_chat_on_already_migrated_db_preserving_new_messa
     }
 
     ensure_bot_v2_schema(&pool).await.expect("schema");
-    ensure_migration_state_table(&pool).await.expect("state table");
+    ensure_migration_state_table(&pool)
+        .await
+        .expect("state table");
     for (id, name, dm_cid, is_sup) in [
-        ("mem-master", "Master", Some(conv_dm_master.to_string()), true),
+        (
+            "mem-master",
+            "Master",
+            Some(conv_dm_master.to_string()),
+            true,
+        ),
         ("mem-reviewer", "Reviewer", None, false),
-        ("mem-shared", "SharedDM", Some(conv_dm_shared.to_string()), false),
+        (
+            "mem-shared",
+            "SharedDM",
+            Some(conv_dm_shared.to_string()),
+            false,
+        ),
     ] {
         BotDb::insert(
             &pool,

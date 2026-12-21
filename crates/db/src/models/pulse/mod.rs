@@ -3,7 +3,11 @@
 #[path = "../pulse_rows.rs"]
 mod pulse_rows;
 
-use std::sync::LazyLock;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{LazyLock, Mutex as StdMutex},
+};
 
 use api_types::pulse::{
     ApprovalOptionSpec, BotConversationScope, BotMailboxPolicy, EventEnvelope, EventSourceKind,
@@ -19,11 +23,55 @@ const PULSE_MIGRATION_SQL: &str =
 
 static PULSE_SCHEMA_DDL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+static VERIFIED_PULSE_DB_PATHS: LazyLock<StdMutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| StdMutex::new(HashSet::new()));
+
+fn persistent_pulse_db_path(pool: &SqlitePool) -> Option<PathBuf> {
+    let filename = pool.connect_options().get_filename().to_path_buf();
+    let lossy = filename.to_string_lossy();
+    // Avoid `ConnectOptions::to_url_lossy()`, which panics on Windows drive-letter paths.
+    // `sqlx-sqlite` stores in-memory URIs as `:memory:`, `file:sqlx-in-memory-*`, or `file:<name>`.
+    if filename.as_os_str().is_empty()
+        || lossy == ":memory:"
+        || lossy.starts_with("file:")
+        || lossy.contains("mode=memory")
+    {
+        None
+    } else {
+        Some(filename)
+    }
+}
+
+fn cache_verified_pulse_db_path(path: PathBuf) {
+    let mut guard = VERIFIED_PULSE_DB_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 128 {
+        guard.clear();
+    }
+    guard.insert(path);
+}
+
+async fn pulse_schema_is_ready(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    let initialized: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pulse_event_schemas' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if initialized.is_none() {
+        return Ok(false);
+    }
+    let has_mailbox_rule_id: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('pulse_bot_mailbox') WHERE name = 'rule_id' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(has_mailbox_rule_id.is_some())
+}
 
 static PULSE_OUTBOX_WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
-static PULSE_TEMPORAL_WAKE: LazyLock<tokio::sync::Notify> =
-    LazyLock::new(tokio::sync::Notify::new);
+static PULSE_TEMPORAL_WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
 /// Shared wakeup handle notified whenever a new row is inserted into `pulse_outbox`.
 pub fn pulse_outbox_wake() -> &'static tokio::sync::Notify {
@@ -47,25 +95,36 @@ pub fn notify_pulse_temporal() {
 }
 
 /// Applies the Pulse SQLite schema once per database, avoiding repeated multi-statement DDL locks.
+///
+/// Once verified once per persistent DB file path in this process, subsequent calls return
+/// immediately without issuing `sqlite_master` or `pragma_table_info` queries on `WritePool(1)`.
+/// Isolated `:memory:` test pools bypass the path cache so each in-memory DB can bootstrap cleanly.
 pub async fn ensure_pulse_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let initialized: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pulse_event_schemas' LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await?;
-    let has_mailbox_rule_id: Option<i64> = if initialized.is_some() {
-        sqlx::query_scalar(
-            "SELECT 1 FROM pragma_table_info('pulse_bot_mailbox') WHERE name = 'rule_id' LIMIT 1",
-        )
-        .fetch_optional(pool)
-        .await?
-    } else {
-        None
-    };
-    if initialized.is_some() && has_mailbox_rule_id.is_some() {
+    let cache_key = persistent_pulse_db_path(pool);
+    if let Some(ref path) = cache_key {
+        let guard = VERIFIED_PULSE_DB_PATHS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.contains(path) {
+            return Ok(());
+        }
+    }
+
+    if pulse_schema_is_ready(pool).await? {
+        if let Some(path) = cache_key {
+            cache_verified_pulse_db_path(path);
+        }
         return Ok(());
     }
+
     let _guard = PULSE_SCHEMA_DDL_LOCK.lock().await;
+    if pulse_schema_is_ready(pool).await? {
+        if let Some(path) = cache_key {
+            cache_verified_pulse_db_path(path);
+        }
+        return Ok(());
+    }
+
     let recheck: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pulse_event_schemas' LIMIT 1",
     )
@@ -83,6 +142,9 @@ pub async fn ensure_pulse_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         sqlx::query("ALTER TABLE pulse_bot_mailbox ADD COLUMN rule_id TEXT")
             .execute(pool)
             .await?;
+    }
+    if let Some(path) = cache_key {
+        cache_verified_pulse_db_path(path);
     }
     Ok(())
 }
@@ -938,10 +1000,50 @@ impl SqlitePulseStore {
             .map(|r| parse_candidate_row(r).map(|rec| rec.view))
             .collect()
     }
-
 }
 
 mod mailbox_and_outbox;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod schema_cache_tests {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::{VERIFIED_PULSE_DB_PATHS, ensure_pulse_schema};
+
+    #[tokio::test]
+    async fn ensure_pulse_schema_caches_verified_persistent_db_path() {
+        let db_path = std::env::temp_dir().join(format!(
+            "dimo-pulse-schema-cache-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("file sqlite pool");
+
+        ensure_pulse_schema(&pool)
+            .await
+            .expect("first ensure_pulse_schema");
+        assert!(
+            VERIFIED_PULSE_DB_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&db_path),
+            "persistent DB path must be cached after first verification"
+        );
+        ensure_pulse_schema(&pool)
+            .await
+            .expect("cached ensure_pulse_schema");
+
+        pool.close().await;
+        let _ = std::fs::remove_file(&db_path);
+    }
+}

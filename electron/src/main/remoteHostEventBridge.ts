@@ -85,6 +85,8 @@ export class RemoteHostEventBridge {
   private readonly remoteSubscriptionSubscriptionId = randomUUID();
 
   private running = false;
+  private enabled = false;
+  private readonly activeHostWindows = new Set<string>();
   private readonly onRestored?: () => void;
   private connectedOnce = false;
   private readonly ready = new Set<string>();
@@ -105,6 +107,59 @@ export class RemoteHostEventBridge {
     this.logger = options.logger ?? console;
   }
 
+  /**
+   * Marks the local sidecar as available for lazy remote host event bridging.
+   * Connects immediately only when at least one remote host window is active.
+   */
+  enable(): void {
+    this.enabled = true;
+    if (this.activeHostWindows.size > 0) {
+      this.start();
+    }
+  }
+
+  /**
+   * Marks the local sidecar as unavailable (shutdown or restart) and tears
+   * down any active bridge connection while retaining registered host windows.
+   */
+  disable(): void {
+    this.enabled = false;
+    if (this.running) {
+      this.stop();
+    }
+  }
+
+  registerHostWindow(label: string): void {
+    const trimmed = label.trim();
+    if (!trimmed) {
+      return;
+    }
+    this.activeHostWindows.add(trimmed);
+    if (this.enabled && !this.running) {
+      this.start();
+    }
+  }
+
+  unregisterHostWindow(label: string): void {
+    const trimmed = label.trim();
+    if (!trimmed) {
+      return;
+    }
+    this.activeHostWindows.delete(trimmed);
+    if (this.activeHostWindows.size === 0) {
+      if (this.running) {
+        this.disconnectIdle();
+      } else {
+        this.connectedOnce = false;
+        this.ready.clear();
+      }
+    }
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
   start(): void {
     if (this.running) {
       return;
@@ -118,6 +173,16 @@ export class RemoteHostEventBridge {
   stop(): void {
     this.running = false;
     this.connectedOnce = true;
+    this.generation += 1;
+    this.clearReconnectTimer();
+    this.stopKeepalive();
+    this.closeCurrentSocket();
+  }
+
+  private disconnectIdle(): void {
+    this.running = false;
+    this.connectedOnce = false;
+    this.ready.clear();
     this.generation += 1;
     this.clearReconnectTimer();
     this.stopKeepalive();

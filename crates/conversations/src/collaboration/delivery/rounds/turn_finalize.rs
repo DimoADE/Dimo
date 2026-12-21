@@ -4,12 +4,13 @@ pub async fn sweep_round_grace_detach(
     pool: &SqlitePool,
     delivery: &DeliveryContext,
 ) -> Result<usize, CollaborationError> {
+    let read_pool = delivery.reader_or(pool);
     let round_ids: Vec<String> = sqlx::query_scalar(
         r#"SELECT id FROM collaboration_rounds
            WHERE state IN ('open', 'closing')
            ORDER BY created_at ASC"#,
     )
-    .fetch_all(pool)
+    .fetch_all(read_pool)
     .await
     .map_err(db)?;
     let mut advanced = 0usize;

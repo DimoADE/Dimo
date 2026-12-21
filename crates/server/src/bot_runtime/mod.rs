@@ -23,16 +23,16 @@ use api_types::{
         BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary, BotConnectorOffer,
         BotConnectorOfferDecisionResult, BotConnectorOfferRecord, BotHomeFileContent,
         BotHomeFileEntry, BotHostEvent, BotInteractionOrigin, BotItemPriority, BotItemSourceKind,
-        BotItemStatus, BotMigrationStatusResult, BotRecord,
-        BotStatus, BotWorkerCompletionWake, BotWorkerRunRecord, BotWorkerStatus,
-        BotWorktreeStrategy, ConnectorBindingKind, ConnectorOAuthStartRequest,
-        ConnectorOAuthStartResponse, ConnectorOwnerKind, ConnectorProviderProbeResponse,
-        ConnectorQuickConnectRequest, ConnectorQuickConnectResponse, ConnectorSetupStartResponse,
-        GROUP_INTERNAL_EVENT_SENDER, GoogleAccountKind, GoogleSetupAccountOption, GoogleSetupActor,
-        GoogleSetupAnswerRequest, GoogleSetupCardKind, GoogleSetupImportKeyRequest,
-        GoogleSetupImportKeyResponse, GoogleSetupMode, GoogleSetupRunRecord, GoogleSetupRunState,
-        GoogleSetupSnapshot, GoogleSetupStartOAuthRequest, GoogleSetupStartRequest,
-        GoogleSetupStep, GoogleSetupStepStatus, GoogleSetupStopRequest, GroupCharterContent,
+        BotItemStatus, BotMigrationStatusResult, BotRecord, BotStatus, BotWorkerCompletionWake,
+        BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy, ConnectorBindingKind,
+        ConnectorOAuthStartRequest, ConnectorOAuthStartResponse, ConnectorOwnerKind,
+        ConnectorProviderProbeResponse, ConnectorQuickConnectRequest,
+        ConnectorQuickConnectResponse, ConnectorSetupStartResponse, GROUP_INTERNAL_EVENT_SENDER,
+        GoogleAccountKind, GoogleSetupAccountOption, GoogleSetupActor, GoogleSetupAnswerRequest,
+        GoogleSetupCardKind, GoogleSetupImportKeyRequest, GoogleSetupImportKeyResponse,
+        GoogleSetupMode, GoogleSetupRunRecord, GoogleSetupRunState, GoogleSetupSnapshot,
+        GoogleSetupStartOAuthRequest, GoogleSetupStartRequest, GoogleSetupStep,
+        GoogleSetupStepStatus, GoogleSetupStopRequest, GroupCharterContent,
         GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
         GroupChatSessionEnsureResult, GroupGovernanceMode, GroupMemberUsageSummary,
         GroupSpaceV2Record, GroupUsageSummary, MemoryTidyRunRecord, SessionHandToBotResult,
@@ -140,7 +140,6 @@ use crate::{
     remote_mcp_forwarder::PairedHostMcpForwarder,
 };
 
-
 mod chat_dm;
 mod connectors;
 mod google_setup;
@@ -155,6 +154,8 @@ mod worker_adapter_impl;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+#[allow(unused_imports)]
+use helpers::*;
 pub use helpers::{
     build_bot_bootstrap_greeting_prompt, build_bot_bootstrap_greeting_prompt_with_language,
     is_hidden_internal_user_prompt, resolve_bot_greeting_language_tag,
@@ -162,13 +163,11 @@ pub use helpers::{
 pub(crate) use helpers::{
     resolve_highest_permission_mode_for_agent, resolve_known_highest_permission_mode_for_agent,
 };
+#[cfg(test)]
 pub(crate) use settlement::reconcile_active_remote_workers;
-pub use worker_adapter::ServerWorkerExecutionAdapter;
-
-#[allow(unused_imports)]
-use helpers::*;
 #[allow(unused_imports)]
 use settlement::*;
+pub use worker_adapter::ServerWorkerExecutionAdapter;
 #[allow(unused_imports)]
 use worker_adapter::{CachedRemoteHostProbe, find_active_turn_id, parse_worker_agent_id};
 
@@ -191,6 +190,7 @@ const SESSION_AUTO_TITLE_MAX_CHARS: usize = 48;
 const REMOTE_TOPOLOGY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const REMOTE_TOPOLOGY_CACHE_TTL: Duration = Duration::from_secs(30);
 const REMOTE_WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const REMOTE_WORKER_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const REMOTE_WORKER_POLL_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS: u32 = 6;
 
@@ -198,7 +198,6 @@ pub const BOOTSTRAP_GREETING_PREFIX: &str = "<dimo-private-bootstrap>";
 pub const BOOTSTRAP_GREETING_SUFFIX: &str = "</dimo-private-bootstrap>";
 const LEGACY_GOOGLE_SETUP_WAKE_PREFIX: &str = "[Google Setup]";
 const LEGACY_NEEDS_YOU_RESOLVED_PREFIX: &str = "[NeedsYou Resolved]";
-
 
 #[derive(Debug, Clone)]
 struct ActiveGroupTurnSlot {
@@ -278,6 +277,7 @@ pub struct BotRuntime {
     pub groups_root: PathBuf,
     pub data_dir: PathBuf,
     pub(crate) pool: SqlitePool,
+    pub(crate) read_pool: SqlitePool,
     conversations: ConversationContext,
     global_default_agent: Arc<StdRwLock<Option<AgentId>>>,
     watchers: Arc<Mutex<HashMap<String, BotHomeWatcher>>>,
@@ -468,7 +468,7 @@ impl BotRuntime {
             BotV2MigrationConfig::new(legacy_spaces_root, bots_root.clone(), groups_root.clone());
         let migrator = Arc::new(
             DefaultBotV2Migrator::new(pool.clone(), vault.clone(), migration_config)
-                .with_read_pool(read_pool),
+                .with_read_pool(read_pool.clone()),
         );
         let relay_state = BotMcpRelayState::new(
             connectors.clone() as Arc<dyn BotConnectorService>,
@@ -502,6 +502,7 @@ impl BotRuntime {
             groups_root,
             data_dir,
             pool,
+            read_pool,
             conversations,
             global_default_agent,
             watchers: Arc::new(Mutex::new(HashMap::new())),
@@ -527,30 +528,30 @@ impl BotRuntime {
         );
 
         let runtime_for_cleanup = runtime.clone();
-        connector_oauth.set_offer_cleanup_hook(Arc::new(move |bot_id: String, offer_id: String| {
-            let rt = runtime_for_cleanup.clone();
-            Box::pin(async move {
-                if let Ok(Some(removed)) = rt.remove_connector_offer(&bot_id, &offer_id).await {
-                    let provider_id = removed
-                        .provider
-                        .as_deref()
-                        .or(removed.suggested_binding_id.as_deref())
-                        .unwrap_or(&removed.name);
-                    // Google OAuth has its own dedicated completion hook (`on_google_oauth_completed`).
-                    if !provider_id.eq_ignore_ascii_case("google") {
-                        let binding_id = removed
-                            .suggested_binding_id
+        connector_oauth.set_offer_cleanup_hook(Arc::new(
+            move |bot_id: String, offer_id: String| {
+                let rt = runtime_for_cleanup.clone();
+                Box::pin(async move {
+                    if let Ok(Some(removed)) = rt.remove_connector_offer(&bot_id, &offer_id).await {
+                        let provider_id = removed
+                            .provider
                             .as_deref()
-                            .unwrap_or(provider_id);
-                        bot_reply_router::enqueue_connector_offer_accepted_wake(
-                            &rt,
-                            &removed,
-                            binding_id,
-                        );
+                            .or(removed.suggested_binding_id.as_deref())
+                            .unwrap_or(&removed.name);
+                        // Google OAuth has its own dedicated completion hook (`on_google_oauth_completed`).
+                        if !provider_id.eq_ignore_ascii_case("google") {
+                            let binding_id = removed
+                                .suggested_binding_id
+                                .as_deref()
+                                .unwrap_or(provider_id);
+                            bot_reply_router::enqueue_connector_offer_accepted_wake(
+                                &rt, &removed, binding_id,
+                            );
+                        }
                     }
-                }
-            })
-        }));
+                })
+            },
+        ));
 
         let runtime_for_google = runtime.clone();
         connector_oauth.set_google_oauth_complete_hook(Arc::new(
@@ -719,47 +720,41 @@ impl BotRuntime {
     /// Coordinator wake-ups, and outbound IM reply delivery, while also polling active
     /// remote Host workers for status transitions and completion settlement.
     pub fn spawn_worker_event_bridge(&self, events: Arc<HostEventBus>) -> JoinHandle<()> {
-        let mut rx = events.subscribe();
+        let mut after_turn_sub = events.subscribe_topic("conversation-after-turn");
+        let mut rate_limit_sub = events.subscribe_topic("conversation-rate-limit");
+        let mut bot_event_rx = self.event_tx.subscribe();
         let events_for_task = Arc::clone(&events);
         let runtime = self.clone();
         let remote_forwarder = PairedHostMcpForwarder::new(runtime.data_dir.clone());
         tokio::spawn(async move {
             let mut consecutive_remote_errors: HashMap<String, u32> = HashMap::new();
-            let mut remote_poll = tokio::time::interval_at(
-                tokio::time::Instant::now() + REMOTE_WORKER_POLL_INTERVAL,
-                REMOTE_WORKER_POLL_INTERVAL,
-            );
-            remote_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut after_turn_closed = false;
+            let mut rate_limit_closed = false;
+            let mut bot_events_closed = false;
+            let next_poll = tokio::time::sleep(REMOTE_WORKER_POLL_INTERVAL);
+            tokio::pin!(next_poll);
 
             loop {
+                if after_turn_closed && rate_limit_closed {
+                    break;
+                }
                 tokio::select! {
-                    recv_res = rx.recv() => {
+                    recv_res = after_turn_sub.recv(), if !after_turn_closed => {
                         match recv_res {
                             Ok(event) => {
-                                if event.channel == "conversation-after-turn" {
-                                    if let Ok(after_turn) =
-                                        serde_json::from_value::<AfterTurnEvent>(event.payload)
-                                    {
-                                        let conv_id = after_turn.conversation_id;
-                                        let turn_id = after_turn.turn_id;
-                                        runtime.handle_group_round_after_turn_event(&after_turn).await;
-                                        handle_worker_after_turn_event(&runtime, after_turn).await;
-                                        deliver_pending_im_reply_for_turn(&runtime, conv_id, turn_id).await;
-                                        emit_bot_changed_for_coordinator_conversation(
-                                            &runtime.pool,
-                                            &events_for_task,
-                                            conv_id,
-                                        )
-                                        .await;
-                                    }
-                                } else if let Some(channel_conv_id) =
-                                    event.channel.strip_prefix("conversation-rate-limit:")
+                                if event.channel.as_ref() == "conversation-after-turn"
+                                    && let Ok(after_turn) =
+                                        serde_json::from_str::<AfterTurnEvent>(&event.payload_json)
                                 {
-                                    handle_worker_rate_limit_event(
-                                        &runtime.pool,
-                                        &runtime.workers,
-                                        channel_conv_id,
-                                        &event.payload,
+                                    let conv_id = after_turn.conversation_id;
+                                    let turn_id = after_turn.turn_id;
+                                    runtime.handle_group_round_after_turn_event(&after_turn).await;
+                                    handle_worker_after_turn_event(&runtime, after_turn).await;
+                                    deliver_pending_im_reply_for_turn(&runtime, conv_id, turn_id).await;
+                                    emit_bot_changed_for_coordinator_conversation(
+                                        &runtime.read_pool,
+                                        &events_for_task,
+                                        conv_id,
                                     )
                                     .await;
                                 }
@@ -767,25 +762,84 @@ impl BotRuntime {
                             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::debug!(
                                     skipped,
-                                    "bot v2 worker event bridge lagged; continuing with latest events"
+                                    "bot v2 after-turn topic bridge lagged; continuing with latest events"
                                 );
                             }
-                            Err(broadcast::error::RecvError::Closed) => break,
+                            Err(broadcast::error::RecvError::Closed) => {
+                                after_turn_closed = true;
+                            }
                         }
                     }
-                    _ = remote_poll.tick() => {
-                        reconcile_active_remote_workers(
+                    recv_res = rate_limit_sub.recv(), if !rate_limit_closed => {
+                        match recv_res {
+                            Ok(event) => {
+                                if let Some(channel_conv_id) =
+                                    event.channel.strip_prefix("conversation-rate-limit:")
+                                    && let Ok(payload) =
+                                        serde_json::from_str::<Value>(&event.payload_json)
+                                {
+                                    handle_worker_rate_limit_event(
+                                        &runtime.read_pool,
+                                        &runtime.workers,
+                                        channel_conv_id,
+                                        &payload,
+                                    )
+                                    .await;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::debug!(
+                                    skipped,
+                                    "bot v2 rate-limit topic bridge lagged; continuing with latest events"
+                                );
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                rate_limit_closed = true;
+                            }
+                        }
+                    }
+                    bot_res = bot_event_rx.recv(), if !bot_events_closed => {
+                        match bot_res {
+                            Ok(BotHostEvent::BotWorkerUpdated { status, .. })
+                                if !status.is_terminal() =>
+                            {
+                                let fast_deadline =
+                                    tokio::time::Instant::now() + REMOTE_WORKER_POLL_INTERVAL;
+                                if next_poll.as_ref().deadline() > fast_deadline {
+                                    next_poll.as_mut().reset(fast_deadline);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                let fast_deadline =
+                                    tokio::time::Instant::now() + REMOTE_WORKER_POLL_INTERVAL;
+                                if next_poll.as_ref().deadline() > fast_deadline {
+                                    next_poll.as_mut().reset(fast_deadline);
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                bot_events_closed = true;
+                            }
+                        }
+                    }
+                    () = &mut next_poll => {
+                        let remaining_active = reconcile_active_remote_workers_count(
                             &runtime,
                             &remote_forwarder,
                             &mut consecutive_remote_errors,
                         )
                         .await;
+                        let delay = if remaining_active > 0 {
+                            REMOTE_WORKER_POLL_INTERVAL
+                        } else {
+                            REMOTE_WORKER_IDLE_POLL_INTERVAL
+                        };
+                        next_poll.as_mut().reset(tokio::time::Instant::now() + delay);
                     }
                 }
             }
         })
     }
-
 
     /// Wires all Wave 3 integration hooks (product MCP Bot tools, Coordinator preamble deps,
     /// IM outbound credential vault, and optional loopback relay base URL).
@@ -863,4 +917,3 @@ pub(super) fn map_application_error_to_bot_error(err: application::ApplicationEr
         _ => BotError::Internal(anyhow::anyhow!(envelope.message)),
     }
 }
-

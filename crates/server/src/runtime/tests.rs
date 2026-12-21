@@ -239,10 +239,9 @@ async fn ws_ticket_and_e2ee_v2_runtime_integration() {
         .await
         .unwrap();
     assert_eq!(caps_resp.status(), StatusCode::OK);
-    let caps: remote_protocol::ServerCapabilities = serde_json::from_slice(
-        &to_bytes(caps_resp.into_body(), 1024 * 1024).await.unwrap(),
-    )
-    .unwrap();
+    let caps: remote_protocol::ServerCapabilities =
+        serde_json::from_slice(&to_bytes(caps_resp.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
     assert_eq!(
         caps.host_identity_pubkey.as_deref(),
         Some(expected_pub.as_str())

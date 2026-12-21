@@ -1,7 +1,7 @@
 # Unified Dimo CLI, Plugin CLI Extension Seam & Progressive Skill Specification
 
 > **Status**: Normative Specification (Canonical Architecture)
-> **Scope**: `crates/dimo-cli`, `crates/dimo-mcp`, `crates/delegation-proto`, `crates/application`, `crates/plugins`, `crates/agents`, `crates/server`, `packages/plugin-contract`, `packages/plugin-cli`, `plugins/computer-use`, `electron/`, `scripts/`, `frontend/`
+> **Scope**: `crates/dimo-cli`, `crates/delegation-proto`, `crates/application`, `crates/plugins`, `crates/agents`, `crates/server`, `packages/plugin-contract`, `packages/plugin-cli`, `plugins/computer-use`, `electron/`, `scripts/`, `frontend/`
 > **Related ADRs**: [ADR-0031](../adr/0031-llm-mediated-delegation-and-ampersand-agent-mentions.md), [ADR-0048](../adr/0048-full-trust-plugin-execution-model.md), [ADR-0054](../adr/0054-host-family-distribution-and-client-surfaces.md), [ADR-0055](../adr/0055-official-product-mcp-activation.md), [ADR-0058](../adr/0058-session-auxiliary-capability-honesty.md), [ADR-0069](../adr/0069-everything-is-a-plugin-platform.md), [ADR-0078](../adr/0078-host-command-registry-single-seam.md), [ADR-0087](../adr/0087-dedicated-agent-engine-first-acp-fallback.md), [ADR-0090](../adr/0090-electron-thin-shell-and-desktop-sidecar.md), [ADR-0091](../adr/0091-sqlite-single-authority-conversation-projection.md), [ADR-0094](../adr/0094-bot-coordinator-and-observable-multi-worker-execution.md), [ADR-0095](../adr/0095-per-bot-connector-binding-and-loopback-mcp-relay.md)
 
 ---
@@ -30,7 +30,7 @@ Dimo converges **all** product, Host, plugin-toolchain, connector, and plugin-co
 3. **Plugin-Contributed CLI Commands → `cli.command` Host Seam Under `dimo x`**: Official and third-party v4 plugins (starting with `plugins/computer-use`) register CLI subcommands declaratively via the `cli.command` contribution kind and execute strictly under the isolated `dimo x` prefix—zero plugin-ID hardcoding in Host or `dimo-cli`, zero ability to modify official commands or hijack other plugins.
 4. **Synchronous Human Questions → Agent-Native Protocols (with `dimo ask` CLI Fallback)**: Structured user questions use each engine's native interactive protocol (`AskUserQuestion`, Codex `requestUserInput`, ACP `QuestionRequest`) with `dimo ask` available as a CLI fallback.
 5. **Secret & Credential Collection → Async Non-Blocking Host Cards**: `dimo bot offer` / `dimo secret offer` persists an inline Vault/OAuth card and exits immediately; plaintext secrets never enter model context or child env vars.
-6. **External Third-Party Tools & No-Shell Fallbacks → Scoped MCP**: MCP is reserved strictly for third-party user/Bot MCP servers (`POST /mcp/bot/{bot_id}` per ADR-0095) and compatibility fallback for non-shell clients (`qa_mock`) or `agent_tooling_mode = mcp_legacy`.
+6. **External Third-Party Tools → Scoped MCP**: MCP is reserved strictly for third-party user/Bot MCP servers (`POST /mcp/bot/{bot_id}` per ADR-0095) and third-party plugin MCP servers; the internal `dimo-mcp` stdio companion is retired.
 
 ```mermaid
 flowchart TD
@@ -77,7 +77,7 @@ Every product and plugin capability maps to one target layer:
 | **L2: Plugin CLI Extension Seam (`dimo x`)** | `cli.command` contribution + `plugin_cli_invoke` | Official and third-party plugin CLI commands strictly namespaced under `dimo x <namespace>` / `dimo x <publisher>/<plugin-id>` (first official consumer: `plugins/computer-use` → `dimo x computer ...`). |
 | **L3: Agent-Native Interactive Protocol** | Engine-native ask/permission hooks (`dimo ask` fallback) | `ask_user_question` → Claude `AskUserQuestion`, Codex `requestUserInput`, ACP `QuestionRequest`, or `dimo ask`. |
 | **L4: Async Non-Blocking Host Card** | `dimo secret offer` / `dimo bot offer` | `request_secret` / connector OAuth → persists inline Vault/Connector card and exits immediately; Host wakes the turn on user submission. |
-| **L5: Scoped MCP (Retained)** | Loopback Relay & Fallback `dimo-mcp` | Third-party user/Bot MCP servers (`POST /mcp/bot/{bot_id}`) and fallback for non-shell clients (`qa_mock`) or `agent_tooling_mode = mcp_legacy`. |
+| **L5: Scoped External MCP** | Bot Loopback Relay & User/Plugin MCP | Third-party user/Bot MCP servers (`POST /mcp/bot/{bot_id}` per ADR-0095) and third-party plugin MCP runtimes. |
 
 ---
 
@@ -94,8 +94,6 @@ Every product and plugin capability maps to one target layer:
    - Remains the internal sidecar binary spawned by Electron (`dimo-server --desktop`) and by `dimo serve` / `dimo open`. No longer documented as a separate user-facing CLI.
 3. **`packages/plugin-cli` (`dimo-plugin`)**:
    - Bundled as `dimo`'s authoring backend; standalone npm `dimo-plugin` remains a thin deprecated alias for external package consumers.
-4. **`crates/dimo-mcp` (`dimo-mcp` / `dimo-mcp.exe`)**:
-   - Retained strictly as compatibility fallback for external MCP clients, no-shell sandboxes, non-CLI engines (`qa_mock`), and `agent_tooling_mode = mcp_legacy`.
 
 ### 4.2 Declarative `CommandSpec` Single Source of Truth
 
@@ -109,8 +107,8 @@ All official `dimo` domains, subcommands, positional arguments, flags (typed as 
 
 | File | Bundling Role |
 | :--- | :--- |
-| `scripts/stage-host-sidecars.js` | Stages `dimo`, `dimo-server`, `dimo-mcp`, and `plugin-cli` into `electron/resources/bin/` and `electron/resources/plugin-cli/`. |
-| `scripts/watch-host-sidecars.js` & `scripts/run-backend-dev.js` | Compiles `dimo`, `dimo-server`, and `dimo-mcp` in the same cargo invocation so binary versions never skew during `pnpm run dev`. |
+| `scripts/stage-host-sidecars.js` | Stages `dimo`, `dimo-server`, and `plugin-cli` into `electron/resources/bin/` and `electron/resources/plugin-cli/`. |
+| `scripts/watch-host-sidecars.js` & `scripts/run-backend-dev.js` | Compiles `dimo` and `dimo-server` in the same cargo invocation so binary versions never skew during `pnpm run dev`. |
 | `electron/electron-builder.yml` & `scripts/package-host-family.js` | Packages `dimo(.exe)` + `dimo-server(.exe)` + `plugin-cli` inside Desktop installers (NSIS, DMG, AppImage/DEB) and standalone server archives. |
 
 - **Child-Process Injection**: `crates/agents` prepends the active build's sidecar bin directory to every child agent and terminal `PATH` and sets `DIMO_CLI_BIN=<abs-path-to-dimo(.exe)>` (always native `.exe` on Windows—never `.cmd`/`.bat`). Dev sessions stay strictly isolated from installed production instances.
@@ -390,9 +388,9 @@ DIMO_MANDATE_ORIGIN=<explicit_human | trusted_internal | untrusted_external>
 | **Codex** (`codex app-server`) | `sandboxPolicy` + `approvalPolicy` + `execpolicy` | Grant `DIMO_IPC_ENDPOINT`/loopback access in workspace policy; add `dimo` prefix rule in managed `execpolicy`; detect blocks in `codex_sandbox.rs`. | Seamless in `workspaceWrite` and managed Bot sessions. |
 | **Antigravity** | Built-in shell approval + workspace sandbox | Prepend `dimo` bin dir to `PATH`; no internal MCP initialization fragility. | Eliminates internal MCP startup and token-expiry failures. |
 | **Muse (`muse_code`)** | `--disable-sandbox` vs sandboxed mode | CLI-first enabled alongside Claude, Codex, and Antigravity; receives injected `PATH` + `DIMO_*` env vars. | Zero friction. |
-| **ACP Fallback & Non-Shell Agents** | Varies by vendor CLI | Inject `PATH` + env vars universally; non-shell/mock agents (`qa_mock`) or blocked-IPC sandboxes automatically fall back to scoped `dimo-mcp`. | Universal compatibility with zero silent breakage. |
+| **ACP Fallback Agents** | Varies by vendor CLI | Inject `PATH` + env vars universally so `dimo` executes identically across all ACP adapters. | Universal compatibility with zero internal MCP injection overhead. |
 
-When `dimo` exits with code `10` (`DIMO_SANDBOX_TRANSPORT_BLOCKED`), `crates/agents` logs a structured diagnostic (ADR-0058) and triggers lightweight MCP fallback where configured.
+When `dimo` exits with code `10` (`DIMO_SANDBOX_TRANSPORT_BLOCKED`), `crates/agents` logs a structured diagnostic (ADR-0058) instructing the user to allow loopback access to `dimo-server`.
 
 ---
 
@@ -421,12 +419,9 @@ When `dimo` exits with code `10` (`DIMO_SANDBOX_TRANSPORT_BLOCKED`), `crates/age
 
 ---
 
-## 11. Runtime Tooling Modes & Rollback Switch
+## 11. Runtime Tooling Policy
 
-Host config persists `agent_tooling_mode` (default: `hybrid_cli_first`, overridable via `DIMO_AGENT_TOOLING_MODE`):
-- `hybrid_cli_first` *(default)*: Injects `dimo` CLI + auto-provisioned Skills for shell-capable CLI-first engines; keeps third-party Bot MCP Relay and automatic `dimo-mcp` fallback for non-shell clients.
-- `cli_only_internal`: Disables internal product MCP for all shell-capable agents.
-- `mcp_legacy`: Emergency rollback restoring internal `Dimo-superagent-mcp` / `Dimo-bot-mcp` stdio injection.
+All internal product, Workbench, Bot, Browser, Pulse, Workflow, and Connector operations run unconditionally through the unified `dimo` CLI (`DIMO_AGENT_TOOLING_MODE=cli_only_internal`). Legacy `agent_tooling_mode` / `mcp_exposure_mode` fields in user `config.json` remain accepted on read for backwards compatibility, while internal `dimo-mcp` stdio injection and native `Dimo-superagent-mcp` projections are retired. External user/plugin MCP servers and the per-Bot Loopback MCP Relay (`/mcp/bot/{bot_id}`) remain active.
 
 ---
 
@@ -450,4 +445,4 @@ Host config persists `agent_tooling_mode` (default: `hybrid_cli_first`, overrida
    - Disabling `computer-use` causes `dimo x computer ...` to return `ExitCode::NotFound (4)`.
 3. **Security & Isolation Tests**: Spoofed env vars cannot override `DIMO_SESSION_TOKEN` claims; Worker tokens receive `ExitCode::Forbidden (3)` on Coordinator-only commands; connector scope violations receive `ExitCode::Forbidden (3)`; `SecretScanner` asserts zero secret leakage across stdout/stderr.
 4. **`CommandSpec` Parity & Windows Payload Stress Tests**: `dimo agent-context --json` matches `CommandSpec` with 0 unknown flags across all skill guides; multiline UTF-8 CJK + JSON + `%PATH%` payloads pass intact via `@file` and `-` stdin through `dimo.exe`.
-5. **Engine, Sandbox & UI Regression Suite**: Native + ACP engine matrix tests, `dimoCliCardModel` / `NormalizedConversation` / `StatusBarMcp` Vitest suites, and sidecar bundling checks (`dimo`, `dimo-server`, `dimo-mcp`, `plugin-cli`).
+5. **Engine, Sandbox & UI Regression Suite**: Native + ACP engine matrix tests, `dimoCliCardModel` / `NormalizedConversation` / `StatusBarMcp` Vitest suites, and sidecar bundling checks (`dimo`, `dimo-server`, `plugin-cli`).

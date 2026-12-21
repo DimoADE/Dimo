@@ -275,12 +275,33 @@ fn path_kind_hint(kind: &EventKind) -> Option<PathKindHint> {
     }
 }
 
+fn has_skipped_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(name) if name.to_str().is_some_and(should_skip_dir)
+        )
+    })
+}
+
 fn path_allowed(
     path: &Path,
     gi: &Gitignore,
     canonical_root: &Path,
     kind_hint: Option<PathKindHint>,
 ) -> bool {
+    // Fast path: check always-skip directories (`target/`, `node_modules/`, `.git/`,
+    // etc.) on the root-relative path in pure memory BEFORE calling `canonicalize_lossy`
+    // or `std::fs::metadata`, discarding build/install bursts with zero syscalls.
+    if let Some(raw_relative) = strip_root_prefix(path, canonical_root)
+        && !raw_relative
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        && has_skipped_component(&raw_relative)
+    {
+        return false;
+    }
+
     let canonical_path = canonicalize_lossy(path);
 
     // Convert absolute path to relative path from the gitignore root (normalizing
@@ -317,13 +338,8 @@ fn path_allowed(
     };
 
     // Check if path or any of its ancestors is an always-skip directory
-    for component in relative_path.components() {
-        if let std::path::Component::Normal(name) = component
-            && let Some(name_str) = name.to_str()
-            && should_skip_dir(name_str)
-        {
-            return false;
-        }
+    if has_skipped_component(&relative_path) {
+        return false;
     }
 
     let is_dir = if let Ok(metadata) = std::fs::metadata(&canonical_path) {
@@ -566,11 +582,7 @@ impl EventCoalescer {
                     state.events.clear();
                 } else if !state.needs_rescan {
                     // Use the last path (rename destination or primary path) as coalescing key.
-                    let key = event
-                        .paths
-                        .last()
-                        .cloned()
-                        .unwrap_or_else(PathBuf::new);
+                    let key = event.paths.last().cloned().unwrap_or_else(PathBuf::new);
                     if !state.events.contains_key(&key) && state.events.len() >= self.max_paths {
                         state.needs_rescan = true;
                         state.events.clear();
@@ -649,10 +661,7 @@ impl EventCoalescer {
             }
 
             let now = Instant::now();
-            let debounce_deadline = state
-                .last_event_at
-                .map(|t| t + debounce)
-                .unwrap_or(now);
+            let debounce_deadline = state.last_event_at.map(|t| t + debounce).unwrap_or(now);
             let max_deadline = state
                 .first_event_at
                 .map(|t| t + max_batch_wait)
@@ -698,8 +707,17 @@ fn merge_event(map: &mut HashMap<PathBuf, Event>, key: PathBuf, incoming: Event)
         Some(existing) => {
             let keep_existing_kind = matches!(
                 (&existing.kind, &incoming.kind),
-                (EventKind::Create(_), EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any))
-                    | (EventKind::Modify(ModifyKind::Name(_)), EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any))
+                (
+                    EventKind::Create(_),
+                    EventKind::Modify(
+                        ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any
+                    )
+                ) | (
+                    EventKind::Modify(ModifyKind::Name(_)),
+                    EventKind::Modify(
+                        ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any
+                    )
+                )
             );
             if !keep_existing_kind {
                 *existing = incoming;
@@ -886,14 +904,13 @@ fn update_linux_watches(
         }
     };
 
-    let remove_dir = |watcher: &mut RecommendedWatcher,
-                      watched_dirs: &mut WatchedDirs,
-                      dir_path: &Path| {
-        let canonical_dir = canonicalize_lossy(dir_path);
-        watched_dirs.remove_dir_and_children(&canonical_dir, |path| {
-            let _ = watcher.unwatch(path);
-        });
-    };
+    let remove_dir =
+        |watcher: &mut RecommendedWatcher, watched_dirs: &mut WatchedDirs, dir_path: &Path| {
+            let canonical_dir = canonicalize_lossy(dir_path);
+            watched_dirs.remove_dir_and_children(&canonical_dir, |path| {
+                let _ = watcher.unwatch(path);
+            });
+        };
 
     for event in events {
         if event.kind.is_create() {
@@ -1248,14 +1265,13 @@ mod tests {
     async fn burst_creating_1200_files_converges_without_deadlock_or_subdirectory_locks() {
         let temp = TempDir::new().expect("tempdir");
         let root = canonicalize_lossy(temp.path());
-        let (_handle, mut rx, canonical_root) =
-            tokio::task::spawn_blocking({
-                let root = root.clone();
-                move || async_watcher(root)
-            })
-            .await
-            .expect("spawn_blocking")
-            .expect("async_watcher");
+        let (_handle, mut rx, canonical_root) = tokio::task::spawn_blocking({
+            let root = root.clone();
+            move || async_watcher(root)
+        })
+        .await
+        .expect("spawn_blocking")
+        .expect("async_watcher");
 
         // Burst-create 1,200 files across subdirectories + rename a subdirectory
         // (proving Windows single-root watch does NOT hold subdirectory sharing locks).
@@ -1268,7 +1284,8 @@ mod tests {
             }
             // Rename the directory immediately while watcher is active!
             let renamed = root_for_writes.join("burst_dir_renamed");
-            std::fs::rename(&sub, &renamed).expect("rename watched subdir must not fail with ERROR_SHARING_VIOLATION");
+            std::fs::rename(&sub, &renamed)
+                .expect("rename watched subdir must not fail with ERROR_SHARING_VIOLATION");
         })
         .await
         .expect("burst writer finished");
@@ -1292,10 +1309,8 @@ mod tests {
         let gi = build_gitignore_set(&canonical_root).expect("gitignore");
 
         // Deleted file inside `.git/` with Windows extended-length prefix (does not exist on disk).
-        let extended_git_lock = PathBuf::from(format!(
-            r"\\?\{}\.git\index.lock",
-            canonical_root.display()
-        ));
+        let extended_git_lock =
+            PathBuf::from(format!(r"\\?\{}\.git\index.lock", canonical_root.display()));
         assert!(
             !path_allowed(
                 &extended_git_lock,

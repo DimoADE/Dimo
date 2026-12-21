@@ -1,7 +1,9 @@
 import {
   Fragment,
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -424,21 +426,51 @@ function MarkdownCodeSwitch({
   );
 }
 
+const MAX_KATEX_CACHE_ENTRIES = 256;
+const katexHtmlCache = new Map<string, string>();
+
+function getCachedKatexHtml(key: string): string | undefined {
+  const cached = katexHtmlCache.get(key);
+  if (cached !== undefined) {
+    katexHtmlCache.delete(key);
+    katexHtmlCache.set(key, cached);
+  }
+  return cached;
+}
+
+function setCachedKatexHtml(key: string, html: string): void {
+  if (katexHtmlCache.has(key)) {
+    katexHtmlCache.delete(key);
+  } else if (katexHtmlCache.size >= MAX_KATEX_CACHE_ENTRIES) {
+    const oldest = katexHtmlCache.keys().next().value;
+    if (oldest !== undefined) katexHtmlCache.delete(oldest);
+  }
+  katexHtmlCache.set(key, html);
+}
+
 function KatexMath({ tex, display }: { tex: string; display: boolean }) {
-  const [html, setHtml] = useState<string | null>(null);
+  const cacheKey = `${display ? 'D' : 'I'}\u0000${tex}`;
+  const [html, setHtml] = useState<string | null>(
+    () => getCachedKatexHtml(cacheKey) ?? null
+  );
 
   useEffect(() => {
+    const cached = getCachedKatexHtml(cacheKey);
+    if (cached !== undefined) {
+      setHtml(cached);
+      return;
+    }
     let cancelled = false;
     void loadKatex()
       .then((katex) => {
         if (cancelled) return;
-        setHtml(
-          katex.renderToString(tex, {
-            displayMode: display,
-            throwOnError: false,
-            strict: false,
-          })
-        );
+        const rendered = katex.renderToString(tex, {
+          displayMode: display,
+          throwOnError: false,
+          strict: false,
+        });
+        setCachedKatexHtml(cacheKey, rendered);
+        setHtml(rendered);
       })
       .catch(() => {
         if (!cancelled) setHtml(null);
@@ -446,7 +478,7 @@ function KatexMath({ tex, display }: { tex: string; display: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [display, tex]);
+  }, [cacheKey, display, tex]);
 
   if (html) {
     return (
@@ -460,11 +492,17 @@ function KatexMath({ tex, display }: { tex: string; display: boolean }) {
   return <span>{display ? `$$${tex}$$` : `$${tex}$`}</span>;
 }
 
-type BlockInlineRegistries = {
+type BlockDynamicContextValue = {
   math: readonly ProtectedMath[];
   mentions: readonly string[];
   taskIndexOffset: number;
+  taskToggleRef?: RefObject<TaskToggleCallback | undefined>;
+  hasTaskToggle: boolean;
 };
+
+const BlockDynamicContext = createContext<BlockDynamicContextValue | null>(
+  null
+);
 
 type PrePropsWithMeta = ComponentPropsWithoutRef<'pre'> & {
   'data-code-block'?: string;
@@ -681,80 +719,79 @@ function createBaseMarkdownComponents(
   };
 }
 
+function DynamicTokenSpan({
+  children,
+  'data-md-token': tokenKind,
+  'data-md-token-index': tokenIndexRaw,
+  ...rest
+}: SpanPropsWithToken) {
+  const dynamicCtx = useContext(BlockDynamicContext);
+  if (tokenKind === 'math' && tokenIndexRaw != null) {
+    const math = dynamicCtx?.math[Number(tokenIndexRaw)];
+    if (!math) return null;
+    return <KatexMath tex={math.tex} display={math.display} />;
+  }
+  if (tokenKind === 'member' && tokenIndexRaw != null) {
+    const nickname = dynamicCtx?.mentions[Number(tokenIndexRaw)];
+    if (!nickname) return null;
+    return <MemberMentionChip nickname={nickname} />;
+  }
+  return <span {...rest}>{children}</span>;
+}
+
+function DynamicTaskInput({
+  type,
+  checked,
+  disabled: _disabled,
+  'data-task-index': localIndexRaw,
+  ...rest
+}: InputPropsWithTask) {
+  const dynamicCtx = useContext(BlockDynamicContext);
+  if (
+    dynamicCtx?.hasTaskToggle &&
+    type === 'checkbox' &&
+    localIndexRaw != null
+  ) {
+    const globalIndex = dynamicCtx.taskIndexOffset + Number(localIndexRaw);
+    return (
+      <input
+        {...rest}
+        type="checkbox"
+        checked={Boolean(checked)}
+        disabled={false}
+        className="conv-md-task-checkbox is-interactive"
+        onChange={(event) => {
+          dynamicCtx.taskToggleRef?.current?.(
+            globalIndex,
+            event.target.checked
+          );
+        }}
+      />
+    );
+  }
+  return (
+    <input
+      {...rest}
+      type={type}
+      checked={checked}
+      disabled={_disabled}
+    />
+  );
+}
+
 function withBlockDynamicComponents(
   baseComponents: Partial<Components>,
-  registries: BlockInlineRegistries,
-  taskToggleRef?: RefObject<TaskToggleCallback | undefined>,
-  hasTaskToggle?: boolean
+  needsSpan: boolean,
+  needsCheckbox: boolean
 ): Partial<Components> {
-  const needsSpan =
-    registries.math.length > 0 || registries.mentions.length > 0;
-  const needsCheckbox = Boolean(hasTaskToggle);
-
   if (!needsSpan && !needsCheckbox) {
     return baseComponents;
   }
 
   return {
     ...baseComponents,
-    ...(needsSpan
-      ? {
-          span: ({
-            children,
-            'data-md-token': tokenKind,
-            'data-md-token-index': tokenIndexRaw,
-            ...rest
-          }: SpanPropsWithToken) => {
-            if (tokenKind === 'math' && tokenIndexRaw != null) {
-              const math = registries.math[Number(tokenIndexRaw)];
-              if (!math) return null;
-              return <KatexMath tex={math.tex} display={math.display} />;
-            }
-            if (tokenKind === 'member' && tokenIndexRaw != null) {
-              const nickname = registries.mentions[Number(tokenIndexRaw)];
-              if (!nickname) return null;
-              return <MemberMentionChip nickname={nickname} />;
-            }
-            return <span {...rest}>{children}</span>;
-          },
-        }
-      : {}),
-    ...(needsCheckbox
-      ? {
-          input: ({
-            type,
-            checked,
-            disabled: _disabled,
-            'data-task-index': localIndexRaw,
-            ...rest
-          }: InputPropsWithTask) => {
-            if (type === 'checkbox' && localIndexRaw != null) {
-              const globalIndex =
-                registries.taskIndexOffset + Number(localIndexRaw);
-              return (
-                <input
-                  {...rest}
-                  type="checkbox"
-                  checked={Boolean(checked)}
-                  disabled={false}
-                  className="conv-md-task-checkbox is-interactive"
-                  onChange={(event) => {
-                    taskToggleRef?.current?.(globalIndex, event.target.checked);
-                  }}
-                />
-              );
-            }
-            return (
-              <input
-                {...rest}
-                type={type}
-                checked={checked}
-                disabled={_disabled}
-              />
-            );
-          },
-        }
-      : {}),
+    ...(needsSpan ? { span: DynamicTokenSpan } : {}),
+    ...(needsCheckbox ? { input: DynamicTaskInput } : {}),
   };
 }
 
@@ -798,6 +835,7 @@ export function resetMarkdownBlockElementCache(): void {
   markdownBlockElementCache.clear();
   markdownBlockElementCache.resetStats();
   shownStreamingIds.clear();
+  katexHtmlCache.clear();
   resetMermaidSvgCache();
 }
 
@@ -858,22 +896,38 @@ function compileMarkdownBlockElement(
     });
   }
 
+  const needsSpan =
+    withMath.math.length > 0 || withMentions.mentions.length > 0;
+  const needsCheckbox = Boolean(options.hasTaskToggle);
   const components = withBlockDynamicComponents(
     options.baseComponents,
-    {
-      math: withMath.math,
-      mentions: withMentions.mentions,
-      taskIndexOffset: options.taskIndexOffset ?? 0,
-    },
-    options.taskToggleRef,
-    options.hasTaskToggle
+    needsSpan,
+    needsCheckbox
   );
 
-  return renderMarkdownToReactElement(withMentions.text, {
+  const rendered = renderMarkdownToReactElement(withMentions.text, {
     rawHtml: options.rawHtml,
     inlineTokens,
     components,
   });
+
+  if (!needsSpan && !needsCheckbox) {
+    return rendered;
+  }
+
+  return (
+    <BlockDynamicContext.Provider
+      value={{
+        math: withMath.math,
+        mentions: withMentions.mentions,
+        taskIndexOffset: options.taskIndexOffset ?? 0,
+        taskToggleRef: needsCheckbox ? options.taskToggleRef : undefined,
+        hasTaskToggle: needsCheckbox,
+      }}
+    >
+      {rendered}
+    </BlockDynamicContext.Provider>
+  );
 }
 
 function areDisambiguationMapsEqual(

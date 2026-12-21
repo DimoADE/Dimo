@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    cmp::Ordering as CmpOrdering,
+    collections::{BinaryHeap, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -40,37 +41,72 @@ pub struct SearchQuery {
 
 #[derive(Debug, Clone)]
 struct IndexedEntry {
-    path: String,
-    path_lower: String,
-    file_name_lower: String,
-    parent_name_lower: String,
+    /// Stored only when the lowercased relative path differs from the `IndexMap` key.
+    path_lower_override: Option<Box<str>>,
+    file_name_start: u32,
+    parent_start: u32,
+    parent_end: u32,
     is_file: bool,
 }
 
 impl IndexedEntry {
-    fn from_relative(relative: String, is_file: bool) -> Self {
-        let path_lower = relative.to_lowercase();
-        let (parent_name_lower, file_name_lower) = match path_lower.rsplit_once('/') {
-            Some((parent, file)) => {
-                let parent_name = parent
-                    .rsplit_once('/')
-                    .map(|(_, last)| last)
-                    .unwrap_or(parent);
-                (parent_name.to_string(), file.to_string())
+    fn from_relative(relative: &str, is_file: bool) -> Self {
+        let path_lower_override = if relative.is_ascii() {
+            if relative.bytes().any(|b| b.is_ascii_uppercase()) {
+                Some(relative.to_ascii_lowercase().into_boxed_str())
+            } else {
+                None
             }
-            None => (String::new(), path_lower.clone()),
+        } else {
+            let lower = relative.to_lowercase();
+            if lower == relative {
+                None
+            } else {
+                Some(lower.into_boxed_str())
+            }
         };
+
+        let path_lower: &str = path_lower_override.as_deref().unwrap_or(relative);
+        let (parent_start, parent_end, file_name_start) = match path_lower.rfind('/') {
+            Some(slash) => {
+                let parent = &path_lower[..slash];
+                let p_start = parent.rfind('/').map_or(0, |idx| idx + 1);
+                (p_start, slash, slash + 1)
+            }
+            None => (0, 0, 0),
+        };
+
         Self {
-            path: relative,
-            path_lower,
-            file_name_lower,
-            parent_name_lower,
+            path_lower_override,
+            file_name_start: u32::try_from(file_name_start).unwrap_or(u32::MAX),
+            parent_start: u32::try_from(parent_start).unwrap_or(u32::MAX),
+            parent_end: u32::try_from(parent_end).unwrap_or(u32::MAX),
             is_file,
         }
     }
+
+    #[inline]
+    fn path_lower<'a>(&'a self, key: &'a str) -> &'a str {
+        self.path_lower_override.as_deref().unwrap_or(key)
+    }
+
+    #[inline]
+    fn file_name_lower<'a>(&'a self, key: &'a str) -> &'a str {
+        let lower = self.path_lower(key);
+        let start = (self.file_name_start as usize).min(lower.len());
+        &lower[start..]
+    }
+
+    #[inline]
+    fn parent_name_lower<'a>(&'a self, key: &'a str) -> &'a str {
+        let lower = self.path_lower(key);
+        let start = (self.parent_start as usize).min(lower.len());
+        let end = (self.parent_end as usize).clamp(start, lower.len());
+        &lower[start..end]
+    }
 }
 
-type IndexMap = HashMap<String, IndexedEntry>;
+type IndexMap = HashMap<Box<str>, IndexedEntry>;
 
 struct RepoIndex {
     items: Arc<RwLock<IndexMap>>,
@@ -203,13 +239,18 @@ impl FileSearchService {
 
         let index = self.get_or_build_index(canonical_root, mode).await?;
         let query_lower = query.to_lowercase();
+        let items = Arc::clone(&index.items);
 
-        // Fast in-memory fuzzy match (typically <1ms for 10k+ files).
-        let guard = index
-            .items
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Ok(match_entries(&guard, &query_lower))
+        // Offload in-memory fuzzy scan onto a blocking thread so large indexes
+        // (up to 100k entries) never stall Tokio async workers.
+        tokio::task::spawn_blocking(move || {
+            let guard = items
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match_entries(&guard, &query_lower)
+        })
+        .await
+        .map_err(|error| error.to_string())
     }
 
     async fn get_or_build_index(
@@ -261,10 +302,9 @@ fn should_skip_entry_name(name: &str, mode: SearchMode) -> bool {
         return true;
     }
     match mode {
-        SearchMode::Settings => matches!(
-            name,
-            ".git" | "node_modules" | "target" | "dist" | "build"
-        ),
+        SearchMode::Settings => {
+            matches!(name, ".git" | "node_modules" | "target" | "dist" | "build")
+        }
         SearchMode::TaskForm => matches!(name, ".git" | "node_modules" | "target"),
     }
 }
@@ -289,10 +329,7 @@ fn build_repo_index(repo_path: &Path, mode: SearchMode) -> IndexMap {
                 .git_exclude(false);
         }
         SearchMode::TaskForm => {
-            builder
-                .git_ignore(true)
-                .git_global(true)
-                .git_exclude(true);
+            builder.git_ignore(true).git_global(true).git_exclude(true);
         }
     }
 
@@ -339,10 +376,8 @@ fn build_repo_index(repo_path: &Path, mode: SearchMode) -> IndexMap {
             || std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()),
             |ft| ft.is_file(),
         );
-        items.insert(
-            relative_str.clone(),
-            IndexedEntry::from_relative(relative_str, is_file),
-        );
+        let indexed = IndexedEntry::from_relative(&relative_str, is_file);
+        items.insert(relative_str.into_boxed_str(), indexed);
 
         if items.len() >= MAX_INDEX_ENTRIES {
             tracing::debug!(
@@ -376,9 +411,10 @@ fn spawn_index_watcher(
                 Err(_) => {
                     // On watcher error, rebuild cleanly.
                     let root_for_rebuild = watched_root.clone();
-                    if let Ok(rebuilt) =
-                        tokio::task::spawn_blocking(move || build_repo_index(&root_for_rebuild, mode))
-                            .await
+                    if let Ok(rebuilt) = tokio::task::spawn_blocking(move || {
+                        build_repo_index(&root_for_rebuild, mode)
+                    })
+                    .await
                     {
                         *items_arc
                             .write()
@@ -402,46 +438,64 @@ fn spawn_index_watcher(
             }
 
             // Collect raw changed paths and resolve metadata off the async worker thread.
-            let changed_paths: Vec<PathBuf> = events
-                .into_iter()
-                .flat_map(|ev| ev.event.paths)
-                .collect();
+            let changed_paths: Vec<PathBuf> =
+                events.into_iter().flat_map(|ev| ev.event.paths).collect();
             let root_for_delta = watched_root.clone();
-            let deltas = tokio::task::spawn_blocking(move || {
-                compute_incremental_deltas(&root_for_delta, mode, changed_paths)
+            let items_for_delta = Arc::clone(&items_arc);
+            let _ = tokio::task::spawn_blocking(move || {
+                let deltas = compute_incremental_deltas(&root_for_delta, mode, changed_paths);
+                if deltas.is_empty() {
+                    return;
+                }
+                let mut guard = items_for_delta
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                apply_index_deltas(&mut guard, deltas);
             })
             .await;
-
-            let Ok(deltas) = deltas else {
-                continue;
-            };
-            if deltas.is_empty() {
-                continue;
-            }
-
-            let mut guard = items_arc
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for delta in deltas {
-                match delta {
-                    IndexDelta::Upsert(entry) => {
-                        if guard.contains_key(&entry.path) || guard.len() < MAX_INDEX_ENTRIES {
-                            guard.insert(entry.path.clone(), entry);
-                        }
-                    }
-                    IndexDelta::Remove(rel_path) => {
-                        guard.remove(&rel_path);
-                        let dir_prefix = format!("{rel_path}/");
-                        guard.retain(|k, _| !k.starts_with(&dir_prefix));
-                    }
-                }
-            }
         }
     })
 }
 
+fn flush_removed_dir_prefixes(guard: &mut IndexMap, prefixes: &mut Vec<String>) {
+    if prefixes.is_empty() {
+        return;
+    }
+    guard.retain(|k, _| !prefixes.iter().any(|prefix| k.starts_with(prefix.as_str())));
+    prefixes.clear();
+}
+
+fn apply_index_deltas(guard: &mut IndexMap, deltas: Vec<IndexDelta>) {
+    let mut removed_dir_prefixes: Vec<String> = Vec::new();
+    for delta in deltas {
+        match delta {
+            IndexDelta::Upsert { path, entry } => {
+                if !removed_dir_prefixes.is_empty()
+                    && (guard.len() >= MAX_INDEX_ENTRIES
+                        || removed_dir_prefixes
+                            .iter()
+                            .any(|prefix| path.starts_with(prefix.as_str())))
+                {
+                    flush_removed_dir_prefixes(guard, &mut removed_dir_prefixes);
+                }
+                if guard.contains_key(path.as_str()) || guard.len() < MAX_INDEX_ENTRIES {
+                    guard.insert(path.into_boxed_str(), entry);
+                }
+            }
+            IndexDelta::Remove(rel_path) => {
+                let removed = guard.remove(rel_path.as_str());
+                // Skip prefix scans completely when removing a known file key.
+                if removed.is_none_or(|entry| !entry.is_file) {
+                    removed_dir_prefixes.push(format!("{rel_path}/"));
+                }
+            }
+        }
+    }
+    flush_removed_dir_prefixes(guard, &mut removed_dir_prefixes);
+}
+
 enum IndexDelta {
-    Upsert(IndexedEntry),
+    Upsert { path: String, entry: IndexedEntry },
     Remove(String),
 }
 
@@ -468,10 +522,12 @@ fn compute_incremental_deltas(
                     // Verify symlink target is readable without aborting on broken links.
                     if let Ok(target_meta) = std::fs::metadata(&canonical) {
                         if emitted_upserts < MAX_INDEX_ENTRIES {
-                            deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
-                                rel_str,
-                                target_meta.is_file(),
-                            )));
+                            let entry =
+                                IndexedEntry::from_relative(&rel_str, target_meta.is_file());
+                            deltas.push(IndexDelta::Upsert {
+                                path: rel_str,
+                                entry,
+                            });
                             emitted_upserts += 1;
                         }
                     } else {
@@ -479,26 +535,36 @@ fn compute_incremental_deltas(
                     }
                 } else if meta.is_dir() {
                     if emitted_upserts < MAX_INDEX_ENTRIES {
-                        deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
-                            rel_str,
-                            false,
-                        )));
+                        let entry = IndexedEntry::from_relative(&rel_str, false);
+                        deltas.push(IndexDelta::Upsert {
+                            path: rel_str,
+                            entry,
+                        });
                         emitted_upserts += 1;
                     }
                     // Walk newly created or renamed directories so nested files are indexed
                     // even when the OS watcher only emits the top-level directory event.
                     if emitted_upserts < MAX_INDEX_ENTRIES {
                         let remaining_budget = MAX_INDEX_ENTRIES - emitted_upserts;
-                        let nested =
-                            walk_subdirectory_entries(watched_root, &canonical, mode, remaining_budget);
+                        let nested = walk_subdirectory_entries(
+                            watched_root,
+                            &canonical,
+                            mode,
+                            remaining_budget,
+                        );
                         emitted_upserts += nested.len();
-                        deltas.extend(nested.into_iter().map(IndexDelta::Upsert));
+                        deltas.extend(
+                            nested
+                                .into_iter()
+                                .map(|(path, entry)| IndexDelta::Upsert { path, entry }),
+                        );
                     }
                 } else if emitted_upserts < MAX_INDEX_ENTRIES {
-                    deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
-                        rel_str,
-                        meta.is_file(),
-                    )));
+                    let entry = IndexedEntry::from_relative(&rel_str, meta.is_file());
+                    deltas.push(IndexDelta::Upsert {
+                        path: rel_str,
+                        entry,
+                    });
                     emitted_upserts += 1;
                 }
             }
@@ -515,7 +581,7 @@ fn walk_subdirectory_entries(
     dir: &Path,
     mode: SearchMode,
     budget: usize,
-) -> Vec<IndexedEntry> {
+) -> Vec<(String, IndexedEntry)> {
     if budget == 0 {
         return Vec::new();
     }
@@ -529,10 +595,7 @@ fn walk_subdirectory_entries(
                 .git_exclude(false);
         }
         SearchMode::TaskForm => {
-            builder
-                .git_ignore(true)
-                .git_global(true)
-                .git_exclude(true);
+            builder.git_ignore(true).git_global(true).git_exclude(true);
         }
     }
     builder.filter_entry(move |entry| {
@@ -565,7 +628,8 @@ fn walk_subdirectory_entries(
             || std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()),
             |ft| ft.is_file(),
         );
-        out.push(IndexedEntry::from_relative(rel_str, is_file));
+        let entry = IndexedEntry::from_relative(&rel_str, is_file);
+        out.push((rel_str, entry));
         if out.len() >= budget {
             break;
         }
@@ -573,65 +637,111 @@ fn walk_subdirectory_entries(
     out
 }
 
-fn match_entries(items: &IndexMap, query_lower: &str) -> Vec<SearchResult> {
-    let mut results = Vec::new();
+struct RankedMatch<'a> {
+    path: &'a str,
+    is_file: bool,
+    match_type: SearchMatchType,
+    score: i64,
+}
 
-    for entry in items.values() {
-        let Some((match_type, score)) = score_entry(entry, query_lower) else {
+impl PartialEq for RankedMatch<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.score == other.score && self.path == other.path
+    }
+}
+
+impl Eq for RankedMatch<'_> {}
+
+impl Ord for RankedMatch<'_> {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        // Max-heap places the WORST candidate on top so replacing it keeps the
+        // best `MAX_SEARCH_RESULTS` entries in O(N log K) with zero String clones.
+        other
+            .score
+            .cmp(&self.score)
+            .then_with(|| self.path.len().cmp(&other.path.len()))
+            .then_with(|| self.path.cmp(other.path))
+    }
+}
+
+impl PartialOrd for RankedMatch<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn match_entries(items: &IndexMap, query_lower: &str) -> Vec<SearchResult> {
+    let mut top_k: BinaryHeap<RankedMatch<'_>> = BinaryHeap::with_capacity(MAX_SEARCH_RESULTS);
+
+    for (path, entry) in items {
+        let path: &str = path.as_ref();
+        let Some((match_type, score)) = score_entry(path, entry, query_lower) else {
             continue;
         };
-        results.push(SearchResult {
-            path: entry.path.clone(),
+        let candidate = RankedMatch {
+            path,
             is_file: entry.is_file,
             match_type,
             score,
-        });
+        };
+        if top_k.len() < MAX_SEARCH_RESULTS {
+            top_k.push(candidate);
+        } else if let Some(mut worst) = top_k.peek_mut()
+            && candidate < *worst
+        {
+            *worst = candidate;
+        }
     }
 
-    results.sort_by(|left, right| {
-        right
-            .score
-            .cmp(&left.score)
-            .then_with(|| left.path.len().cmp(&right.path.len()))
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    results.truncate(MAX_SEARCH_RESULTS);
-    results
+    // `into_sorted_vec` returns ascending `Ord` order = best-to-worst.
+    top_k
+        .into_sorted_vec()
+        .into_iter()
+        .map(|m| SearchResult {
+            path: m.path.to_owned(),
+            is_file: m.is_file,
+            match_type: m.match_type,
+            score: m.score,
+        })
+        .collect()
 }
 
-fn score_entry(entry: &IndexedEntry, query: &str) -> Option<(SearchMatchType, i64)> {
+fn score_entry(path: &str, entry: &IndexedEntry, query: &str) -> Option<(SearchMatchType, i64)> {
+    let file_name_lower = entry.file_name_lower(path);
     // 1. Filename matches (highest priority)
-    if entry.file_name_lower == query {
+    if file_name_lower == query {
         return Some((SearchMatchType::FileName, 2000));
     }
-    if entry.file_name_lower.starts_with(query) {
-        let len_bonus = 100i64.saturating_sub(entry.file_name_lower.len() as i64).max(0);
+    if file_name_lower.starts_with(query) {
+        let len_bonus = 100i64.saturating_sub(file_name_lower.len() as i64).max(0);
         return Some((SearchMatchType::FileName, 1500 + len_bonus));
     }
-    if let Some(pos) = entry.file_name_lower.find(query) {
+    if let Some(pos) = file_name_lower.find(query) {
         let pos_bonus = 100i64.saturating_sub(pos as i64).max(0);
         return Some((SearchMatchType::FileName, 1000 + pos_bonus));
     }
-    if let Some(fuzzy) = fuzzy_subsequence_score(&entry.file_name_lower, query) {
+    if let Some(fuzzy) = fuzzy_subsequence_score(file_name_lower, query) {
         return Some((SearchMatchType::FileName, 500 + fuzzy));
     }
 
     // 2. Immediate parent directory matches
-    if !entry.parent_name_lower.is_empty() {
-        if entry.parent_name_lower.contains(query) {
+    let parent_name_lower = entry.parent_name_lower(path);
+    if !parent_name_lower.is_empty() {
+        if parent_name_lower.contains(query) {
             return Some((SearchMatchType::DirectoryName, 300));
         }
-        if let Some(fuzzy) = fuzzy_subsequence_score(&entry.parent_name_lower, query) {
+        if let Some(fuzzy) = fuzzy_subsequence_score(parent_name_lower, query) {
             return Some((SearchMatchType::DirectoryName, 200 + fuzzy.min(99)));
         }
     }
 
     // 3. Full relative path matches
-    if let Some(pos) = entry.path_lower.find(query) {
+    let path_lower = entry.path_lower(path);
+    if let Some(pos) = path_lower.find(query) {
         let pos_bonus = 50i64.saturating_sub(pos as i64).max(0);
         return Some((SearchMatchType::FullPath, 100 + pos_bonus));
     }
-    if let Some(fuzzy) = fuzzy_subsequence_score(&entry.path_lower, query) {
+    if let Some(fuzzy) = fuzzy_subsequence_score(path_lower, query) {
         return Some((SearchMatchType::FullPath, 1 + fuzzy.min(98)));
     }
 
@@ -797,10 +907,8 @@ mod tests {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &self.0,
-                        std::fs::Permissions::from_mode(0o755),
-                    );
+                    let _ =
+                        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
                 }
             }
         }
@@ -856,8 +964,11 @@ mod tests {
         // Newly created / renamed directory must be walked incrementally to index nested files.
         let moved_dir = canonical_root.join("packages").join("newly_moved");
         std::fs::create_dir_all(moved_dir.join("nested")).expect("mkdir moved");
-        std::fs::write(moved_dir.join("nested").join("deep_widget.ts"), "export {};")
-            .expect("write nested file");
+        std::fs::write(
+            moved_dir.join("nested").join("deep_widget.ts"),
+            "export {};",
+        )
+        .expect("write nested file");
         let deltas = super::compute_incremental_deltas(
             &canonical_root,
             SearchMode::TaskForm,
@@ -866,7 +977,8 @@ mod tests {
         assert!(
             deltas.iter().any(|d| matches!(
                 d,
-                super::IndexDelta::Upsert(e) if e.path == "packages/newly_moved/nested/deep_widget.ts" && e.is_file
+                super::IndexDelta::Upsert { path, entry }
+                    if path == "packages/newly_moved/nested/deep_widget.ts" && entry.is_file
             )),
             "directory delta must walk and index nested files"
         );

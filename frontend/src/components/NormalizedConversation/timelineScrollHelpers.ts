@@ -2,11 +2,17 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  type ForwardedRef,
   type MutableRefObject,
   type RefObject,
 } from 'react';
+import type { ContextCompactPresentation } from '@/components/NormalizedConversation/MessageTurnView';
 import { isGoalToolUse } from '@/components/NormalizedConversation/tools/GoalToolCall';
-import type { ConversationTimelineItem } from '@/features/conversation/conversationStore';
+import type {
+  ConversationTimelineItem,
+  ConversationTimelineTurn,
+} from '@/features/conversation/conversationStore';
+import type { ConversationMessageNavEntry } from './thread/messageNavEntries';
 import {
   CONVERSATION_PORTAL_REATTACHED_EVENT,
   CONVERSATION_SCROLL_TO_GOAL_EVENT,
@@ -26,6 +32,7 @@ import {
   measureScrollMargin,
   remeasureMountedVirtualRows,
   virtualListHeightPx,
+  type VirtualizedListRef,
 } from '@/components/logs/VirtualizedList';
 import {
   dimoTurnIdFromTimelineRowId,
@@ -622,4 +629,108 @@ export function restoreTimelineScrollPositionAfterReveal(
     }
   }
   return true;
+}
+
+export type UseTimelineScrollControllerProps = {
+  ref: ForwardedRef<VirtualizedListRef>;
+  panelRef: RefObject<HTMLDivElement | null>;
+  sessionId: string | null;
+  timeline: ConversationTimelineTurn[];
+  timelineItems: ConversationTimelineItem[];
+  navEntries: ConversationMessageNavEntry[];
+  sideRowsLength: number;
+  hasEarlier: boolean;
+  loadOlder: () => Promise<void>;
+  olderTurnsPrependEpoch: number;
+  collapseProcess: boolean;
+  hideThinking: boolean;
+  contextCompactByRowKey: Map<string, ContextCompactPresentation | null>;
+  scrollBehavior: ScrollBehavior;
+  onAtBottomChange?: (isAtBottom: boolean) => void;
+  surfaceActive?: boolean;
+  isLoadingSkeleton?: boolean;
+};
+
+export type TimelineRemeasureSnapshot = {
+  sessionId: string | null;
+  entryCount: number;
+  virtualStartIndex: number;
+  virtualEndIndex: number;
+  virtualStartOffset: number | undefined;
+  scrollMargin: number;
+  firstEntryKey: string | null;
+  lastEntryKey: string | null;
+  expandableRevision: number;
+  scopedProcessExpandableSignature: string;
+  olderTurnsPrependEpoch: number;
+  revealEpoch: number;
+  collapseProcess: boolean;
+  hideThinking: boolean;
+  winHeight: number;
+  tailHeight: number;
+};
+
+export function isTailOnlyStreamingRemeasure(
+  prev: TimelineRemeasureSnapshot | null,
+  next: TimelineRemeasureSnapshot
+): boolean {
+  if (prev === null || next.entryCount <= 0) {
+    return false;
+  }
+  const lastIndex = next.entryCount - 1;
+  return (
+    next.virtualEndIndex === lastIndex &&
+    prev.sessionId === next.sessionId &&
+    prev.entryCount === next.entryCount &&
+    prev.virtualStartIndex === next.virtualStartIndex &&
+    prev.virtualEndIndex === next.virtualEndIndex &&
+    prev.virtualStartOffset === next.virtualStartOffset &&
+    prev.scrollMargin === next.scrollMargin &&
+    prev.firstEntryKey === next.firstEntryKey &&
+    prev.lastEntryKey === next.lastEntryKey &&
+    prev.expandableRevision === next.expandableRevision &&
+    prev.scopedProcessExpandableSignature ===
+      next.scopedProcessExpandableSignature &&
+    prev.olderTurnsPrependEpoch === next.olderTurnsPrependEpoch &&
+    prev.revealEpoch === next.revealEpoch &&
+    prev.collapseProcess === next.collapseProcess &&
+    prev.hideThinking === next.hideThinking
+  );
+}
+
+export function remeasureVirtualRowsForUpdate(
+  list: HTMLElement,
+  resizeItem: (index: number, size: number) => void,
+  prev: TimelineRemeasureSnapshot | null,
+  next: TimelineRemeasureSnapshot
+): number {
+  const lastIndex = next.entryCount - 1;
+  const tailNode =
+    next.entryCount > 0
+      ? list.querySelector<HTMLElement>(
+          `:scope > [data-index="${lastIndex}"], :scope > * > [data-index="${lastIndex}"]`
+        )
+      : null;
+  const tailHeight = tailNode ? tailNode.offsetHeight : 0;
+  if (
+    tailNode &&
+    prev !== null &&
+    isTailOnlyStreamingRemeasure(prev, next) &&
+    prev.tailHeight > 1 &&
+    prev.winHeight > 0 &&
+    next.winHeight > 0
+  ) {
+    const winDelta = next.winHeight - prev.winHeight;
+    const tailDelta = tailHeight - prev.tailHeight;
+    // Only skip full remeasure when the entire window height delta is explained
+    // by the tail row; any non-tail row growth/shrink falls through to full remeasure.
+    if (Math.abs(winDelta - tailDelta) <= 1) {
+      if (tailHeight > 1) {
+        resizeItem(lastIndex, tailHeight);
+      }
+      return tailHeight;
+    }
+  }
+  remeasureMountedVirtualRows(list, resizeItem);
+  return tailHeight;
 }

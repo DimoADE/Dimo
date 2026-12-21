@@ -507,7 +507,7 @@ impl OfficialMcpRuntime {
         let token = token_slot.clone().unwrap_or_default();
         bindings.push(OfficialMcpBinding {
             plugin_id: HOST_MULTI_AGENT_ID.to_owned(),
-            binary_id: "dimo-mcp".to_owned(),
+            binary_id: "dimo".to_owned(),
             product: "delegation".to_owned(),
             features: 0,
             token,
@@ -1080,7 +1080,7 @@ pub fn host_collaboration_mcp_row(
 ) -> PluginMcpPluginStatus {
     let connection = if !enabled {
         "disabled"
-    } else if !binary_runnable("dimo-mcp") {
+    } else if !binary_runnable("dimo") {
         "unavailable"
     } else {
         "running"
@@ -1159,7 +1159,7 @@ fn plugin_mcp_row(
                 .get("managedRuntime")
                 .and_then(|value| value.get("binaryId"))
                 .and_then(Value::as_str)
-                .unwrap_or("dimo-mcp");
+                .unwrap_or("dimo");
             needs_binary = Some(binary_id.to_owned());
         }
         servers.push(PluginMcpServerStatus {

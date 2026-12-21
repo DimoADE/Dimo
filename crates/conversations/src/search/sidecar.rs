@@ -946,13 +946,56 @@ fn spawn_debounced_writer(
     });
 }
 
+fn deduplicate_sidecar_ops(ops: &[SearchWriteOp]) -> Vec<usize> {
+    let mut keep = Vec::with_capacity(ops.len());
+    let mut conv_barrier: HashSet<Uuid> = HashSet::new();
+    let mut seen_rows: HashSet<(Uuid, &str)> = HashSet::new();
+
+    for (idx, op) in ops.iter().enumerate().rev() {
+        match op {
+            SearchWriteOp::UpsertRow {
+                conversation_id,
+                row_id,
+                ..
+            }
+            | SearchWriteOp::DeleteRow {
+                conversation_id,
+                row_id,
+            } => {
+                if conv_barrier.contains(conversation_id) {
+                    continue;
+                }
+                if seen_rows.insert((*conversation_id, row_id.as_str())) {
+                    keep.push(idx);
+                }
+            }
+            SearchWriteOp::DeleteConversation { conversation_id }
+            | SearchWriteOp::ReplaceConversation {
+                conversation_id, ..
+            } => {
+                if conv_barrier.insert(*conversation_id) {
+                    keep.push(idx);
+                }
+            }
+            SearchWriteOp::Flush(_) | SearchWriteOp::Shutdown => {}
+        }
+    }
+
+    keep.reverse();
+    keep
+}
+
 async fn commit_sidecar_ops(
     pool: &SqlitePool,
     ops: &[SearchWriteOp],
 ) -> Result<(), sqlx::Error> {
+    let effective_indices = deduplicate_sidecar_ops(ops);
+    if effective_indices.is_empty() {
+        return Ok(());
+    }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    for op in ops {
-        match op {
+    for idx in effective_indices {
+        match &ops[idx] {
             SearchWriteOp::UpsertRow {
                 conversation_id,
                 row_id,
@@ -1239,5 +1282,40 @@ fn quarantine_or_remove_sidecar_files(sidecar_path: &Path) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::*;
+
+    fn upsert(conversation_id: Uuid, row_id: &str, text: &str) -> SearchWriteOp {
+        SearchWriteOp::UpsertRow {
+            conversation_id,
+            row_id: row_id.to_string(),
+            role: "assistant".to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn deduplicate_sidecar_ops_keeps_last_effective_op_and_respects_conversation_barriers() {
+        let c1 = Uuid::new_v4();
+        let c2 = Uuid::new_v4();
+        let ops = vec![
+            upsert(c1, "r1", "v1"),
+            upsert(c1, "r1", "v2"),
+            upsert(c2, "r1", "other"),
+            SearchWriteOp::DeleteConversation { conversation_id: c1 },
+            upsert(c1, "r1", "v3"),
+            upsert(c1, "r1", "v4"),
+            SearchWriteOp::DeleteRow {
+                conversation_id: c2,
+                row_id: "r1".to_string(),
+            },
+        ];
+
+        let kept = deduplicate_sidecar_ops(&ops);
+        assert_eq!(kept, vec![3, 5, 6]);
     }
 }

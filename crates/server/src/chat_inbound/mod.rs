@@ -6,9 +6,10 @@ use std::{
         Arc, Mutex as StdMutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+use agents::{ContentBlock, ConversationTimelineRow, TimelineRow, TurnRole};
 use api_types::{
     bot_v2::{
         BotHostEvent, BotItemPriority, BotItemSourceKind, BotItemStatus, BotRecord, BotStatus,
@@ -25,7 +26,6 @@ use bots::{
     },
     items::{BotItemService, SqliteBotItemService},
 };
-use agents::{ContentBlock, ConversationTimelineRow, TimelineRow, TurnRole};
 use chrono::Utc;
 use conversations::ConversationContext;
 use db::models::{
@@ -123,7 +123,7 @@ async fn dispatch_inbound_im_reply(
     reply
 }
 
-const RECONCILE_SECS: u64 = 5;
+const RECONCILE_SECS: u64 = 30;
 const SETTINGS_SECTION: &str = "chat_channels";
 pub(crate) const DEFAULT_WEIXIN_ILINK_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 
@@ -370,7 +370,7 @@ fn reconcile_notify() -> &'static tokio::sync::Notify {
 
 /// Wakes the inbound IM reconciler immediately after channel or Bot IM connector binding changes.
 pub fn notify_chat_inbound_reconcile() {
-    reconcile_notify().notify_waiters();
+    reconcile_notify().notify_one();
 }
 
 pub(crate) fn set_connection_state(channel_id: &str, state: &str) {
@@ -396,7 +396,7 @@ pub fn connect_chat_channel(channel_id: &str) {
         paused.remove(channel_id);
     }
     set_connection_state(channel_id, "connecting");
-    reconcile_notify().notify_waiters();
+    reconcile_notify().notify_one();
 }
 
 pub fn disconnect_chat_channel(channel_id: &str) {
@@ -413,7 +413,7 @@ pub fn disconnect_chat_channel(channel_id: &str) {
         paused.insert(channel_id.to_string());
     }
     set_connection_state(channel_id, "disconnected");
-    reconcile_notify().notify_waiters();
+    reconcile_notify().notify_one();
 }
 
 fn is_paused(channel_id: &str) -> bool {
@@ -454,11 +454,14 @@ impl Drop for RunningChannel {
 
 /// Start Telegram / Feishu / QQ inbound loops against the current Host.
 pub fn start_chat_inbound(pool: SqlitePool, conversations: ConversationContext) -> JoinHandle<()> {
+    let read_pool = conversations.deployment.db().reader().as_pool().clone();
     tokio::spawn(async move {
         let mut running: HashMap<String, RunningChannel> = HashMap::new();
         let mut last_daily_report = String::new();
+        let mut store_cache = CachedChannelStore::default();
         loop {
-            if let Ok(targets) = inbound_targets(&pool).await {
+            let store = load_store_cached(&mut store_cache).await;
+            if let Ok(targets) = inbound_targets_with_store(&read_pool, store.as_ref()).await {
                 let desired = targets
                     .iter()
                     .map(|target| target.channel_id.clone())
@@ -505,7 +508,7 @@ pub fn start_chat_inbound(pool: SqlitePool, conversations: ConversationContext) 
                     }
                 }
             }
-            if let Ok(store) = load_store().await {
+            if let Some(store) = store {
                 let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
                 if stamp != last_daily_report {
                     for channel in store.channels.iter().filter(|channel| channel.enabled) {
@@ -516,7 +519,7 @@ pub fn start_chat_inbound(pool: SqlitePool, conversations: ConversationContext) 
                             .unwrap_or(false);
                         let time = config_str(&channel.config, "daily_report_time");
                         if enabled && !time.is_empty() && stamp.ends_with(&time) {
-                            let summary = today_conversations(&pool).await;
+                            let summary = today_conversations(&read_pool).await;
                             let tokens =
                                 load_channel_tokens(std::slice::from_ref(&channel.id)).await;
                             let token = tokens.get(&channel.id);
@@ -657,9 +660,8 @@ fn push_inbound_target_for_channel(
         }
         "weixin" => {
             let mode = config_str(&config, "mode").to_ascii_lowercase();
-            let use_ilink = mode.is_empty()
-                || mode == "ilink"
-                || !config_str(&config, "base_url").is_empty();
+            let use_ilink =
+                mode.is_empty() || mode == "ilink" || !config_str(&config, "base_url").is_empty();
             if !use_ilink {
                 tracing::info!(
                     channel_id = %channel_id,
@@ -746,40 +748,57 @@ fn push_inbound_target_for_channel(
     }
 }
 
-async fn inbound_targets(pool: &SqlitePool) -> Result<Vec<InboundTarget>, String> {
+#[allow(dead_code)]
+async fn inbound_targets(read_pool: &SqlitePool) -> Result<Vec<InboundTarget>, String> {
+    let store = load_store().await.ok();
+    inbound_targets_with_store(read_pool, store.as_ref()).await
+}
+
+async fn inbound_targets_with_store(
+    read_pool: &SqlitePool,
+    store: Option<&ChatChannelStore>,
+) -> Result<Vec<InboundTarget>, String> {
     let mut targets = Vec::new();
     let mut seen_ids = HashSet::new();
 
-    if let Ok(store) = load_store().await {
+    if let Some(store) = store {
         let ids = store
             .channels
             .iter()
             .map(|channel| channel.id.clone())
             .collect::<Vec<_>>();
-        let tokens = load_channel_tokens(&ids).await;
-        for channel in store.channels.into_iter().filter(|channel| channel.enabled) {
+        let tokens = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            load_channel_tokens(&ids).await
+        };
+        for channel in store.channels.iter().filter(|channel| channel.enabled) {
             let token = tokens
                 .get(&channel.id)
                 .cloned()
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| config_token(&channel.config));
-            let kind = channel.kind.clone();
-            let _ = channel.webhook_url;
+            let _ = &channel.webhook_url;
             push_inbound_target_for_channel(
                 &mut targets,
                 &mut seen_ids,
-                channel.id,
-                kind.as_str(),
+                channel.id.clone(),
+                channel.kind.as_str(),
                 token,
-                channel.config,
+                channel.config.clone(),
             );
         }
     }
 
     if let Ok(bindings) =
-        BotConnectorBindingDb::list_enabled_by_kind(pool, ConnectorBindingKind::ImChannel).await
+        BotConnectorBindingDb::list_enabled_by_kind(read_pool, ConnectorBindingKind::ImChannel)
+            .await
     {
-        let vault = chat_notify::default_im_credential_vault().await;
+        let vault = if bindings.is_empty() {
+            None
+        } else {
+            chat_notify::default_im_credential_vault().await
+        };
         for binding in bindings {
             let mut config = binding.config_json.clone();
             let mut kind = binding_str(&config, &["platform", "provider", "kind", "channelKind"])
@@ -788,7 +807,7 @@ async fn inbound_targets(pool: &SqlitePool) -> Result<Vec<InboundTarget>, String
             if kind.is_empty()
                 && let Some(account_id) = binding.account_id.as_deref()
                 && let Ok(Some(account)) =
-                    db::models::bot_v2::ConnectorAccountDb::get_by_id(pool, account_id).await
+                    db::models::bot_v2::ConnectorAccountDb::get_by_id(read_pool, account_id).await
             {
                 kind = normalize_im_channel_kind(&account.provider);
             }
@@ -807,7 +826,7 @@ async fn inbound_targets(pool: &SqlitePool) -> Result<Vec<InboundTarget>, String
                 .unwrap_or_else(|| format!("bot-im:{}:{}", binding.owner_id, binding.binding_id));
 
             let creds = chat_notify::resolve_im_credentials(
-                pool,
+                read_pool,
                 vault.as_deref(),
                 binding.account_id.as_deref(),
                 Some(&channel_id),
@@ -953,6 +972,32 @@ pub async fn post_event_webhooks(event: &str, body: &str) {
     }
 }
 
+#[derive(Default)]
+struct CachedChannelStore {
+    stamp: Option<(Option<SystemTime>, u64)>,
+    store: Option<ChatChannelStore>,
+}
+
+async fn load_store_cached(cache: &mut CachedChannelStore) -> Option<ChatChannelStore> {
+    let path = utils::assets::settings_path();
+    let stamp = match tokio::fs::metadata(&path).await {
+        Ok(meta) => Some((meta.modified().ok(), meta.len())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return load_store().await.ok(),
+    };
+    if cache.store.is_some() && cache.stamp == stamp {
+        return cache.store.clone();
+    }
+    let loaded = if stamp.is_none() {
+        Some(ChatChannelStore::default())
+    } else {
+        load_store().await.ok()
+    };
+    cache.stamp = stamp;
+    cache.store = loaded.clone();
+    loaded
+}
+
 async fn load_store() -> Result<ChatChannelStore, String> {
     let path = utils::assets::settings_path();
     match services::services::settings_store::read_section(&path, SETTINGS_SECTION)
@@ -991,7 +1036,6 @@ mod tests;
 use receivers::*;
 #[allow(unused_imports)]
 use routing::*;
-
 #[allow(unused_imports)]
 pub use routing::{
     ImReplyRouteContext, InboundImMessage, InboundImRouteOutcome, ResolvedImTarget,

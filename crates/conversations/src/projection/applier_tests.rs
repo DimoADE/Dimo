@@ -894,6 +894,7 @@ async fn append_batch_isolates_savepoint_item_failure_and_commits_siblings() {
             raw_json: None,
             idempotency_key: None,
             checkpoint_update: None,
+            parsed_event: None,
         },
         super::BatchConversationEvent {
             id: Uuid::new_v4(),
@@ -908,6 +909,7 @@ async fn append_batch_isolates_savepoint_item_failure_and_commits_siblings() {
             raw_json: None,
             idempotency_key: None,
             checkpoint_update: None,
+            parsed_event: None,
         },
         super::BatchConversationEvent {
             id: Uuid::new_v4(),
@@ -922,6 +924,7 @@ async fn append_batch_isolates_savepoint_item_failure_and_commits_siblings() {
             raw_json: None,
             idempotency_key: None,
             checkpoint_update: None,
+            parsed_event: None,
         },
     ];
 
@@ -1086,4 +1089,143 @@ async fn incremental_projection_matches_full_fold_and_emits_tombstones_on_trunca
         retry_ev.sequence > delta.tombstones[0].deleted_sequence,
         "post-truncate sequence must never regress"
     );
+}
+
+#[tokio::test]
+async fn append_batch_single_item_failure_rolls_back_without_savepoint_and_tracks_total_rows() {
+    let pool = setup_pool().await;
+    let (conversation_id, turn_id) = seed_turn(&pool).await;
+
+    let user_event = ConversationEvent::UserTurnCreated {
+        blocks: vec![ConversationInputBlock::Text {
+            text: "single item ok".into(),
+        }],
+        workflow_refs: Vec::new(),
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
+    };
+    let ok_item = super::BatchConversationEvent {
+        id: Uuid::new_v4(),
+        conversation_id,
+        turn_id: Some(turn_id),
+        binding_id: None,
+        connection_id: None,
+        prompt_id: None,
+        source: "user".into(),
+        event_kind: "user_turn_created".into(),
+        normalized_json: serde_json::to_string(&user_event).unwrap(),
+        raw_json: None,
+        idempotency_key: None,
+        checkpoint_update: None,
+        parsed_event: Some(std::sync::Arc::new(user_event)),
+    };
+    let ok_outcome = ConversationEventAppender::append_batch(&pool, &[ok_item])
+        .await
+        .expect("single-item batch commits");
+    assert_eq!(ok_outcome.committed.len(), 1);
+    assert!(ok_outcome.failed.is_empty());
+
+    let snap_after_user =
+        db::models::conversation_snapshot::ConversationProjectionSnapshotRecord::find(
+            &pool,
+            conversation_id,
+        )
+        .await
+        .unwrap()
+        .expect("snapshot after user turn");
+    let count_after_user =
+        db::models::conversation_timeline_row::ConversationTimelineRowRecord::count(
+            &pool,
+            conversation_id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap_after_user.total_rows, count_after_user);
+
+    // Single-item failure (reordering a missing input fails inside ConversationStateApplier
+    // after insert_conversation_event) must roll back the outer transaction cleanly.
+    let bad_event = ConversationEvent::ConversationInput {
+        event: agents::ConversationInputEvent::Reordered {
+            input_id: Uuid::new_v4(),
+            revision: 2,
+            sort_key: 10,
+        },
+    };
+    let bad_item = super::BatchConversationEvent {
+        id: Uuid::new_v4(),
+        conversation_id,
+        turn_id: None,
+        binding_id: None,
+        connection_id: None,
+        prompt_id: None,
+        source: "user".into(),
+        event_kind: "conversation_input".into(),
+        normalized_json: serde_json::to_string(&bad_event).unwrap(),
+        raw_json: None,
+        idempotency_key: None,
+        checkpoint_update: None,
+        parsed_event: Some(std::sync::Arc::new(bad_event)),
+    };
+    let bad_outcome = ConversationEventAppender::append_batch(&pool, &[bad_item])
+        .await
+        .expect("single-item failure surfaces in outcome.failed");
+    assert!(bad_outcome.committed.is_empty());
+    assert_eq!(bad_outcome.failed.len(), 1);
+    assert_eq!(bad_outcome.failed[0].0, 0);
+
+    // The rolled-back event must not have persisted in conversation_events.
+    let events = ConversationEventRecord::events_since(&pool, conversation_id, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+
+    // Subsequent single-item streaming updates reuse the incremental total_rows tracker accurately.
+    for delta in ["hello ", "world"] {
+        let ev = ConversationEvent::AssistantTextDelta {
+            text: delta.into(),
+            message_id: None,
+        };
+        let item = super::BatchConversationEvent {
+            id: Uuid::new_v4(),
+            conversation_id,
+            turn_id: Some(turn_id),
+            binding_id: None,
+            connection_id: None,
+            prompt_id: None,
+            source: "acp".into(),
+            event_kind: "assistant_text_delta".into(),
+            normalized_json: serde_json::to_string(&ev).unwrap(),
+            raw_json: None,
+            idempotency_key: None,
+            checkpoint_update: None,
+            parsed_event: Some(std::sync::Arc::new(ev)),
+        };
+        let out = ConversationEventAppender::append_batch(&pool, &[item])
+            .await
+            .unwrap();
+        assert_eq!(out.committed.len(), 1);
+    }
+
+    let snap_final = db::models::conversation_snapshot::ConversationProjectionSnapshotRecord::find(
+        &pool,
+        conversation_id,
+    )
+    .await
+    .unwrap()
+    .expect("snapshot after streaming");
+    let count_final = db::models::conversation_timeline_row::ConversationTimelineRowRecord::count(
+        &pool,
+        conversation_id,
+    )
+    .await
+    .unwrap();
+    let open = crate::ConversationProjector::project_open(&pool, conversation_id, 16)
+        .await
+        .expect("project_open");
+    let full = crate::ConversationProjector::project(&pool, conversation_id)
+        .await
+        .expect("project full");
+    assert_eq!(snap_final.total_rows, count_final);
+    assert_eq!(count_final as usize, full.rows.len());
+    assert_eq!(open.timeline.rows, full.rows);
 }

@@ -853,6 +853,7 @@ pub async fn prepare_checkpoint_file_changes<D: Deployment + ?Sized>(
         raw_json: Some(diff_summary_json),
         idempotency_key: Some(idempotency_key),
         checkpoint_update: Some(metadata.clone()),
+        parsed_event: Some(std::sync::Arc::new(event.clone())),
     };
 
     Ok(Some(PreparedCheckpointFileChanges {

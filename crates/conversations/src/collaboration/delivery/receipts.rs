@@ -1282,6 +1282,7 @@ mod tests {
             steerer: None,
             input_edit_locks: None,
             space_changed: None,
+            read_pool: None,
         };
 
         let result = post_to_space_with(

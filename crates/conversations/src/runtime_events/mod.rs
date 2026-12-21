@@ -94,6 +94,7 @@ enum PendingBatchEntry {
     },
     Mapped {
         mapped: Box<MappedConversationEventRecord>,
+        event: Arc<ConversationEvent>,
         batch_event: BatchConversationEvent,
     },
 }
@@ -114,10 +115,9 @@ impl PendingBatchEntry {
         }
     }
 
-    fn typed_event(&self) -> &ConversationEvent {
+    fn typed_event_arc(&self) -> &Arc<ConversationEvent> {
         match self {
-            Self::CheckpointFileChange { event, .. } => event.as_ref(),
-            Self::Mapped { mapped, .. } => &mapped.event,
+            Self::CheckpointFileChange { event, .. } | Self::Mapped { event, .. } => event,
         }
     }
 }
@@ -466,7 +466,7 @@ impl ConversationAgentEventRecorder {
             );
             return Ok(None);
         }
-        attach_cached_plan_usage(&self.pool, conversation_id, &mut event).await;
+        attach_cached_plan_usage(&self.read_pool, conversation_id, &mut event).await;
 
         if let AgentEvent::SessionLinked {
             acp_session_id,
@@ -578,18 +578,26 @@ impl ConversationAgentEventRecorder {
             if self.observe_space_mid_turn(&mapped) {
                 streaming_updated_conversations.insert(mapped.conversation_id);
             }
-            if let ConversationEvent::RawDiagnosticRecorded { label, payload } = &mapped.event {
-                tracing::debug!(
-                    conversation_id = %mapped.conversation_id,
-                    label = %label,
-                    "skipping SQLite persistence for raw_diagnostic_recorded"
-                );
-                if should_publish_unpersisted_diagnostic(label, payload.as_ref())
-                    && let Some(publisher) = &self.event_publisher
-                {
+            if matches!(
+                mapped.event,
+                ConversationEvent::RawDiagnosticRecorded { .. }
+            ) {
+                let should_publish = match &mapped.event {
+                    ConversationEvent::RawDiagnosticRecorded { label, payload } => {
+                        tracing::debug!(
+                            conversation_id = %mapped.conversation_id,
+                            label = %label,
+                            "skipping SQLite persistence for raw_diagnostic_recorded"
+                        );
+                        should_publish_unpersisted_diagnostic(label, payload.as_ref())
+                    }
+                    _ => false,
+                };
+                if should_publish && let Some(publisher) = &self.event_publisher {
                     let normalized_json = serde_json::to_string(&mapped.event)?;
                     let record = ephemeral_record(&mapped, &normalized_json);
-                    publisher.publish_unpersisted(&record).await;
+                    let typed = crate::TypedLiveEvent::new(record, Arc::new(mapped.event));
+                    publisher.publish_unpersisted_typed(&typed).await;
                 }
                 continue;
             }
@@ -597,7 +605,8 @@ impl ConversationAgentEventRecorder {
             if is_unpersisted_conversation_event(&mapped.event) {
                 if let Some(publisher) = &self.event_publisher {
                     let record = ephemeral_record(&mapped, &normalized_json);
-                    publisher.publish_unpersisted(&record).await;
+                    let typed = crate::TypedLiveEvent::new(record, Arc::new(mapped.event));
+                    publisher.publish_unpersisted_typed(&typed).await;
                 }
                 continue;
             }
@@ -623,9 +632,14 @@ impl ConversationAgentEventRecorder {
                         .await?
             {
                 match prepared.event {
-                    Some((file_ev, file_batch_ev)) => {
+                    Some((file_ev, mut file_batch_ev)) => {
+                        let event = file_batch_ev
+                            .parsed_event
+                            .clone()
+                            .unwrap_or_else(|| Arc::new(file_ev));
+                        file_batch_ev.parsed_event = Some(Arc::clone(&event));
                         entries.push(PendingBatchEntry::CheckpointFileChange {
-                            event: Arc::new(file_ev),
+                            event,
                             batch_event: file_batch_ev,
                         });
                     }
@@ -635,14 +649,17 @@ impl ConversationAgentEventRecorder {
                 }
             }
 
+            let event_arc = Arc::new(mapped.event.clone());
             let batch_event = batch_event_from_mapped(
                 &mapped,
                 normalized_json,
                 mapped.turn_id,
                 checkpoint_update,
+                Some(Arc::clone(&event_arc)),
             );
             entries.push(PendingBatchEntry::Mapped {
                 mapped: Box::new(mapped),
+                event: event_arc,
                 batch_event,
             });
         }
@@ -712,28 +729,35 @@ impl ConversationAgentEventRecorder {
 
             // Phase 3 (post-`COMMIT`): plugin runtime event notifications, single batched live
             // row-op publish, and async collaboration/completion side effects.
-            let mut committed_records: Vec<ConversationEventRecord> =
+            let mut typed_events: Vec<crate::TypedLiveEvent> =
                 Vec::with_capacity(committed_pairs.len());
             for (entry_idx, record) in &committed_pairs {
                 let entry = &entries[*entry_idx];
+                let event_arc = if record.normalized_json == entry.batch_event().normalized_json {
+                    Arc::clone(entry.typed_event_arc())
+                } else {
+                    serde_json::from_str::<ConversationEvent>(&record.normalized_json)
+                        .map(Arc::new)
+                        .unwrap_or_else(|_| Arc::clone(entry.typed_event_arc()))
+                };
                 let durable = ConversationEventEnvelope {
                     id: record.id,
                     conversation_id: record.conversation_id,
                     turn_id: record.turn_id,
                     sequence: record.sequence,
                     source: record.source.clone(),
-                    event: entry.typed_event().clone(),
+                    event: (*event_arc).clone(),
                     created_at: record.created_at,
                 };
                 crate::service::emit_runtime_event(&durable, entry.emit_kind());
                 batch.events.push(durable);
-                committed_records.push(record.clone());
+                typed_events.push(crate::TypedLiveEvent::new(record.clone(), event_arc));
             }
 
             if let Some(publisher) = &self.event_publisher
-                && !committed_records.is_empty()
+                && !typed_events.is_empty()
             {
-                publisher.publish_batch(&committed_records).await;
+                publisher.publish_typed_batch(&typed_events).await;
             }
 
             for (entry_idx, _record) in committed_pairs {
@@ -750,12 +774,12 @@ impl ConversationAgentEventRecorder {
         }
 
         if !streaming_updated_conversations.is_empty() {
-            let pool = self.pool.clone();
+            let read_pool = self.read_pool.clone();
             let delivery_ctx = self.delivery_context();
             tokio::spawn(async move {
                 for conversation_id in streaming_updated_conversations {
                     crate::collaboration::notify_space_turn_streaming(
-                        &pool,
+                        &read_pool,
                         conversation_id,
                         &delivery_ctx,
                     )

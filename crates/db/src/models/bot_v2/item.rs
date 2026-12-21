@@ -68,12 +68,11 @@ impl TryFrom<BotItemSqlRow> for BotItemRecord {
     type Error = BotV2DbError;
 
     fn try_from(row: BotItemSqlRow) -> Result<Self, Self::Error> {
-        let status = BotItemStatus::from_str(&row.status).map_err(|reason| {
-            BotV2DbError::InvalidRow {
+        let status =
+            BotItemStatus::from_str(&row.status).map_err(|reason| BotV2DbError::InvalidRow {
                 column: "bot_items.status",
                 reason,
-            }
-        })?;
+            })?;
         let priority = BotItemPriority::from_str(&row.priority).map_err(|reason| {
             BotV2DbError::InvalidRow {
                 column: "bot_items.priority",

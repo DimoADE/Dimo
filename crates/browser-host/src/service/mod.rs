@@ -226,6 +226,7 @@ struct TabRecord {
     console: ConsoleRing,
     dialog_disposition: Option<(String, Option<String>)>,
     annotations: Vec<Value>,
+    project_id: Option<String>,
 }
 
 pub struct BrowserService {
@@ -277,6 +278,25 @@ impl BrowserService {
 
     pub(crate) fn native_handle(&self) -> &dyn NativeTabs {
         self.native.as_ref()
+    }
+
+    pub fn tab_project_id(&self, tab_id: &str) -> Option<String> {
+        self.tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(tab_id)
+            .and_then(|record| record.project_id.clone())
+    }
+
+    pub fn set_tab_project_id(&self, tab_id: &str, project_id: Option<String>) {
+        if let Some(record) = self
+            .tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(tab_id)
+        {
+            record.project_id = project_id;
+        }
     }
 
     pub fn policy(&self) -> &BrowserPolicy {
@@ -493,6 +513,7 @@ impl BrowserService {
                 console: ConsoleRing::default(),
                 dialog_disposition: None,
                 annotations: Vec::new(),
+                project_id: None,
             },
         );
         tab
@@ -649,6 +670,7 @@ impl BrowserService {
                 console: ConsoleRing::default(),
                 dialog_disposition: None,
                 annotations: Vec::new(),
+                project_id: None,
             },
         );
         Ok(tab)

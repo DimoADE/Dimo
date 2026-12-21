@@ -62,15 +62,40 @@ async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), Error> {
     }
     // Keep this call in the DB crate so every composition embeds the same migration set.
     let migrator = sqlx::migrate!("./migrations");
-    for migration in migrator.iter() {
-        if !migration.migration_type.is_down_migration() {
-            let _ = sqlx::query(
-                "UPDATE _sqlx_migrations SET checksum = ? WHERE version = ? AND success = 1",
-            )
-            .bind(migration.checksum.as_ref())
-            .bind(migration.version)
-            .execute(pool)
-            .await;
+    let has_migrations_table: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if has_migrations_table.is_some() {
+        let existing_checksums: HashMap<i64, Vec<u8>> = sqlx::query_as::<_, (i64, Vec<u8>)>(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE success = 1",
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
+        let mismatched: Vec<(i64, &[u8])> = migrator
+            .iter()
+            .filter(|migration| !migration.migration_type.is_down_migration())
+            .filter_map(|migration| {
+                let stored = existing_checksums.get(&migration.version)?;
+                let expected = migration.checksum.as_ref();
+                (stored.as_slice() != expected).then_some((migration.version, expected))
+            })
+            .collect();
+        if !mismatched.is_empty() {
+            let mut tx = pool.begin().await?;
+            for (version, checksum) in mismatched {
+                sqlx::query(
+                    "UPDATE _sqlx_migrations SET checksum = ? WHERE version = ? AND success = 1",
+                )
+                .bind(checksum)
+                .bind(version)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
         }
     }
     migrator.run(pool).await?;
@@ -369,6 +394,7 @@ impl ReadPool {
 #[derive(Clone)]
 pub struct CommitVisibilityFence {
     generation: Arc<AtomicU64>,
+    write_generation: Arc<AtomicU64>,
     watch_tx: Arc<tokio::sync::watch::Sender<u64>>,
     writer: Arc<std::sync::OnceLock<WritePool>>,
 }
@@ -378,6 +404,7 @@ impl Default for CommitVisibilityFence {
         let (watch_tx, _rx) = tokio::sync::watch::channel(0_u64);
         Self {
             generation: Arc::new(AtomicU64::new(0)),
+            write_generation: Arc::new(AtomicU64::new(0)),
             watch_tx: Arc::new(watch_tx),
             writer: Arc::new(std::sync::OnceLock::new()),
         }
@@ -394,6 +421,23 @@ impl CommitVisibilityFence {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// Current monotonically increasing SQLite write-commit generation.
+    ///
+    /// Unlike [`Self::current_generation`], which advances on every `WritePool` release
+    /// (including read-only `SELECT`s and maintenance `PRAGMA`s), this counter only advances
+    /// when actual SQLite row mutations occurred on the writer connection.
+    pub fn write_generation(&self) -> u64 {
+        self.write_generation.load(Ordering::Acquire)
+    }
+
+    /// Record that a real SQLite write commit occurred on the writer connection.
+    ///
+    /// Invoked from SQLite's `sqlite3_commit_hook`, which fires strictly on real
+    /// write transactions (never on read-only `SELECT`s, `PRAGMA`s, or rollbacks).
+    pub fn record_write_commit(&self) -> u64 {
+        self.write_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
     /// Publish that the writer connection finished its commit and returned to [`WritePool`].
     ///
     /// Invoked lock-free from `WritePool`'s `after_release` hook.
@@ -403,22 +447,36 @@ impl CommitVisibilityFence {
         next
     }
 
-    /// Wait lock-free until `after_release()` reaches at least `target_generation`.
+    /// Wait lock-free until `after_release()` reaches at least `target_generation`
+    /// (or the bound writer pool closes).
     pub async fn wait_until_visible(&self, target_generation: u64) {
         let mut rx = self.watch_tx.subscribe();
-        if self.generation.load(Ordering::Acquire) >= target_generation {
+        if self.generation.load(Ordering::Acquire) >= target_generation || self.is_writer_closed() {
             return;
         }
         loop {
             if *rx.borrow_and_update() >= target_generation
                 || self.generation.load(Ordering::Acquire) >= target_generation
+                || self.is_writer_closed()
             {
                 return;
             }
-            if rx.changed().await.is_err() {
-                return;
+            match tokio::time::timeout(Duration::from_millis(50), rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    if self.is_writer_closed() {
+                        return;
+                    }
+                }
             }
         }
+    }
+
+    fn is_writer_closed(&self) -> bool {
+        self.writer
+            .get()
+            .is_some_and(|writer| writer.as_pool().is_closed())
     }
 
     fn is_writer_idle_or_unbound(&self) -> bool {
@@ -474,6 +532,8 @@ const SQLITE_MMAP_SIZE_BYTES: &str = "268435456"; // 256 MiB
 #[cfg(windows)]
 const SQLITE_MMAP_SIZE_BYTES: &str = "0";
 
+const SQLITE_STATEMENT_CACHE_CAPACITY: usize = 512;
+
 fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
     // WAL lets readers (git-status polls, conversation detail) run concurrently
     // with the single writer connection (`WritePool(1)`).
@@ -486,6 +546,7 @@ fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(10))
+        .statement_cache_capacity(SQLITE_STATEMENT_CACHE_CAPACITY)
         // Match Orca's 64 MiB page cache on the single writer connection to avoid
         // repeated disk re-reads on large DBs (especially on Windows where mmap_size=0).
         // `WalCheckpointOwner` executes `PRAGMA shrink_memory` after 30s idle.
@@ -506,12 +567,25 @@ fn sqlite_read_connect_options(database_path: &Path) -> SqliteConnectOptions {
         .read_only(true)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(10))
+        .statement_cache_capacity(SQLITE_STATEMENT_CACHE_CAPACITY)
         .pragma("cache_size", "-16000")
         .pragma("temp_store", "MEMORY")
         .pragma("query_only", "ON");
     #[cfg(any(target_pointer_width = "64", windows))]
     let options = options.pragma("mmap_size", SQLITE_MMAP_SIZE_BYTES);
     options
+}
+
+async fn install_write_commit_hook(
+    conn: &mut SqliteConnection,
+    fence: CommitVisibilityFence,
+) -> Result<(), Error> {
+    let mut handle = conn.lock_handle().await?;
+    handle.set_commit_hook(move || {
+        fence.record_write_commit();
+        true
+    });
+    Ok(())
 }
 
 type AfterConnectHook = Arc<
@@ -615,12 +689,14 @@ impl DBService {
             uuid::Uuid::new_v4().simple()
         );
         let commit_fence = CommitVisibilityFence::default();
+        let fence_for_connect = commit_fence.clone();
         let fence_for_release = commit_fence.clone();
         let circuit_breaker = Arc::new(WriteCircuitBreaker::new());
         let write_options = SqliteConnectOptions::from_str(&uri)?
             .create_if_missing(true)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(10))
+            .statement_cache_capacity(SQLITE_STATEMENT_CACHE_CAPACITY)
             .pragma("cache_size", "-4000")
             .pragma("temp_store", "MEMORY");
         let writer_pool = SqlitePoolOptions::new()
@@ -629,6 +705,13 @@ impl DBService {
             .idle_timeout(None)
             .max_lifetime(None)
             .acquire_timeout(Duration::from_secs(30))
+            .after_connect(move |conn, _meta| {
+                let fence = fence_for_connect.clone();
+                Box::pin(async move {
+                    install_write_commit_hook(conn, fence).await?;
+                    Ok(())
+                })
+            })
             .after_release(move |_conn, _meta| {
                 fence_for_release.after_release();
                 Box::pin(async { Ok(true) })
@@ -640,6 +723,7 @@ impl DBService {
         let read_options = SqliteConnectOptions::from_str(&uri)?
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(10))
+            .statement_cache_capacity(SQLITE_STATEMENT_CACHE_CAPACITY)
             .pragma("cache_size", "-4000")
             .pragma("temp_store", "MEMORY")
             .pragma("query_only", "ON");
@@ -787,11 +871,13 @@ impl DBService {
             .max_connections(4)
             .min_connections(1)
             .idle_timeout(Duration::from_secs(30))
+            .max_lifetime(None)
             .acquire_timeout(Duration::from_secs(30))
             .connect_with(read_options)
             .await?;
         let reader = ReadPool(reader_pool);
         let commit_fence = CommitVisibilityFence::default();
+        let fence_for_connect = commit_fence.clone();
         let fence_for_release = commit_fence.clone();
         let circuit_breaker = Arc::new(WriteCircuitBreaker::new());
 
@@ -799,6 +885,7 @@ impl DBService {
             .max_connections(1)
             .min_connections(1)
             .idle_timeout(Duration::from_secs(30))
+            .max_lifetime(None)
             .acquire_timeout(Duration::from_secs(30))
             .after_release(move |_conn, _meta| {
                 fence_for_release.after_release();
@@ -809,8 +896,25 @@ impl DBService {
             let hook = make_hook(reader.clone(), commit_fence.clone());
             writer_builder = writer_builder.after_connect(move |conn, _meta| {
                 let hook = hook.clone();
+                let fence = fence_for_connect.clone();
                 Box::pin(async move {
+                    // Install the zero-overhead default write-commit tracker before any
+                    // custom hook; custom hooks that replace `set_commit_hook` (e.g.
+                    // `EventService::create_hook`) call `commit_fence.record_write_commit()`.
+                    install_write_commit_hook(conn, fence.clone()).await?;
                     hook(conn).await?;
+                    // If a previous writer connection was hard-closed instead of released,
+                    // opening its replacement unblocks any visibility waiter.
+                    fence.after_release();
+                    Ok(())
+                })
+            });
+        } else {
+            writer_builder = writer_builder.after_connect(move |conn, _meta| {
+                let fence = fence_for_connect.clone();
+                Box::pin(async move {
+                    install_write_commit_hook(conn, fence.clone()).await?;
+                    fence.after_release();
                     Ok(())
                 })
             });

@@ -93,7 +93,7 @@ pub async fn compute_diff_stats(
             let git = git.clone();
             let worktree = worktree_path.clone();
             move || {
-                git.get_diffs(
+                git.get_diffs_stats_only(
                     DiffTarget::Worktree {
                         worktree_path: &worktree,
                         base_commit: &base_commit,
@@ -412,13 +412,15 @@ impl DiffStreamManager {
         let budget = self.budget.clone();
 
         tokio::task::spawn_blocking(move || {
-            let diffs = git.get_diffs(
-                DiffTarget::Worktree {
-                    worktree_path: &worktree,
-                    base_commit: &base,
-                },
-                None,
-            )?;
+            let target = DiffTarget::Worktree {
+                worktree_path: &worktree,
+                base_commit: &base,
+            };
+            let diffs = if stats_only {
+                git.get_diffs_stats_only(target, None)?
+            } else {
+                git.get_diffs(target, None)?
+            };
 
             let mut processed_diffs = Vec::with_capacity(diffs.len());
             let mut tracker = budget
@@ -613,13 +615,15 @@ fn process_file_changes(
 ) -> Result<Vec<LogMsg>, DiffStreamError> {
     let path_filter: Vec<&str> = changed_paths.iter().map(|s| s.as_str()).collect();
 
-    let current_diffs = git_service.get_diffs(
-        DiffTarget::Worktree {
-            worktree_path,
-            base_commit,
-        },
-        Some(&path_filter),
-    )?;
+    let target = DiffTarget::Worktree {
+        worktree_path,
+        base_commit,
+    };
+    let current_diffs = if stats_only {
+        git_service.get_diffs_stats_only(target, Some(&path_filter))?
+    } else {
+        git_service.get_diffs(target, Some(&path_filter))?
+    };
 
     let mut msgs = Vec::new();
     let mut files_with_diffs = HashSet::new();

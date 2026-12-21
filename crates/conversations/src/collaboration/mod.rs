@@ -227,6 +227,7 @@ pub struct DeliveryContext {
     pub steerer: Option<Arc<dyn TurnSteerer>>,
     pub input_edit_locks: Option<crate::ConversationInputEditLocks>,
     pub space_changed: Option<Arc<dyn Fn(CollaborationSpaceChangedEvent) + Send + Sync>>,
+    pub read_pool: Option<SqlitePool>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -239,6 +240,10 @@ fn global_space_changed_listener()
 }
 
 impl DeliveryContext {
+    pub(crate) fn reader_or<'a>(&'a self, fallback: &'a SqlitePool) -> &'a SqlitePool {
+        self.read_pool.as_ref().unwrap_or(fallback)
+    }
+
     pub fn with_space_changed(
         mut self,
         listener: impl Fn(CollaborationSpaceChangedEvent) + Send + Sync + 'static,

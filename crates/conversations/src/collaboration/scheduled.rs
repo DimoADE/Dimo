@@ -90,13 +90,14 @@ async fn next_delayed_input_sleep(
     const IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
     const MIN_DUE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
+    let read_pool = delivery.reader_or(pool);
     let scheduled_rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT id, conversation_id, deliver_at
          FROM conversation_delayed_inputs
          WHERE status = 'scheduled'
          ORDER BY deliver_at ASC",
     )
-    .fetch_all(pool)
+    .fetch_all(read_pool)
     .await
     .unwrap_or_default();
 
@@ -202,6 +203,7 @@ pub async fn promote_due_delayed_inputs_with(
     pool: &SqlitePool,
     delivery: &DeliveryContext,
 ) -> Result<u32, CollaborationError> {
+    let read_pool = delivery.reader_or(pool);
     let due = sqlx::query_as::<_, DueDelay>(
         r#"SELECT id, conversation_id, operation_id, payload_json, principal_json
            FROM conversation_delayed_inputs
@@ -209,7 +211,7 @@ pub async fn promote_due_delayed_inputs_with(
            ORDER BY deliver_at, id"#,
     )
     .bind(now_stamp())
-    .fetch_all(pool)
+    .fetch_all(read_pool)
     .await
     .map_err(db)?;
     let mut promoted = 0;

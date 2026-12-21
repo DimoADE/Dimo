@@ -12,6 +12,7 @@ import { toast } from '@/components/ui/toast';
 import { openInSystemBrowser } from '@/hooks/useOpenLink';
 import { requestComposerImageInsert } from '@/lib/composerInsert';
 import { getInvokeErrorMessage } from '@/lib/errors';
+import { GLOBAL_PROJECT_SCOPE } from '@/lib/projectScope';
 import { useLayoutStore } from '@/stores/useLayoutStore';
 import { writeClipboardViaBridge } from '@/vscode/bridge';
 import { useElectronBrowserSurfaceStore } from '../electronBrowserSurfaceStore';
@@ -242,10 +243,16 @@ export function useBrowserTabNavigation({
                 height: Math.max(bounds.height, 240),
               }
             : bounds;
+        const scopedProjectId =
+          projectKeyRef.current &&
+          projectKeyRef.current !== GLOBAL_PROJECT_SCOPE
+            ? projectKeyRef.current
+            : null;
         const created = (await dispatch('tab.create', {
           url,
           openInUi: false,
           grant: initialGrant,
+          ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
           ...(profileId || currentSettings.newTabProfile !== 'default'
             ? { profileId: profileId || currentSettings.newTabProfile }
             : {}),

@@ -219,6 +219,7 @@ impl EventService {
                 });
 
                 handle.set_commit_hook(move || {
+                    commit_fence_for_hook.record_write_commit();
                     let durable_committed = pending_durable_commit.swap(false, Ordering::Relaxed);
                     let deletes = pending_deletes
                         .lock()
@@ -237,11 +238,15 @@ impl EventService {
                     let read_pool = reader_for_hook.as_pool().clone();
                     let commit_fence = commit_fence_for_hook.clone();
 
+                    let target_gen = commit_fence_for_hook.current_generation() + 1;
                     runtime_handle.spawn(async move {
                         // Wait until the single writer connection finishes publishing the WAL
-                        // commit frame and returns to WritePool so ReadPool always observes
-                        // committed inserts and non-stale updates.
-                        commit_fence.wait_for_commit().await;
+                        // commit frame and passes through `after_release` so ReadPool always
+                        // observes committed inserts and non-stale updates. Capturing
+                        // `target_gen` synchronously inside `commit_hook` avoids relying on
+                        // `Pool::num_idle()` (which can transiently wrap or observe idle state
+                        // across sqlx-core's `release_permit()` / `num_idle` ordering).
+                        commit_fence.wait_until_visible(target_gen).await;
 
                         if durable_committed {
                             notify_durable_commit_wake(msg_store_key);
@@ -325,10 +330,18 @@ impl EventService {
 
                             match &record_type {
                                 RecordTypes::Project(project) => {
-                                    let patch = project_patch::sync_visible(
-                                        project,
-                                        matches!(operation, SqliteOperation::Insert),
-                                    );
+                                    let is_visible =
+                                        Project::is_project_ui_visible(&read_pool, project)
+                                            .await
+                                            .unwrap_or(!project.hidden);
+                                    let patch = if is_visible {
+                                        project_patch::sync_visible(
+                                            project,
+                                            matches!(operation, SqliteOperation::Insert),
+                                        )
+                                    } else {
+                                        project_patch::remove(project.id)
+                                    };
                                     msg_store.push_patch(patch);
                                     continue;
                                 }

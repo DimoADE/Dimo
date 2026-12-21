@@ -482,34 +482,70 @@ export function WorkflowInspector() {
   useEffect(() => {
     if (!runId || !transport.subscribe || isRunTerminal) return;
     let active = true;
-    const iterable = transport.subscribe({
-      subscription_id: crypto.randomUUID(),
-      resource: 'workflow_run',
-      run_id: runId,
-      after_sequence: eventCursor.current,
-    });
-    const iterator = iterable[Symbol.asyncIterator]();
+    let currentIterator: AsyncIterator<unknown> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
     const consume = async () => {
-      try {
-        while (active) {
-          const next = await iterator.next();
-          if (!active || next.done) break;
-          await load(false);
+      while (active) {
+        const iterable = transport.subscribe!({
+          subscription_id: crypto.randomUUID(),
+          resource: 'workflow_run',
+          run_id: runId,
+          after_sequence: eventCursor.current,
+        });
+        const iterator = iterable[Symbol.asyncIterator]();
+        currentIterator = iterator;
+        try {
+          while (active) {
+            const next = await iterator.next();
+            if (!active || next.done) break;
+            retryAttempt = 0;
+            await load(false);
+          }
+          if (!active) break;
+        } catch (subscriptionError) {
+          if (!active) break;
+          const retryable =
+            typeof subscriptionError === 'object' &&
+            subscriptionError !== null &&
+            'retryable' in subscriptionError &&
+            Boolean((subscriptionError as { retryable?: unknown }).retryable);
+          if (!retryable) {
+            setError(
+              subscriptionError instanceof Error
+                ? subscriptionError.message
+                : String(subscriptionError)
+            );
+            break;
+          }
+        } finally {
+          void iterator.return?.();
+          if (currentIterator === iterator) {
+            currentIterator = null;
+          }
         }
-      } catch (subscriptionError) {
-        if (active) {
-          setError(
-            subscriptionError instanceof Error
-              ? subscriptionError.message
-              : String(subscriptionError)
-          );
-        }
+        if (!active) break;
+        const delayMs = Math.min(2000, 150 * 2 ** retryAttempt);
+        retryAttempt += 1;
+        await new Promise<void>((resolve) => {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            resolve();
+          }, delayMs);
+        });
+        if (!active) break;
+        await load(false).catch(() => undefined);
       }
     };
     void consume();
     return () => {
       active = false;
-      void iterator.return?.();
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      void currentIterator?.return?.();
     };
   }, [isRunTerminal, load, runId, transport]);
 

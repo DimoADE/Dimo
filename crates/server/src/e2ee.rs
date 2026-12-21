@@ -7,7 +7,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -54,6 +57,13 @@ pub const AAD_WS: &[u8] = b"dimo-e2ee-ws-v1";
 const MAX_E2EE_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CACHED_SESSIONS: usize = 512;
 
+static PROCESS_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn monotonic_millis() -> u64 {
+    let origin = *PROCESS_EPOCH.get_or_init(Instant::now);
+    origin.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
 #[derive(Clone, Debug)]
 pub struct E2eeSession {
     pub session_id: String,
@@ -64,9 +74,45 @@ pub struct E2eeSession {
     pub last_used: Instant,
 }
 
+struct StoredE2eeSession {
+    session_id: String,
+    key: [u8; 32],
+    aead_key: Arc<LessSafeKey>,
+    client_pub_b64: String,
+    server_pub_b64: String,
+    active_e2ee: AtomicBool,
+    last_used_ms: AtomicU64,
+}
+
+impl StoredE2eeSession {
+    fn touch(&self) {
+        self.last_used_ms
+            .store(monotonic_millis(), Ordering::Relaxed);
+    }
+
+    fn is_active_e2ee(&self) -> bool {
+        self.active_e2ee.load(Ordering::Acquire)
+    }
+
+    fn last_used_ms(&self) -> u64 {
+        self.last_used_ms.load(Ordering::Relaxed)
+    }
+
+    fn to_public_session(&self) -> E2eeSession {
+        E2eeSession {
+            session_id: self.session_id.clone(),
+            key: self.key,
+            client_pub_b64: self.client_pub_b64.clone(),
+            server_pub_b64: self.server_pub_b64.clone(),
+            active_e2ee: self.is_active_e2ee(),
+            last_used: Instant::now(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct E2eeSessionStore {
-    by_session_id: HashMap<String, E2eeSession>,
+    by_session_id: HashMap<String, Arc<StoredE2eeSession>>,
     by_client_pub: HashMap<String, String>,
 }
 
@@ -95,8 +141,29 @@ pub fn derive_aes256_key(shared_secret: &[u8]) -> [u8; 32] {
     okm
 }
 
-pub fn encrypt_payload(
+pub(crate) fn build_aead_key(key: &[u8; 32]) -> Result<Arc<LessSafeKey>, &'static str> {
+    let unbound = UnboundKey::new(&AES_256_GCM, key).map_err(|_| "invalid AES-256-GCM key")?;
+    Ok(Arc::new(LessSafeKey::new(unbound)))
+}
+
+pub(crate) fn cached_aead_key_for_session(
+    session_id: &str,
     key: &[u8; 32],
+) -> Result<Arc<LessSafeKey>, &'static str> {
+    let trimmed = session_id.trim();
+    if !trimmed.is_empty()
+        && let Ok(guard) = session_store().read()
+        && let Some(stored) = guard.by_session_id.get(trimmed)
+        && stored.key == *key
+    {
+        stored.touch();
+        return Ok(Arc::clone(&stored.aead_key));
+    }
+    build_aead_key(key)
+}
+
+pub(crate) fn encrypt_payload_with_key(
+    sealing_key: &LessSafeKey,
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<String, &'static str> {
@@ -104,9 +171,6 @@ pub fn encrypt_payload(
     let mut nonce_bytes = [0u8; 12];
     rng.fill(&mut nonce_bytes)
         .map_err(|_| "failed to generate E2EE nonce")?;
-
-    let unbound = UnboundKey::new(&AES_256_GCM, key).map_err(|_| "invalid AES-256-GCM key")?;
-    let sealing_key = LessSafeKey::new(unbound);
 
     let mut buffer = Vec::with_capacity(12 + plaintext.len() + 16);
     buffer.extend_from_slice(&nonce_bytes);
@@ -124,7 +188,11 @@ pub fn encrypt_payload(
     Ok(STANDARD.encode(&buffer))
 }
 
-pub fn decrypt_payload(key: &[u8; 32], aad: &[u8], encoded: &str) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn decrypt_payload_with_key(
+    opening_key: &LessSafeKey,
+    aad: &[u8],
+    encoded: &str,
+) -> Result<Vec<u8>, &'static str> {
     let mut raw = decode_b64_flexible(encoded).ok_or("invalid E2EE base64 payload")?;
     if raw.len() < 12 + 16 {
         return Err("E2EE payload too short");
@@ -132,9 +200,6 @@ pub fn decrypt_payload(key: &[u8; 32], aad: &[u8], encoded: &str) -> Result<Vec<
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes.copy_from_slice(&raw[..12]);
     let ciphertext_and_tag = &mut raw[12..];
-
-    let unbound = UnboundKey::new(&AES_256_GCM, key).map_err(|_| "invalid AES-256-GCM key")?;
-    let opening_key = LessSafeKey::new(unbound);
 
     let plaintext = opening_key
         .open_in_place(
@@ -147,15 +212,33 @@ pub fn decrypt_payload(key: &[u8; 32], aad: &[u8], encoded: &str) -> Result<Vec<
     Ok(plaintext.to_vec())
 }
 
-pub fn lookup_session_by_id(session_id: &str) -> Option<E2eeSession> {
+pub fn encrypt_payload(
+    key: &[u8; 32],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<String, &'static str> {
+    let sealing_key = build_aead_key(key)?;
+    encrypt_payload_with_key(&sealing_key, aad, plaintext)
+}
+
+pub fn decrypt_payload(key: &[u8; 32], aad: &[u8], encoded: &str) -> Result<Vec<u8>, &'static str> {
+    let opening_key = build_aead_key(key)?;
+    decrypt_payload_with_key(&opening_key, aad, encoded)
+}
+
+fn lookup_stored_session_by_id(session_id: &str) -> Option<Arc<StoredE2eeSession>> {
     let trimmed = session_id.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mut guard = session_store().write().ok()?;
-    let session = guard.by_session_id.get_mut(trimmed)?;
-    session.last_used = Instant::now();
-    Some(session.clone())
+    let guard = session_store().read().ok()?;
+    let session = guard.by_session_id.get(trimmed)?;
+    session.touch();
+    Some(Arc::clone(session))
+}
+
+pub fn lookup_session_by_id(session_id: &str) -> Option<E2eeSession> {
+    lookup_stored_session_by_id(session_id).map(|session| session.to_public_session())
 }
 
 pub fn mark_session_active_e2ee(session_id: &str) {
@@ -163,25 +246,27 @@ pub fn mark_session_active_e2ee(session_id: &str) {
     if trimmed.is_empty() {
         return;
     }
-    if let Ok(mut guard) = session_store().write()
-        && let Some(session) = guard.by_session_id.get_mut(trimmed)
+    if let Ok(guard) = session_store().read()
+        && let Some(session) = guard.by_session_id.get(trimmed)
     {
-        session.active_e2ee = true;
-        session.last_used = Instant::now();
+        session.active_e2ee.store(true, Ordering::Release);
+        session.touch();
     }
 }
 
-pub fn get_or_create_session_for_client_pub(client_pub_b64: &str) -> Option<E2eeSession> {
+fn get_or_create_stored_session_for_client_pub(
+    client_pub_b64: &str,
+) -> Option<Arc<StoredE2eeSession>> {
     let clean_pub = client_pub_b64.trim();
     if clean_pub.is_empty() {
         return None;
     }
-    if let Ok(mut guard) = session_store().write()
-        && let Some(existing_id) = guard.by_client_pub.get(clean_pub).cloned()
-        && let Some(session) = guard.by_session_id.get_mut(&existing_id)
+    if let Ok(guard) = session_store().read()
+        && let Some(existing_id) = guard.by_client_pub.get(clean_pub)
+        && let Some(session) = guard.by_session_id.get(existing_id)
     {
-        session.last_used = Instant::now();
-        return Some(session.clone());
+        session.touch();
+        return Some(Arc::clone(session));
     }
 
     let client_pub_bytes = decode_b64_flexible(clean_pub)?;
@@ -199,6 +284,7 @@ pub fn get_or_create_session_for_client_pub(client_pub_b64: &str) -> Option<E2ee
         derive_aes256_key(shared_secret)
     })
     .ok()?;
+    let aead_key = build_aead_key(&key).ok()?;
 
     let mut id_bytes = [0u8; 16];
     rng.fill(&mut id_bytes).ok()?;
@@ -207,23 +293,35 @@ pub fn get_or_create_session_for_client_pub(client_pub_b64: &str) -> Option<E2ee
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
 
-    let session = E2eeSession {
+    let session = Arc::new(StoredE2eeSession {
         session_id: session_id.clone(),
         key,
+        aead_key,
         client_pub_b64: clean_pub.to_owned(),
         server_pub_b64,
-        active_e2ee: false,
-        last_used: Instant::now(),
-    };
+        active_e2ee: AtomicBool::new(false),
+        last_used_ms: AtomicU64::new(monotonic_millis()),
+    });
 
     if let Ok(mut guard) = session_store().write() {
+        if let Some(existing_id) = guard.by_client_pub.get(clean_pub)
+            && let Some(existing) = guard.by_session_id.get(existing_id)
+        {
+            existing.touch();
+            return Some(Arc::clone(existing));
+        }
         if guard.by_session_id.len() >= MAX_CACHED_SESSIONS
             && let Some(oldest_key) = guard
                 .by_session_id
                 .iter()
-                .filter(|(_, v)| !v.active_e2ee)
-                .min_by_key(|(_, v)| v.last_used)
-                .or_else(|| guard.by_session_id.iter().min_by_key(|(_, v)| v.last_used))
+                .filter(|(_, v)| !v.is_active_e2ee())
+                .min_by_key(|(_, v)| v.last_used_ms())
+                .or_else(|| {
+                    guard
+                        .by_session_id
+                        .iter()
+                        .min_by_key(|(_, v)| v.last_used_ms())
+                })
                 .map(|(k, _)| k.clone())
             && let Some(removed) = guard.by_session_id.remove(&oldest_key)
         {
@@ -232,10 +330,15 @@ pub fn get_or_create_session_for_client_pub(client_pub_b64: &str) -> Option<E2ee
         guard
             .by_client_pub
             .insert(clean_pub.to_owned(), session_id.clone());
-        guard.by_session_id.insert(session_id, session.clone());
+        guard.by_session_id.insert(session_id, Arc::clone(&session));
     }
 
     Some(session)
+}
+
+pub fn get_or_create_session_for_client_pub(client_pub_b64: &str) -> Option<E2eeSession> {
+    get_or_create_stored_session_for_client_pub(client_pub_b64)
+        .map(|session| session.to_public_session())
 }
 
 fn ws_has_e2ee_protocol(protocols: &str) -> bool {
@@ -245,12 +348,12 @@ fn ws_has_e2ee_protocol(protocols: &str) -> bool {
         .any(|protocol| protocol.starts_with("dimo.e2ee."))
 }
 
-fn ws_session_from_protocols(protocols: &str) -> Option<E2eeSession> {
+fn ws_stored_session_from_protocols(protocols: &str) -> Option<Arc<StoredE2eeSession>> {
     protocols
         .split(',')
         .map(str::trim)
         .find_map(|protocol| protocol.strip_prefix("dimo.e2ee."))
-        .and_then(lookup_session_by_id)
+        .and_then(lookup_stored_session_by_id)
 }
 
 static E2EE_HOST_ID: OnceLock<RwLock<String>> = OnceLock::new();
@@ -272,7 +375,7 @@ pub fn current_e2ee_host_id() -> String {
 
 fn attach_handshake_headers(
     headers: &mut axum::http::HeaderMap,
-    session: &E2eeSession,
+    session: &StoredE2eeSession,
     host_id: &str,
 ) {
     if let Ok(val) = HeaderValue::from_str(&session.session_id) {
@@ -313,7 +416,7 @@ fn attach_handshake_headers(
     }
 }
 
-fn precondition_failed_rekey(session: &E2eeSession, host_id: &str) -> Response {
+fn precondition_failed_rekey(session: &StoredE2eeSession, host_id: &str) -> Response {
     let mut response = (
         StatusCode::PRECONDITION_FAILED,
         "E2EE session key out of sync; re-key using response headers",
@@ -365,7 +468,7 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
 
     let ws_protocol_session = ws_protocol_header
         .as_deref()
-        .and_then(ws_session_from_protocols);
+        .and_then(ws_stored_session_from_protocols);
 
     // If the client explicitly requested an E2EE WebSocket subprotocol, do not
     // silently fall back to an unencrypted socket or substitute an unrelated
@@ -378,14 +481,14 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
             .into_response();
     }
 
-    let mut session = requested_session_id
+    let session = requested_session_id
         .as_deref()
-        .and_then(lookup_session_by_id)
+        .and_then(lookup_stored_session_by_id)
         .or(ws_protocol_session)
         .or_else(|| {
             client_pub_b64
                 .as_deref()
-                .and_then(get_or_create_session_for_client_pub)
+                .and_then(get_or_create_stored_session_for_client_pub)
         });
 
     let request_is_e2ee = request
@@ -394,8 +497,9 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case(E2EE_VERSION));
 
+    let mut force_active_e2ee = false;
     if request_is_e2ee {
-        let Some(active_session) = session.as_mut() else {
+        let Some(active_session) = session.as_ref() else {
             return (
                 StatusCode::PRECONDITION_FAILED,
                 "E2EE session not established; provide x-dimo-e2ee-client-pub",
@@ -419,7 +523,8 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned)
         {
-            let Ok(decrypted_auth) = decrypt_payload(&active_session.key, AAD_AUTH, &enc_auth)
+            let Ok(decrypted_auth) =
+                decrypt_payload_with_key(&active_session.aead_key, AAD_AUTH, &enc_auth)
             else {
                 return precondition_failed_rekey(active_session, host_id);
             };
@@ -448,9 +553,11 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
             let Ok(encoded_str) = std::str::from_utf8(&body_bytes) else {
                 return precondition_failed_rekey(active_session, host_id);
             };
-            let Ok(plaintext_bytes) =
-                decrypt_payload(&active_session.key, AAD_REQ, encoded_str.trim())
-            else {
+            let Ok(plaintext_bytes) = decrypt_payload_with_key(
+                &active_session.aead_key,
+                AAD_REQ,
+                encoded_str.trim(),
+            ) else {
                 return precondition_failed_rekey(active_session, host_id);
             };
             verified_e2ee_proof = true;
@@ -464,23 +571,29 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
             request = Request::from_parts(parts, Body::empty());
         }
 
-        active_session.active_e2ee = true;
+        force_active_e2ee = true;
         if verified_e2ee_proof {
-            mark_session_active_e2ee(&active_session.session_id);
+            active_session.active_e2ee.store(true, Ordering::Release);
+            active_session.touch();
         }
     } else if ws_requests_e2ee {
-        if let Some(active_session) = session.as_mut() {
-            active_session.active_e2ee = true;
-            mark_session_active_e2ee(&active_session.session_id);
+        if let Some(active_session) = session.as_ref() {
+            force_active_e2ee = true;
+            active_session.active_e2ee.store(true, Ordering::Release);
+            active_session.touch();
         }
     } else if let Some(ref existing_session) = session
-        && existing_session.active_e2ee
+        && existing_session.is_active_e2ee()
     {
         return precondition_failed_rekey(existing_session, host_id);
     }
 
     if let Some(ref active_session) = session {
-        request.extensions_mut().insert(active_session.clone());
+        let mut ext_session = active_session.to_public_session();
+        if force_active_e2ee {
+            ext_session.active_e2ee = true;
+        }
+        request.extensions_mut().insert(ext_session);
     }
 
     let mut response = next.run(request).await;
@@ -505,7 +618,8 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
                     .into_response();
             };
             if !resp_bytes.is_empty() {
-                let Ok(encrypted_b64) = encrypt_payload(&active_session.key, AAD_RESP, &resp_bytes)
+                let Ok(encrypted_b64) =
+                    encrypt_payload_with_key(&active_session.aead_key, AAD_RESP, &resp_bytes)
                 else {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,

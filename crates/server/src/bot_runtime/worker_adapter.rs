@@ -90,7 +90,10 @@ impl ServerWorkerExecutionAdapter {
         if let Some(raw) = trimmed
             && Uuid::parse_str(raw).is_ok()
         {
-            return Ok((Some(raw.to_string()), strategy == BotWorktreeStrategy::Scratch));
+            return Ok((
+                Some(raw.to_string()),
+                strategy == BotWorktreeStrategy::Scratch,
+            ));
         }
 
         let listed = self
@@ -561,4 +564,3 @@ pub(super) async fn find_active_turn_id(pool: &SqlitePool, conversation_id: Uuid
     .ok()
     .flatten()
 }
-

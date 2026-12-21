@@ -114,7 +114,7 @@ pub use linked_directories::{
 };
 pub use live_coalescer::{COALESCE_WINDOW, LiveRowOpCoalescer, MAX_PENDING_UPDATES};
 pub use live_pipeline::{
-    ConversationEventSink, ConversationLivePipeline, SessionWorkspaceSwitched,
+    ConversationEventSink, ConversationLivePipeline, SessionWorkspaceSwitched, TypedLiveEvent,
     WorkspaceSessionsChanged,
 };
 pub use projection::{

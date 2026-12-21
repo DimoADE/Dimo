@@ -1076,19 +1076,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dimo-mcp"
-version = "0.6.0"
-dependencies = [
- "delegation-proto",
- "reqwest",
- "rustls",
- "serde_json",
- "sha2",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "dimo-plugin-sdk"
 version = "2.0.0"
 dependencies = [

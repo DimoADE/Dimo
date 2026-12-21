@@ -61,19 +61,37 @@ pub enum BoundedLineRead {
     LineTooLong { limit_bytes: usize },
 }
 
-/// Reads a single LF-terminated line with a strict `max_bytes` cap using
-/// chunked `fill_buf()` reads.
-///
-/// With [`OversizedLineBehavior::FailFast`], returns `LineTooLong` immediately
-/// as soon as the current line exceeds `max_bytes` without waiting for `\n`.
-/// With [`OversizedLineBehavior::DiscardUntilNewline`], frees the buffer and
-/// discards remaining bytes until `\n` or EOF in O(1) memory.
-pub async fn read_bounded_line_with_behavior<R: AsyncBufRead + Unpin>(
+const MAX_RETAINED_LINE_BUF_CAPACITY: usize = 64 * 1024;
+
+enum BoundedBytesRead {
+    Eof,
+    Line,
+    LineTooLong { limit_bytes: usize },
+}
+
+fn bytes_into_string_lossy(buf: Vec<u8>) -> String {
+    match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    }
+}
+
+fn maybe_shrink_scratch(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > MAX_RETAINED_LINE_BUF_CAPACITY {
+        buf.shrink_to(4096);
+    }
+}
+
+/// Reads a single LF-terminated line into `buf` (reusing its allocation across
+/// calls) with a strict `max_bytes` cap using chunked `fill_buf()` reads.
+async fn read_bounded_line_bytes<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
     behavior: OversizedLineBehavior,
-) -> std::io::Result<BoundedLineRead> {
-    let mut buf = Vec::new();
+    buf: &mut Vec<u8>,
+) -> std::io::Result<BoundedBytesRead> {
+    buf.clear();
     let mut oversized = false;
     loop {
         let (consume, saw_newline, eof, hit_limit_now) = {
@@ -118,39 +136,57 @@ pub async fn read_bounded_line_with_behavior<R: AsyncBufRead + Unpin>(
         reader.consume(consume);
 
         if hit_limit_now && behavior == OversizedLineBehavior::FailFast {
-            return Ok(BoundedLineRead::LineTooLong {
+            return Ok(BoundedBytesRead::LineTooLong {
                 limit_bytes: max_bytes,
             });
         }
 
         if saw_newline {
             if oversized {
-                return Ok(BoundedLineRead::LineTooLong {
+                return Ok(BoundedBytesRead::LineTooLong {
                     limit_bytes: max_bytes,
                 });
             }
             if buf.last() == Some(&b'\r') {
                 buf.pop();
             }
-            return Ok(BoundedLineRead::Line(
-                String::from_utf8_lossy(&buf).into_owned(),
-            ));
+            return Ok(BoundedBytesRead::Line);
         }
     }
 
     if oversized {
-        Ok(BoundedLineRead::LineTooLong {
+        Ok(BoundedBytesRead::LineTooLong {
             limit_bytes: max_bytes,
         })
     } else if buf.is_empty() {
-        Ok(BoundedLineRead::Eof)
+        Ok(BoundedBytesRead::Eof)
     } else {
         if buf.last() == Some(&b'\r') {
             buf.pop();
         }
-        Ok(BoundedLineRead::Line(
-            String::from_utf8_lossy(&buf).into_owned(),
-        ))
+        Ok(BoundedBytesRead::Line)
+    }
+}
+
+/// Reads a single LF-terminated line with a strict `max_bytes` cap using
+/// chunked `fill_buf()` reads.
+///
+/// With [`OversizedLineBehavior::FailFast`], returns `LineTooLong` immediately
+/// as soon as the current line exceeds `max_bytes` without waiting for `\n`.
+/// With [`OversizedLineBehavior::DiscardUntilNewline`], frees the buffer and
+/// discards remaining bytes until `\n` or EOF in O(1) memory.
+pub async fn read_bounded_line_with_behavior<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    behavior: OversizedLineBehavior,
+) -> std::io::Result<BoundedLineRead> {
+    let mut buf = Vec::new();
+    match read_bounded_line_bytes(reader, max_bytes, behavior, &mut buf).await? {
+        BoundedBytesRead::Eof => Ok(BoundedLineRead::Eof),
+        BoundedBytesRead::Line => Ok(BoundedLineRead::Line(bytes_into_string_lossy(buf))),
+        BoundedBytesRead::LineTooLong { limit_bytes } => {
+            Ok(BoundedLineRead::LineTooLong { limit_bytes })
+        }
     }
 }
 
@@ -295,12 +331,14 @@ pub enum JsonRpcIncoming {
         id: Value,
         method: String,
         params: Value,
+        /// Original JSON-RPC envelope (`params` moved into the `params` field to avoid deep cloning).
         raw: Value,
     },
     /// Subprocess-initiated notification (`method` present, no `id`).
     Notification {
         method: String,
         params: Value,
+        /// Original JSON-RPC envelope (`params` moved into the `params` field to avoid deep cloning).
         raw: Value,
     },
     /// Valid JSON frame that was neither a matched response nor a request/notification.
@@ -421,10 +459,7 @@ impl JsonRpcStdioTransport {
     }
 
     pub fn inflight_count(&self) -> usize {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// Marks the transport closed, signals the writer task to abort immediately,
@@ -738,36 +773,54 @@ async fn run_reader_loop<R>(
     R: AsyncRead + Unpin + Send + 'static,
 {
     let mut reader = BufReader::new(reader);
+    let mut line_buf = Vec::with_capacity(4096);
     let close_error: JsonRpcStdioError = loop {
-        match read_bounded_line_with_behavior(&mut reader, max_line_bytes, oversized_policy).await {
-            Ok(BoundedLineRead::Line(line)) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
-                    let _ = incoming_tx
-                        .send(JsonRpcIncoming::NonJsonLine(trimmed.to_string()))
-                        .await;
+        match read_bounded_line_bytes(&mut reader, max_line_bytes, oversized_policy, &mut line_buf)
+            .await
+        {
+            Ok(BoundedBytesRead::Line) => {
+                let parsed = {
+                    let line = String::from_utf8_lossy(&line_buf);
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(match serde_json::from_str::<Value>(trimmed) {
+                            Ok(msg) => Ok(msg),
+                            Err(_) => Err(trimmed.to_string()),
+                        })
+                    }
+                };
+                maybe_shrink_scratch(&mut line_buf);
+                let Some(parsed) = parsed else {
                     continue;
                 };
+                let mut msg = match parsed {
+                    Ok(msg) => msg,
+                    Err(non_json) => {
+                        let _ = incoming_tx
+                            .send(JsonRpcIncoming::NonJsonLine(non_json))
+                            .await;
+                        continue;
+                    }
+                };
 
-                let raw_id = msg.get("id").filter(|v| !v.is_null()).cloned();
-                let method = msg.get("method").and_then(Value::as_str);
+                let has_id = msg.get("id").is_some_and(|v| !v.is_null());
+                let method_name = msg.get("method").and_then(Value::as_str).map(str::to_owned);
 
-                if let Some(ref id_val) = raw_id
-                    && method.is_none()
-                {
-                    let numeric_id = id_val
-                        .as_u64()
-                        .or_else(|| id_val.as_str().and_then(|s| s.parse::<u64>().ok()));
+                if has_id && method_name.is_none() {
+                    let numeric_id = msg.get("id").and_then(|id_val| {
+                        id_val
+                            .as_u64()
+                            .or_else(|| id_val.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    });
                     if let Some(id) = numeric_id {
                         let waiter = {
                             let mut map = pending.lock().unwrap_or_else(|e| e.into_inner());
                             map.remove(&id)
                         };
                         if let Some(tx) = waiter {
-                            if let Some(err_val) = msg.get("error").filter(|v| !v.is_null()) {
+                            if let Some(err_val) = msg.get_mut("error").filter(|v| !v.is_null()) {
                                 let code = err_val
                                     .get("code")
                                     .and_then(Value::as_i64)
@@ -778,14 +831,17 @@ async fn run_reader_loop<R>(
                                     .or_else(|| err_val.as_str())
                                     .unwrap_or("JSON-RPC error")
                                     .to_string();
-                                let data = err_val.get("data").cloned();
+                                let data = err_val.get_mut("data").map(Value::take);
                                 let _ = tx.send(Err(JsonRpcStdioError::Rpc {
                                     code,
                                     message,
                                     data,
                                 }));
                             } else {
-                                let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                                let result = msg
+                                    .get_mut("result")
+                                    .map(Value::take)
+                                    .unwrap_or(Value::Null);
                                 let _ = tx.send(Ok(result));
                             }
                             continue;
@@ -795,34 +851,36 @@ async fn run_reader_loop<R>(
                     continue;
                 }
 
-                if let (Some(id), Some(method_name)) = (raw_id, method) {
-                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                    let _ = incoming_tx
-                        .send(JsonRpcIncoming::ServerRequest {
-                            id,
-                            method: method_name.to_string(),
-                            params,
-                            raw: msg,
-                        })
-                        .await;
-                    continue;
-                }
-
-                if let Some(method_name) = method {
-                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                    let _ = incoming_tx
-                        .send(JsonRpcIncoming::Notification {
-                            method: method_name.to_string(),
-                            params,
-                            raw: msg,
-                        })
-                        .await;
+                if let Some(method) = method_name {
+                    let params = msg
+                        .as_object_mut()
+                        .and_then(|obj| obj.remove("params"))
+                        .unwrap_or(Value::Null);
+                    if has_id {
+                        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                        let _ = incoming_tx
+                            .send(JsonRpcIncoming::ServerRequest {
+                                id,
+                                method,
+                                params,
+                                raw: msg,
+                            })
+                            .await;
+                    } else {
+                        let _ = incoming_tx
+                            .send(JsonRpcIncoming::Notification {
+                                method,
+                                params,
+                                raw: msg,
+                            })
+                            .await;
+                    }
                     continue;
                 }
 
                 let _ = incoming_tx.send(JsonRpcIncoming::Unmatched(msg)).await;
             }
-            Ok(BoundedLineRead::LineTooLong { limit_bytes }) => {
+            Ok(BoundedBytesRead::LineTooLong { limit_bytes }) => {
                 tracing::warn!(
                     transport = %label,
                     limit_bytes,
@@ -836,7 +894,7 @@ async fn run_reader_loop<R>(
                     break JsonRpcStdioError::LineTooLong { limit_bytes };
                 }
             }
-            Ok(BoundedLineRead::Eof) => {
+            Ok(BoundedBytesRead::Eof) => {
                 break JsonRpcStdioError::TransportClosed {
                     reason: format!("{label} stdout reached EOF"),
                 };
@@ -1069,8 +1127,10 @@ mod tests {
 
         let t1 = Arc::clone(&transport);
         let t2 = Arc::clone(&transport);
-        let f1 = tokio::spawn(async move { t1.request("m1", json!({}), Duration::from_secs(5)).await });
-        let f2 = tokio::spawn(async move { t2.request("m2", json!({}), Duration::from_secs(5)).await });
+        let f1 =
+            tokio::spawn(async move { t1.request("m1", json!({}), Duration::from_secs(5)).await });
+        let f2 =
+            tokio::spawn(async move { t2.request("m2", json!({}), Duration::from_secs(5)).await });
 
         // Wait until both requests are registered in pending map.
         for _ in 0..50 {

@@ -15,10 +15,8 @@ use std::{
     sync::{LazyLock, Mutex as StdMutex},
 };
 
-use chrono::Utc;
-use sqlx::SqlitePool;
-
 pub use bot::{BotDb, NewBotRow, UpdateBotRow, bot_home_dir_name};
+use chrono::Utc;
 pub use connector::{
     BotConnectorBindingDb, ConnectorAccountDb, UpsertBotConnectorBindingRow,
     UpsertConnectorAccountRow,
@@ -30,6 +28,7 @@ pub use group::{
 };
 pub use item::{BotItemDb, BotItemListFilter, NewBotItemRow, UpdateBotItemRow};
 pub use memory_tidy::{CompleteMemoryTidyRunRow, MemoryTidyRunDb, NewMemoryTidyRunRow};
+use sqlx::SqlitePool;
 pub use worker_run::{BotWorkerRunDb, NewBotWorkerRunRow, UpdateBotWorkerRunRow};
 
 const BOT_V2_MIGRATION_SQL: &str =
@@ -64,7 +63,9 @@ pub enum BotV2DbError {
         column: &'static str,
         reason: String,
     },
-    #[error("optimistic lock conflict on bot_item `{item_id}` (expected version {expected_version})")]
+    #[error(
+        "optimistic lock conflict on bot_item `{item_id}` (expected version {expected_version})"
+    )]
     OptimisticLockConflict {
         item_id: String,
         expected_version: i64,
@@ -437,15 +438,10 @@ mod tests {
         .expect("list primary session msgs");
         assert_eq!(primary_msgs.len(), 1);
         assert_eq!(primary_msgs[0].id, "gmsg-1");
-        let secondary_msgs = GroupChatMessageV2Db::list_by_group_session(
-            &pool,
-            "grp-1",
-            "gsess-2",
-            false,
-            None,
-        )
-        .await
-        .expect("list secondary session msgs");
+        let secondary_msgs =
+            GroupChatMessageV2Db::list_by_group_session(&pool, "grp-1", "gsess-2", false, None)
+                .await
+                .expect("list secondary session msgs");
         assert_eq!(secondary_msgs.len(), 1);
         assert_eq!(secondary_msgs[0].id, "gmsg-2");
 

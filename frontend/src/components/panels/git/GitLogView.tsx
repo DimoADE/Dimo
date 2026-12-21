@@ -459,8 +459,8 @@ export const GitLogView = memo(function GitLogView(props: GitLogViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
 
   const panelActions = useOptionalPanelActionsContext();
-  const { setCommitDiff, setLoading: setCommitDiffLoading } =
-    useCommitDiffStore();
+  const setCommitDiff = useCommitDiffStore((state) => state.setCommitDiff);
+  const setCommitDiffLoading = useCommitDiffStore((state) => state.setLoading);
 
   const isGraphActive = viewMode === 'graph' && !searchQuery.trim();
   const isMultiBranch = (selectedBranches?.length ?? 0) > 1;

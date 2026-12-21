@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use application::{
     ApplicationError, ConversationRepository, ConversationSubscriptionRegistrar, Principal,
@@ -139,31 +143,31 @@ impl WsWriterActor {
     fn send_message(
         &self,
         message: SubscriptionServerMessage,
-        e2ee_key: Option<&[u8; 32]>,
+        e2ee_cipher: Option<&ring::aead::LessSafeKey>,
         lane: EventLane,
     ) -> Result<(), WriterSendError> {
         let text = serde_json::to_string(&message).map_err(|_| WriterSendError::Closed)?;
-        self.send_json_text(text, e2ee_key, lane)
+        self.send_json_text(text, e2ee_cipher, lane)
     }
 
     fn send_shared_event(
         &self,
         subscription_id: SubscriptionId,
         event: &SharedHostEvent,
-        e2ee_key: Option<&[u8; 32]>,
+        e2ee_cipher: Option<&ring::aead::LessSafeKey>,
     ) -> Result<(), WriterSendError> {
         let text = event.format_ws_event_frame(subscription_id);
-        self.send_json_text(text, e2ee_key, event.lane)
+        self.send_json_text(text, e2ee_cipher, event.lane)
     }
 
     fn send_json_text(
         &self,
         text: String,
-        e2ee_key: Option<&[u8; 32]>,
+        e2ee_cipher: Option<&ring::aead::LessSafeKey>,
         lane: EventLane,
     ) -> Result<(), WriterSendError> {
         let wire_text =
-            encode_ws_wire_text(text, e2ee_key).map_err(|()| WriterSendError::Closed)?;
+            encode_ws_wire_text(text, e2ee_cipher).map_err(|()| WriterSendError::Closed)?;
         self.try_send_lane(lane, Message::Text(wire_text.into()))
     }
 }
@@ -271,16 +275,25 @@ impl Drop for WsTopicMux {
     }
 }
 
-fn topics_for_subscription(sub: &ActiveSubscription) -> Vec<String> {
+fn topics_for_subscription(
+    sub: &ActiveSubscription,
+    watch_conversation_bus_topics: bool,
+) -> Vec<String> {
     match sub {
         ActiveSubscription::HostEvent { channel, .. }
         | ActiveSubscription::PatchStream { channel, .. } => vec![channel.clone()],
         ActiveSubscription::Conversation {
             conversation_id, ..
-        } => vec![
-            format!("conversation-events:{}", conversation_id.as_uuid()),
-            "conversation-events".to_string(),
-        ],
+        } => {
+            if watch_conversation_bus_topics {
+                vec![
+                    format!("conversation-events:{}", conversation_id.as_uuid()),
+                    "conversation-events".to_string(),
+                ]
+            } else {
+                Vec::new()
+            }
+        }
         ActiveSubscription::WorkflowRun { .. } => Vec::new(),
     }
 }
@@ -413,9 +426,14 @@ async fn handle_socket<R>(
         .as_ref()
         .filter(|s| s.active_e2ee)
         .map(|s| s.key);
+    let mut ws_e2ee_cipher: Option<Arc<ring::aead::LessSafeKey>> = e2ee_session
+        .as_ref()
+        .filter(|s| s.active_e2ee)
+        .and_then(|s| crate::e2ee::cached_aead_key_for_session(&s.session_id, &s.key).ok());
     let mut subscriptions = HashMap::<SubscriptionId, ActiveSubscription>::new();
     let mut patch_streams = PatchStreamRegistry::new(&state.events);
     let mut topic_mux = WsTopicMux::new();
+    let watch_conversation_bus_topics = !state.events.has_durable_wake_producer();
 
     let live_interval = if state.events.has_durable_wake_producer() {
         LIVE_RECONCILE_INTERVAL
@@ -462,10 +480,11 @@ async fn handle_socket<R>(
                     Message::Text(text) => text,
                     Message::Binary(_) => continue,
                 };
-                let Ok(decoded_text) = decode_ws_text(
+                let Ok(decoded_text) = decode_ws_text_with_cipher(
                     &text,
                     e2ee_session.as_ref(),
                     &mut ws_e2ee_key,
+                    &mut ws_e2ee_cipher,
                 ) else {
                     break;
                 };
@@ -483,7 +502,7 @@ async fn handle_socket<R>(
                                     ),
                                     subscription_id: None,
                                 },
-                                ws_e2ee_key.as_ref(),
+                                ws_e2ee_cipher.as_deref(),
                                 EventLane::Control,
                             )
                             .is_err()
@@ -497,11 +516,12 @@ async fn handle_socket<R>(
                     state.as_ref(),
                     &principal,
                     message,
+                    watch_conversation_bus_topics,
                     &mut subscriptions,
                     &mut patch_streams,
                     &mut topic_mux,
                     &writer,
-                    ws_e2ee_key.as_ref(),
+                    ws_e2ee_cipher.as_deref(),
                 )
                 .await
                 .is_err()
@@ -510,12 +530,12 @@ async fn handle_socket<R>(
                 }
             }
             changed = revocation_rx.changed() => {
-                if changed.is_err() || !verify_credential_or_close(&state, &credential, &writer, ws_e2ee_key.as_ref()).await {
+                if changed.is_err() || !verify_credential_or_close(&state, &credential, &writer, ws_e2ee_cipher.as_deref()).await {
                     return;
                 }
             }
             _ = revocation_ticker.tick() => {
-                if !verify_credential_or_close(&state, &credential, &writer, ws_e2ee_key.as_ref()).await {
+                if !verify_credential_or_close(&state, &credential, &writer, ws_e2ee_cipher.as_deref()).await {
                     return;
                 }
             }
@@ -538,7 +558,7 @@ async fn handle_socket<R>(
                                 &mut patch_streams,
                                 &mut topic_mux,
                                 &writer,
-                                ws_e2ee_key.as_ref(),
+                                ws_e2ee_cipher.as_deref(),
                             )
                             .is_err()
                             {
@@ -550,10 +570,13 @@ async fn handle_socket<R>(
                             && reconcile_durable_subscriptions(
                                 state.as_ref(),
                                 &principal,
+                                watch_conversation_bus_topics,
                                 &mut subscriptions,
+                                &mut patch_streams,
+                                &mut topic_mux,
                                 DurableWakeTarget::All,
                                 &writer,
-                                ws_e2ee_key.as_ref(),
+                                ws_e2ee_cipher.as_deref(),
                             )
                             .await
                             .is_err()
@@ -567,7 +590,7 @@ async fn handle_socket<R>(
                             &mut subscriptions,
                             &mut topic_mux,
                             &writer,
-                            ws_e2ee_key.as_ref(),
+                            ws_e2ee_cipher.as_deref(),
                         )
                         .is_err()
                         {
@@ -600,73 +623,112 @@ async fn handle_socket<R>(
                             .map(|(id, _)| *id)
                             .collect::<Vec<_>>();
                         for subscription_id in matching_ids {
-                            if let Some(subscription) = subscriptions.get_mut(&subscription_id) {
-                                subscription.advance(event.sequence);
-                            }
-                            if let Err(err) = writer.send_shared_event(
+                            match writer.send_shared_event(
                                 subscription_id,
                                 &event,
-                                ws_e2ee_key.as_ref(),
+                                ws_e2ee_cipher.as_deref(),
                             ) {
-                                if err == WriterSendError::BackpressureEvicted {
+                                Ok(()) => {
+                                    if let Some(subscription) =
+                                        subscriptions.get_mut(&subscription_id)
+                                    {
+                                        subscription.advance(event.sequence);
+                                    }
+                                }
+                                Err(WriterSendError::BackpressureEvicted)
+                                    if event.lane == EventLane::LiveDelta =>
+                                {
                                     tracing::warn!(
                                         %subscription_id,
                                         channel = %event.channel,
-                                        "evicting stalled websocket client after outbound queue overflow"
+                                        "detaching lagging live-delta websocket subscription after outbound queue saturation"
                                     );
+                                    if detach_backpressured_subscription(
+                                        subscription_id,
+                                        format!(
+                                            "live delta queue saturated on `{}`; reconnect to resync",
+                                            event.channel
+                                        ),
+                                        watch_conversation_bus_topics,
+                                        &mut subscriptions,
+                                        &mut patch_streams,
+                                        &mut topic_mux,
+                                        &writer,
+                                        ws_e2ee_cipher.as_deref(),
+                                    )
+                                    .is_err()
+                                    {
+                                        return;
+                                    }
                                 }
-                                return;
+                                Err(err) => {
+                                    if err == WriterSendError::BackpressureEvicted {
+                                        tracing::warn!(
+                                            %subscription_id,
+                                            channel = %event.channel,
+                                            "evicting stalled websocket client after control queue overflow"
+                                        );
+                                    }
+                                    return;
+                                }
                             }
                         }
-                        if let Some(target) = conversation_wake_target(&event.channel)
-                            && subscriptions.values().any(|sub| match (sub, target) {
-                                (
-                                    ActiveSubscription::Conversation {
-                                        conversation_id, ..
-                                    },
-                                    DurableWakeTarget::Conversation(cid),
-                                ) => cid == conversation_id.as_uuid(),
-                                (ActiveSubscription::Conversation { .. }, DurableWakeTarget::All) => {
-                                    true
-                                }
-                                _ => false,
-                            })
-                            && reconcile_durable_subscriptions(
-                                state.as_ref(),
-                                &principal,
-                                &mut subscriptions,
-                                target,
-                                &writer,
-                                ws_e2ee_key.as_ref(),
-                            )
-                            .await
-                            .is_err()
+                        if watch_conversation_bus_topics
+                            && let Some(target) = conversation_wake_target(&event.channel)
+                            && subscriptions
+                                .values()
+                                .any(|sub| matches_durable_wake_target(sub, target))
                         {
-                            break;
+                            let targets =
+                                coalesce_durable_wake_targets(target, &mut durable_wake_rx);
+                            for wake_target in targets {
+                                if reconcile_durable_subscriptions(
+                                    state.as_ref(),
+                                    &principal,
+                                    watch_conversation_bus_topics,
+                                    &mut subscriptions,
+                                    &mut patch_streams,
+                                    &mut topic_mux,
+                                    wake_target,
+                                    &writer,
+                                    ws_e2ee_cipher.as_deref(),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    return;
+                                }
+                            }
                         }
                     }
                 }
             }
             wake = durable_wake_rx.recv(), if has_durable_subscriptions(&subscriptions) => {
-                let target = match wake {
+                let first_target = match wake {
                     Ok(target) => target,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         DurableWakeTarget::All
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
-                if reconcile_durable_subscriptions(
-                    state.as_ref(),
-                    &principal,
-                    &mut subscriptions,
-                    target,
-                    &writer,
-                    ws_e2ee_key.as_ref(),
-                )
-                .await
-                .is_err()
-                {
-                    break;
+                let targets = coalesce_durable_wake_targets(first_target, &mut durable_wake_rx);
+                for target in targets {
+                    if reconcile_durable_subscriptions(
+                        state.as_ref(),
+                        &principal,
+                        watch_conversation_bus_topics,
+                        &mut subscriptions,
+                        &mut patch_streams,
+                        &mut topic_mux,
+                        target,
+                        &writer,
+                        ws_e2ee_cipher.as_deref(),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
                 }
             }
             _ = keepalive_ticker.tick() => {
@@ -681,10 +743,13 @@ async fn handle_socket<R>(
                 if reconcile_durable_subscriptions(
                     state.as_ref(),
                     &principal,
+                    watch_conversation_bus_topics,
                     &mut subscriptions,
+                    &mut patch_streams,
+                    &mut topic_mux,
                     DurableWakeTarget::All,
                     &writer,
-                    ws_e2ee_key.as_ref(),
+                    ws_e2ee_cipher.as_deref(),
                 )
                 .await
                 .is_err()
@@ -700,7 +765,7 @@ async fn verify_credential_or_close<R>(
     state: &ServerState<R>,
     credential: &AuthenticatedCredential,
     writer: &WsWriterActor,
-    e2ee_key: Option<&[u8; 32]>,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
 ) -> bool
 where
     R: ConversationRepository + Send + Sync + 'static,
@@ -718,7 +783,7 @@ where
                     ),
                     subscription_id: None,
                 },
-                e2ee_key,
+                e2ee_cipher,
                 EventLane::Control,
             );
             // Allow the writer actor to flush the control frame briefly before disconnect.
@@ -729,6 +794,33 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn detach_backpressured_subscription(
+    subscription_id: SubscriptionId,
+    reason: String,
+    watch_conversation_bus_topics: bool,
+    subscriptions: &mut HashMap<SubscriptionId, ActiveSubscription>,
+    patch_streams: &mut PatchStreamRegistry<'_>,
+    topic_mux: &mut WsTopicMux,
+    writer: &WsWriterActor,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
+) -> Result<(), WriterSendError> {
+    if let Some(previous) = subscriptions.remove(&subscription_id) {
+        for topic in topics_for_subscription(&previous, watch_conversation_bus_topics) {
+            topic_mux.release(&topic);
+        }
+    }
+    patch_streams.release(&subscription_id);
+    writer.send_message(
+        SubscriptionServerMessage::Detached {
+            subscription_id,
+            reason,
+        },
+        e2ee_cipher,
+        EventLane::Control,
+    )
+}
+
 fn detach_lagged_patch_streams_for_topic(
     topic_filter: Option<&str>,
     skipped: u64,
@@ -736,7 +828,7 @@ fn detach_lagged_patch_streams_for_topic(
     patch_streams: &mut PatchStreamRegistry<'_>,
     topic_mux: &mut WsTopicMux,
     writer: &WsWriterActor,
-    e2ee_key: Option<&[u8; 32]>,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
 ) -> Result<(), WriterSendError> {
     let lagged_ids = subscriptions
         .iter()
@@ -760,7 +852,7 @@ fn detach_lagged_patch_streams_for_topic(
                     "patch stream lagged by {skipped} messages; reconnect to resync snapshot"
                 ),
             },
-            e2ee_key,
+            e2ee_cipher,
             EventLane::Control,
         )?;
     }
@@ -774,7 +866,7 @@ fn recover_lagged_host_events<R>(
     subscriptions: &mut HashMap<SubscriptionId, ActiveSubscription>,
     topic_mux: &mut WsTopicMux,
     writer: &WsWriterActor,
-    e2ee_key: Option<&[u8; 32]>,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
 ) -> Result<(), WriterSendError>
 where
     R: ConversationRepository + Send + Sync + 'static,
@@ -804,7 +896,7 @@ where
                         "event stream lagged by {skipped} messages; reconnect to resync snapshot"
                     ),
                 },
-                e2ee_key,
+                e2ee_cipher,
                 EventLane::Control,
             )?;
             continue;
@@ -816,7 +908,7 @@ where
             if let Some(subscription) = subscriptions.get_mut(&subscription_id) {
                 subscription.advance(event.sequence);
             }
-            writer.send_shared_event(subscription_id, &event, e2ee_key)?;
+            writer.send_shared_event(subscription_id, &event, e2ee_cipher)?;
         }
     }
     Ok(())
@@ -824,12 +916,65 @@ where
 
 fn conversation_wake_target(channel: &str) -> Option<DurableWakeTarget> {
     if channel == "conversation-events" {
-        return Some(DurableWakeTarget::All);
+        return Some(DurableWakeTarget::Conversations);
     }
     channel
         .strip_prefix("conversation-events:")
         .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
         .map(DurableWakeTarget::Conversation)
+}
+
+fn coalesce_durable_wake_targets(
+    first: DurableWakeTarget,
+    rx: &mut tokio::sync::broadcast::Receiver<DurableWakeTarget>,
+) -> Vec<DurableWakeTarget> {
+    let mut wake_all = false;
+    let mut wake_all_conversations = false;
+    let mut wake_all_workflows = false;
+    let mut conv_ids = HashSet::new();
+    let mut run_ids = HashSet::new();
+
+    let mut fold = |target: DurableWakeTarget| match target {
+        DurableWakeTarget::All => wake_all = true,
+        DurableWakeTarget::Conversations => wake_all_conversations = true,
+        DurableWakeTarget::WorkflowRuns => wake_all_workflows = true,
+        DurableWakeTarget::Conversation(id) => {
+            conv_ids.insert(id);
+        }
+        DurableWakeTarget::WorkflowRun(id) => {
+            run_ids.insert(id);
+        }
+    };
+
+    fold(first);
+    loop {
+        match rx.try_recv() {
+            Ok(next) => fold(next),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                fold(DurableWakeTarget::All);
+            }
+            Err(
+                tokio::sync::broadcast::error::TryRecvError::Empty
+                | tokio::sync::broadcast::error::TryRecvError::Closed,
+            ) => break,
+        }
+    }
+
+    if wake_all || (wake_all_conversations && wake_all_workflows) {
+        return vec![DurableWakeTarget::All];
+    }
+    let mut out = Vec::new();
+    if wake_all_conversations {
+        out.push(DurableWakeTarget::Conversations);
+    } else {
+        out.extend(conv_ids.into_iter().map(DurableWakeTarget::Conversation));
+    }
+    if wake_all_workflows {
+        out.push(DurableWakeTarget::WorkflowRuns);
+    } else {
+        out.extend(run_ids.into_iter().map(DurableWakeTarget::WorkflowRun));
+    }
+    out
 }
 
 fn matches_durable_wake_target(
@@ -844,22 +989,34 @@ fn matches_durable_wake_target(
             },
             DurableWakeTarget::Conversation(target),
         ) => conversation_id.as_uuid() == target,
-        (ActiveSubscription::Conversation { .. }, DurableWakeTarget::WorkflowRun(_)) => false,
+        (ActiveSubscription::Conversation { .. }, DurableWakeTarget::Conversations) => true,
+        (
+            ActiveSubscription::Conversation { .. },
+            DurableWakeTarget::WorkflowRun(_) | DurableWakeTarget::WorkflowRuns,
+        ) => false,
         (ActiveSubscription::WorkflowRun { run_id, .. }, DurableWakeTarget::WorkflowRun(target)) => {
             *run_id == target
         }
-        (ActiveSubscription::WorkflowRun { .. }, DurableWakeTarget::Conversation(_)) => false,
+        (ActiveSubscription::WorkflowRun { .. }, DurableWakeTarget::WorkflowRuns) => true,
+        (
+            ActiveSubscription::WorkflowRun { .. },
+            DurableWakeTarget::Conversation(_) | DurableWakeTarget::Conversations,
+        ) => false,
         (_, DurableWakeTarget::All) => true,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reconcile_durable_subscriptions<R>(
     state: &ServerState<R>,
     principal: &Principal,
+    watch_conversation_bus_topics: bool,
     subscriptions: &mut HashMap<SubscriptionId, ActiveSubscription>,
+    patch_streams: &mut PatchStreamRegistry<'_>,
+    topic_mux: &mut WsTopicMux,
     wake_target: DurableWakeTarget,
     writer: &WsWriterActor,
-    e2ee_key: Option<&[u8; 32]>,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
 ) -> Result<bool, WriterSendError>
 where
     R: ConversationRepository + Send + Sync + 'static,
@@ -905,19 +1062,46 @@ where
         };
         let high_water_mark = bootstrap.high_water_mark;
         let mut cursor = subscription.after_sequence();
+        let mut detached = false;
         for event in live_events(bootstrap) {
             emitted_any = true;
-            cursor = cursor.max(event.sequence);
-            writer.send_message(
+            let next_seq = event.sequence;
+            match writer.send_message(
                 SubscriptionServerMessage::Event {
                     subscription_id,
                     event,
                 },
-                e2ee_key,
+                e2ee_cipher,
                 EventLane::LiveDelta,
-            )?;
+            ) {
+                Ok(()) => {
+                    cursor = cursor.max(next_seq);
+                }
+                Err(WriterSendError::BackpressureEvicted) => {
+                    tracing::warn!(
+                        %subscription_id,
+                        "detaching lagging durable websocket subscription after outbound queue saturation"
+                    );
+                    detach_backpressured_subscription(
+                        subscription_id,
+                        "durable subscription outbound queue saturated; reconnect to resync"
+                            .to_string(),
+                        watch_conversation_bus_topics,
+                        subscriptions,
+                        patch_streams,
+                        topic_mux,
+                        writer,
+                        e2ee_cipher,
+                    )?;
+                    detached = true;
+                    break;
+                }
+                Err(err) => return Err(err),
+            }
         }
-        if let Some(active) = subscriptions.get_mut(&subscription_id) {
+        if !detached
+            && let Some(active) = subscriptions.get_mut(&subscription_id)
+        {
             active.advance(cursor.max(high_water_mark));
         }
     }
@@ -929,11 +1113,12 @@ async fn handle_client_message<R>(
     state: &ServerState<R>,
     principal: &Principal,
     message: SubscriptionClientMessage,
+    watch_conversation_bus_topics: bool,
     subscriptions: &mut HashMap<SubscriptionId, ActiveSubscription>,
     patch_streams: &mut PatchStreamRegistry<'_>,
     topic_mux: &mut WsTopicMux,
     writer: &WsWriterActor,
-    e2ee_key: Option<&[u8; 32]>,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
 ) -> Result<(), WriterSendError>
 where
     R: ConversationRepository + Send + Sync + 'static,
@@ -942,7 +1127,7 @@ where
         SubscriptionClientMessage::Attach { request } => {
             let subscription_id = request.subscription_id;
             if let Some(previous) = subscriptions.remove(&subscription_id) {
-                for topic in topics_for_subscription(&previous) {
+                for topic in topics_for_subscription(&previous, watch_conversation_bus_topics) {
                     topic_mux.release(&topic);
                 }
             }
@@ -951,6 +1136,7 @@ where
                 state,
                 principal,
                 request,
+                watch_conversation_bus_topics,
                 subscriptions,
                 patch_streams,
                 topic_mux,
@@ -964,7 +1150,7 @@ where
                             error,
                             subscription_id: Some(subscription_id),
                         },
-                        e2ee_key,
+                        e2ee_cipher,
                         EventLane::Control,
                     )?;
                     return Ok(());
@@ -972,7 +1158,7 @@ where
             };
             writer.send_message(
                 SubscriptionServerMessage::Ready { subscription_id },
-                e2ee_key,
+                e2ee_cipher,
                 EventLane::Control,
             )?;
             let mut cursor = active.after_sequence();
@@ -983,7 +1169,7 @@ where
                         subscription_id,
                         snapshot,
                     },
-                    e2ee_key,
+                    e2ee_cipher,
                     EventLane::Control,
                 )?;
             }
@@ -994,7 +1180,7 @@ where
                         subscription_id,
                         event,
                     },
-                    e2ee_key,
+                    e2ee_cipher,
                     EventLane::Control,
                 )?;
             }
@@ -1003,7 +1189,7 @@ where
                     subscription_id,
                     high_water_mark: bootstrap.high_water_mark,
                 },
-                e2ee_key,
+                e2ee_cipher,
                 EventLane::Control,
             )?;
             subscriptions.insert(subscription_id, {
@@ -1014,14 +1200,14 @@ where
         }
         SubscriptionClientMessage::Detach { subscription_id } => {
             if let Some(previous) = subscriptions.remove(&subscription_id) {
-                for topic in topics_for_subscription(&previous) {
+                for topic in topics_for_subscription(&previous, watch_conversation_bus_topics) {
                     topic_mux.release(&topic);
                 }
             }
             patch_streams.release(&subscription_id);
         }
         SubscriptionClientMessage::Ping => {
-            writer.send_message(SubscriptionServerMessage::Pong, e2ee_key, EventLane::Control)?;
+            writer.send_message(SubscriptionServerMessage::Pong, e2ee_cipher, EventLane::Control)?;
         }
     }
     Ok(())
@@ -1031,6 +1217,7 @@ async fn attach_resource<R>(
     state: &ServerState<R>,
     principal: &Principal,
     request: remote_protocol::SubscriptionRequest,
+    watch_conversation_bus_topics: bool,
     subscriptions: &mut HashMap<SubscriptionId, ActiveSubscription>,
     patch_streams: &mut PatchStreamRegistry<'_>,
     topic_mux: &mut WsTopicMux,
@@ -1044,8 +1231,10 @@ where
             after_sequence,
         } => {
             let conv_topic = format!("conversation-events:{}", conversation_id.as_uuid());
-            topic_mux.retain(&state.events, &conv_topic);
-            topic_mux.retain(&state.events, "conversation-events");
+            if watch_conversation_bus_topics {
+                topic_mux.retain(&state.events, &conv_topic);
+                topic_mux.retain(&state.events, "conversation-events");
+            }
             let bootstrap = match state
                 .core
                 .attach_conversation(
@@ -1059,8 +1248,10 @@ where
             {
                 Ok(bootstrap) => bootstrap,
                 Err(error) => {
-                    topic_mux.release(&conv_topic);
-                    topic_mux.release("conversation-events");
+                    if watch_conversation_bus_topics {
+                        topic_mux.release(&conv_topic);
+                        topic_mux.release("conversation-events");
+                    }
                     return Err(error.into_envelope());
                 }
             };
@@ -1203,18 +1394,40 @@ fn authorize_host_channel(principal: &Principal, channel: &str) -> Result<(), Er
     Ok(())
 }
 
+#[cfg(test)]
 fn decode_ws_text(
     text: &str,
     e2ee_session: Option<&crate::e2ee::E2eeSession>,
     ws_e2ee_key: &mut Option<[u8; 32]>,
+) -> Result<String, ()> {
+    let mut cipher = None;
+    decode_ws_text_with_cipher(text, e2ee_session, ws_e2ee_key, &mut cipher)
+}
+
+fn decode_ws_text_with_cipher(
+    text: &str,
+    e2ee_session: Option<&crate::e2ee::E2eeSession>,
+    ws_e2ee_key: &mut Option<[u8; 32]>,
+    ws_e2ee_cipher: &mut Option<Arc<ring::aead::LessSafeKey>>,
 ) -> Result<String, ()> {
     if let Some(session) = e2ee_session
         && let Ok(wrapper) = serde_json::from_str::<serde_json::Value>(text)
         && wrapper.get("type").and_then(|v| v.as_str()) == Some("e2ee")
     {
         let cipher_b64 = wrapper.get("d").and_then(|v| v.as_str()).ok_or(())?;
+        let cipher = if let Some(existing) = ws_e2ee_cipher.as_ref() {
+            Arc::clone(existing)
+        } else {
+            let resolved = crate::e2ee::cached_aead_key_for_session(
+                &session.session_id,
+                &session.key,
+            )
+            .map_err(|_| ())?;
+            *ws_e2ee_cipher = Some(Arc::clone(&resolved));
+            resolved
+        };
         let plain_bytes =
-            crate::e2ee::decrypt_payload(&session.key, crate::e2ee::AAD_WS, cipher_b64)
+            crate::e2ee::decrypt_payload_with_key(&cipher, crate::e2ee::AAD_WS, cipher_b64)
                 .map_err(|_| ())?;
         let plain_str = String::from_utf8(plain_bytes).map_err(|_| ())?;
         *ws_e2ee_key = Some(session.key);
@@ -1229,10 +1442,14 @@ fn decode_ws_text(
     Ok(text.to_string())
 }
 
-fn encode_ws_wire_text(text: String, e2ee_key: Option<&[u8; 32]>) -> Result<String, ()> {
-    if let Some(key) = e2ee_key {
-        let encrypted = crate::e2ee::encrypt_payload(key, crate::e2ee::AAD_WS, text.as_bytes())
-            .map_err(|_| ())?;
+fn encode_ws_wire_text(
+    text: String,
+    e2ee_cipher: Option<&ring::aead::LessSafeKey>,
+) -> Result<String, ()> {
+    if let Some(cipher) = e2ee_cipher {
+        let encrypted =
+            crate::e2ee::encrypt_payload_with_key(cipher, crate::e2ee::AAD_WS, text.as_bytes())
+                .map_err(|_| ())?;
         Ok(serde_json::json!({
             "type": "e2ee",
             "d": encrypted,

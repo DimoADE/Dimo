@@ -371,6 +371,34 @@ async fn tab_create_without_panel_bounds_asks_the_ui_to_open_a_tab() {
 }
 
 #[tokio::test]
+async fn tab_create_propagates_project_and_conversation_scope_to_tab_open() {
+    let native = Arc::new(RecordingNative {
+        bounds: Mutex::new(Vec::new()),
+        events: Mutex::new(Vec::new()),
+    });
+    let service = BrowserService::new(native.clone(), true);
+    let tab = dispatch(
+        &service,
+        "dimo.browser",
+        "tab.create",
+        json!({
+            "url": "https://example.test/docs",
+            "projectId": "proj-a",
+            "conversationId": "conv-a",
+        }),
+    )
+    .await
+    .expect("create");
+    let tab_id = tab["tabId"].as_str().expect("tabId");
+    assert_eq!(service.tab_project_id(tab_id).as_deref(), Some("proj-a"));
+    let events = native.events.lock().expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "tab.open");
+    assert_eq!(events[0]["projectId"], "proj-a");
+    assert_eq!(events[0]["conversationId"], "conv-a");
+}
+
+#[tokio::test]
 async fn tab_create_rejects_malformed_bounds_instead_of_hiding_the_surface() {
     let service = BrowserService::new(Arc::new(MemoryNative), true);
     let error = dispatch(

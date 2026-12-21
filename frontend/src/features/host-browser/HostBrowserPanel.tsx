@@ -95,7 +95,7 @@ export function HostBrowserPanel({
     BrowserAddressHistoryEntry[]
   >(() => loadBrowserAddressHistory());
   const [suggestOpen, setSuggestOpen] = useState(false);
-  const [suggestIndex, setSuggestIndex] = useState(0);
+  const [suggestIndex, setSuggestIndex] = useState(-1);
 
   const zoomRef = useRef(DEFAULT_ZOOM);
   zoomRef.current = zoom;
@@ -271,7 +271,7 @@ export function HostBrowserPanel({
   const chooseSuggestion = (suggestion: BrowserAddressSuggestion) => {
     setAddress(suggestion.url);
     setSuggestOpen(false);
-    setSuggestIndex(0);
+    setSuggestIndex(-1);
     const url = completeBrowserAddress(suggestion.url);
     if (!url) {
       toast.error(t('browserPanel.badAddress'));
@@ -282,9 +282,11 @@ export function HostBrowserPanel({
 
   const navigate = () => {
     const chosen =
-      suggestOpen && suggestions[suggestIndex]
+      suggestOpen && suggestIndex >= 0 && suggestions[suggestIndex]
         ? suggestions[suggestIndex].url
         : address;
+    setSuggestOpen(false);
+    setSuggestIndex(-1);
     const url = completeBrowserAddress(chosen);
     if (!url) {
       toast.error(t('browserPanel.badAddress'));

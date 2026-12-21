@@ -112,11 +112,7 @@ impl Project {
     }
 
     pub async fn count(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE hidden = 0")
-            .fetch_one(pool)
-            .await?;
-        let hidden = plugin_scratch_project_ids(pool).await?.len() as i64;
-        Ok((total - hidden).max(0))
+        Ok(Self::find_all(pool).await?.len() as i64)
     }
 
     pub async fn find_all_including_hidden(pool: &SqlitePool) -> Result<Vec<Self>, sqlx::Error> {
@@ -133,7 +129,7 @@ impl Project {
         .fetch_all(pool)
         .await?;
         Ok(Self::with_home_flags(
-            exclude_plugin_scratch_projects(pool, projects).await?,
+            exclude_internal_projects(pool, projects).await?,
         ))
     }
 
@@ -147,6 +143,33 @@ impl Project {
         )
     }
 
+    pub async fn is_project_ui_visible(
+        pool: &SqlitePool,
+        project: &Self,
+    ) -> Result<bool, sqlx::Error> {
+        if project.hidden || is_bot_home_project_name(&project.name) {
+            return Ok(false);
+        }
+        let scratch_ids = plugin_scratch_project_ids(pool).await?;
+        if scratch_ids.contains(&project.id) {
+            return Ok(false);
+        }
+        if !project.root_path.is_empty() {
+            let bot_home_keys = bot_and_group_home_path_keys(pool).await?;
+            if bot_home_keys.contains(&normalize_project_path_key(&project.root_path)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub async fn is_ui_visible(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Error> {
+        let Some(project) = Self::find_by_id(pool, id).await? else {
+            return Ok(false);
+        };
+        Self::is_project_ui_visible(pool, &project).await
+    }
+
     pub async fn find_by_rowid(pool: &SqlitePool, rowid: i64) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Project>(&format!("{PROJECT_SELECT} WHERE rowid = ?"))
             .bind(rowid)
@@ -158,7 +181,7 @@ impl Project {
         pool: &SqlitePool,
         parent_id: Uuid,
     ) -> Result<Vec<Self>, sqlx::Error> {
-        sqlx::query_as::<_, Project>(&format!(
+        let children = sqlx::query_as::<_, Project>(&format!(
             "{PROJECT_SELECT}
              WHERE parent_project_id = ?
                AND hidden = 0
@@ -167,7 +190,8 @@ impl Project {
         ))
         .bind(parent_id)
         .fetch_all(pool)
-        .await
+        .await?;
+        exclude_internal_projects(pool, children).await
     }
 
     pub async fn has_multi_repo_project(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
@@ -196,7 +220,23 @@ impl Project {
         data: &CreateProject,
         project_id: Uuid,
     ) -> Result<Self, sqlx::Error> {
-        let hidden = false;
+        Self::create_with_hidden(executor, data, project_id, false).await
+    }
+
+    pub async fn create_hidden(
+        executor: impl Executor<'_, Database = Sqlite>,
+        data: &CreateProject,
+        project_id: Uuid,
+    ) -> Result<Self, sqlx::Error> {
+        Self::create_with_hidden(executor, data, project_id, true).await
+    }
+
+    async fn create_with_hidden(
+        executor: impl Executor<'_, Database = Sqlite>,
+        data: &CreateProject,
+        project_id: Uuid,
+        hidden: bool,
+    ) -> Result<Self, sqlx::Error> {
         let parent_project_id = data.parent_project_id;
         sqlx::query_as::<_, Project>(
             r#"INSERT INTO projects (id, name, root_path, parent_project_id, hidden)
@@ -306,6 +346,32 @@ impl Project {
     }
 }
 
+fn is_bot_home_project_name(name: &str) -> bool {
+    name.starts_with("Bot Home: ")
+}
+
+fn normalize_project_path_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    let normalized = stripped.replace('\\', "/");
+    let without_trailing = if normalized.len() > 1 {
+        normalized.trim_end_matches('/')
+    } else {
+        normalized.as_str()
+    };
+    #[cfg(windows)]
+    {
+        without_trailing.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        without_trailing.to_string()
+    }
+}
+
 async fn plugin_scratch_project_ids(pool: &SqlitePool) -> Result<HashSet<Uuid>, sqlx::Error> {
     match sqlx::query_scalar::<_, Uuid>("SELECT project_id FROM plugin_scratch_workspaces")
         .fetch_all(pool)
@@ -319,16 +385,143 @@ async fn plugin_scratch_project_ids(pool: &SqlitePool) -> Result<HashSet<Uuid>, 
     }
 }
 
-async fn exclude_plugin_scratch_projects(
+async fn bot_and_group_home_path_keys(pool: &SqlitePool) -> Result<HashSet<String>, sqlx::Error> {
+    let mut keys = HashSet::new();
+    for query in [
+        "SELECT home_path FROM bots",
+        "SELECT home_path FROM group_spaces_v2",
+    ] {
+        match sqlx::query_scalar::<_, String>(query).fetch_all(pool).await {
+            Ok(paths) => {
+                for path in paths {
+                    let key = normalize_project_path_key(&path);
+                    if !key.is_empty() {
+                        keys.insert(key);
+                    }
+                }
+            }
+            Err(sqlx::Error::Database(error)) if error.message().contains("no such table") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(keys)
+}
+
+async fn exclude_internal_projects(
     pool: &SqlitePool,
     projects: Vec<Project>,
 ) -> Result<Vec<Project>, sqlx::Error> {
-    let hidden = plugin_scratch_project_ids(pool).await?;
-    if hidden.is_empty() {
+    if projects.is_empty() {
         return Ok(projects);
     }
+    let scratch_ids = plugin_scratch_project_ids(pool).await?;
+    let bot_home_keys = bot_and_group_home_path_keys(pool).await?;
     Ok(projects
         .into_iter()
-        .filter(|project| !hidden.contains(&project.id))
+        .filter(|project| {
+            if scratch_ids.contains(&project.id) || is_bot_home_project_name(&project.name) {
+                return false;
+            }
+            if !project.root_path.is_empty()
+                && bot_home_keys.contains(&normalize_project_path_key(&project.root_path))
+            {
+                return false;
+            }
+            true
+        })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn setup_test_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations");
+        pool
+    }
+
+    #[tokio::test]
+    async fn excludes_bot_home_and_group_home_projects_from_visible_lists() {
+        let pool = setup_test_pool().await;
+
+        let normal = Project::create(
+            &pool,
+            &CreateProject {
+                name: "Dimo".into(),
+                root_path: "/projects/Dimo".into(),
+                ..Default::default()
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("normal project");
+
+        // Legacy unhidden synthetic Bot Home project (even if bot record was deleted)
+        let orphan_bot_home = Project::create(
+            &pool,
+            &CreateProject {
+                name: "Bot Home: wechat-mp-ops".into(),
+                root_path: "/data/bots/c0c281f0-ad20-49a5-a57b-bfd5be04a2ac".into(),
+                ..Default::default()
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("orphan bot home project");
+
+        // Project whose root_path matches a registered Bot's home_path
+        let bot_home_path = "/data/bots/bot-1";
+        sqlx::query(
+            "INSERT INTO bots (id, slug, name, home_path) VALUES ('bot-1', 'ops', 'Ops', ?)",
+        )
+        .bind(bot_home_path)
+        .execute(&pool)
+        .await
+        .expect("insert bot");
+        let linked_bot_project = Project::create(
+            &pool,
+            &CreateProject {
+                name: "Custom Name".into(),
+                root_path: bot_home_path.into(),
+                ..Default::default()
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("linked bot home project");
+
+        // Project created via create_hidden is hidden atomically on insert
+        let atomic_hidden = Project::create_hidden(
+            &pool,
+            &CreateProject {
+                name: "Bot Home: release".into(),
+                root_path: "/data/bots/bot-2".into(),
+                ..Default::default()
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("atomic hidden project");
+        assert!(atomic_hidden.hidden);
+
+        let visible = Project::find_all(&pool).await.expect("find_all");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, normal.id);
+        assert_eq!(Project::count(&pool).await.expect("count"), 1);
+
+        assert!(Project::is_ui_visible(&pool, normal.id).await.unwrap());
+        assert!(!Project::is_ui_visible(&pool, orphan_bot_home.id).await.unwrap());
+        assert!(!Project::is_ui_visible(&pool, linked_bot_project.id).await.unwrap());
+        assert!(!Project::is_ui_visible(&pool, atomic_hidden.id).await.unwrap());
+    }
 }

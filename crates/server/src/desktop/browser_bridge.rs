@@ -251,18 +251,20 @@ impl ElectronBrowserBridge {
         }
     }
 
-    fn handle_inbound_event(&self, payload: Value) {
+    fn handle_inbound_event(&self, mut payload: Value) {
         let kind = payload
             .get("kind")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_owned();
         let tab_id = payload
             .get("tabId")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_owned();
 
         if let Some(service) = self.service() {
-            match kind {
+            match kind.as_str() {
                 "tab.state" if !tab_id.is_empty() => {
                     let url = payload.get("url").and_then(Value::as_str);
                     let title = payload.get("title").and_then(Value::as_str);
@@ -271,40 +273,63 @@ impl ElectronBrowserBridge {
                     if loading == Some(true)
                         && let Some(u) = url
                     {
-                        let _ = service.begin_navigation(tab_id, u);
+                        let _ = service.begin_navigation(&tab_id, u);
                     }
                     if loading == Some(false)
                         && let Some(u) = url
                     {
-                        service.commit_url(tab_id, u);
+                        service.commit_url(&tab_id, u);
                     }
-                    service.update_chrome(tab_id, url, title, favicon);
+                    service.update_chrome(&tab_id, url, title, favicon);
                 }
                 "tab.chrome" if !tab_id.is_empty() => {
                     let url = payload.get("url").and_then(Value::as_str);
                     let title = payload.get("title").and_then(Value::as_str);
                     let favicon = payload.get("favicon").and_then(Value::as_str);
-                    service.update_chrome(tab_id, url, title, favicon);
+                    service.update_chrome(&tab_id, url, title, favicon);
                 }
                 "tab.open" if !tab_id.is_empty() => {
+                    let mut inherited_project_id = payload
+                        .get("projectId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if inherited_project_id.is_none()
+                        && let Some(source_tab_id) = payload
+                            .get("sourceTabId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        inherited_project_id = service.tab_project_id(source_tab_id);
+                        if let (Some(pid), Some(obj)) =
+                            (inherited_project_id.as_ref(), payload.as_object_mut())
+                        {
+                            obj.insert("projectId".to_string(), Value::String(pid.clone()));
+                        }
+                    }
                     if let Some(url) = payload.get("url").and_then(Value::as_str) {
                         let profile_id = payload
                             .get("profileId")
                             .and_then(Value::as_str)
                             .unwrap_or("default");
                         service.adopt_tab(
-                            tab_id.to_owned(),
+                            tab_id.clone(),
                             url.to_owned(),
                             profile_id.to_owned(),
                             BrowserBounds::default(),
                         );
+                        if inherited_project_id.is_some() {
+                            service.set_tab_project_id(&tab_id, inherited_project_id);
+                        }
                     }
                 }
                 "console" if !tab_id.is_empty() => {
                     if let Some(line_val) = payload.get("line")
                         && let Ok(line) = serde_json::from_value::<ConsoleLine>(line_val.clone())
                     {
-                        service.push_console_line(tab_id, line);
+                        service.push_console_line(&tab_id, line);
                     }
                     return;
                 }

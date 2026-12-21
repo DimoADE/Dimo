@@ -128,7 +128,7 @@ export function BrowserAddressBar({
         onChange={(value) => {
           addressDirtyRef.current = true;
           onAddressChange(value);
-          onSuggestIndexChange(0);
+          onSuggestIndexChange(-1);
           onSuggestOpenChange(true);
         }}
         onFocus={(event) => {
@@ -136,30 +136,37 @@ export function BrowserAddressBar({
           if (event.currentTarget instanceof HTMLInputElement) {
             event.currentTarget.select();
           }
+          onSuggestIndexChange(-1);
           onSuggestOpenChange(true);
         }}
         onBlur={() => {
           addressFocusedRef.current = false;
           addressDirtyRef.current = false;
-          window.setTimeout(() => onSuggestOpenChange(false), 120);
+          window.setTimeout(() => {
+            onSuggestOpenChange(false);
+            onSuggestIndexChange(-1);
+          }, 120);
         }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' && suggestions.length > 0) {
             event.preventDefault();
             onSuggestOpenChange(true);
-            onSuggestIndexChange((index) => (index + 1) % suggestions.length);
+            onSuggestIndexChange((index) =>
+              index < 0 ? 0 : index + 1 >= suggestions.length ? -1 : index + 1
+            );
             return;
           }
           if (event.key === 'ArrowUp' && suggestions.length > 0) {
             event.preventDefault();
             onSuggestOpenChange(true);
-            onSuggestIndexChange(
-              (index) => (index - 1 + suggestions.length) % suggestions.length
+            onSuggestIndexChange((index) =>
+              index < 0 ? suggestions.length - 1 : index - 1
             );
             return;
           }
           if (event.key === 'Escape') {
             onSuggestOpenChange(false);
+            onSuggestIndexChange(-1);
             return;
           }
           if (
@@ -266,15 +273,14 @@ export function BrowserAddressBar({
                 <button
                   type="button"
                   role="option"
-                  aria-selected={index === suggestIndex}
+                  aria-selected={suggestIndex >= 0 && index === suggestIndex}
                   className={cn(
                     'flex w-full items-center gap-2 px-3 py-1.5 text-left',
-                    index === suggestIndex
+                    suggestIndex >= 0 && index === suggestIndex
                       ? 'bg-[var(--surface-control-hover)]'
                       : 'hover:bg-[var(--surface-control-hover)]'
                   )}
                   onMouseDown={(event) => event.preventDefault()}
-                  onMouseEnter={() => onSuggestIndexChange(index)}
                   onClick={() => onChooseSuggestion(suggestion)}
                 >
                   {suggestion.favicon ? (

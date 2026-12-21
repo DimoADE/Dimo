@@ -4,13 +4,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const REQUIRED_ARGS = ["server", "mcp", "web", "plugins", "output"];
+const REQUIRED_ARGS = ["server", "web", "plugins", "output"];
 
 function parseArgs(argv) {
   const options = {
     server: null,
     cli: null,
-    mcp: null,
     web: null,
     plugins: null,
     output: null,
@@ -83,12 +82,10 @@ function packageHostFamily(options) {
   const serverName = path.basename(options.server);
   const cliPath = resolveCliBinary(options);
   const cliName = cliPath ? path.basename(cliPath) : null;
-  const mcpName = path.basename(options.mcp);
   copyFile(options.server, path.join(output, serverName));
   if (cliPath && cliName) {
     copyFile(cliPath, path.join(output, cliName));
   }
-  copyFile(options.mcp, path.join(output, mcpName));
   copyDirectory(options.web, path.join(output, "web"));
   const repoRoot = path.resolve(path.dirname(options.plugins), "..");
   const sdkRoot = path.join(repoRoot, "packages");
@@ -135,7 +132,6 @@ function packageHostFamily(options) {
   const checksums = [
     serverName,
     ...(cliName ? [cliName] : []),
-    mcpName,
     ...walkFiles(output)
       .map((filePath) => path.relative(output, filePath))
       .filter((relative) => relative !== "SHA256SUMS")

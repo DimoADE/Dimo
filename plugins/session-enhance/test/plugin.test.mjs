@@ -14,7 +14,7 @@ test('v4 manifest, session skill, and gated host-family MCP', () => {
   assert.equal(ROUNDTRIP.config.sessionInfo, true);
   assert.equal(ROUNDTRIP.config.sessionControl, true);
   assert.equal(ROUNDTRIP.mcp.managedRuntime.kind, 'hostFamilyBinary');
-  assert.equal(ROUNDTRIP.mcp.managedRuntime.binaryId, 'dimo-mcp');
+  assert.equal(ROUNDTRIP.mcp.managedRuntime.binaryId, 'dimo');
   assert.equal(ROUNDTRIP.mcp.managedRuntime.product, 'session');
   assert.equal(ROUNDTRIP.mcp.managedRuntime.protocolRevision, '2026-07-28');
 });

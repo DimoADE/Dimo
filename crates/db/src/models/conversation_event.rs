@@ -75,6 +75,21 @@ const EVENT_COLUMNS: &str = r#"id,
     idempotency_key,
     created_at"#;
 
+const PROJECTION_EVENT_COLUMNS: &str = r#"id,
+    conversation_id,
+    turn_id,
+    binding_id,
+    connection_id,
+    prompt_id,
+    sequence,
+    source,
+    event_kind,
+    event_version,
+    normalized_json,
+    NULL AS raw_json,
+    idempotency_key,
+    created_at"#;
+
 impl ConversationEventRecord {
     pub async fn append(
         pool: &SqlitePool,
@@ -232,26 +247,13 @@ impl ConversationEventRecord {
     where
         E: Executor<'e, Database = Sqlite>,
     {
-        sqlx::query_as::<_, Self>(
-            r#"SELECT id,
-                      conversation_id,
-                      turn_id,
-                      binding_id,
-                      connection_id,
-                      prompt_id,
-                      sequence,
-                      source,
-                      event_kind,
-                      event_version,
-                      normalized_json,
-                      NULL AS raw_json,
-                      idempotency_key,
-                      created_at
+        sqlx::query_as::<_, Self>(&format!(
+            r#"SELECT {PROJECTION_EVENT_COLUMNS}
                FROM conversation_events
                WHERE conversation_id = ? AND sequence > ?
                ORDER BY sequence ASC
                LIMIT ?"#,
-        )
+        ))
         .bind(conversation_id)
         .bind(after_sequence)
         .bind(limit)
@@ -388,11 +390,30 @@ impl ConversationEventRecord {
         Ok(total_reclaimed)
     }
 
-    /// Fetch all raw events for a single turn in causal sequence order using
-    /// `idx_conversation_events_turn_seq (conversation_id, turn_id, sequence)`.
+    /// Return the earliest event sequence recorded for `(conversation_id, turn_id)`, if any.
     ///
-    /// Used by `CachedRowProjector` on LRU eviction / process restart to reconstruct
-    /// an active `ProjectedTurn` losslessly without deserializing truncated `row_json`.
+    /// Uses `idx_conversation_events_turn_seq (conversation_id, turn_id, sequence)` as a
+    /// covering index-only lookup without touching table payload pages.
+    pub async fn min_sequence_for_turn<'e, E>(
+        executor: E,
+        conversation_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Option<i64>, sqlx::Error>
+    where
+        E: Executor<'e, Database = Sqlite>,
+    {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MIN(sequence) FROM conversation_events WHERE conversation_id = ? AND turn_id = ?",
+        )
+        .bind(conversation_id)
+        .bind(turn_id)
+        .fetch_one(executor)
+        .await
+    }
+
+    /// Fetch all events for a single turn in causal sequence order using
+    /// `idx_conversation_events_turn_seq (conversation_id, turn_id, sequence)`, omitting `raw_json`
+    /// (`NULL AS raw_json`) to avoid pulling raw overflow pages during turn hydration / handoff.
     pub async fn events_for_turn<'e, E>(
         executor: E,
         conversation_id: Uuid,
@@ -401,8 +422,20 @@ impl ConversationEventRecord {
     where
         E: Executor<'e, Database = Sqlite>,
     {
+        Self::events_for_turn_for_projection(executor, conversation_id, turn_id).await
+    }
+
+    /// Projection-column variant of [`Self::events_for_turn`] (omits `raw_json`).
+    pub async fn events_for_turn_for_projection<'e, E>(
+        executor: E,
+        conversation_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Vec<Self>, sqlx::Error>
+    where
+        E: Executor<'e, Database = Sqlite>,
+    {
         sqlx::query_as::<_, Self>(&format!(
-            r#"SELECT {EVENT_COLUMNS}
+            r#"SELECT {PROJECTION_EVENT_COLUMNS}
                FROM conversation_events
                WHERE conversation_id = ? AND turn_id = ?
                ORDER BY sequence ASC"#
@@ -414,7 +447,7 @@ impl ConversationEventRecord {
     }
 
     /// Bounded variant of `events_since` returning only events with `sequence > after_sequence`
-    /// and `sequence < before_sequence`.
+    /// and `sequence < before_sequence`, omitting `raw_json` (`NULL AS raw_json`).
     pub async fn events_since_before<'e, E>(
         executor: E,
         conversation_id: Uuid,
@@ -424,8 +457,27 @@ impl ConversationEventRecord {
     where
         E: Executor<'e, Database = Sqlite>,
     {
+        Self::events_since_before_for_projection(
+            executor,
+            conversation_id,
+            after_sequence,
+            before_sequence,
+        )
+        .await
+    }
+
+    /// Projection-column variant of [`Self::events_since_before`] (omits `raw_json`).
+    pub async fn events_since_before_for_projection<'e, E>(
+        executor: E,
+        conversation_id: Uuid,
+        after_sequence: i64,
+        before_sequence: i64,
+    ) -> Result<Vec<Self>, sqlx::Error>
+    where
+        E: Executor<'e, Database = Sqlite>,
+    {
         sqlx::query_as::<_, Self>(&format!(
-            r#"SELECT {EVENT_COLUMNS}
+            r#"SELECT {PROJECTION_EVENT_COLUMNS}
                FROM conversation_events
                WHERE conversation_id = ?1
                  AND sequence > ?2
@@ -441,7 +493,7 @@ impl ConversationEventRecord {
 
     /// Bounded turn hydration query using `idx_conversation_events_turn_seq`: fetches all events
     /// belonging to `turn_id` strictly before `before_sequence`, plus any `turn_id IS NULL` events
-    /// in `[min_unassigned_sequence, before_sequence)`.
+    /// in `[min_unassigned_sequence, before_sequence)`, omitting `raw_json` (`NULL AS raw_json`).
     pub async fn events_for_turn_with_unassigned_before<'e, E>(
         executor: E,
         conversation_id: Uuid,
@@ -452,14 +504,35 @@ impl ConversationEventRecord {
     where
         E: Executor<'e, Database = Sqlite>,
     {
+        Self::events_for_turn_with_unassigned_before_for_projection(
+            executor,
+            conversation_id,
+            turn_id,
+            min_unassigned_sequence,
+            before_sequence,
+        )
+        .await
+    }
+
+    /// Projection-column variant of [`Self::events_for_turn_with_unassigned_before`] (omits `raw_json`).
+    pub async fn events_for_turn_with_unassigned_before_for_projection<'e, E>(
+        executor: E,
+        conversation_id: Uuid,
+        turn_id: Uuid,
+        min_unassigned_sequence: i64,
+        before_sequence: i64,
+    ) -> Result<Vec<Self>, sqlx::Error>
+    where
+        E: Executor<'e, Database = Sqlite>,
+    {
         sqlx::query_as::<_, Self>(&format!(
-            r#"SELECT {EVENT_COLUMNS}
+            r#"SELECT {PROJECTION_EVENT_COLUMNS}
                FROM conversation_events
                WHERE conversation_id = ?1
                  AND turn_id = ?2
                  AND sequence < ?4
                UNION ALL
-               SELECT {EVENT_COLUMNS}
+               SELECT {PROJECTION_EVENT_COLUMNS}
                FROM conversation_events
                WHERE conversation_id = ?1
                  AND turn_id IS NULL

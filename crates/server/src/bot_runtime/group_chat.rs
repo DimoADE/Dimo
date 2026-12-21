@@ -499,7 +499,9 @@ impl BotRuntime {
                 .clone()
                 .or_else(|| event.stop_reason.clone())
                 .unwrap_or_else(|| format!("group turn ended with status `{}`", event.status));
-            state.scheduler.skip_turn(&completed_slot.seat, Some(reason))
+            state
+                .scheduler
+                .skip_turn(&completed_slot.seat, Some(reason))
         };
 
         let new_cursor = state.scheduler.round_robin_cursor();
@@ -552,35 +554,32 @@ impl BotRuntime {
         }
 
         while !should_remove {
-            let (next_turn, escalation_reason, is_handoff): (
-                ScheduledTurn,
-                Option<String>,
-                bool,
-            ) = match next_advance {
-                RoundAdvance::NextTurn { turn } => (turn, None, false),
-                RoundAdvance::NextRoundStarted {
-                    active_turn, queue, ..
-                } => {
-                    for slot in &queue {
-                        let bid = slot.seat.bot_id().to_string();
+            let (next_turn, escalation_reason, is_handoff): (ScheduledTurn, Option<String>, bool) =
+                match next_advance {
+                    RoundAdvance::NextTurn { turn } => (turn, None, false),
+                    RoundAdvance::NextRoundStarted {
+                        active_turn, queue, ..
+                    } => {
+                        for slot in &queue {
+                            let bid = slot.seat.bot_id().to_string();
+                            if !state.routed_bot_ids.contains(&bid) {
+                                state.routed_bot_ids.push(bid);
+                            }
+                        }
+                        (active_turn, None, true)
+                    }
+                    RoundAdvance::EscalatedToSupervisor { turn, reason, .. } => {
+                        let bid = turn.seat.bot_id().to_string();
                         if !state.routed_bot_ids.contains(&bid) {
                             state.routed_bot_ids.push(bid);
                         }
+                        (turn, Some(reason), true)
                     }
-                    (active_turn, None, true)
-                }
-                RoundAdvance::EscalatedToSupervisor { turn, reason, .. } => {
-                    let bid = turn.seat.bot_id().to_string();
-                    if !state.routed_bot_ids.contains(&bid) {
-                        state.routed_bot_ids.push(bid);
+                    RoundAdvance::RoundCompleted { .. } | RoundAdvance::Halted { .. } => {
+                        should_remove = true;
+                        break;
                     }
-                    (turn, Some(reason), true)
-                }
-                RoundAdvance::RoundCompleted { .. } | RoundAdvance::Halted { .. } => {
-                    should_remove = true;
-                    break;
-                }
-            };
+                };
 
             let bot_id = next_turn.seat.bot_id().to_string();
             let bot_name = state
@@ -689,10 +688,10 @@ impl BotRuntime {
                         %error,
                         "failed to dispatch sequential follow-up group turn; skipping seat"
                     );
-                    match state.scheduler.skip_turn(
-                        &next_turn.seat,
-                        Some(format!("dispatch failed: {error}")),
-                    ) {
+                    match state
+                        .scheduler
+                        .skip_turn(&next_turn.seat, Some(format!("dispatch failed: {error}")))
+                    {
                         Ok(advance) => {
                             next_advance = advance;
                         }
@@ -744,13 +743,12 @@ impl BotRuntime {
     /// syncing each group's `group.json`, promoting a replacement leader when needed, and
     /// broadcasting `GroupSpaceChanged` so no stale memberships remain after Bot deletion.
     pub async fn remove_bot_from_all_groups(&self, bot_id: &str) -> BotResult<usize> {
-        let rows = sqlx::query(
-            "SELECT DISTINCT group_id FROM group_memberships_v2 WHERE bot_id = ?",
-        )
-        .bind(bot_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let rows =
+            sqlx::query("SELECT DISTINCT group_id FROM group_memberships_v2 WHERE bot_id = ?")
+                .bind(bot_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
         let mut removed = 0usize;
         for row in rows {
@@ -767,9 +765,7 @@ impl BotRuntime {
                             "failed to remove deleted bot via GroupService; falling back to direct DB deletion"
                         );
                         match db::models::bot_v2::GroupMembershipV2Db::delete(
-                            &self.pool,
-                            &group_id,
-                            bot_id,
+                            &self.pool, &group_id, bot_id,
                         )
                         .await
                         {
@@ -793,5 +789,4 @@ impl BotRuntime {
         }
         Ok(removed)
     }
-
 }

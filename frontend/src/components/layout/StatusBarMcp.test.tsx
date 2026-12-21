@@ -393,107 +393,19 @@ describe('StatusBarMcp', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders current MCP exposure mode and persists updates when switched', async () => {
-    mockConfigState.current = {
-      multi_agent_enabled: true,
-      mcp_exposure_mode: 'deferred_proxy',
-    };
+  it('shows host CLI ready status without retired legacy MCP toggles', async () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
 
-    const autoRadio = await screen.findByRole('radio', { name: '自动' });
-    const compactRadio = screen.getByRole('radio', { name: '精简' });
-    const fullRadio = screen.getByRole('radio', { name: '完整' });
-
-    expect(compactRadio).toHaveAttribute('aria-checked', 'true');
-    expect(autoRadio).toHaveAttribute('aria-checked', 'false');
-    expect(fullRadio).toHaveAttribute('aria-checked', 'false');
-
-    fireEvent.click(fullRadio);
-    await waitFor(() =>
-      expect(updateAndSaveConfig).toHaveBeenCalledWith({
-        mcp_exposure_mode: 'full',
-      })
+    expect(await screen.findByTestId('host-cli-status')).toHaveTextContent(
+      'CLI 就绪'
     );
-  });
-
-  it('defaults MCP exposure mode to auto when unset in config', async () => {
-    mount();
-    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
-
-    expect(await screen.findByRole('radio', { name: '自动' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    );
-
-    fireEvent.click(screen.getByRole('radio', { name: '精简' }));
-    await waitFor(() =>
-      expect(updateAndSaveConfig).toHaveBeenCalledWith({
-        mcp_exposure_mode: 'deferred_proxy',
-      })
-    );
-  });
-
-  it('defaults Agent Tooling Mode to CLI-First and persists switching to Legacy MCP', async () => {
-    mount();
-    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
-
-    const cliFirstRadio = await screen.findByRole('radio', {
-      name: 'CLI 优先',
-    });
-    const mcpLegacyRadio = screen.getByRole('radio', { name: '传统 MCP' });
-
-    expect(cliFirstRadio).toHaveAttribute('aria-checked', 'true');
-    expect(mcpLegacyRadio).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByTestId('host-cli-status')).toHaveTextContent('CLI 就绪');
-
-    fireEvent.click(mcpLegacyRadio);
-    await waitFor(() =>
-      expect(updateAndSaveConfig).toHaveBeenCalledWith({
-        agent_tooling_mode: 'mcp_legacy',
-      })
-    );
-  });
-
-  it('renders configured mcp_legacy mode and persists switching back to hybrid_cli_first', async () => {
-    mockConfigState.current = {
-      multi_agent_enabled: true,
-      agent_tooling_mode: 'mcp_legacy',
-    };
-    mount();
-    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
-
-    const cliFirstRadio = await screen.findByRole('radio', {
-      name: 'CLI 优先',
-    });
-    const mcpLegacyRadio = screen.getByRole('radio', { name: '传统 MCP' });
-
-    expect(mcpLegacyRadio).toHaveAttribute('aria-checked', 'true');
-    expect(cliFirstRadio).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByTestId('host-cli-status')).toHaveTextContent('传统 MCP');
-
-    fireEvent.click(cliFirstRadio);
-    await waitFor(() =>
-      expect(updateAndSaveConfig).toHaveBeenCalledWith({
-        agent_tooling_mode: 'hybrid_cli_first',
-      })
-    );
-  });
-
-  it('treats cli_only_internal as CLI-First in the indicator', async () => {
-    mockConfigState.current = {
-      multi_agent_enabled: true,
-      agent_tooling_mode: 'cli_only_internal',
-    };
-    mount();
-    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
-
     expect(
-      await screen.findByRole('radio', { name: 'CLI 优先' })
-    ).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByTestId('host-cli-status')).toHaveTextContent(
-      '仅内部 CLI'
-    );
+      screen.queryByTestId('agent-tooling-mode-selector')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('mcp-exposure-mode-selector')
+    ).not.toBeInTheDocument();
   });
 
   it('renders Plugin CLI Extensions (dimo x) with expandable subcommands and conflict badges', async () => {

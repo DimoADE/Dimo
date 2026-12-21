@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { WorkspaceBotsDockSupervisorSlot } from './WorkspaceBotsDockSupervisorSlot';
 import {
   AlertTriangle,
@@ -8,6 +9,7 @@ import {
   Clock,
   Cpu,
   Filter,
+  FolderPlus,
   MessageSquare,
   Pencil,
   Pin,
@@ -64,6 +66,11 @@ import { DeleteBotDialog } from '@/features/bots/shell/BotLifecycleDialogs';
 import { CreateBotDialog } from '@/features/bots/shell/CreateBotDialog';
 import { CollaborationGlobalSearchModal } from '@/features/collaboration/CollaborationGlobalSearchModal';
 import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
+import {
+  CONTACT_DRAG_TYPE,
+  ContactGroupNameInput,
+  ContactGroupSections,
+} from '@/features/collaboration/ContactGroupSections';
 import { cycleTypeFilter } from '@/features/collaboration/contactChrome';
 import { CONTACT_ROW_MENU_COPY } from '@/features/collaboration/contactRowMenu';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
@@ -96,12 +103,16 @@ export function WorkspaceBotsDockView(props: any) {
     botSessionsById,
     bots,
     chrome,
+    collapsedContactSections,
     collapsedSessionLists,
     commitInlineRename,
+    contactGroups,
+    contactSections,
     contextMenu,
     countsByBotId,
     createBotOpen,
     createGroupOpen,
+    creatingContactGroup,
     deleteBotTarget,
     deleteGroupMutation,
     deleteGroupTarget,
@@ -113,16 +124,21 @@ export function WorkspaceBotsDockView(props: any) {
     groupSessionsById,
     groups,
     handleConfirmBatchDelete,
+    handleCreateContactGroup,
     handleDeleteChildSession,
     handleGroupDropBot,
     handleInlineRenameKeyDown,
+    handleMoveEntryToContactGroup,
+    handleRenameContactGroup,
     handleSelectBotChildSession,
     handleSelectBotPrimary,
     handleSelectGroupChildSession,
     handleSelectGroupPrimary,
+    handleStartCreateContactGroup,
     handleSupervisorDragLeave,
     handleSupervisorDragOver,
     handleSupervisorDrop,
+    handleToggleContactSection,
     handleToggleDeleteMode,
     hasActiveFilter,
     hiddenEntries,
@@ -135,12 +151,14 @@ export function WorkspaceBotsDockView(props: any) {
     loadingGroups,
     openBot,
     openChildSessionContextMenu,
+    openContactSectionContextMenu,
     openCreateBot,
     openCreateGroup,
     openEntryContextMenu,
     openGroup,
     openSupervisorContextMenu,
     panelActions,
+    renamingContactGroupId,
     resolveGroupMemberAvatars,
     searchOpen,
     searchQuery,
@@ -152,12 +170,14 @@ export function WorkspaceBotsDockView(props: any) {
     setContextMenu,
     setCreateBotOpen,
     setCreateGroupOpen,
+    setCreatingContactGroup,
     setDeleteBotTarget,
     setDeleteGroupTarget,
     setGroupDropTargetId,
     setInlineRename,
     setIsSupervisorDropTarget,
     setListSort,
+    setRenamingContactGroupId,
     setSearchOpen,
     setSearchQuery,
     setTypeFilter,
@@ -170,9 +190,41 @@ export function WorkspaceBotsDockView(props: any) {
     toggleSessionList,
     typeFilter,
     updateGroupMutation,
-    visibleEntries,
     workerConvIdsByBotId,
   } = props;
+
+  const dockRootRef = useRef<HTMLDivElement | null>(null);
+  const createMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const resolveInwardMenuAlign = useCallback((): 'start' | 'end' => {
+    const measuredPanels = panelActions?.measureShellNavPanels?.();
+    const ownPanelSide = measuredPanels?.find(
+      (item: { panelId: string; side: 'left' | 'right' }) =>
+        item.panelId === PANEL_IDS.BOTS
+    )?.side;
+    if (ownPanelSide === 'left') return 'start';
+    if (ownPanelSide === 'right') return 'end';
+
+    const anchorEl = createMenuTriggerRef.current ?? dockRootRef.current;
+    if (anchorEl && typeof window !== 'undefined' && window.innerWidth > 0) {
+      const rect = anchorEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        const centerX = rect.left + rect.width / 2;
+        return centerX > window.innerWidth / 2 ? 'end' : 'start';
+      }
+    }
+
+    const sidebarSide = panelActions?.getWorkspaceSidebarSide?.() ?? 'left';
+    return sidebarSide === 'right' ? 'end' : 'start';
+  }, [panelActions]);
+
+  const [inwardMenuAlign, setInwardMenuAlign] = useState<'start' | 'end'>(() =>
+    resolveInwardMenuAlign()
+  );
+
+  useEffect(() => {
+    setInwardMenuAlign(resolveInwardMenuAlign());
+  }, [resolveInwardMenuAlign]);
 
   const isEmptyAll =
     !loadingBots && !loadingGroups && bots.length === 0 && groups.length === 0;
@@ -431,9 +483,19 @@ export function WorkspaceBotsDockView(props: any) {
             isDropTarget && 'ring-1 ring-[hsl(var(--primary))] rounded-md'
           )}
           data-space-id={group.id}
+          draggable={!isDeleteMode && !isRenaming}
+          onDragStart={(event) => {
+            if (isDeleteMode || isRenaming) return;
+            event.dataTransfer?.setData(CONTACT_DRAG_TYPE, entry.key);
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = 'move';
+            }
+          }}
           onDragOver={(event) => {
             if (isDeleteMode) return;
+            if (!event.dataTransfer?.types.includes(BOT_DRAG_MIME)) return;
             event.preventDefault();
+            event.stopPropagation();
             if (event.dataTransfer) {
               event.dataTransfer.dropEffect = 'copy';
             }
@@ -446,7 +508,10 @@ export function WorkspaceBotsDockView(props: any) {
               setGroupDropTargetId((prev: any) => (prev === group.id ? null : prev));
             }
           }}
-          onDrop={(event) => void handleGroupDropBot(event, group)}
+          onDrop={(event) => {
+            if (!event.dataTransfer?.types.includes(BOT_DRAG_MIME)) return;
+            void handleGroupDropBot(event, group);
+          }}
           onContextMenu={(event) => openEntryContextMenu(event, entry)}
         >
           <div className="collaboration-space-row-outer">
@@ -750,6 +815,7 @@ export function WorkspaceBotsDockView(props: any) {
         onDragStart={(event) => {
           if (isDeleteMode) return;
           event.dataTransfer?.setData(BOT_DRAG_MIME, bot.id);
+          event.dataTransfer?.setData(CONTACT_DRAG_TYPE, entry.key);
           event.dataTransfer?.setData('text/plain', bot.id);
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copyMove';
@@ -972,6 +1038,7 @@ export function WorkspaceBotsDockView(props: any) {
 
   return (
     <div
+      ref={dockRootRef}
       className="collaboration-bots-dock flex h-full min-h-0 w-full flex-col overflow-hidden"
       data-testid="workspace-bots-dock-panel"
     >
@@ -1008,12 +1075,20 @@ export function WorkspaceBotsDockView(props: any) {
                   <Search className={SESSION_LIST_ACTION_ICON_CLASS} />
                 </Button>
 
-                <DropdownMenu>
+                <DropdownMenu
+                  onOpenChange={(open) => {
+                    if (open) {
+                      setInwardMenuAlign(resolveInwardMenuAlign());
+                    }
+                  }}
+                >
                   <DropdownMenuTrigger asChild>
                     <Button
+                      ref={createMenuTriggerRef}
                       type="button"
                       size="icon"
                       variant="ghost"
+                      data-testid="collaboration-create-menu-button"
                       className={SESSION_LIST_ACTION_BUTTON_CLASS}
                       aria-label={t('sidebar.createMenu')}
                     >
@@ -1021,7 +1096,9 @@ export function WorkspaceBotsDockView(props: any) {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent
-                    align="end"
+                    align={inwardMenuAlign}
+                    data-testid="collaboration-create-menu-content"
+                    data-inward-align={inwardMenuAlign}
                     onCloseAutoFocus={(event) => event.preventDefault()}
                   >
                     <DropdownMenuItem onSelect={openCreateGroup}>
@@ -1035,10 +1112,26 @@ export function WorkspaceBotsDockView(props: any) {
                       <Bot className="size-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('sidebar.newBot')}</span>
                     </DropdownMenuItem>
+                    <DropdownMenuItem
+                      data-testid="collaboration-create-folder-item"
+                      onSelect={handleStartCreateContactGroup}
+                    >
+                      <FolderPlus
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{t('sidebar.newFolder')}</span>
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
 
-                <Popover>
+                <Popover
+                  onOpenChange={(open) => {
+                    if (open) {
+                      setInwardMenuAlign(resolveInwardMenuAlign());
+                    }
+                  }}
+                >
                   <PopoverTrigger asChild>
                     <Button
                       type="button"
@@ -1055,7 +1148,7 @@ export function WorkspaceBotsDockView(props: any) {
                     </Button>
                   </PopoverTrigger>
                   <PopoverContent
-                    align="end"
+                    align={inwardMenuAlign}
                     className={cn(PRODUCT_MENU_CONTENT_CLASS, 'w-44')}
                   >
                     {(
@@ -1158,7 +1251,9 @@ export function WorkspaceBotsDockView(props: any) {
               <p className="px-2 py-3 text-xs text-muted-foreground">
                 {t('sidebar.loading')}
               </p>
-            ) : isEmptyAll ? (
+            ) : isEmptyAll &&
+              contactGroups.length === 0 &&
+              !creatingContactGroup ? (
               <div className="collaboration-empty-actions px-3 text-center">
                 <MemberBotAvatar
                   config={deriveMemberBotAvatar('dimo-welcome')}
@@ -1183,7 +1278,29 @@ export function WorkspaceBotsDockView(props: any) {
               </div>
             ) : (
               <>
-                {visibleEntries.map(renderEntryRow)}
+                {creatingContactGroup ? (
+                  <ContactGroupNameInput
+                    placeholder={t('sidebar.folderNamePlaceholder')}
+                    testId="collaboration-contact-group-create-input"
+                    onSubmit={handleCreateContactGroup}
+                    onCancel={() => setCreatingContactGroup(false)}
+                  />
+                ) : null}
+                <ContactGroupSections
+                  sections={contactSections}
+                  collapsed={collapsedContactSections}
+                  renamingId={renamingContactGroupId}
+                  renamePlaceholder={t('sidebar.folderNamePlaceholder')}
+                  toggleLabel={(name) =>
+                    t('sidebar.toggleFolderAria', { name })
+                  }
+                  onToggle={handleToggleContactSection}
+                  onRenameSubmit={handleRenameContactGroup}
+                  onRenameCancel={() => setRenamingContactGroupId(null)}
+                  onHeaderContextMenu={openContactSectionContextMenu}
+                  onDropContact={handleMoveEntryToContactGroup}
+                  renderEntry={renderEntryRow}
+                />
                 {hiddenEntries.length > 0 ? (
                   <section
                     className="collaboration-contact-section"

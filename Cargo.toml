@@ -8,7 +8,6 @@ members = [
     "crates/delegation-proto",
     "crates/delegation",
     "crates/dimo-cli",
-    "crates/dimo-mcp",
     "crates/db",
     "crates/conversations",
     "crates/executors",
@@ -61,6 +60,7 @@ url = "2.5"
 [profile.release]
 debug = 0
 strip = true
+lto = "thin"
 
 # macOS 27 dyld rejects proc-macro dylibs whose LINKEDIT string pool is not
 # 8-byte aligned after rustc strip (rust-lang/rust#157750). build-override

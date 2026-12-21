@@ -157,4 +157,98 @@ describe('RemoteHostEventBridge', () => {
     expect(onRestored).toHaveBeenCalledOnce();
     bridge.stop();
   });
+
+  it('connects lazily only while at least one remote host window is registered and disconnects when idle', async () => {
+    FakeWebSocket.instances = [];
+    const dispatchToLabels = vi.fn();
+    const onRestored = vi.fn();
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ticket: 'lazy-ticket' }),
+    });
+
+    const bridge = new RemoteHostEventBridge({
+      getConnection: () => ({
+        baseUrl: 'http://127.0.0.1:43210',
+        token: 'secret-token',
+        port: 43210,
+      }),
+      dispatchToLabels,
+      onRestored,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    });
+
+    // Enabling with 0 host windows must not open a WebSocket or fetch a ticket.
+    bridge.enable();
+    await Promise.resolve();
+    expect(bridge.isRunning()).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    // First remote host window connects lazily.
+    bridge.registerHostWindow('host-1');
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    expect(bridge.isRunning()).toBe(true);
+    const ws1 = FakeWebSocket.instances[0];
+    ws1.emit('open', {});
+    const [attach1, attach2] = ws1.sent.map((raw) => JSON.parse(raw)) as Array<{
+      request: { subscription_id: string };
+    }>;
+    ws1.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id: attach1.request.subscription_id }),
+    });
+    ws1.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id: attach2.request.subscription_id }),
+    });
+    expect(onRestored).not.toHaveBeenCalled();
+
+    // Registering a second window reuses the single connection; closing one keeps it open.
+    bridge.registerHostWindow('host-2');
+    bridge.unregisterHostWindow('host-1');
+    expect(bridge.isRunning()).toBe(true);
+    expect(ws1.readyState).toBe(FakeWebSocket.OPEN);
+
+    // Closing the last remote host window disconnects cleanly.
+    bridge.unregisterHostWindow('host-2');
+    expect(bridge.isRunning()).toBe(false);
+    expect(ws1.readyState).toBe(FakeWebSocket.CLOSED);
+
+    // Reopening a fresh host window later does NOT spuriously invoke onRestored.
+    bridge.registerHostWindow('host-3');
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+    const ws2 = FakeWebSocket.instances[1];
+    ws2.emit('open', {});
+    ws2.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id: attach1.request.subscription_id }),
+    });
+    ws2.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id: attach2.request.subscription_id }),
+    });
+    expect(onRestored).not.toHaveBeenCalled();
+
+    // Sidecar restart (disable -> enable) while a host window is open DOES invoke onRestored.
+    bridge.disable();
+    expect(bridge.isRunning()).toBe(false);
+    bridge.enable();
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(3);
+    });
+    const ws3 = FakeWebSocket.instances[2];
+    ws3.emit('open', {});
+    ws3.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id: attach1.request.subscription_id }),
+    });
+    ws3.emit('message', {
+      data: JSON.stringify({ type: 'ready', subscription_id: attach2.request.subscription_id }),
+    });
+    expect(onRestored).toHaveBeenCalledOnce();
+
+    bridge.disable();
+  });
 });

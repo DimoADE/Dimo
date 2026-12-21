@@ -21,7 +21,7 @@ import {
 } from './browserChromeStore';
 import { toast } from '@/components/ui/toast';
 import { getInvokeErrorMessage } from '@/lib/errors';
-import { formatFileSize } from '@/lib/utils';
+import { cn, formatFileSize } from '@/lib/utils';
 import { dispatchHostBrowser } from './browserPrefsStore';
 import { getDesktopShell } from '@/lib/desktopShell';
 import { requestBrowserTabOpen } from './openBrowserTab';
@@ -78,137 +78,236 @@ export function BrowserDownloadBar({ tabId }: { tabId: string | null }) {
   const reportError = (cause: unknown) =>
     toast.error(getInvokeErrorMessage(cause));
   return (
-    <div className="max-h-36 shrink-0 overflow-y-auto border-b border-border/60 bg-background">
-      {items.map((item) => {
-        const paused = item.state === 'paused';
-        const active = paused || item.state === 'progressing';
-        const complete = item.state === 'completed';
-        const percent =
-          item.totalBytes > 0
-            ? Math.min(
-                100,
-                Math.floor((item.receivedBytes * 100) / item.totalBytes)
-              )
-            : null;
-        const control = (action: 'pause' | 'resume' | 'cancel') => {
-          void dispatchHostBrowser('download.control', {
-            tabId,
-            id: item.id,
-            action,
-          }).catch(reportError);
-        };
-        const path = item.path;
-        const actionClass =
-          'flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-primary/10';
-        const Icon = active ? Download : complete ? Check : AlertTriangle;
-        const pauseLabel = t(
-          paused ? 'browserPanel.resume' : 'browserPanel.pause'
-        );
-        return (
-          <div
-            key={item.id}
-            className="flex items-center gap-2 px-2 py-1 text-xs"
-          >
-            <Icon className="size-4 shrink-0" />
-            <div className="min-w-0 flex-1">
+    <div className="max-h-40 shrink-0 overflow-y-auto border-b border-border/60 bg-[var(--surface-topbar)] px-2.5 py-1.5">
+      <div className="divide-y divide-border/40 overflow-hidden rounded-lg border border-border/50 bg-[var(--surface-card-strong)]">
+        {items.map((item) => {
+          const paused = item.state === 'paused';
+          const active = paused || item.state === 'progressing';
+          const complete = item.state === 'completed';
+          const failed = item.state === 'interrupted';
+          const percent =
+            item.totalBytes > 0
+              ? Math.min(
+                  100,
+                  Math.floor((item.receivedBytes * 100) / item.totalBytes)
+                )
+              : null;
+          const control = (action: 'pause' | 'resume' | 'cancel') => {
+            void dispatchHostBrowser('download.control', {
+              tabId,
+              id: item.id,
+              action,
+            }).catch(reportError);
+          };
+          const path = item.path;
+          const openDownloadedFile = () => {
+            if (!path) return;
+            void getDesktopShell()
+              .shell.openExternal(path)
+              .catch(reportError);
+          };
+          const actionClass =
+            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+          const cancelClass =
+            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+          const Icon = paused
+            ? Pause
+            : active
+              ? Download
+              : complete
+                ? Check
+                : AlertTriangle;
+          const badgeClass = paused
+            ? 'bg-warning/15 text-warning'
+            : active
+              ? 'bg-primary/10 text-primary'
+              : complete
+                ? 'bg-[hsl(var(--success)/0.12)] text-[hsl(var(--success))]'
+                : failed
+                  ? 'bg-destructive/10 text-destructive'
+                  : 'bg-muted text-muted-foreground';
+          const pauseLabel = t(
+            paused ? 'browserPanel.resume' : 'browserPanel.pause'
+          );
+          const completedSize =
+            item.totalBytes > 0
+              ? formatFileSize(item.totalBytes)
+              : item.receivedBytes > 0
+                ? formatFileSize(item.receivedBytes)
+                : '';
+
+          return (
+            <div
+              key={item.id}
+              className="flex items-center gap-2.5 px-2.5 py-1.5 text-xs transition-colors hover:bg-[var(--surface-control-hover)]/45"
+            >
               <div
-                className="truncate font-medium"
-                title={path || item.fileName}
-              >
-                {item.fileName}
-              </div>
-              <div
-                className="truncate text-muted-foreground tabular-nums"
-                role="status"
-              >
-                {t(`browserPanel.downloadState.${item.state}`)}
-                {active && (
-                  <span className="ml-2">
-                    {formatFileSize(item.receivedBytes) || '0 B'}
-                    {percent !== null &&
-                      ` / ${formatFileSize(item.totalBytes)} (${percent}%)`}
-                  </span>
+                className={cn(
+                  'flex size-7 shrink-0 items-center justify-center rounded-md',
+                  badgeClass
                 )}
+                aria-hidden="true"
+              >
+                <Icon className="size-3.5" />
               </div>
-              {active && (
-                <progress
-                  aria-label={item.fileName}
-                  className="block h-1 w-full accent-primary"
-                  max={100}
-                  value={percent ?? undefined}
-                />
-              )}
-            </div>
-            {active ? (
-              <>
-                <button
-                  className={actionClass}
-                  type="button"
-                  title={pauseLabel}
-                  aria-label={pauseLabel}
-                  onClick={() => control(paused ? 'resume' : 'pause')}
-                >
-                  {paused ? (
-                    <Play className="size-4" />
-                  ) : (
-                    <Pause className="size-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className={actionClass}
-                  title={t('browserPanel.cancelDownload')}
-                  aria-label={t('browserPanel.cancelDownload')}
-                  onClick={() => control('cancel')}
-                >
-                  <X className="size-4" />
-                </button>
-              </>
-            ) : (
-              <>
-                {complete && path && (
-                  <>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  {complete && path ? (
                     <button
                       type="button"
-                      className={actionClass}
-                      title={t('browserPanel.openFile')}
-                      aria-label={t('browserPanel.openFile')}
-                      onClick={() =>
-                        void getDesktopShell()
-                          .shell.openExternal(path)
-                          .catch(reportError)
-                      }
+                      className="min-w-0 truncate text-left text-[12px] font-medium leading-4 text-foreground hover:underline focus-visible:outline-none focus-visible:underline"
+                      title={path}
+                      onClick={openDownloadedFile}
                     >
-                      <ExternalLink className="size-4" />
+                      {item.fileName}
+                    </button>
+                  ) : (
+                    <span
+                      className="min-w-0 truncate text-[12px] font-medium leading-4 text-foreground"
+                      title={path || item.fileName}
+                    >
+                      {item.fileName}
+                    </span>
+                  )}
+
+                  <div
+                    className="flex shrink-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground tabular-nums"
+                    role="status"
+                  >
+                    <span
+                      className={cn(
+                        complete && 'text-[hsl(var(--success))]',
+                        failed && 'text-destructive',
+                        paused && 'text-warning'
+                      )}
+                    >
+                      {t(`browserPanel.downloadState.${item.state}`)}
+                    </span>
+                    {active ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {formatFileSize(item.receivedBytes) || '0 B'}
+                          {percent !== null &&
+                            ` / ${formatFileSize(item.totalBytes)}`}
+                        </span>
+                        {percent !== null ? (
+                          <span className="font-medium text-foreground">
+                            {percent}%
+                          </span>
+                        ) : null}
+                      </>
+                    ) : complete && completedSize ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{completedSize}</span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                {active && (
+                  <div
+                    role="progressbar"
+                    aria-label={item.fileName}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent ?? undefined}
+                    className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted/80"
+                  >
+                    {percent !== null ? (
+                      <div
+                        className={cn(
+                          'h-full rounded-full transition-[width] duration-200 ease-out',
+                          paused ? 'bg-warning/80' : 'bg-primary'
+                        )}
+                        style={{ width: `${percent}%` }}
+                      />
+                    ) : (
+                      <div
+                        className={cn(
+                          'h-full w-1/3 rounded-full',
+                          paused
+                            ? 'bg-warning/60'
+                            : 'animate-pulse bg-primary/80'
+                        )}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-0.5">
+                {active ? (
+                  <>
+                    <button
+                      className={actionClass}
+                      type="button"
+                      title={pauseLabel}
+                      aria-label={pauseLabel}
+                      onClick={() => control(paused ? 'resume' : 'pause')}
+                    >
+                      {paused ? (
+                        <Play className="size-3.5" />
+                      ) : (
+                        <Pause className="size-3.5" />
+                      )}
                     </button>
                     <button
                       type="button"
-                      className={actionClass}
-                      title={t('browserPanel.downloadReveal')}
-                      aria-label={t('browserPanel.downloadReveal')}
-                      onClick={() =>
-                        void getDesktopShell()
-                          .invoke('reveal_in_file_manager', { path })
-                          .catch(reportError)
-                      }
+                      className={cancelClass}
+                      title={t('browserPanel.cancelDownload')}
+                      aria-label={t('browserPanel.cancelDownload')}
+                      onClick={() => control('cancel')}
                     >
-                      <FolderOpen className="size-4" />
+                      <X className="size-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {complete && path && (
+                      <>
+                        <button
+                          type="button"
+                          className={actionClass}
+                          title={t('browserPanel.openFile')}
+                          aria-label={t('browserPanel.openFile')}
+                          onClick={openDownloadedFile}
+                        >
+                          <ExternalLink className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          className={actionClass}
+                          title={t('browserPanel.downloadReveal')}
+                          aria-label={t('browserPanel.downloadReveal')}
+                          onClick={() =>
+                            void getDesktopShell()
+                              .invoke('reveal_in_file_manager', { path })
+                              .catch(reportError)
+                          }
+                        >
+                          <FolderOpen className="size-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className={actionClass}
+                      title={t('browserPanel.dismiss')}
+                      aria-label={t('browserPanel.dismiss')}
+                      onClick={() => dismissBrowserDownload(tabId, item.id)}
+                    >
+                      <X className="size-3.5" />
                     </button>
                   </>
                 )}
-                <button
-                  type="button"
-                  className={actionClass}
-                  aria-label={t('browserPanel.dismiss')}
-                  onClick={() => dismissBrowserDownload(tabId, item.id)}
-                >
-                  <X className="size-4" />
-                </button>
-              </>
-            )}
-          </div>
-        );
-      })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use agents::{CompanionCapabilities, CompanionInjection, CompanionInjectionContext};
+use agents::{CompanionCapabilities, CompanionInjectionContext};
 use bots::{
     home::CONNECTORS_FILE,
     memory::{UNTRUSTED_MEMORY_CLOSE_TAG, UNTRUSTED_MEMORY_OPEN_TAG},
@@ -12,7 +12,7 @@ use super::*;
 fn binding(product: &str) -> OfficialMcpBinding {
     OfficialMcpBinding {
         plugin_id: format!("dimo.{product}"),
-        binary_id: "dimo-mcp".into(),
+        binary_id: "dimo".into(),
         product: product.into(),
         features: SESSION_FEAT_ALL,
         token: "test-token".into(),
@@ -47,63 +47,9 @@ fn fake_global_stdio_provider() -> GlobalForwardedStdioProvider {
     })
 }
 
-#[test]
-fn headless_companion_injects_unified_superagent_mcp() {
-    let gate = Arc::new(OfficialMcpRuntime::default());
-    gate.set_agent_tooling_mode_str("mcp_legacy");
-    let injector = DimoDelegationInjector::new(
-        Arc::new(TokenRegistry::new()),
-        PathBuf::from("/tmp/dimo-delegation-test.sock"),
-        gate.clone(),
-        utils::host_bin::locate_runnable_host_family_binary,
-        SpaceSessionLookup::sync(|_| false),
-    );
-    let agent_id = AgentId::parse("vendor.capable-agent").unwrap();
-    let context = CompanionInjectionContext {
-        parent_connection_id: "parent-1",
-        parent_conversation_id: Uuid::new_v4(),
-        agent_id: &agent_id,
-        working_root: Path::new("/workspace"),
-        capabilities: CompanionCapabilities {
-            accepts_session_mcp_servers: true,
-        },
-    };
-
-    if utils::host_bin::locate_runnable_host_family_binary("dimo-mcp").is_none() {
-        assert_eq!(
-            injector.companion(context),
-            CompanionInjection::Unsupported {
-                code: "companion_binary_missing"
-            }
-        );
-        return;
-    }
-    assert!(matches!(
-        injector.companion(context),
-        CompanionInjection::Injected(_)
-    ));
-
-    gate.publish_binding(binding("delegation"));
-    gate.publish_binding(binding("session"));
-    let agents::CompanionInjectionList::Injected(servers) =
-        injector.injected_stdio_servers(context)
-    else {
-        panic!("expected unified superagent server");
-    };
-    assert_eq!(servers.len(), 1);
-    assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-    assert!(servers[0].args.windows(2).any(|w| {
-        w == [
-            "--features",
-            "delegation,sessions,collaboration,feedback,ask,session-control,pulse,workflow,browser",
-        ]
-    }));
-}
-
 #[tokio::test]
 async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay() {
     let gate = Arc::new(OfficialMcpRuntime::default());
-    gate.set_agent_tooling_mode_str("mcp_legacy");
     gate.publish_binding(binding("delegation"));
     gate.publish_binding(binding("session"));
 
@@ -150,7 +96,8 @@ async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay
 
     let agent_id = AgentId::parse("vendor.capable-agent").unwrap();
 
-    // 1. Ordinary non-Bot session keeps global remote + forwarded stdio MCP servers.
+    // 1. Ordinary non-Bot session keeps global remote + forwarded stdio MCP servers
+    //    and injects no internal stdio companion (`dimo-mcp` retired).
     let ordinary_bundle = injector
         .resolve_session_mcp_bundle(CompanionInjectionContext {
             parent_connection_id: "conn-ordinary",
@@ -169,14 +116,9 @@ async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay
         ordinary_bundle.forwarded_stdio_servers[0].0.name,
         "global-local-stdio"
     );
-    let CompanionInjectionList::Injected(ord_stdio) = ordinary_bundle.stdio_servers else {
-        panic!("expected ordinary companion stdio");
-    };
-    assert!(
-        ord_stdio[0]
-            .args
-            .windows(2)
-            .any(|w| w == ["--product", "superagent"])
+    assert_eq!(
+        ordinary_bundle.stdio_servers,
+        CompanionInjectionList::Injected(Vec::new())
     );
 
     // 2. Bot Coordinator session receives ZERO global remote/stdio servers and ONLY /mcp/bot/<bot_id>.
@@ -211,67 +153,10 @@ async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay
     assert_eq!(coord_relay_claims.bot_id, "bot-alpha");
     assert!(!coord_relay_claims.is_worker());
     assert!(coord_relay_claims.worker_connector_grants.is_empty());
-
-    let CompanionInjectionList::Injected(coord_stdio) = coord_bundle.stdio_servers else {
-        panic!("expected coordinator companion stdio");
-    };
-    assert!(
-        coord_stdio[0]
-            .args
-            .windows(2)
-            .any(|w| w == ["--product", "bot-coordinator"])
-    );
-    assert!(
-        coord_stdio[0]
-            .args
-            .windows(2)
-            .any(|w| w == ["--features", "bot-coordinator,feedback,ask,browser"])
-    );
-    assert!(
-        coord_stdio[0]
-            .args
-            .windows(2)
-            .any(|w| w == ["--exposure-mode", "full"]),
-        "Bot Coordinator must inject --exposure-mode full so Bot v2 tools stay directly visible"
-    );
-    let codex_agent_id = AgentId::parse("codex").unwrap();
-    let codex_coord_bundle = injector
-        .resolve_session_mcp_bundle(CompanionInjectionContext {
-            parent_connection_id: "conn-coord-codex",
-            parent_conversation_id: coord_conv,
-            agent_id: &codex_agent_id,
-            working_root: Path::new("/bots/alpha"),
-            capabilities: CompanionCapabilities {
-                accepts_session_mcp_servers: true,
-            },
-        })
-        .await;
-    let CompanionInjectionList::Injected(codex_coord_stdio) = codex_coord_bundle.stdio_servers
-    else {
-        panic!("expected codex coordinator companion stdio");
-    };
-    assert!(
-        codex_coord_stdio[0]
-            .args
-            .windows(2)
-            .any(|w| w == ["--exposure-mode", "full"]),
-        "Codex Bot Coordinator must still receive --exposure-mode full"
-    );
-    let coord_session_token = coord_stdio[0]
-        .args
-        .windows(2)
-        .find(|w| w[0] == "--token")
-        .map(|w| w[1].clone())
-        .expect("session token");
     assert_eq!(
-        token_registry.permissions(&coord_session_token),
-        Some(bot_coordinator_token_permissions())
+        coord_bundle.stdio_servers,
+        CompanionInjectionList::Injected(Vec::new())
     );
-    let stored_coord_claims = bot_claims
-        .lookup_token(&coord_session_token)
-        .expect("registered coordinator claims");
-    assert_eq!(stored_coord_claims.bot_id, "bot-alpha");
-    assert!(!stored_coord_claims.is_worker());
 
     // 3. Bot Worker session receives ZERO global remote/stdio servers and ONLY /mcp/bot/<bot_id>
     // with worker_run_id and explicit worker_connector_grants.
@@ -312,25 +197,9 @@ async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay
         worker_relay_claims.worker_connector_grants,
         vec!["github".to_string()]
     );
-
-    let CompanionInjectionList::Injected(worker_stdio) = worker_bundle.stdio_servers else {
-        panic!("expected worker companion stdio");
-    };
-    assert!(
-        worker_stdio[0]
-            .args
-            .windows(2)
-            .any(|w| w == ["--product", "bot-worker"])
-    );
-    let worker_session_token = worker_stdio[0]
-        .args
-        .windows(2)
-        .find(|w| w[0] == "--token")
-        .map(|w| w[1].clone())
-        .expect("worker session token");
     assert_eq!(
-        token_registry.permissions(&worker_session_token),
-        Some(bot_worker_token_permissions())
+        worker_bundle.stdio_servers,
+        CompanionInjectionList::Injected(Vec::new())
     );
 
     // 4. Trait methods remote_servers() & forwarded_stdio_servers() inside
@@ -767,142 +636,6 @@ async fn before_turn_blocks_resolve_working_root_from_workspaces_table() {
     assert!(blocks[0].content.contains("Loaded from workspace dir."));
 }
 
-#[tokio::test]
-async fn leaf_delegated_child_at_depth_limit_omits_superagent_mcp() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory sqlite");
-    sqlx::query("CREATE TABLE sessions (id BLOB PRIMARY KEY, parent_session_id BLOB NULL)")
-        .execute(&pool)
-        .await
-        .expect("create sessions table");
-
-    let root_id = Uuid::new_v4();
-    let child_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO sessions (id, parent_session_id) VALUES (?, NULL)")
-        .bind(root_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO sessions (id, parent_session_id) VALUES (?, ?)")
-        .bind(child_id)
-        .bind(root_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let gate = Arc::new(OfficialMcpRuntime::default());
-    gate.set_agent_tooling_mode_str("mcp_legacy");
-    gate.publish_binding(binding("delegation"));
-    gate.set_host_delegation(
-        true,
-        plugins::HostDelegationLimits {
-            depth_limit: 1,
-            ..Default::default()
-        },
-    );
-    let injector = DimoDelegationInjector::new(
-        Arc::new(TokenRegistry::new()),
-        PathBuf::from("/tmp/dimo-delegation-test.sock"),
-        gate.clone(),
-        |_| Some(PathBuf::from("/fake/dimo-mcp")),
-        SpaceSessionLookup::Pool(pool),
-    );
-    let agent_id = AgentId::parse("antigravity").unwrap();
-
-    let root_result = injector
-        .injected_stdio_servers_async(CompanionInjectionContext {
-            parent_connection_id: "conn-root",
-            parent_conversation_id: root_id,
-            agent_id: &agent_id,
-            working_root: Path::new("/workspace"),
-            capabilities: CompanionCapabilities {
-                accepts_session_mcp_servers: true,
-            },
-        })
-        .await;
-    match root_result {
-        agents::CompanionInjectionList::Injected(servers) => {
-            assert_eq!(servers.len(), 1);
-            assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-        }
-        other => panic!("expected root session to receive superagent MCP, got {other:?}"),
-    }
-
-    let child_result = injector
-        .injected_stdio_servers_async(CompanionInjectionContext {
-            parent_connection_id: "conn-child",
-            parent_conversation_id: child_id,
-            agent_id: &agent_id,
-            working_root: Path::new("/workspace"),
-            capabilities: CompanionCapabilities {
-                accepts_session_mcp_servers: true,
-            },
-        })
-        .await;
-    assert_eq!(
-        child_result,
-        agents::CompanionInjectionList::Injected(Vec::new()),
-        "leaf delegated child at depth >= depth_limit must omit Dimo-superagent-mcp"
-    );
-}
-
-#[test]
-fn exposure_mode_injection_respects_config_and_agent_auto_negotiation() {
-    let gate = Arc::new(OfficialMcpRuntime::default());
-    gate.set_agent_tooling_mode_str("mcp_legacy");
-    gate.publish_binding(binding("delegation"));
-    let injector = DimoDelegationInjector::new(
-        Arc::new(TokenRegistry::new()),
-        PathBuf::from("/tmp/dimo-delegation-test.sock"),
-        gate.clone(),
-        |_| Some(PathBuf::from("/fake/dimo-mcp")),
-        SpaceSessionLookup::sync(|_| false),
-    );
-    let extract_mode = |agent: &str| -> String {
-        let agent_id = AgentId::parse(agent).unwrap();
-        let context = CompanionInjectionContext {
-            parent_connection_id: "conn-1",
-            parent_conversation_id: Uuid::new_v4(),
-            agent_id: &agent_id,
-            working_root: Path::new("/workspace"),
-            capabilities: CompanionCapabilities {
-                accepts_session_mcp_servers: true,
-            },
-        };
-        let agents::CompanionInjectionList::Injected(servers) =
-            injector.injected_stdio_servers(context)
-        else {
-            panic!("expected injected server");
-        };
-        let idx = servers[0]
-            .args
-            .iter()
-            .position(|a| a == "--exposure-mode")
-            .expect("--exposure-mode flag present");
-        servers[0].args[idx + 1].clone()
-    };
-
-    // Default is Auto: claude_code -> full, all others -> deferred_proxy
-    assert_eq!(extract_mode("claude_code"), "full");
-    assert_eq!(extract_mode("antigravity"), "deferred_proxy");
-    assert_eq!(extract_mode("codex"), "deferred_proxy");
-    assert_eq!(extract_mode("copilot"), "deferred_proxy");
-
-    // Full overrides all agents
-    gate.set_mcp_exposure_mode_str("full");
-    assert_eq!(extract_mode("claude_code"), "full");
-    assert_eq!(extract_mode("antigravity"), "full");
-    assert_eq!(extract_mode("codex"), "full");
-
-    // DeferredProxy overrides all agents including claude_code
-    gate.set_mcp_exposure_mode_str("deferred_proxy");
-    assert_eq!(extract_mode("claude_code"), "deferred_proxy");
-    assert_eq!(extract_mode("antigravity"), "deferred_proxy");
-    assert_eq!(extract_mode("codex"), "deferred_proxy");
-}
-
 #[test]
 fn cli_environment_populates_scoped_env_for_ordinary_and_bot_sessions_without_vault_secrets() {
     let gate = Arc::new(OfficialMcpRuntime::default());
@@ -972,7 +705,7 @@ fn cli_environment_populates_scoped_env_for_ordinary_and_bot_sessions_without_va
     );
     assert_eq!(
         ord_vars.get("DIMO_AGENT_TOOLING_MODE").map(String::as_str),
-        Some("hybrid_cli_first")
+        Some("cli_only_internal")
     );
     assert!(!ord_vars.contains_key("DIMO_BOT_ID"));
 
@@ -1052,8 +785,7 @@ fn cli_environment_populates_scoped_env_for_ordinary_and_bot_sessions_without_va
 }
 
 #[tokio::test]
-async fn cli_first_mode_omits_internal_stdio_mcp_while_preserving_bot_relay_and_legacy_fallback()
- {
+async fn internal_stdio_mcp_is_always_omitted_while_preserving_bot_relay_and_global_mcp() {
     let gate = Arc::new(OfficialMcpRuntime::default());
     gate.publish_binding(binding("delegation"));
     gate.publish_binding(binding("session"));
@@ -1093,86 +825,58 @@ async fn cli_first_mode_omits_internal_stdio_mcp_while_preserving_bot_relay_and_
         },
     };
 
-    // 1. In `mcp_legacy` mode, `Dimo-superagent-mcp` stdio server IS injected.
-    gate.set_agent_tooling_mode_str("mcp_legacy");
-    let legacy_ord = injector
-        .resolve_session_mcp_bundle(make_ctx(ordinary_conv))
-        .await;
-    match legacy_ord.stdio_servers {
-        CompanionInjectionList::Injected(servers) => {
-            assert_eq!(servers.len(), 1);
-            assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-        }
-        other => panic!("expected mcp_legacy to inject Dimo-superagent-mcp, got {other:?}"),
+    // Even when legacy `mcp_legacy` is configured, internal stdio MCP is retired and never injected.
+    for configured_mode in ["mcp_legacy", "hybrid_cli_first", "cli_only_internal"] {
+        gate.set_agent_tooling_mode_str(configured_mode);
+        let ord = injector
+            .resolve_session_mcp_bundle(make_ctx(ordinary_conv))
+            .await;
+        assert_eq!(
+            ord.stdio_servers,
+            CompanionInjectionList::Injected(Vec::new()),
+            "mode={configured_mode} must omit retired internal stdio MCP"
+        );
+        assert_eq!(ord.remote_servers.len(), 1);
+        assert_eq!(ord.remote_servers[0].name, "global-company-crm");
+
+        let bot = injector
+            .resolve_session_mcp_bundle(make_ctx(bot_conv))
+            .await;
+        assert_eq!(
+            bot.stdio_servers,
+            CompanionInjectionList::Injected(Vec::new()),
+            "mode={configured_mode} Bot session must omit retired internal stdio MCP"
+        );
+        assert_eq!(
+            bot.remote_servers.len(),
+            1,
+            "Bot MCP Relay remote server MUST remain active"
+        );
+        assert_eq!(
+            bot.remote_servers[0].url,
+            "http://127.0.0.1:49152/mcp/bot/bot-cli"
+        );
+        assert!(bot.forwarded_stdio_servers.is_empty());
     }
-    let legacy_bot = injector
-        .resolve_session_mcp_bundle(make_ctx(bot_conv))
-        .await;
-    match legacy_bot.stdio_servers {
-        CompanionInjectionList::Injected(servers) => {
-            assert_eq!(servers.len(), 1);
-            assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-        }
-        other => panic!("expected mcp_legacy bot to inject stdio MCP, got {other:?}"),
-    }
 
-    // 2. In `hybrid_cli_first` mode with a runnable `dimo` CLI binary, internal stdio MCP
-    //    is omitted while third-party remote servers & Bot Relay remain active!
-    gate.set_agent_tooling_mode_str("hybrid_cli_first");
-    let cli_ord = injector
-        .resolve_session_mcp_bundle(make_ctx(ordinary_conv))
-        .await;
-    assert_eq!(
-        cli_ord.stdio_servers,
-        CompanionInjectionList::Injected(Vec::new()),
-        "hybrid_cli_first with valid dimo binary must omit internal Dimo-superagent-mcp"
-    );
-    assert_eq!(cli_ord.remote_servers.len(), 1);
-    assert_eq!(cli_ord.remote_servers[0].name, "global-company-crm");
-
-    let cli_bot = injector
-        .resolve_session_mcp_bundle(make_ctx(bot_conv))
-        .await;
-    assert_eq!(
-        cli_bot.stdio_servers,
-        CompanionInjectionList::Injected(Vec::new()),
-        "hybrid_cli_first Bot session must omit internal stdio MCP"
-    );
-    assert_eq!(
-        cli_bot.remote_servers.len(),
-        1,
-        "Bot MCP Relay remote server MUST remain active under hybrid_cli_first"
-    );
-    assert_eq!(
-        cli_bot.remote_servers[0].url,
-        "http://127.0.0.1:49152/mcp/bot/bot-cli"
-    );
-    assert!(cli_bot.forwarded_stdio_servers.is_empty());
-
-    // 3. When `dimo` CLI binary is missing, `hybrid_cli_first` safely downgrades to
-    //    `mcp_legacy` and injects `Dimo-superagent-mcp`.
-    let missing_cli_injector = DimoDelegationInjector::new(
+    // Even if binary locator returns None, no legacy internal stdio companion is injected.
+    let no_bin_injector = DimoDelegationInjector::new(
         Arc::new(TokenRegistry::new()),
         PathBuf::from("/tmp/dimo-delegation-test.sock"),
         gate,
-        |bin| (bin == "dimo-mcp").then(|| PathBuf::from("/fake/bin/dimo-mcp")),
+        |_| None,
         SpaceSessionLookup::sync(|_| false),
     )
     .with_bot_sessions(bot_sessions)
     .with_bot_relay(relay_cfg);
 
-    let fallback_ord = missing_cli_injector
+    let fallback_ord = no_bin_injector
         .resolve_session_mcp_bundle(make_ctx(ordinary_conv))
         .await;
-    match fallback_ord.stdio_servers {
-        CompanionInjectionList::Injected(servers) => {
-            assert_eq!(servers.len(), 1);
-            assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-        }
-        other => panic!(
-            "expected fallback to Dimo-superagent-mcp when dimo binary missing, got {other:?}"
-        ),
-    }
+    assert_eq!(
+        fallback_ord.stdio_servers,
+        CompanionInjectionList::Injected(Vec::new())
+    );
 }
 
 #[tokio::test]
@@ -1288,113 +992,7 @@ fn persist_runtime_endpoint_writes_valid_json_atomically() {
 }
 
 #[tokio::test]
-async fn hybrid_cli_first_falls_back_to_internal_mcp_for_non_shell_agents_while_using_cli_for_shell_agents()
- {
-    let gate = Arc::new(OfficialMcpRuntime::default());
-    gate.set_agent_tooling_mode_str("hybrid_cli_first");
-    gate.publish_binding(binding("delegation"));
-    gate.publish_binding(binding("session"));
-
-    let injector = DimoDelegationInjector::new(
-        Arc::new(TokenRegistry::new()),
-        PathBuf::from("/tmp/dimo-delegation-test.sock"),
-        gate,
-        fake_locate_binary,
-        SpaceSessionLookup::sync(|_| false),
-    );
-
-    let conv_id = Uuid::new_v4();
-    fn make_ctx<'a>(conv_id: Uuid, agent_id: &'a AgentId) -> CompanionInjectionContext<'a> {
-        CompanionInjectionContext {
-            parent_connection_id: "conn-cap-gate",
-            parent_conversation_id: conv_id,
-            agent_id,
-            working_root: Path::new("/workspace"),
-            capabilities: CompanionCapabilities {
-                accepts_session_mcp_servers: true,
-            },
-        }
-    }
-
-    // 1. Non-shell / mock agents (e.g. qa_mock) automatically fall back to mcp_legacy
-    //    and inject Dimo-superagent-mcp even with a runnable `dimo`.
-    for fallback_agent in ["qa_mock"] {
-        let agent_id = AgentId::parse(fallback_agent).unwrap();
-        let sync_res = injector.injected_stdio_servers(make_ctx(conv_id, &agent_id));
-        match sync_res {
-            CompanionInjectionList::Injected(servers) => {
-                assert_eq!(
-                    servers.len(),
-                    1,
-                    "expected fallback MCP for {fallback_agent}"
-                );
-                assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-            }
-            other => panic!(
-                "expected {fallback_agent} to fall back to Dimo-superagent-mcp, got {other:?}"
-            ),
-        }
-        let async_res = injector
-            .injected_stdio_servers_async(make_ctx(conv_id, &agent_id))
-            .await;
-        match async_res {
-            CompanionInjectionList::Injected(servers) => {
-                assert_eq!(
-                    servers.len(),
-                    1,
-                    "expected async fallback MCP for {fallback_agent}"
-                );
-                assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
-            }
-            other => panic!(
-                "expected async {fallback_agent} to fall back to Dimo-superagent-mcp, got {other:?}"
-            ),
-        }
-        let cli_env = injector.cli_environment(conv_id, Path::new("/workspace"), &agent_id);
-        let mode = cli_env
-            .env
-            .iter()
-            .find(|(k, _)| k == plugins::AGENT_TOOLING_MODE_ENV)
-            .map(|(_, v)| v.as_str());
-        assert_eq!(
-            mode,
-            Some("mcp_legacy"),
-            "expected DIMO_AGENT_TOOLING_MODE=mcp_legacy for {fallback_agent}"
-        );
-    }
-
-    // 2. Shell-capable CLI-first agents (including muse_code) omit internal stdio MCP
-    //    and advertise hybrid_cli_first.
-    for cli_agent in ["codex", "claude_code", "antigravity", "muse_code"] {
-        let agent_id = AgentId::parse(cli_agent).unwrap();
-        assert_eq!(
-            injector.injected_stdio_servers(make_ctx(conv_id, &agent_id)),
-            CompanionInjectionList::Injected(Vec::new()),
-            "expected CLI-first to omit internal MCP for {cli_agent}"
-        );
-        assert_eq!(
-            injector
-                .injected_stdio_servers_async(make_ctx(conv_id, &agent_id))
-                .await,
-            CompanionInjectionList::Injected(Vec::new()),
-            "expected async CLI-first to omit internal MCP for {cli_agent}"
-        );
-        let cli_env = injector.cli_environment(conv_id, Path::new("/workspace"), &agent_id);
-        let mode = cli_env
-            .env
-            .iter()
-            .find(|(k, _)| k == plugins::AGENT_TOOLING_MODE_ENV)
-            .map(|(_, v)| v.as_str());
-        assert_eq!(
-            mode,
-            Some("hybrid_cli_first"),
-            "expected DIMO_AGENT_TOOLING_MODE=hybrid_cli_first for {cli_agent}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn process_before_turn_hook_aligns_orchestration_instructions_with_agent_tooling_mode() {
+async fn process_before_turn_hook_emits_cli_orchestration_instructions() {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -1419,100 +1017,170 @@ async fn process_before_turn_hook_aligns_orchestration_instructions_with_agent_t
 
     let conv_id = Uuid::new_v4();
     let ws_id = Uuid::new_v4();
-    let make_ctx = |agent: &str| BeforeTurnContext {
+    let codex_ctx = BeforeTurnContext {
         conversation_id: conv_id,
         workspace_id: ws_id,
-        agent_id: AgentId::parse(agent).unwrap(),
+        agent_id: AgentId::parse("codex").unwrap(),
         text: "Coordinate a review".into(),
         display_text: "Coordinate a review".into(),
         origin: "user".into(),
     };
 
-    // 1. `mcp_legacy` -> MCP tool names.
-    official_mcp.set_agent_tooling_mode_str("mcp_legacy");
-    let codex_ctx = make_ctx("codex");
-    let legacy_cli_active = is_cli_first_active_with_availability(
-        &official_mcp,
-        Some(&codex_ctx.agent_id),
-        None,
-        true,
-    );
-    assert!(!legacy_cli_active);
-    let legacy_blocks =
-        build_process_before_turn_blocks(&target, &codex_ctx, legacy_cli_active).await;
-    assert_eq!(legacy_blocks.len(), 1);
-    assert_eq!(
-        legacy_blocks[0].content,
-        delegation::orchestration::TOP_LEVEL_ORCHESTRATION_INSTRUCTIONS
-    );
-    assert!(
-        legacy_blocks[0]
-            .content
-            .contains("orchestrator_capabilities")
-    );
-    assert!(legacy_blocks[0].content.contains("worktree_switch"));
+    // CLI-first is unconditionally active regardless of legacy config values.
+    for configured_mode in ["mcp_legacy", "hybrid_cli_first", "cli_only_internal"] {
+        official_mcp.set_agent_tooling_mode_str(configured_mode);
+        let cli_active = is_cli_first_active_with_availability(
+            &official_mcp,
+            Some(&codex_ctx.agent_id),
+            None,
+            true,
+        );
+        assert!(cli_active);
+        let blocks = build_process_before_turn_blocks(&target, &codex_ctx, cli_active).await;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(
+            blocks[0].content,
+            delegation::orchestration::TOP_LEVEL_ORCHESTRATION_CLI_INSTRUCTIONS
+        );
+        assert!(blocks[0].content.contains("dimo env capabilities"));
+        assert!(blocks[0].content.contains("dimo worktree switch"));
+        assert!(!blocks[0].content.contains("orchestrator_capabilities"));
+        assert!(!blocks[0].content.contains("worktree_switch"));
+    }
+}
 
-    // 2. `hybrid_cli_first` with runnable `dimo` & shell-capable agent -> CLI instructions.
-    official_mcp.set_agent_tooling_mode_str("hybrid_cli_first");
-    let hybrid_cli_active = is_cli_first_active_with_availability(
-        &official_mcp,
-        Some(&codex_ctx.agent_id),
-        None,
-        true,
-    );
-    assert!(hybrid_cli_active);
-    let hybrid_blocks =
-        build_process_before_turn_blocks(&target, &codex_ctx, hybrid_cli_active).await;
-    assert_eq!(hybrid_blocks.len(), 1);
-    assert_eq!(
-        hybrid_blocks[0].content,
-        delegation::orchestration::TOP_LEVEL_ORCHESTRATION_CLI_INSTRUCTIONS
-    );
-    assert!(hybrid_blocks[0].content.contains("dimo env capabilities"));
-    assert!(hybrid_blocks[0].content.contains("dimo worktree switch"));
-    assert!(
-        !hybrid_blocks[0]
-            .content
-            .contains("orchestrator_capabilities")
-    );
-    assert!(!hybrid_blocks[0].content.contains("worktree_switch"));
+#[tokio::test]
+async fn resolve_visible_project_id_skips_hidden_bot_home_projects() {
+    use db::models::{
+        project::{CreateProject, Project},
+        session::{CreateSession, Session},
+        task::{CreateTask, Task, TaskStatus},
+        workspace::{CreateWorkspace, Workspace},
+    };
 
-    // 3. `hybrid_cli_first` when `dimo` CLI binary is missing -> degrades to MCP instructions.
-    let missing_cli_active = is_cli_first_active_with_availability(
-        &official_mcp,
-        Some(&codex_ctx.agent_id),
-        None,
-        false,
-    );
-    assert!(!missing_cli_active);
-    let fallback_blocks =
-        build_process_before_turn_blocks(&target, &codex_ctx, missing_cli_active).await;
-    assert_eq!(fallback_blocks.len(), 1);
+    let db = db::DBService::new_in_memory_for_tests()
+        .await
+        .expect("in-memory test db");
+
+    // 1. Visible project session resolves to its project_id.
+    let visible_project = Project::create(
+        &db.pool,
+        &CreateProject {
+            name: "Visible Project".into(),
+            root_path: "/tmp/visible-project".into(),
+            parent_project_id: None,
+            repositories: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .await
+    .expect("create visible project");
+    let visible_task = Task::create(
+        &db.pool,
+        &CreateTask {
+            project_id: visible_project.id,
+            title: "Visible task".into(),
+            description: None,
+            status: Some(TaskStatus::InProgress),
+            parent_workspace_id: None,
+            image_ids: None,
+        },
+        Uuid::new_v4(),
+    )
+    .await
+    .expect("create visible task");
+    let visible_ws = Workspace::create(
+        &db.pool,
+        &CreateWorkspace {
+            project_id: visible_project.id,
+            parent_workspace_id: None,
+            branch: "main".into(),
+            container_ref: Some("/tmp/visible-project".into()),
+            use_worktree: false,
+            agent_working_dir: Some("/tmp/visible-project".into()),
+        },
+        Uuid::new_v4(),
+        visible_task.id,
+    )
+    .await
+    .expect("create visible workspace");
+    let visible_session = Session::create(
+        &db.pool,
+        &CreateSession {
+            executor: Some("antigravity".into()),
+            ..Default::default()
+        },
+        Uuid::new_v4(),
+        visible_ws.id,
+    )
+    .await
+    .expect("create visible session");
+
     assert_eq!(
-        fallback_blocks[0].content,
-        delegation::orchestration::TOP_LEVEL_ORCHESTRATION_INSTRUCTIONS
+        resolve_visible_project_id_for_conversation(&db.pool, visible_session.id).await,
+        Some(visible_project.id)
     );
 
-    // 4. `cli_only_internal` with runnable `dimo` -> CLI instructions without MCP names.
-    official_mcp.set_agent_tooling_mode_str("cli_only_internal");
-    let cli_only_active = is_cli_first_active_with_availability(
-        &official_mcp,
-        Some(&codex_ctx.agent_id),
-        None,
-        true,
-    );
-    assert!(cli_only_active);
-    let cli_only_blocks =
-        build_process_before_turn_blocks(&target, &codex_ctx, cli_only_active).await;
-    assert_eq!(cli_only_blocks.len(), 1);
+    // 2. Hidden Bot Home project session must resolve to None so browser tabs
+    // open in the user's active workspace instead of stranding in a hidden queue.
+    let hidden_project = Project::create(
+        &db.pool,
+        &CreateProject {
+            name: "Bot Home: wechat-mp-ops".into(),
+            root_path: "/tmp/bot-home-wechat-mp-ops".into(),
+            parent_project_id: None,
+            repositories: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .await
+    .expect("create hidden project");
+    Project::set_hidden(&db.pool, hidden_project.id, true)
+        .await
+        .expect("mark hidden");
+    let hidden_task = Task::create(
+        &db.pool,
+        &CreateTask {
+            project_id: hidden_project.id,
+            title: "Bot Coordinator".into(),
+            description: None,
+            status: Some(TaskStatus::InProgress),
+            parent_workspace_id: None,
+            image_ids: None,
+        },
+        Uuid::new_v4(),
+    )
+    .await
+    .expect("create hidden task");
+    let hidden_ws = Workspace::create(
+        &db.pool,
+        &CreateWorkspace {
+            project_id: hidden_project.id,
+            parent_workspace_id: None,
+            branch: "bot-home-wechat".into(),
+            container_ref: Some("/tmp/bot-home-wechat-mp-ops".into()),
+            use_worktree: false,
+            agent_working_dir: Some("/tmp/bot-home-wechat-mp-ops".into()),
+        },
+        Uuid::new_v4(),
+        hidden_task.id,
+    )
+    .await
+    .expect("create hidden workspace");
+    let hidden_session = Session::create(
+        &db.pool,
+        &CreateSession {
+            executor: Some("antigravity".into()),
+            ..Default::default()
+        },
+        Uuid::new_v4(),
+        hidden_ws.id,
+    )
+    .await
+    .expect("create hidden session");
+
     assert_eq!(
-        cli_only_blocks[0].content,
-        delegation::orchestration::TOP_LEVEL_ORCHESTRATION_CLI_INSTRUCTIONS
+        resolve_visible_project_id_for_conversation(&db.pool, hidden_session.id).await,
+        None
     );
-    assert!(
-        !cli_only_blocks[0]
-            .content
-            .contains("orchestrator_capabilities")
-    );
-    assert!(!cli_only_blocks[0].content.contains("worktree_switch"));
 }

@@ -60,7 +60,11 @@ impl BotRuntime {
                     agent_id: Some(agent_id),
                     provider_instance_id: None,
                     task_id: Some(task_id),
-                    name: Some(format!("{} Group ({})", bot.name, short_prefix(group_id, 8))),
+                    name: Some(format!(
+                        "{} Group ({})",
+                        bot.name,
+                        short_prefix(group_id, 8)
+                    )),
                     initial_prompt: None,
                     status: None,
                 },
@@ -110,7 +114,6 @@ impl BotRuntime {
             conversation_id: conv_id_str,
         })
     }
-
 
     /// Sends a GroupSpace turn into the Bot's dedicated per-`(group_id, session_id, bot_id)`
     /// conversation with `collaboration_origin`, keeping group history strictly isolated from 1-on-1 DMs.
@@ -318,10 +321,7 @@ impl BotRuntime {
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
         if let Err(err) =
-            agents::skills::sync_bot_home_skills(
-                Path::new(&bot.home_path),
-                Some(agent_id.as_str()),
-            )
+            agents::skills::sync_bot_home_skills(Path::new(&bot.home_path), Some(agent_id.as_str()))
         {
             tracing::warn!(
                 bot_id = %bot.id,
@@ -406,7 +406,6 @@ impl BotRuntime {
         })
     }
 
-
     /// Populates `last_message_preview` and `last_message_at` on each [`GroupSpaceV2Record`]
     /// from the newest row in `group_chat_messages_v2`.
     pub async fn enrich_groups_with_last_message(&self, groups: &mut [GroupSpaceV2Record]) {
@@ -429,9 +428,7 @@ impl BotRuntime {
             let Some(row) = row else {
                 continue;
             };
-            let sender_name = row
-                .try_get::<String, _>("sender_name")
-                .unwrap_or_default();
+            let sender_name = row.try_get::<String, _>("sender_name").unwrap_or_default();
             let content = row.try_get::<String, _>("content").unwrap_or_default();
             let dispatched_turns_json = row
                 .try_get::<String, _>("dispatched_turns_json")
@@ -476,7 +473,6 @@ impl BotRuntime {
             }
         }
     }
-
 
     /// Reads `<group.home_path>/GROUP.md` safely, returning an empty string if absent.
     pub async fn read_group_charter(&self, group_id: &str) -> BotResult<GroupCharterContent> {
@@ -668,7 +664,8 @@ impl BotRuntime {
                 };
                 let mut best: Option<SessionStatus> = None;
                 for conv_uuid in conv_uuids {
-                    if let Ok(Some(conv_session)) = Session::find_by_id(&self.pool, *conv_uuid).await
+                    if let Ok(Some(conv_session)) =
+                        Session::find_by_id(&self.pool, *conv_uuid).await
                         && best
                             .as_ref()
                             .is_none_or(|cur| status_rank(&conv_session.status) > status_rank(cur))
@@ -910,7 +907,8 @@ impl BotRuntime {
                         db::models::scratch::Scratch::delete_all_by_id(&self.pool, conv_uuid).await;
                     let _ = Session::delete(&self.pool, conv_uuid).await;
                     if let Ok(mut conn) = self.pool.acquire().await {
-                        let _ = conversations::search::delete_from_index(&mut conn, conv_uuid).await;
+                        let _ =
+                            conversations::search::delete_from_index(&mut conn, conv_uuid).await;
                     }
                 }
                 let _ = delete_migration_mapping(
@@ -985,7 +983,6 @@ impl BotRuntime {
         .map_err(BotError::from)
     }
 
-
     /// Lists files and subdirectories under a GroupSpace's home directory (`GROUP.md`,
     /// `MEMORY.md`, `collection/*`, etc.), safely rejecting path traversal.
     pub async fn list_group_home_files(
@@ -997,9 +994,7 @@ impl BotRuntime {
         let home_dir = PathBuf::from(&detail.group.home_path);
         std::fs::create_dir_all(&home_dir)?;
 
-        let canonical_root = home_dir
-            .canonicalize()
-            .unwrap_or_else(|_| home_dir.clone());
+        let canonical_root = home_dir.canonicalize().unwrap_or_else(|_| home_dir.clone());
         let search_dir = resolve_safe_dir(&home_dir, prefix)?;
         if !search_dir.exists() {
             return Ok(Vec::new());
@@ -1151,8 +1146,7 @@ impl BotRuntime {
                     }
                 }
             }
-            let conv_id = primary_conv_id
-                .or_else(|| conv_uuids.first().map(Uuid::to_string));
+            let conv_id = primary_conv_id.or_else(|| conv_uuids.first().map(Uuid::to_string));
 
             let mut input_tokens = 0u64;
             let mut output_tokens = 0u64;
@@ -1231,5 +1225,4 @@ impl BotRuntime {
             members,
         })
     }
-
 }

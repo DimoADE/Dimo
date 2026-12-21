@@ -34,7 +34,10 @@ it('tracks same-name downloads independently and opens the completed file', asyn
   };
   applyBrowserHostEvent(first);
   render(<BrowserDownloadBar tabId="tab" />);
-  expect(screen.getByRole('progressbar')).toHaveValue(40);
+  expect(screen.getByRole('progressbar')).toHaveAttribute(
+    'aria-valuenow',
+    '40'
+  );
   await user.click(screen.getByRole('button', { name: label('pause') }));
   expect(dispatch).toHaveBeenCalledWith('download.control', {
     tabId: 'tab',
@@ -45,7 +48,9 @@ it('tracks same-name downloads independently and opens the completed file', asyn
     applyBrowserHostEvent({ ...first, state: 'paused' });
     applyBrowserHostEvent({ ...first, id: 'b', totalBytes: 0 });
   });
-  expect(screen.getAllByRole('progressbar')[0]).not.toHaveAttribute('value');
+  expect(screen.getAllByRole('progressbar')[0]).not.toHaveAttribute(
+    'aria-valuenow'
+  );
   await user.click(screen.getByRole('button', { name: label('resume') }));
   expect(dispatch).toHaveBeenLastCalledWith('download.control', {
     tabId: 'tab',
@@ -55,12 +60,19 @@ it('tracks same-name downloads independently and opens the completed file', asyn
   const path = 'C:/Downloads/report.pdf';
   act(() => applyBrowserHostEvent({ ...first, state: 'completed', path }));
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+  await user.click(screen.getByRole('button', { name: 'report.pdf' }));
+  expect(openExternal).toHaveBeenCalledWith(path);
+  openExternal.mockClear();
   await user.click(screen.getByRole('button', { name: label('openFile') }));
   expect(openExternal).toHaveBeenCalledWith(path);
   await user.click(
     screen.getByRole('button', { name: label('downloadReveal') })
   );
   expect(invoke).toHaveBeenCalledWith('reveal_in_file_manager', { path });
+  await user.click(screen.getByRole('button', { name: label('dismiss') }));
+  expect(
+    screen.queryByRole('button', { name: 'report.pdf' })
+  ).not.toBeInTheDocument();
   await user.click(
     screen.getByRole('button', { name: label('cancelDownload') })
   );

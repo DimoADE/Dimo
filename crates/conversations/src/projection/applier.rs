@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use agents::conversation::{ConversationEvent, ConversationInputEvent};
 use db::models::{
@@ -59,6 +62,7 @@ pub struct BatchConversationEvent {
     pub raw_json: Option<String>,
     pub idempotency_key: Option<String>,
     pub checkpoint_update: Option<CheckpointMetadataUpdate>,
+    pub parsed_event: Option<Arc<ConversationEvent>>,
 }
 
 impl BatchConversationEvent {
@@ -76,7 +80,13 @@ impl BatchConversationEvent {
             raw_json: input.raw_json.map(str::to_owned),
             idempotency_key: input.idempotency_key.map(str::to_owned),
             checkpoint_update: None,
+            parsed_event: None,
         }
+    }
+
+    pub fn with_parsed_event(mut self, event: Arc<ConversationEvent>) -> Self {
+        self.parsed_event = Some(event);
+        self
     }
 
     pub fn as_append(&self) -> AppendConversationEvent<'_> {
@@ -225,15 +235,25 @@ impl ConversationEventAppender {
         let mut total = BatchAppendResult::default();
         for range in split_batch_ranges(events) {
             let mut tx = db::begin_immediate_tx(pool).await?;
+            let use_savepoint = range.len() > 1;
 
-            type ChunkOutcome = Result<
-                (
-                    Vec<CommittedConversationEvent>,
-                    Vec<(usize, sqlx::Error)>,
-                    HashMap<Uuid, WriteSideProjectorState>,
-                ),
-                (sqlx::Error, Vec<Uuid>),
-            >;
+            enum ChunkOutcome {
+                Commit {
+                    committed: Vec<CommittedConversationEvent>,
+                    failed: Vec<(usize, sqlx::Error)>,
+                    touched_states: HashMap<Uuid, WriteSideProjectorState>,
+                },
+                SingleItemFailed {
+                    index: usize,
+                    error: sqlx::Error,
+                    conversation_id: Uuid,
+                },
+                Fatal {
+                    error: sqlx::Error,
+                    rollback_ids: Vec<Uuid>,
+                },
+            }
+
             let chunk_outcome: ChunkOutcome = async {
                 let mut committed = Vec::with_capacity(range.len());
                 let mut failed = Vec::new();
@@ -243,13 +263,18 @@ impl ConversationEventAppender {
 
                 for idx in range {
                     let item = &events[idx];
-                    if let Err(err) = sqlx::query("SAVEPOINT sp_item").execute(&mut *tx).await {
+                    if use_savepoint
+                        && let Err(err) = sqlx::query("SAVEPOINT sp_item").execute(&mut *tx).await
+                    {
                         let rollback_ids: Vec<Uuid> = touched_states
                             .keys()
                             .chain(dirty_conversations.iter())
                             .copied()
                             .collect();
-                        return Err((err, rollback_ids));
+                        return ChunkOutcome::Fatal {
+                            error: err,
+                            rollback_ids,
+                        };
                     }
 
                     enum StepDone {
@@ -294,12 +319,32 @@ impl ConversationEventAppender {
                                 .await?
                             }
                         };
+                        let reusable_parsed = item
+                            .parsed_event
+                            .as_deref()
+                            .filter(|_| record.normalized_json == item.normalized_json);
+                        let fallback_parsed = if reusable_parsed.is_none() {
+                            match conversation_event_from_record(&record) {
+                                ParsedEvent::Known(ev) => Some(ev),
+                                ParsedEvent::Unknown { .. } => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let parsed_ref = reusable_parsed.or(fallback_parsed.as_ref());
+
                         let mut step_dirty = DirtyRowMap::new();
-                        ConversationStateApplier::apply_record(&mut tx, &record).await?;
+                        ConversationStateApplier::apply_record_with_parsed(
+                            &mut tx,
+                            &record,
+                            parsed_ref,
+                        )
+                        .await?;
                         apply_and_persist_incremental_with_dirty_on_conn(
                             &mut tx,
                             &mut candidate,
                             &record,
+                            parsed_ref,
                             Some(&mut step_dirty),
                         )
                         .await?;
@@ -309,16 +354,20 @@ impl ConversationEventAppender {
 
                     match step_res {
                         Ok(StepDone::Duplicate(existing)) => {
-                            if let Err(err) = sqlx::query("RELEASE SAVEPOINT sp_item")
-                                .execute(&mut *tx)
-                                .await
+                            if use_savepoint
+                                && let Err(err) = sqlx::query("RELEASE SAVEPOINT sp_item")
+                                    .execute(&mut *tx)
+                                    .await
                             {
                                 let rollback_ids: Vec<Uuid> = touched_states
                                     .keys()
                                     .chain(dirty_conversations.iter())
                                     .copied()
                                     .collect();
-                                return Err((err, rollback_ids));
+                                return ChunkOutcome::Fatal {
+                                    error: err,
+                                    rollback_ids,
+                                };
                             }
                             committed.push(CommittedConversationEvent {
                                 index: idx,
@@ -327,16 +376,20 @@ impl ConversationEventAppender {
                             });
                         }
                         Ok(StepDone::Applied(record, candidate, step_dirty)) => {
-                            if let Err(err) = sqlx::query("RELEASE SAVEPOINT sp_item")
-                                .execute(&mut *tx)
-                                .await
+                            if use_savepoint
+                                && let Err(err) = sqlx::query("RELEASE SAVEPOINT sp_item")
+                                    .execute(&mut *tx)
+                                    .await
                             {
                                 let rollback_ids: Vec<Uuid> = touched_states
                                     .keys()
                                     .chain(dirty_conversations.iter())
                                     .copied()
                                     .collect();
-                                return Err((err, rollback_ids));
+                                return ChunkOutcome::Fatal {
+                                    error: err,
+                                    rollback_ids,
+                                };
                             }
                             dirty_conversations.insert(record.conversation_id);
                             touched_states.insert(record.conversation_id, *candidate);
@@ -348,6 +401,13 @@ impl ConversationEventAppender {
                             });
                         }
                         Err(item_err) => {
+                            if !use_savepoint {
+                                return ChunkOutcome::SingleItemFailed {
+                                    index: idx,
+                                    error: item_err,
+                                    conversation_id: item.conversation_id,
+                                };
+                            }
                             let _ = sqlx::query("ROLLBACK TO SAVEPOINT sp_item")
                                 .execute(&mut *tx)
                                 .await;
@@ -371,7 +431,10 @@ impl ConversationEventAppender {
                                     .chain(dirty_conversations.iter())
                                     .copied()
                                     .collect();
-                                return Err((err, rollback_ids));
+                                return ChunkOutcome::Fatal {
+                                    error: err,
+                                    rollback_ids,
+                                };
                             }
                         }
                     }
@@ -385,11 +448,14 @@ impl ConversationEventAppender {
                         .chain(dirty_conversations.iter())
                         .copied()
                         .collect();
-                    return Err((err, rollback_ids));
+                    return ChunkOutcome::Fatal {
+                        error: err,
+                        rollback_ids,
+                    };
                 }
 
                 for cid in &dirty_conversations {
-                    if let Some(state) = touched_states.get(cid)
+                    if let Some(state) = touched_states.get_mut(cid)
                         && let Err(err) =
                             flush_write_projector_snapshot_on_conn(&mut tx, *cid, state).await
                     {
@@ -398,16 +464,27 @@ impl ConversationEventAppender {
                             .chain(dirty_conversations.iter())
                             .copied()
                             .collect();
-                        return Err((err, rollback_ids));
+                        return ChunkOutcome::Fatal {
+                            error: err,
+                            rollback_ids,
+                        };
                     }
                 }
 
-                Ok((committed, failed, touched_states))
+                ChunkOutcome::Commit {
+                    committed,
+                    failed,
+                    touched_states,
+                }
             }
             .await;
 
             match chunk_outcome {
-                Ok((committed, failed, touched_states)) => {
+                ChunkOutcome::Commit {
+                    committed,
+                    failed,
+                    touched_states,
+                } => {
                     if let Err(commit_err) = tx.commit().await {
                         for cid in touched_states.keys() {
                             evict_write_projector(*cid);
@@ -418,7 +495,19 @@ impl ConversationEventAppender {
                     total.committed.extend(committed);
                     total.failed.extend(failed);
                 }
-                Err((tx_err, touched_ids)) => {
+                ChunkOutcome::SingleItemFailed {
+                    index,
+                    error,
+                    conversation_id,
+                } => {
+                    let _ = tx.rollback().await;
+                    evict_write_projector(conversation_id);
+                    total.failed.push((index, error));
+                }
+                ChunkOutcome::Fatal {
+                    error: tx_err,
+                    rollback_ids: touched_ids,
+                } => {
                     let _ = tx.rollback().await;
                     for cid in touched_ids {
                         evict_write_projector(cid);
@@ -458,9 +547,13 @@ impl ConversationEventAppender {
         let mut state =
             get_or_load_write_projector_on_conn(conn, record.conversation_id, record.sequence)
                 .await?;
-        ConversationStateApplier::apply_record(conn, &record).await?;
-        apply_and_persist_incremental_on_conn(conn, &mut state, &record).await?;
-        flush_write_projector_snapshot_on_conn(conn, record.conversation_id, &state).await?;
+        let parsed = match conversation_event_from_record(&record) {
+            ParsedEvent::Known(event) => Some(event),
+            ParsedEvent::Unknown { .. } => None,
+        };
+        ConversationStateApplier::apply_record_with_parsed(conn, &record, parsed.as_ref()).await?;
+        apply_and_persist_incremental_on_conn(conn, &mut state, &record, parsed.as_ref()).await?;
+        flush_write_projector_snapshot_on_conn(conn, record.conversation_id, &mut state).await?;
         let mut map = HashMap::with_capacity(1);
         map.insert(record.conversation_id, state);
         commit_write_projector_states(map);
@@ -487,6 +580,19 @@ impl ConversationStateApplier {
         conn: &mut SqliteConnection,
         record: &ConversationEventRecord,
     ) -> Result<(), sqlx::Error> {
+        Self::apply_record_with_parsed(conn, record, None).await
+    }
+
+    /// Apply one event's side-effects using an already-parsed [`ConversationEvent`] when
+    /// available so hot append paths avoid redundant `serde_json::from_str` round-trips.
+    pub async fn apply_record_with_parsed(
+        conn: &mut SqliteConnection,
+        record: &ConversationEventRecord,
+        parsed: Option<&ConversationEvent>,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(event) = parsed {
+            return Self::apply_parsed_event(conn, record, event).await;
+        }
         // An event this build can't parse has no derived-table side-effects we can
         // safely apply, so skip it. It still surfaces to the user as a placeholder
         // row via the projection fold (`ProjectionFold::apply`).
@@ -494,8 +600,16 @@ impl ConversationStateApplier {
             ParsedEvent::Known(event) => event,
             ParsedEvent::Unknown { .. } => return Ok(()),
         };
+        Self::apply_parsed_event(conn, record, &event).await
+    }
+
+    async fn apply_parsed_event(
+        conn: &mut SqliteConnection,
+        record: &ConversationEventRecord,
+        event: &ConversationEvent,
+    ) -> Result<(), sqlx::Error> {
         let should_reconcile_workbench = matches!(
-            &event,
+            event,
             ConversationEvent::UserTurnQueued
                 | ConversationEvent::UserTurnStarted
                 | ConversationEvent::TurnBlocked { .. }
@@ -518,23 +632,23 @@ impl ConversationStateApplier {
                     payload,
                     principal,
                 } => {
-                    if revision != 1 {
+                    if *revision != 1 {
                         return Err(projection_conflict(format!(
                             "input {input_id} submission revision must be 1"
                         )));
                     }
-                    let payload_json = json_string(&payload)?;
-                    let principal_json = json_string(&principal)?;
+                    let payload_json = json_string(payload)?;
+                    let principal_json = json_string(principal)?;
                     ConversationInputRecord::create_on_connection(
                         conn,
                         CreateConversationInput {
-                            id: input_id,
+                            id: *input_id,
                             conversation_id: record.conversation_id,
-                            operation_id,
-                            payload_digest: &payload_digest,
+                            operation_id: *operation_id,
+                            payload_digest,
                             payload_json: &payload_json,
                             principal_json: &principal_json,
-                            sort_key,
+                            sort_key: *sort_key,
                         },
                     )
                     .await?;
@@ -545,17 +659,17 @@ impl ConversationStateApplier {
                     payload_digest,
                     payload,
                 } => {
-                    let payload_json = json_string(&payload)?;
-                    let revision = event_revision(revision)?;
+                    let payload_json = json_string(payload)?;
+                    let revision = event_revision(*revision)?;
                     require_input_projection(
-                        input_id,
+                        *input_id,
                         "update",
                         ConversationInputRecord::update_payload_on_connection(
                             conn,
                             record.conversation_id,
-                            input_id,
+                            *input_id,
                             revision,
-                            &payload_digest,
+                            payload_digest,
                             &payload_json,
                         )
                         .await?,
@@ -566,16 +680,16 @@ impl ConversationStateApplier {
                     revision,
                     sort_key,
                 } => {
-                    let revision = event_revision(revision)?;
+                    let revision = event_revision(*revision)?;
                     require_input_projection(
-                        input_id,
+                        *input_id,
                         "reorder",
                         ConversationInputRecord::reorder_on_connection(
                             conn,
                             record.conversation_id,
-                            input_id,
+                            *input_id,
                             revision,
-                            sort_key,
+                            *sort_key,
                         )
                         .await?,
                     )?;
@@ -586,14 +700,14 @@ impl ConversationStateApplier {
                     claim_deadline,
                 } => {
                     require_input_projection(
-                        input_id,
+                        *input_id,
                         "claim",
                         ConversationInputRecord::claim_on_connection(
                             conn,
                             record.conversation_id,
-                            input_id,
-                            claim_token,
-                            claim_deadline,
+                            *input_id,
+                            *claim_token,
+                            *claim_deadline,
                         )
                         .await?,
                     )?;
@@ -603,13 +717,13 @@ impl ConversationStateApplier {
                     claim_token,
                 } => {
                     require_input_projection(
-                        input_id,
+                        *input_id,
                         "release claim",
                         ConversationInputRecord::release_claim_on_connection(
                             conn,
                             record.conversation_id,
-                            input_id,
-                            claim_token,
+                            *input_id,
+                            *claim_token,
                         )
                         .await?,
                     )?;
@@ -620,27 +734,27 @@ impl ConversationStateApplier {
                     turn_id,
                 } => {
                     require_input_projection(
-                        input_id,
+                        *input_id,
                         "dispatch",
                         ConversationInputRecord::dispatch_on_connection(
                             conn,
                             record.conversation_id,
-                            input_id,
-                            claim_token,
-                            turn_id,
+                            *input_id,
+                            *claim_token,
+                            *turn_id,
                         )
                         .await?,
                     )?;
                 }
                 agents::ConversationInputEvent::Cancelled { input_id, revision } => {
-                    let revision = event_revision(revision)?;
+                    let revision = event_revision(*revision)?;
                     require_input_projection(
-                        input_id,
+                        *input_id,
                         "cancel",
                         ConversationInputRecord::cancel_on_connection(
                             conn,
                             record.conversation_id,
-                            input_id,
+                            *input_id,
                             revision,
                         )
                         .await?,
@@ -656,16 +770,16 @@ impl ConversationStateApplier {
                     blocks,
                     principal,
                 } => {
-                    let blocks_json = json_string(&blocks)?;
-                    let principal_json = json_string(&principal)?;
+                    let blocks_json = json_string(blocks)?;
+                    let principal_json = json_string(principal)?;
                     ConversationSteeringRecord::create_on_connection(
                         conn,
                         db::models::conversation_steering::CreateConversationSteering {
-                            id: steering_id,
+                            id: *steering_id,
                             conversation_id: record.conversation_id,
-                            operation_id,
-                            expected_turn_id,
-                            payload_digest: &payload_digest,
+                            operation_id: *operation_id,
+                            expected_turn_id: *expected_turn_id,
+                            payload_digest,
                             blocks_json: &blocks_json,
                             principal_json: &principal_json,
                         },
@@ -688,13 +802,13 @@ impl ConversationStateApplier {
                     ConversationSteeringRecord::settle_on_connection(
                         conn,
                         record.conversation_id,
-                        steering_id,
-                        expected_turn_id,
+                        *steering_id,
+                        *expected_turn_id,
                         "accepted",
                         None,
                         None,
                         delivery_mode_str,
-                        restarted_turn_id,
+                        *restarted_turn_id,
                     )
                     .await?;
                 }
@@ -707,11 +821,11 @@ impl ConversationStateApplier {
                     ConversationSteeringRecord::settle_on_connection(
                         conn,
                         record.conversation_id,
-                        steering_id,
-                        expected_turn_id,
+                        *steering_id,
+                        *expected_turn_id,
                         "rejected",
-                        Some(&code),
-                        Some(&message),
+                        Some(code.as_str()),
+                        Some(message.as_str()),
                         None,
                         None,
                     )
@@ -725,11 +839,11 @@ impl ConversationStateApplier {
                     ConversationSteeringRecord::settle_on_connection(
                         conn,
                         record.conversation_id,
-                        steering_id,
-                        expected_turn_id,
+                        *steering_id,
+                        *expected_turn_id,
                         "unknown",
                         Some("delivery_unknown"),
-                        Some(&message),
+                        Some(message.as_str()),
                         None,
                         None,
                     )
@@ -744,7 +858,7 @@ impl ConversationStateApplier {
                 visibility,
                 metadata,
             } => {
-                if parent_conversation_id != record.conversation_id {
+                if *parent_conversation_id != record.conversation_id {
                     return Err(projection_conflict(format!(
                         "relation {relation_id} parent does not match its event stream"
                     )));
@@ -761,12 +875,12 @@ impl ConversationStateApplier {
                 };
                 ConversationRelationRecord::create_on_connection(
                     conn,
-                    relation_id,
-                    parent_conversation_id,
-                    child_conversation_id,
+                    *relation_id,
+                    *parent_conversation_id,
+                    *child_conversation_id,
                     relation_kind,
                     visibility,
-                    &json_string(&metadata)?,
+                    &json_string(metadata)?,
                 )
                 .await?;
             }
@@ -828,7 +942,7 @@ impl ConversationStateApplier {
             }
             ConversationEvent::TurnFailed { error } => {
                 if let Some(turn_id) = record.turn_id {
-                    let error_json = json_string(&error)?;
+                    let error_json = json_string(error)?;
                     ConversationTurnRecord::mark_failed(&mut *conn, turn_id, &error_json).await?;
                     ConversationRecord::clear_active_turn_if_on_connection(
                         &mut *conn,
@@ -846,8 +960,9 @@ impl ConversationStateApplier {
             }
             ConversationEvent::TurnCancelled { reason } => {
                 if let Some(turn_id) = record.turn_id {
-                    let reason_json =
-                        reason.map(|message| serde_json::json!({ "message": message }).to_string());
+                    let reason_json = reason
+                        .as_ref()
+                        .map(|message| serde_json::json!({ "message": message }).to_string());
                     ConversationTurnRecord::mark_cancelled(
                         &mut *conn,
                         turn_id,
@@ -870,8 +985,9 @@ impl ConversationStateApplier {
             }
             ConversationEvent::TurnInterrupted { reason } => {
                 if let Some(turn_id) = record.turn_id {
-                    let reason_json =
-                        reason.map(|message| serde_json::json!({ "message": message }).to_string());
+                    let reason_json = reason
+                        .as_ref()
+                        .map(|message| serde_json::json!({ "message": message }).to_string());
                     ConversationTurnRecord::mark_interrupted(
                         &mut *conn,
                         turn_id,
@@ -927,11 +1043,11 @@ impl ConversationStateApplier {
                 permission_id,
                 response,
             } => {
-                let response_json = json_string(&response)?;
+                let response_json = json_string(response)?;
                 ConversationPermissionRecord::respond(
                     &mut *conn,
                     record.conversation_id,
-                    &permission_id,
+                    permission_id,
                     &response_json,
                 )
                 .await?;
@@ -986,7 +1102,7 @@ impl ConversationStateApplier {
                     record.conversation_id,
                     record.turn_id,
                     record.sequence,
-                    &usage,
+                    usage,
                     record.created_at,
                 )
                 .await?;
@@ -1001,13 +1117,13 @@ impl ConversationStateApplier {
                 db::models::conversation::DbConversationSummary::update_cached_model_on_connection(
                     &mut *conn,
                     record.conversation_id,
-                    agents::model_id_from_config_options(&options).as_deref(),
+                    agents::model_id_from_config_options(options).as_deref(),
                 )
                 .await?;
             }
             ConversationEvent::FileChangeSummaryUpdated { summary } => {
                 if let Some(turn_id) = record.turn_id {
-                    for file in summary.files {
+                    for file in &summary.files {
                         ConversationFileChangeRecord::insert(
                             &mut *conn,
                             InsertConversationFileChange {

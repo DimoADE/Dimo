@@ -16,7 +16,7 @@ export const ROUNDTRIP = {
   mcp: {
     managedRuntime: {
       kind: 'hostFamilyBinary',
-      binaryId: 'dimo-mcp',
+      binaryId: 'dimo',
       product: 'session',
       protocolRevision: '2026-07-28',
       defaultBinding: 'all-compatible-agents',

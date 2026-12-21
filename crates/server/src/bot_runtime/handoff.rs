@@ -23,10 +23,14 @@ impl BotRuntime {
         let worker_id = worker_run_id.trim();
         let target_id = target_bot_id.trim();
         if worker_id.is_empty() {
-            return Err(BotError::InvalidInput("worker_run_id cannot be empty".into()));
+            return Err(BotError::InvalidInput(
+                "worker_run_id cannot be empty".into(),
+            ));
         }
         if target_id.is_empty() {
-            return Err(BotError::InvalidInput("target_bot_id cannot be empty".into()));
+            return Err(BotError::InvalidInput(
+                "target_bot_id cannot be empty".into(),
+            ));
         }
 
         let worker = BotWorkerRunDb::get_by_id(&self.pool, worker_id)
@@ -81,7 +85,10 @@ impl BotRuntime {
             .unwrap_or("Transferred worker")
             .to_string();
 
-        let item_summary = match (&trimmed_note, source_item.as_ref().map(|i| i.summary.trim())) {
+        let item_summary = match (
+            &trimmed_note,
+            source_item.as_ref().map(|i| i.summary.trim()),
+        ) {
             (Some(note_text), Some(src)) if !src.is_empty() => format!("{note_text}\n\n{src}"),
             (Some(note_text), _) => note_text.clone(),
             (None, Some(src)) if !src.is_empty() => src.to_string(),
@@ -134,7 +141,8 @@ impl BotRuntime {
         .await?;
 
         // Revoke old Bot relay tokens and re-bind local session ownership to the target Bot.
-        self.relay_tokens.revoke_by_worker_run_id(&updated_worker.id);
+        self.relay_tokens
+            .revoke_by_worker_run_id(&updated_worker.id);
         if normalize_remote_env_id(updated_worker.target_environment_id.as_deref()).is_none()
             && let Some(raw_cid) = updated_worker.conversation_id.as_deref()
             && let Ok(conv_uuid) = Uuid::parse_str(raw_cid)
@@ -244,7 +252,9 @@ impl BotRuntime {
             ));
         }
         if target_id.is_empty() {
-            return Err(BotError::InvalidInput("target_bot_id cannot be empty".into()));
+            return Err(BotError::InvalidInput(
+                "target_bot_id cannot be empty".into(),
+            ));
         }
         let conv_uuid = Uuid::parse_str(conv_raw).map_err(|err| {
             BotError::InvalidInput(format!("invalid conversation_id `{conv_raw}`: {err}"))
@@ -307,7 +317,13 @@ impl BotRuntime {
         let resolved_title = title
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| session.name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                session
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .or_else(|| {
                 session
                     .initial_prompt
@@ -489,7 +505,6 @@ impl BotRuntime {
         })
     }
 
-
     /// Wakes the Bot Coordinator in its originating room (`GroupChat` when `item.group_id` is set,
     /// otherwise 1v1 DM) after the user resolves a `NeedsYou` gate on a `BotItem`.
     pub async fn on_needs_you_resolved(
@@ -500,5 +515,4 @@ impl BotRuntime {
     ) {
         bot_reply_router::route_needs_you_resolved(self, item, decision, note).await;
     }
-
 }

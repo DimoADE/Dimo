@@ -259,7 +259,7 @@ impl ConversationAgentEventRecorder {
             match ConversationTurnRecord::claim_completion_effects(&self.pool, turn_id).await {
                 Ok(true) => {
                     if let Some(turn) =
-                        ConversationTurnRecord::find_by_id(&self.pool, turn_id).await?
+                        ConversationTurnRecord::find_by_id(&self.read_pool, turn_id).await?
                     {
                         batch.completions.push(RecordedConversationCompletion {
                             conversation_id: mapped.conversation_id,
@@ -328,6 +328,7 @@ impl ConversationAgentEventRecorder {
             }
             None => crate::collaboration::DeliveryContext {
                 publisher: self.event_publisher.clone(),
+                read_pool: Some(self.read_pool.clone()),
                 ..Default::default()
             },
         }
@@ -429,7 +430,7 @@ impl ConversationAgentEventRecorder {
 
         match event {
             AgentEvent::RequestActivity { prompt_id, .. } => {
-                request_activity_turn_id(&self.pool, conversation_id, *prompt_id).await
+                request_activity_turn_id(&self.read_pool, conversation_id, *prompt_id).await
             }
             AgentEvent::PromptStarted { snapshot } => {
                 #[cfg(test)]
@@ -437,7 +438,8 @@ impl ConversationAgentEventRecorder {
                     self.turn_db_lookups += 1;
                 }
                 let turn_id =
-                    bind_prompt_turn(&self.pool, conversation_id, &snapshot.id.to_string()).await?;
+                    bind_prompt_turn(&self.read_pool, conversation_id, &snapshot.id.to_string())
+                        .await?;
                 if self.active_turn_cache.len() >= 512 {
                     self.active_turn_cache.clear();
                 }
@@ -450,7 +452,7 @@ impl ConversationAgentEventRecorder {
                     self.turn_db_lookups += 1;
                 }
                 let turn_id =
-                    resolve_agent_event_turn_id(&self.pool, conversation_id, event).await?;
+                    resolve_agent_event_turn_id(&self.read_pool, conversation_id, event).await?;
                 self.active_turn_cache.remove(&conversation_id);
                 Ok(turn_id)
             }
@@ -467,7 +469,7 @@ impl ConversationAgentEventRecorder {
                 {
                     self.turn_db_lookups += 1;
                 }
-                resolve_agent_event_turn_id(&self.pool, conversation_id, event).await
+                resolve_agent_event_turn_id(&self.read_pool, conversation_id, event).await
             }
             event if binds_only_to_in_flight_turn(event) => {
                 let turn_id = if let Some(&cached) = self.active_turn_cache.get(&conversation_id) {
@@ -477,7 +479,8 @@ impl ConversationAgentEventRecorder {
                     {
                         self.turn_db_lookups += 1;
                     }
-                    let resolved = in_flight_active_turn_id(&self.pool, conversation_id).await?;
+                    let resolved =
+                        in_flight_active_turn_id(&self.read_pool, conversation_id).await?;
                     if self.active_turn_cache.len() >= 512 {
                         self.active_turn_cache.clear();
                     }
@@ -494,7 +497,7 @@ impl ConversationAgentEventRecorder {
                 {
                     self.turn_db_lookups += 1;
                 }
-                resolve_agent_event_turn_id(&self.pool, conversation_id, event).await
+                resolve_agent_event_turn_id(&self.read_pool, conversation_id, event).await
             }
         }
     }
@@ -593,6 +596,7 @@ pub(super) fn batch_event_from_mapped(
     normalized_json: String,
     turn_id: Option<Uuid>,
     checkpoint_update: Option<crate::CheckpointMetadataUpdate>,
+    parsed_event: Option<Arc<ConversationEvent>>,
 ) -> BatchConversationEvent {
     BatchConversationEvent {
         id: Uuid::new_v4(),
@@ -607,6 +611,7 @@ pub(super) fn batch_event_from_mapped(
         raw_json: mapped.raw_json.clone(),
         idempotency_key: Some(mapped.idempotency_key.clone()),
         checkpoint_update,
+        parsed_event,
     }
 }
 
@@ -616,8 +621,13 @@ pub(super) async fn append_mapped_event(
     mapped: &MappedConversationEventRecord,
     normalized_json: &str,
 ) -> Result<Option<ConversationEventRecord>, sqlx::Error> {
-    let initial =
-        batch_event_from_mapped(mapped, normalized_json.to_string(), mapped.turn_id, None);
+    let initial = batch_event_from_mapped(
+        mapped,
+        normalized_json.to_string(),
+        mapped.turn_id,
+        None,
+        Some(Arc::new(mapped.event.clone())),
+    );
     let mut out =
         ConversationEventAppender::append_batch(pool, std::slice::from_ref(&initial)).await?;
     if let Some(c) = out.committed.pop() {

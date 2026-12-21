@@ -45,19 +45,17 @@ const CLI_SIDECAR_BINS = [
   "dimo",
 ];
 
-const MCP_SIDECAR_BINS = [
-  "dimo-mcp",
-];
-
 const COMPANION_SIDECAR_BINS = [
   ...CLI_SIDECAR_BINS,
-  ...MCP_SIDECAR_BINS,
 ];
 
 const ELECTRON_SIDECAR_BINS = [
   "dimo-server",
   ...CLI_SIDECAR_BINS,
-  ...MCP_SIDECAR_BINS,
+];
+
+const RETIRED_SIDECAR_BINS = [
+  "dimo-mcp",
 ];
 
 function platformForTargetTriple(triple, fallbackPlatform = process.platform) {
@@ -247,6 +245,15 @@ function stageElectronSidecars({
     const src = resolveSidecarSource(name, binDir, nativeBinDir, effectivePlatform);
     staged.push(copyPlainSidecar(name, src, targetDir, effectivePlatform));
   }
+  for (const retired of RETIRED_SIDECAR_BINS) {
+    const fileName = sidecarFileName(retired, effectivePlatform);
+    sweepRetiredStagedSidecars(targetDir, fileName);
+    try {
+      fs.rmSync(path.join(targetDir, fileName), { force: true });
+    } catch {
+      // Best-effort cleanup of retired sidecar.
+    }
+  }
   if (includePluginCli && bins.includes("dimo")) {
     stagePluginCli({
       repo: resolvedRepo,
@@ -259,15 +266,12 @@ function stageElectronSidecars({
 function parseCliArgs(argv) {
   let target = null;
   let profile = null;
-  let mcpOnly = false;
   let cliOnly = false;
   let companionsOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--electron") {
       // Accepted for backwards compatibility; Electron staging is the default.
-    } else if (arg === "--mcp-only") {
-      mcpOnly = true;
     } else if (arg === "--cli-only") {
       cliOnly = true;
     } else if (arg === "--companions-only") {
@@ -284,7 +288,7 @@ function parseCliArgs(argv) {
       profile = arg.slice("--profile=".length);
     }
   }
-  return { target, profile, mcpOnly, cliOnly, companionsOnly };
+  return { target, profile, cliOnly, companionsOnly };
 }
 
 function main(env = process.env, argv = process.argv.slice(2)) {
@@ -299,9 +303,7 @@ function main(env = process.env, argv = process.argv.slice(2)) {
     ? COMPANION_SIDECAR_BINS
     : parsed.cliOnly
       ? CLI_SIDECAR_BINS
-      : parsed.mcpOnly
-        ? MCP_SIDECAR_BINS
-        : ELECTRON_SIDECAR_BINS;
+      : ELECTRON_SIDECAR_BINS;
   const staged = stageElectronSidecars({
     repo,
     env: effectiveEnv,
@@ -327,7 +329,6 @@ module.exports = {
   CLI_SIDECAR_BINS,
   COMPANION_SIDECAR_BINS,
   ELECTRON_SIDECAR_BINS,
-  MCP_SIDECAR_BINS,
   main,
   copySidecar,
   copyPlainSidecar,

@@ -67,6 +67,85 @@ impl GitService {
         self.get_diffs_with_budget(target, path_filter, true, MAX_DIFF_TOTAL_BYTES)
     }
 
+    /// Fast-path stats-only diff computation using `git diff -M --raw --numstat -z`
+    /// (plus streaming line counts for untracked worktree files) without reading
+    /// full file contents into `old_content`/`new_content` or running diff algorithms
+    /// over in-memory buffers.
+    pub fn get_diffs_stats_only(
+        &self,
+        target: DiffTarget,
+        path_filter: Option<&[&str]>,
+    ) -> Result<Vec<Diff>, GitServiceError> {
+        let path_filter_owned: Option<Vec<String>> =
+            path_filter.map(|fs| fs.iter().map(|s| (*s).to_string()).collect());
+        let git = GitCli::new();
+        match target {
+            DiffTarget::Worktree {
+                worktree_path,
+                base_commit,
+            } => {
+                let cli_opts = StatusDiffOptions {
+                    path_filter: path_filter_owned,
+                    include_untracked: true,
+                    ignore_cr_at_eol: false,
+                };
+                git.diff_worktree_stats_only(worktree_path, base_commit, cli_opts)
+                    .map_err(|e| {
+                        GitServiceError::InvalidRepository(format!("git diff failed: {e}"))
+                    })
+            }
+            DiffTarget::Branch {
+                repo_path,
+                branch_name,
+                base_branch,
+            } => {
+                let repo = self.open_repo(repo_path)?;
+                let base_oid = Self::find_branch(&repo, base_branch)?
+                    .get()
+                    .peel_to_commit()?
+                    .id();
+                let branch_oid = Self::find_branch(&repo, branch_name)?
+                    .get()
+                    .peel_to_commit()?
+                    .id();
+                git.diff_trees_stats_only(
+                    repo_path,
+                    &base_oid.to_string(),
+                    &branch_oid.to_string(),
+                    path_filter_owned.as_ref(),
+                )
+                .map_err(|e| {
+                    GitServiceError::InvalidRepository(format!("git diff failed: {e}"))
+                })
+            }
+            DiffTarget::Commit {
+                repo_path,
+                commit_sha,
+            } => {
+                let repo = self.open_repo(repo_path)?;
+                let commit_oid = git2::Oid::from_str(commit_sha).map_err(|_| {
+                    GitServiceError::InvalidRepository(format!("Invalid commit SHA: {commit_sha}"))
+                })?;
+                let commit = repo.find_commit(commit_oid)?;
+                let parent = commit.parent(0).map_err(|_| {
+                    GitServiceError::InvalidRepository(
+                        "Commit has no parent; cannot diff a squash merge without a baseline"
+                            .into(),
+                    )
+                })?;
+                git.diff_trees_stats_only(
+                    repo_path,
+                    &parent.id().to_string(),
+                    &commit_oid.to_string(),
+                    path_filter_owned.as_ref(),
+                )
+                .map_err(|e| {
+                    GitServiceError::InvalidRepository(format!("git diff failed: {e}"))
+                })
+            }
+        }
+    }
+
     /// Worktree diffs used by checkpoint preview. Untracked files are omitted so
     /// a freshly initialized folder does not trigger a minutes-long `git status`.
     /// Ignores CR-at-EOL so raw-byte checkpoint trees do not produce phantom CRLF

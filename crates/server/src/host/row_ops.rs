@@ -9,7 +9,7 @@ use std::sync::Arc;
 use agents::conversation::ConversationRowOpBatch;
 use conversations::{
     ConversationEventPublisher, ConversationEventSink, ConversationLivePipeline,
-    ConversationRowProjectors, SessionWorkspaceSwitched, WorkspaceSessionsChanged,
+    ConversationRowProjectors, SessionWorkspaceSwitched, TypedLiveEvent, WorkspaceSessionsChanged,
 };
 use db::{DbPool, models::conversation_event::ConversationEventRecord};
 use uuid::Uuid;
@@ -96,8 +96,25 @@ impl ConversationEventPublisher for HostRowOpPublisher {
         }
     }
 
+    async fn publish_typed_batch(&self, items: &[TypedLiveEvent]) {
+        self.pipeline.publish_typed_batch(items).await;
+        let mut last_cid = None;
+        for item in items {
+            if last_cid != Some(item.record.conversation_id) {
+                last_cid = Some(item.record.conversation_id);
+                self.events.notify_durable_wake(DurableWakeTarget::Conversation(
+                    item.record.conversation_id,
+                ));
+            }
+        }
+    }
+
     async fn publish_unpersisted(&self, record: &ConversationEventRecord) {
         self.pipeline.publish_unpersisted(record).await;
+    }
+
+    async fn publish_unpersisted_typed(&self, item: &TypedLiveEvent) {
+        self.pipeline.publish_unpersisted_typed(item).await;
     }
 
     async fn publish_reset(&self, conversation_id: Uuid, last_sequence: i64) {

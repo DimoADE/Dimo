@@ -1,4 +1,5 @@
 import { useEffect, useRef, useMemo, useCallback, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -405,7 +406,16 @@ export function SearchPalette() {
     closeSearchPalette,
     setPaletteQuery,
     movePaletteSelection,
-  } = useSearchStore();
+  } = useSearchStore(
+    useShallow((state) => ({
+      isSearchPaletteOpen: state.isSearchPaletteOpen,
+      paletteQuery: state.paletteQuery,
+      paletteSelectedIndex: state.paletteSelectedIndex,
+      closeSearchPalette: state.closeSearchPalette,
+      setPaletteQuery: state.setPaletteQuery,
+      movePaletteSelection: state.movePaletteSelection,
+    }))
+  );
 
   const { t } = useTranslation(['panels', 'common']);
   const { openSurfaceMenu } = useAppContextMenu();

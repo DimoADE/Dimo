@@ -48,6 +48,7 @@ async fn idle_send_dispatches_only_through_the_dispatcher() {
             steerer: None,
             input_edit_locks: None,
             space_changed: None,
+            read_pool: None,
         },
     )
     .await
@@ -5229,6 +5230,7 @@ async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_bu
         })),
         input_edit_locks: None,
         space_changed: None,
+        read_pool: None,
     };
 
     // 1. User direct message to busy BotA in insert mode steers immediately.
@@ -5306,6 +5308,7 @@ async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_bu
         })),
         input_edit_locks: None,
         space_changed: None,
+        read_pool: None,
     };
     let (queued_dm, _) = send_user_text_to_conversation(
         &pool,
@@ -5395,6 +5398,7 @@ async fn user_insert_native_steer_bypasses_in_flight_cap_and_write_lease_without
         })),
         input_edit_locks: None,
         space_changed: None,
+        read_pool: None,
     };
 
     let posted = post_to_space_with(

@@ -487,7 +487,12 @@ async fn deleted_migrated_bot_and_removed_membership_are_not_resurrected_on_reru
 
     // User deletes migrated bot `alpha` (which also cleans its group_memberships_v2 rows).
     assert!(BotDb::delete(&pool, "alpha").await.expect("delete alpha"));
-    assert!(BotDb::get_by_id(&pool, "alpha").await.expect("get alpha").is_none());
+    assert!(
+        BotDb::get_by_id(&pool, "alpha")
+            .await
+            .expect("get alpha")
+            .is_none()
+    );
     let memberships_after_delete = GroupMembershipV2Db::list_by_group(&pool, "space-team")
         .await
         .expect("memberships after delete");
@@ -655,9 +660,21 @@ async fn deduplicates_space_member_seat_uuids_and_collapses_multi_workspace_mast
     let memberships = GroupMembershipV2Db::list_by_group(&pool, "group-research")
         .await
         .expect("group memberships");
-    assert_eq!(memberships.len(), 2, "group must have 2 canonical members, not 4");
-    assert!(memberships.iter().any(|m| m.bot_id == "mem-master-ws1" && m.role == GroupMemberRole::Supervisor));
-    assert!(memberships.iter().any(|m| m.bot_id == "mem-push" && m.role == GroupMemberRole::Member));
+    assert_eq!(
+        memberships.len(),
+        2,
+        "group must have 2 canonical members, not 4"
+    );
+    assert!(
+        memberships
+            .iter()
+            .any(|m| m.bot_id == "mem-master-ws1" && m.role == GroupMemberRole::Supervisor)
+    );
+    assert!(
+        memberships
+            .iter()
+            .any(|m| m.bot_id == "mem-push" && m.role == GroupMemberRole::Member)
+    );
 
     let rerun = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
         .await
@@ -665,7 +682,13 @@ async fn deduplicates_space_member_seat_uuids_and_collapses_multi_workspace_mast
     assert!(rerun.already_migrated);
     assert_eq!(rerun.migrated_bots, 0);
     assert_eq!(rerun.deduplicated_bots, 0);
-    assert_eq!(BotDb::list(&pool, None).await.expect("bots after rerun").len(), 3);
+    assert_eq!(
+        BotDb::list(&pool, None)
+            .await
+            .expect("bots after rerun")
+            .len(),
+        3
+    );
 }
 
 #[tokio::test]
@@ -757,8 +780,20 @@ async fn reconciles_already_migrated_duplicate_bots_without_losing_references() 
         .expect("migration state");
 
     for (id, slug, name, agent, is_sup) in [
-        ("mem-master-ws1", "master", "Master", Some("claude_code"), false),
-        ("mem-master-ws2", "master-2", "Master", Some("antigravity"), false),
+        (
+            "mem-master-ws1",
+            "master",
+            "Master",
+            Some("claude_code"),
+            false,
+        ),
+        (
+            "mem-master-ws2",
+            "master-2",
+            "Master",
+            Some("antigravity"),
+            false,
+        ),
         ("seat-master-ws2", "master-3", "Master", None, true),
         ("seat-group-master", "master-4", "Master", None, false),
         ("mem-push", "bot", "推送专家", Some("antigravity"), false),
@@ -868,7 +903,11 @@ async fn reconciles_already_migrated_duplicate_bots_without_losing_references() 
     assert_eq!(repaired.merged_bot_homes.len(), 5);
 
     let bots = BotDb::list(&pool, None).await.expect("list bots");
-    assert_eq!(bots.len(), 2, "only canonical Master and 推送专家 should remain");
+    assert_eq!(
+        bots.len(),
+        2,
+        "only canonical Master and 推送专家 should remain"
+    );
 
     let master = BotDb::get_by_id(&pool, "mem-master-ws1")
         .await
@@ -879,7 +918,10 @@ async fn reconciles_already_migrated_duplicate_bots_without_losing_references() 
         Some(true),
         "supervisor flag must transfer from deleted ghost master seat"
     );
-    assert!(master.avatar_json.is_some(), "avatar_json must be backfilled");
+    assert!(
+        master.avatar_json.is_some(),
+        "avatar_json must be backfilled"
+    );
 
     let push = BotDb::get_by_id(&pool, "mem-push")
         .await
@@ -894,14 +936,11 @@ async fn reconciles_already_migrated_duplicate_bots_without_losing_references() 
             .await
             .expect("item still exists");
     assert_eq!(item_bot_id, "mem-push");
-    let transferred_coord = get_migration_mapping(
-        &pool,
-        MigrationEntityKind::Run,
-        "coordinator_chat:mem-push",
-    )
-    .await
-    .expect("coord lookup")
-    .expect("coord transferred");
+    let transferred_coord =
+        get_migration_mapping(&pool, MigrationEntityKind::Run, "coordinator_chat:mem-push")
+            .await
+            .expect("coord lookup")
+            .expect("coord transferred");
     assert_eq!(
         transferred_coord.primary_conversation_id.as_deref(),
         Some(conv_v2_coord.as_str())
@@ -911,8 +950,16 @@ async fn reconciles_already_migrated_duplicate_bots_without_losing_references() 
         .await
         .expect("memberships after repair");
     assert_eq!(memberships.len(), 2);
-    assert!(memberships.iter().any(|m| m.bot_id == "mem-master-ws1" && m.role == GroupMemberRole::Supervisor));
-    assert!(memberships.iter().any(|m| m.bot_id == "mem-push" && m.role == GroupMemberRole::Member));
+    assert!(
+        memberships
+            .iter()
+            .any(|m| m.bot_id == "mem-master-ws1" && m.role == GroupMemberRole::Supervisor)
+    );
+    assert!(
+        memberships
+            .iter()
+            .any(|m| m.bot_id == "mem-push" && m.role == GroupMemberRole::Member)
+    );
 
     // Subsequent startup must be a clean no-op.
     let rerun = migrate_legacy_db(&pool, &bots_root, &groups_root, false)

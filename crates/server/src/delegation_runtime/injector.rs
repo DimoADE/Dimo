@@ -112,12 +112,6 @@ pub(super) async fn compute_conversation_delegation_depth(pool: &SqlitePool, con
     depth
 }
 
-/// Resolves the bundled `dimo` CLI sidecar binary via `utils::host_bin`,
-/// honoring `DIMO_CLI_BIN`, executable validation, and build-tree staging.
-pub(crate) fn resolve_dimo_cli_binary() -> Option<PathBuf> {
-    utils::host_bin::locate_runnable_host_family_binary("dimo")
-}
-
 /// Persists `<data_dir>/runtime-endpoint.json` atomically (`0600` on Unix) so
 /// external terminals running `dimo` can auto-discover the active `dimo-server`.
 pub(crate) fn persist_runtime_endpoint(
@@ -213,28 +207,9 @@ impl DelegationInjector for DimoDelegationInjector {
                 code: "delegation_parent_unsupported",
             };
         }
-        let effective_mode = self.effective_agent_tooling_mode(context.agent_id);
-        if matches!(effective_mode, "hybrid_cli_first" | "cli_only_internal") {
-            tracing::debug!(
-                conversation_id = %context.parent_conversation_id,
-                agent_id = %context.agent_id,
-                effective_mode,
-                "omitting internal product stdio MCP injection under CLI-first agent tooling mode"
-            );
-            return CompanionInjectionList::Injected(Vec::new());
-        }
-        if let Some(bot_identity) = self
-            .bot_sessions
-            .resolve_sync(context.parent_conversation_id, context.working_root)
-        {
-            return self.build_bot_injected_stdio_servers(context, &bot_identity);
-        }
-        let delegation_on = self.official_mcp.allow_delegation_mcp();
-        let space = delegation_on
-            && self
-                .space_session
-                .is_space_session_sync(context.parent_conversation_id);
-        self.build_injected_stdio_servers(context, delegation_on, space)
+        // Internal `dimo-mcp` stdio injection is retired; all internal product
+        // capabilities run through the unified `dimo` CLI (`cli_environment`).
+        CompanionInjectionList::Injected(Vec::new())
     }
 
     fn injected_stdio_servers_async<'a>(
@@ -248,51 +223,7 @@ impl DelegationInjector for DimoDelegationInjector {
                     code: "delegation_parent_unsupported",
                 };
             }
-            let effective_mode = self.effective_agent_tooling_mode(context.agent_id);
-            if matches!(effective_mode, "hybrid_cli_first" | "cli_only_internal") {
-                tracing::debug!(
-                    conversation_id = %context.parent_conversation_id,
-                    agent_id = %context.agent_id,
-                    effective_mode,
-                    "omitting internal product stdio MCP injection under CLI-first agent tooling mode"
-                );
-                return CompanionInjectionList::Injected(Vec::new());
-            }
-            if let Some(bot_identity) = self
-                .bot_sessions
-                .resolve(context.parent_conversation_id, context.working_root)
-                .await
-            {
-                return self.build_bot_injected_stdio_servers(context, &bot_identity);
-            }
-            let depth = self
-                .space_session
-                .delegation_depth(context.parent_conversation_id)
-                .await;
-            let depth_limit = self
-                .official_mcp
-                .host_delegation_limits()
-                .map(|limits| limits.depth_limit)
-                .unwrap_or(1);
-            if depth > 0 && depth >= depth_limit {
-                tracing::debug!(
-                    conversation_id = %context.parent_conversation_id,
-                    agent_id = %context.agent_id,
-                    depth,
-                    depth_limit,
-                    "omitting Dimo-superagent-mcp for leaf delegated conversation at depth limit"
-                );
-                return CompanionInjectionList::Injected(Vec::new());
-            }
-            let delegation_on = self.official_mcp.allow_delegation_mcp();
-            let space = if delegation_on {
-                self.space_session
-                    .is_space_session(context.parent_conversation_id)
-                    .await
-            } else {
-                false
-            };
-            self.build_injected_stdio_servers(context, delegation_on, space)
+            CompanionInjectionList::Injected(Vec::new())
         })
     }
 
@@ -364,20 +295,13 @@ impl DelegationInjector for DimoDelegationInjector {
         &self,
         conversation_id: Uuid,
         working_root: &Path,
-        agent_id: &AgentId,
+        _agent_id: &AgentId,
     ) -> InjectedCliEnvironment {
         let cli_bin = self.resolve_cli_binary();
         let prepend_path_dir = cli_bin
             .as_ref()
             .and_then(|path| path.parent().map(Path::to_path_buf));
-        let effective_mode = plugins::resolve_agent_tooling_mode(
-            self.official_mcp.agent_tooling_mode_str(),
-            std::env::var(plugins::AGENT_TOOLING_MODE_ENV)
-                .ok()
-                .as_deref(),
-            cli_bin.is_some(),
-            plugins::agent_supports_cli_first(agent_id.as_str()),
-        );
+        let effective_mode = "cli_only_internal";
 
         let mut env = Vec::new();
         if let Some(http_base) = self
@@ -506,16 +430,6 @@ impl DimoDelegationInjector {
 
     pub(super) fn resolve_cli_binary(&self) -> Option<PathBuf> {
         (self.locate_binary)("dimo")
-    }
-
-    pub(super) fn effective_agent_tooling_mode(&self, agent_id: &AgentId) -> &'static str {
-        let env_override = std::env::var(plugins::AGENT_TOOLING_MODE_ENV).ok();
-        plugins::resolve_agent_tooling_mode(
-            self.official_mcp.agent_tooling_mode_str(),
-            env_override.as_deref(),
-            self.resolve_cli_binary().is_some(),
-            plugins::agent_supports_cli_first(agent_id.as_str()),
-        )
     }
 
     pub(super) fn issue_bot_cli_session_token(
@@ -707,170 +621,5 @@ impl DimoDelegationInjector {
             forwarded_stdio_servers,
             remote_servers,
         }
-    }
-
-    pub(super) fn build_bot_injected_stdio_servers(
-        &self,
-        context: CompanionInjectionContext<'_>,
-        identity: &BotSessionIdentity,
-    ) -> CompanionInjectionList {
-        let existing_origin = self
-            .bot_session_claims
-            .lookup_conversation(context.parent_conversation_id)
-            .and_then(|c| c.origin);
-        let (features, permissions, product, mut claims) = match &identity.role {
-            BotSessionRole::Coordinator => (
-                "bot-coordinator,feedback,ask,browser",
-                bot_coordinator_token_permissions(),
-                "bot-coordinator",
-                BotMcpCallerClaims::coordinator(&identity.bot_id),
-            ),
-            BotSessionRole::Worker {
-                worker_run_id,
-                connector_grants,
-            } => {
-                let has_browser = connector_grants
-                    .iter()
-                    .any(|grant| grant.eq_ignore_ascii_case("browser"));
-                (
-                    if has_browser {
-                        "bot-worker,feedback,ask,browser"
-                    } else {
-                        "bot-worker,feedback,ask"
-                    },
-                    bot_worker_token_permissions(),
-                    "bot-worker",
-                    BotMcpCallerClaims::worker(
-                        &identity.bot_id,
-                        worker_run_id,
-                        connector_grants.clone(),
-                    ),
-                )
-            }
-        };
-        if let Some(origin) = existing_origin {
-            claims = claims.with_origin(origin);
-        }
-        let Some((server, token)) = self.product_server_with_token(
-            context,
-            plugins::SUPERAGENT_MCP_NAME,
-            "dimo-mcp",
-            features,
-            permissions,
-            product,
-        ) else {
-            return CompanionInjectionList::Unsupported {
-                code: "companion_binary_missing",
-            };
-        };
-        self.bot_session_claims
-            .register_token(token, claims.clone());
-        self.bot_session_claims
-            .register_conversation(context.parent_conversation_id, claims);
-        CompanionInjectionList::Injected(vec![server])
-    }
-
-    pub(super) fn build_injected_stdio_servers(
-        &self,
-        context: CompanionInjectionContext<'_>,
-        delegation_on: bool,
-        space: bool,
-    ) -> CompanionInjectionList {
-        let session_bits = if self.official_mcp.allow_session_mcp() {
-            self.official_mcp.session_features()
-        } else {
-            0
-        };
-        let features = plugins::superagent_mcp_features(delegation_on, space, session_bits);
-        let permissions = TokenPermissions {
-            delegation: delegation_on,
-            feedback: session_bits & SESSION_FEAT_FEEDBACK != 0,
-            ask: session_bits & SESSION_FEAT_ASK != 0,
-            session_info: delegation_on || (session_bits & SESSION_FEAT_SESSIONS != 0),
-            session_control: session_bits & SESSION_FEAT_SESSION_CONTROL != 0,
-            workspace_write: delegation_on,
-            collaboration: delegation_on,
-            space_session: space,
-        };
-        let Some((server, _token)) = self.product_server_with_token(
-            context,
-            plugins::SUPERAGENT_MCP_NAME,
-            "dimo-mcp",
-            &features,
-            permissions,
-            "superagent",
-        ) else {
-            return CompanionInjectionList::Unsupported {
-                code: "companion_binary_missing",
-            };
-        };
-        CompanionInjectionList::Injected(vec![server])
-    }
-
-    pub(super) fn product_server_with_token(
-        &self,
-        context: CompanionInjectionContext<'_>,
-        name: &str,
-        binary_id: &str,
-        features: &str,
-        permissions: TokenPermissions,
-        product: &str,
-    ) -> Option<(InjectedMcpServer, String)> {
-        let command = (self.locate_binary)(binary_id)?;
-        let token = Uuid::new_v4().to_string();
-        self.tokens.register_product_token(
-            token.clone(),
-            TokenEntry {
-                parent_connection_id: context.parent_connection_id.to_string(),
-                parent_conversation_id: context.parent_conversation_id,
-                working_root: context.working_root.to_path_buf(),
-            },
-            permissions,
-            product,
-        );
-        let mut args = vec![
-            "--parent-connection-id".to_string(),
-            context.parent_connection_id.to_string(),
-            "--socket-path".to_string(),
-            self.socket_path.to_string_lossy().into_owned(),
-            "--token".to_string(),
-            token.clone(),
-            "--features".to_string(),
-            features.to_string(),
-            "--conversation-id".to_string(),
-            context.parent_conversation_id.to_string(),
-            "--workspace-root".to_string(),
-            context.working_root.to_string_lossy().into_owned(),
-            "--parent-pid".to_string(),
-            std::process::id().to_string(),
-            "--product".to_string(),
-            product.to_string(),
-        ];
-        if let Some(url) = self.official_mcp.http_base() {
-            args.push("--server-url".to_string());
-            args.push(url);
-            if let Some(plugin_token) = self.official_mcp.token_for_product(product) {
-                args.push("--server-token".to_string());
-                args.push(plugin_token);
-            }
-        }
-        let exposure_mode = if matches!(product, "bot-coordinator" | "bot-worker") {
-            "full"
-        } else {
-            plugins::resolve_mcp_exposure_mode(
-                self.official_mcp.mcp_exposure_mode_str(),
-                context.agent_id.as_str(),
-            )
-        };
-        args.push("--exposure-mode".to_string());
-        args.push(exposure_mode.to_string());
-        Some((
-            InjectedMcpServer {
-                name: name.to_string(),
-                command,
-                args,
-            },
-            token,
-        ))
     }
 }

@@ -1375,6 +1375,7 @@ pub async fn redeliver_deferred(
     pool: &SqlitePool,
     delivery: &DeliveryContext,
 ) -> Result<usize, CollaborationError> {
+    let read_pool = delivery.reader_or(pool);
     let pending = sqlx::query_as::<_, (String, String)>(
         r#"SELECT DISTINCT m.space_id, d.space_message_id
            FROM collaboration_space_deliveries d
@@ -1388,7 +1389,7 @@ pub async fn redeliver_deferred(
                              WHERE r.id = d.round_id AND r.state = 'closed'))
            LIMIT 100"#,
     )
-    .fetch_all(pool)
+    .fetch_all(read_pool)
     .await
     .map_err(db)?;
     let mut retried = pending.len();
@@ -1408,7 +1409,7 @@ pub async fn redeliver_deferred(
              AND TRIM(d.input_id) != ''
            LIMIT 100"#,
     )
-    .fetch_all(pool)
+    .fetch_all(read_pool)
     .await
     .map_err(db)?;
 

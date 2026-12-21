@@ -302,59 +302,334 @@ impl GitCli {
         ))
     }
 
-    /// Get the list of files changed in a commit with numstat.
+    /// Get the list of files changed in a commit with numstat in a single git invocation.
     pub fn show_commit_files(
         &self,
         worktree_path: &Path,
         sha: &str,
     ) -> Result<Vec<(String, String, u32, u32)>, GitCliError> {
         let sha = crate::validation::validate_ref_or_sha(sha, "commit")?;
-        // --diff-filter to get status, --numstat for additions/deletions
-        let name_status = self.git(
+        let combined = self.git(
             worktree_path,
             [
                 "diff-tree",
                 "--no-commit-id",
                 "-r",
-                "--name-status",
+                "--raw",
+                "--numstat",
                 sha,
                 "--",
             ],
         )?;
-        let numstat = self.git(
-            worktree_path,
-            ["diff-tree", "--no-commit-id", "-r", "--numstat", sha, "--"],
-        )?;
 
+        let mut raw_entries: Vec<(String, String)> = Vec::new();
         let mut stat_map: std::collections::HashMap<String, (u32, u32)> =
             std::collections::HashMap::new();
-        for line in numstat.lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 3 {
-                let adds = parts[0].parse::<u32>().unwrap_or(0);
-                let dels = parts[1].parse::<u32>().unwrap_or(0);
-                stat_map.insert(parts[2].to_string(), (adds, dels));
-            }
-        }
 
-        let mut result = Vec::new();
-        for line in name_status.lines() {
+        for line in combined.lines() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
-            let parts: Vec<&str> = line.splitn(2, '\t').collect();
-            if parts.len() < 2 {
-                continue;
+            if line.starts_with(':') {
+                let Some((meta, path)) = line.split_once('\t') else {
+                    continue;
+                };
+                let Some(status) = meta.split_whitespace().next_back() else {
+                    continue;
+                };
+                raw_entries.push((path.to_string(), status.to_string()));
+            } else {
+                let mut parts = line.splitn(3, '\t');
+                if let (Some(adds_s), Some(dels_s), Some(path)) =
+                    (parts.next(), parts.next(), parts.next())
+                {
+                    let adds = adds_s.parse::<u32>().unwrap_or(0);
+                    let dels = dels_s.parse::<u32>().unwrap_or(0);
+                    stat_map.insert(path.to_string(), (adds, dels));
+                }
             }
-            let status = parts[0].to_string();
-            let path = parts[1].to_string();
-            let (adds, dels) = stat_map.get(&path).copied().unwrap_or((0, 0));
-            result.push((path, status, adds, dels));
         }
+
+        let result = raw_entries
+            .into_iter()
+            .map(|(path, status)| {
+                let (adds, dels) = stat_map.get(&path).copied().unwrap_or((0, 0));
+                (path, status, adds, dels)
+            })
+            .collect();
         Ok(result)
     }
 
+    /// Fast stats-only diff comparing `base_commit` against the working tree using a
+    /// single `git diff -M --raw --numstat -z` invocation (plus streaming line counts for
+    /// untracked files) without materializing file contents into memory.
+    pub(crate) fn diff_worktree_stats_only(
+        &self,
+        worktree_path: &Path,
+        base_commit: &crate::Commit,
+        opts: StatusDiffOptions,
+    ) -> Result<Vec<utils::diff::Diff>, GitCliError> {
+        let mut diff_args: Vec<OsString> = vec![
+            "-c".into(),
+            "core.quotepath=false".into(),
+            "--no-optional-locks".into(),
+            "diff".into(),
+        ];
+        if opts.ignore_cr_at_eol {
+            diff_args.push("--ignore-cr-at-eol".into());
+        }
+        diff_args.extend([
+            OsString::from("-M"),
+            OsString::from("--raw"),
+            OsString::from("--numstat"),
+            OsString::from("-z"),
+            OsString::from(base_commit.to_string()),
+        ]);
+        diff_args = Self::apply_pathspec_filter(diff_args, opts.path_filter.as_ref());
+        let diff_out = self.git_impl(worktree_path, diff_args, None, None)?;
+        let mut diffs = parse_raw_and_numstat_z(&diff_out);
+
+        if !opts.include_untracked {
+            return Ok(diffs);
+        }
+
+        let mut untracked_args: Vec<OsString> = vec![
+            "-c".into(),
+            "core.quotepath=false".into(),
+            "--no-optional-locks".into(),
+            "ls-files".into(),
+            "--others".into(),
+            "--exclude-standard".into(),
+            "-z".into(),
+        ];
+        untracked_args = Self::apply_pathspec_filter(untracked_args, opts.path_filter.as_ref());
+        let untracked_out = self.git_impl(worktree_path, untracked_args, None, None)?;
+
+        let mut untracked_paths: Vec<String> = Vec::new();
+        for raw in untracked_out.split(|b| *b == 0) {
+            if raw.is_empty() {
+                continue;
+            }
+            untracked_paths.push(String::from_utf8_lossy(raw).into_owned());
+        }
+
+        if untracked_paths.is_empty() {
+            return Ok(diffs);
+        }
+
+        let mut deleted_by_path: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut existing_new_paths: std::collections::HashSet<String> =
+            std::collections::HashSet::with_capacity(diffs.len());
+        for (idx, diff) in diffs.iter().enumerate() {
+            if let Some(ref new_p) = diff.new_path {
+                existing_new_paths.insert(new_p.clone());
+            }
+            if matches!(diff.change, utils::diff::DiffChangeKind::Deleted)
+                && let Some(ref old_p) = diff.old_path
+            {
+                deleted_by_path.insert(old_p.clone(), idx);
+            }
+        }
+
+        let mut remove_indices: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut consumed_untracked: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+
+        // Only open libgit2 / read candidate blobs when tracked deletions AND untracked files
+        // coexist (e.g. `git rm --cached` or unstaged `mv tracked.rs renamed.rs`).
+        if !deleted_by_path.is_empty()
+            && let Ok(repo) = git2::Repository::open(worktree_path)
+            && let Ok(base_tree) = repo
+                .find_commit(base_commit.as_oid())
+                .and_then(|commit| commit.tree())
+            && let Ok(odb) = repo.odb()
+        {
+            const MAX_RECONCILE_BYTES: usize = 8 * 1024 * 1024;
+            let mut budget = MAX_RECONCILE_BYTES;
+            let read_base_blob = |rel_path: &str, budget: &mut usize| -> Option<Vec<u8>> {
+                let entry = base_tree.get_path(Path::new(rel_path)).ok()?;
+                let header = odb.read_header(entry.id()).ok()?;
+                if header.0 > *budget {
+                    return None;
+                }
+                let obj = odb.read(entry.id()).ok()?;
+                *budget = budget.saturating_sub(obj.data().len());
+                Some(obj.data().to_vec())
+            };
+            let read_disk_file = |rel_path: &str, budget: &mut usize| -> Option<Vec<u8>> {
+                let full = worktree_path.join(rel_path);
+                let meta = std::fs::metadata(&full).ok()?;
+                if !meta.is_file() || meta.len() as usize > *budget {
+                    return None;
+                }
+                let bytes = std::fs::read(&full).ok()?;
+                *budget = budget.saturating_sub(bytes.len());
+                Some(bytes)
+            };
+
+            let untracked_set: std::collections::HashSet<&str> =
+                untracked_paths.iter().map(String::as_str).collect();
+            for (del_path, &del_idx) in &deleted_by_path {
+                if !untracked_set.contains(del_path.as_str()) {
+                    continue;
+                }
+                consumed_untracked.insert(del_path.clone());
+                let old_bytes = read_base_blob(del_path, &mut budget);
+                let new_bytes = read_disk_file(del_path, &mut budget);
+                match (old_bytes, new_bytes) {
+                    (Some(old), Some(new))
+                        if old == new
+                            || (opts.ignore_cr_at_eol
+                                && strip_cr_bytes(&old) == strip_cr_bytes(&new)) =>
+                    {
+                        remove_indices.insert(del_idx);
+                    }
+                    _ => {
+                        let entry = &mut diffs[del_idx];
+                        entry.change = utils::diff::DiffChangeKind::Modified;
+                        entry.new_path = Some(del_path.clone());
+                        entry.additions = None;
+                        entry.deletions = None;
+                    }
+                }
+            }
+
+            let remaining_deleted: Vec<(String, usize)> = deleted_by_path
+                .iter()
+                .filter(|(p, idx)| {
+                    !remove_indices.contains(idx) && !consumed_untracked.contains(*p)
+                })
+                .map(|(p, &idx)| (p.clone(), idx))
+                .collect();
+            let remaining_untracked: Vec<&String> = untracked_paths
+                .iter()
+                .filter(|p| !consumed_untracked.contains(*p) && !existing_new_paths.contains(*p))
+                .collect();
+            if !remaining_deleted.is_empty() && !remaining_untracked.is_empty() && budget > 0 {
+                let mut new_by_len: std::collections::HashMap<usize, Vec<(&String, Vec<u8>)>> =
+                    std::collections::HashMap::new();
+                for path in remaining_untracked {
+                    if budget == 0 {
+                        break;
+                    }
+                    if let Some(bytes) = read_disk_file(path, &mut budget)
+                        && !bytes.is_empty()
+                    {
+                        new_by_len
+                            .entry(bytes.len())
+                            .or_default()
+                            .push((path, bytes));
+                    }
+                }
+                for (del_path, del_idx) in remaining_deleted {
+                    if budget == 0 {
+                        break;
+                    }
+                    let Some(old_bytes) = read_base_blob(&del_path, &mut budget) else {
+                        continue;
+                    };
+                    if old_bytes.is_empty() {
+                        continue;
+                    }
+                    if let Some(candidates) = new_by_len.get(&old_bytes.len())
+                        && let Some((matched_path, _)) = candidates.iter().find(|(p, new_bytes)| {
+                            !consumed_untracked.contains(p.as_str())
+                                && new_bytes.as_slice() == old_bytes.as_slice()
+                        })
+                    {
+                        let entry = &mut diffs[del_idx];
+                        entry.change = utils::diff::DiffChangeKind::Renamed;
+                        entry.old_path = Some(del_path);
+                        entry.new_path = Some((*matched_path).clone());
+                        entry.additions = Some(0);
+                        entry.deletions = Some(0);
+                        consumed_untracked.insert((*matched_path).clone());
+                    }
+                }
+            }
+        }
+
+        for path in untracked_paths {
+            if consumed_untracked.contains(&path) || existing_new_paths.contains(&path) {
+                continue;
+            }
+            if let Some(&del_idx) = deleted_by_path.get(&path) {
+                // Fallback when repo/tree could not be opened: mark as modified.
+                let entry = &mut diffs[del_idx];
+                entry.change = utils::diff::DiffChangeKind::Modified;
+                entry.new_path = Some(path);
+                entry.additions = None;
+                entry.deletions = None;
+                continue;
+            }
+            let (additions, deletions) = count_untracked_file_lines(&worktree_path.join(&path));
+            diffs.push(utils::diff::Diff {
+                change: utils::diff::DiffChangeKind::Added,
+                old_path: None,
+                new_path: Some(path),
+                old_content: None,
+                new_content: None,
+                content_omitted: true,
+                additions,
+                deletions,
+                repo_id: None,
+            });
+        }
+
+        if !remove_indices.is_empty() {
+            let mut idx = 0usize;
+            diffs.retain(|_| {
+                let keep = !remove_indices.contains(&idx);
+                idx += 1;
+                keep
+            });
+        }
+
+        Ok(diffs)
+    }
+
+    /// Fast stats-only diff between two commits/trees using `git diff -M --raw --numstat -z`.
+    pub(crate) fn diff_trees_stats_only(
+        &self,
+        repo_path: &Path,
+        old_oid: &str,
+        new_oid: &str,
+        path_filter: Option<&Vec<String>>,
+    ) -> Result<Vec<utils::diff::Diff>, GitCliError> {
+        let mut diff_args: Vec<OsString> = vec![
+            "-c".into(),
+            "core.quotepath=false".into(),
+            "--no-optional-locks".into(),
+            "diff".into(),
+            "-M".into(),
+            "--raw".into(),
+            "--numstat".into(),
+            "-z".into(),
+            OsString::from(old_oid),
+            OsString::from(new_oid),
+        ];
+        // Match libgit2 `diff_tree_to_tree` semantics: do not inject `ALWAYS_SKIP_DIRS`
+        // excludes on committed tree diffs, only apply explicit caller path filters.
+        if let Some(paths) = path_filter
+            && !paths.is_empty()
+        {
+            diff_args.push("--".into());
+            for path in paths {
+                diff_args.push(OsString::from(path));
+            }
+        }
+        let diff_out = self.git_impl(repo_path, diff_args, None, None)?;
+        Ok(parse_raw_and_numstat_z(&diff_out))
+    }
+}
+
+fn strip_cr_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().copied().filter(|&b| b != b'\r').collect()
+}
+
+impl GitCli {
     /// Cherry-pick a commit.
     pub fn cherry_pick(&self, worktree_path: &Path, sha: &str) -> Result<(), GitCliError> {
         self.ensure_available()?;
@@ -803,6 +1078,207 @@ impl GitCli {
     }
 }
 
+pub(super) fn parse_raw_and_numstat_z(output: &[u8]) -> Vec<utils::diff::Diff> {
+    struct RawEntry {
+        change: ChangeType,
+        mode_changed: bool,
+        path: String,
+        old_path: Option<String>,
+    }
+
+    let mut raw_entries: Vec<RawEntry> = Vec::new();
+    let mut numstat_entries: Vec<(String, Option<usize>, Option<usize>)> = Vec::new();
+    let mut parts = output.split(|b| *b == 0);
+
+    while let Some(token) = parts.next() {
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(raw_header) = token.strip_prefix(b":") {
+            let header = String::from_utf8_lossy(raw_header);
+            let mut fields = header.split_whitespace();
+            let old_mode = fields.next().unwrap_or_default();
+            let new_mode = fields.next().unwrap_or_default();
+            let _old_sha = fields.next();
+            let _new_sha = fields.next();
+            let status = fields.next().unwrap_or("?");
+            let change = match status.chars().next().unwrap_or('?') {
+                'A' => ChangeType::Added,
+                'M' => ChangeType::Modified,
+                'D' => ChangeType::Deleted,
+                'R' => ChangeType::Renamed,
+                'C' => ChangeType::Copied,
+                'T' => ChangeType::TypeChanged,
+                'U' => ChangeType::Unmerged,
+                other => ChangeType::Unknown(other.to_string()),
+            };
+            let mode_changed = old_mode != new_mode;
+            match change {
+                ChangeType::Renamed | ChangeType::Copied => {
+                    let Some(old_bytes) = parts.next() else {
+                        break;
+                    };
+                    let Some(new_bytes) = parts.next() else {
+                        break;
+                    };
+                    raw_entries.push(RawEntry {
+                        change,
+                        mode_changed,
+                        path: String::from_utf8_lossy(new_bytes).into_owned(),
+                        old_path: Some(String::from_utf8_lossy(old_bytes).into_owned()),
+                    });
+                }
+                _ => {
+                    let Some(path_bytes) = parts.next() else {
+                        break;
+                    };
+                    raw_entries.push(RawEntry {
+                        change,
+                        mode_changed,
+                        path: String::from_utf8_lossy(path_bytes).into_owned(),
+                        old_path: None,
+                    });
+                }
+            }
+        } else {
+            let line = String::from_utf8_lossy(token);
+            let mut fields = line.splitn(3, '\t');
+            let Some(adds_s) = fields.next() else {
+                continue;
+            };
+            let Some(dels_s) = fields.next() else {
+                continue;
+            };
+            let Some(path_part) = fields.next() else {
+                continue;
+            };
+            let additions = adds_s.parse::<usize>().ok();
+            let deletions = dels_s.parse::<usize>().ok();
+            let path = if path_part.is_empty() {
+                // Rename/copy in `-z --numstat`: `\0<old_path>\0<new_path>\0`.
+                let Some(_old_bytes) = parts.next() else {
+                    break;
+                };
+                let Some(new_bytes) = parts.next() else {
+                    break;
+                };
+                String::from_utf8_lossy(new_bytes).into_owned()
+            } else {
+                path_part.to_string()
+            };
+            numstat_entries.push((path, additions, deletions));
+        }
+    }
+
+    let aligned = raw_entries.len() == numstat_entries.len();
+    let fallback_map: std::collections::HashMap<&str, (Option<usize>, Option<usize>)> = if aligned {
+        std::collections::HashMap::new()
+    } else {
+        numstat_entries
+            .iter()
+            .map(|(p, a, d)| (p.as_str(), (*a, *d)))
+            .collect()
+    };
+
+    raw_entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            let (additions, deletions) = if aligned {
+                (numstat_entries[idx].1, numstat_entries[idx].2)
+            } else {
+                fallback_map
+                    .get(entry.path.as_str())
+                    .copied()
+                    .unwrap_or((None, None))
+            };
+
+            let mut change = match entry.change {
+                ChangeType::Added => utils::diff::DiffChangeKind::Added,
+                ChangeType::Deleted => utils::diff::DiffChangeKind::Deleted,
+                ChangeType::Modified => utils::diff::DiffChangeKind::Modified,
+                ChangeType::Renamed => utils::diff::DiffChangeKind::Renamed,
+                ChangeType::Copied => utils::diff::DiffChangeKind::Copied,
+                ChangeType::TypeChanged | ChangeType::Unmerged | ChangeType::Unknown(_) => {
+                    utils::diff::DiffChangeKind::Modified
+                }
+            };
+
+            if matches!(entry.change, ChangeType::Modified)
+                && entry.mode_changed
+                && additions == Some(0)
+                && deletions == Some(0)
+            {
+                change = utils::diff::DiffChangeKind::PermissionChange;
+            }
+
+            let (old_path, new_path) = match entry.change {
+                ChangeType::Added => (None, Some(entry.path)),
+                ChangeType::Deleted => (Some(entry.old_path.unwrap_or(entry.path)), None),
+                ChangeType::Modified | ChangeType::TypeChanged | ChangeType::Unmerged => (
+                    Some(entry.old_path.unwrap_or_else(|| entry.path.clone())),
+                    Some(entry.path),
+                ),
+                ChangeType::Renamed | ChangeType::Copied | ChangeType::Unknown(_) => {
+                    (entry.old_path, Some(entry.path))
+                }
+            };
+
+            utils::diff::Diff {
+                change,
+                old_path,
+                new_path,
+                old_content: None,
+                new_content: None,
+                content_omitted: true,
+                additions,
+                deletions,
+                repo_id: None,
+            }
+        })
+        .collect()
+}
+
+fn count_untracked_file_lines(abs_path: &Path) -> (Option<usize>, Option<usize>) {
+    let Ok(meta) = std::fs::metadata(abs_path) else {
+        return (None, None);
+    };
+    if !meta.is_file() || meta.len() > crate::diff_ops::MAX_INLINE_DIFF_BYTES as u64 {
+        return (None, None);
+    }
+    let Ok(mut file) = std::fs::File::open(abs_path) else {
+        return (None, None);
+    };
+    let mut buf = [0u8; 8192];
+    let mut total_read = 0usize;
+    let mut newlines = 0usize;
+    let mut last_byte: Option<u8> = None;
+    loop {
+        let Ok(n) = std::io::Read::read(&mut file, &mut buf) else {
+            return (None, None);
+        };
+        if n == 0 {
+            break;
+        }
+        total_read = total_read.saturating_add(n);
+        if total_read > crate::diff_ops::MAX_INLINE_DIFF_BYTES {
+            return (None, None);
+        }
+        let slice = &buf[..n];
+        if slice.contains(&0) {
+            return (None, None);
+        }
+        newlines += slice.iter().filter(|&&b| b == b'\n').count();
+        last_byte = Some(slice[n - 1]);
+    }
+    let lines = match last_byte {
+        None => 0,
+        Some(b'\n') => newlines,
+        Some(_) => newlines + 1,
+    };
+    (Some(lines), Some(0))
+}
+
 pub(super) fn resolve_git_path(worktree_path: &Path, raw: &str) -> PathBuf {
     let trimmed = Path::new(raw.trim());
     if trimmed.is_absolute() {
@@ -824,4 +1300,3 @@ pub(super) fn authenticated_https_url(clone_url: &str, token: Option<&str>) -> S
     }
     format!("https://x-access-token:{token}@{rest}")
 }
-

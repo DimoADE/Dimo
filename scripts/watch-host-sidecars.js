@@ -2,13 +2,9 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const HOST_SIDECAR_BINS = ['dimo', 'dimo-mcp'];
+const HOST_SIDECAR_BINS = ['dimo'];
 const HOST_SIDECAR_CARGO_ARGS = [
   'build',
-  '-p',
-  'dimo-mcp',
-  '--bin',
-  'dimo-mcp',
   '-p',
   'dimo-cli',
   '--bin',
@@ -19,13 +15,7 @@ const DIMO_CLI_SOURCE_DIRS = [
   'crates/dimo-host-client',
   'crates/delegation-proto',
 ];
-const DIMO_MCP_SOURCE_DIRS = [
-  'crates/dimo-mcp',
-  'crates/delegation-proto',
-];
-const HOST_SIDECAR_WATCH_DIRS = Array.from(
-  new Set([...DIMO_CLI_SOURCE_DIRS, ...DIMO_MCP_SOURCE_DIRS])
-);
+const HOST_SIDECAR_WATCH_DIRS = [...DIMO_CLI_SOURCE_DIRS];
 
 function sidecarFileName(name, platform = process.platform) {
   return platform === 'win32' ? `${name}.exe` : name;
@@ -43,13 +33,6 @@ function applySidecarDevEnv(env = {}, { repo, platform = process.platform } = {}
   const next = { ...env };
   if (!next.DIMO_CLI_BIN) {
     next.DIMO_CLI_BIN = sidecarDebugBinary('dimo', {
-      repo,
-      env: next,
-      platform,
-    });
-  }
-  if (!next.DIMO_MCP_BIN) {
-    next.DIMO_MCP_BIN = sidecarDebugBinary('dimo-mcp', {
       repo,
       env: next,
       platform,
@@ -170,7 +153,7 @@ function rebuildHostSidecars({
   const cargoEnv = withDevSidecarStageEnv(env);
   freeLockedSidecarOutputs({ repo, env: cargoEnv, platform });
   const cargo = cargoEnv.CARGO || 'cargo';
-  console.log('Rebuilding official host sidecars (dimo & dimo-mcp)...');
+  console.log('Rebuilding official host sidecar (dimo)...');
   const result = spawnSyncFn(
     cargo,
     HOST_SIDECAR_CARGO_ARGS,
@@ -262,7 +245,6 @@ function watchHostSidecars({
 
 module.exports = {
   DIMO_CLI_SOURCE_DIRS,
-  DIMO_MCP_SOURCE_DIRS,
   HOST_SIDECAR_BINS,
   HOST_SIDECAR_CARGO_ARGS,
   HOST_SIDECAR_WATCH_DIRS,

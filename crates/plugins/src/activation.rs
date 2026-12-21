@@ -221,9 +221,9 @@ impl ActivationManager {
     ) -> Result<PreparedActivation, WorkerHostError> {
         self.next_generation.fetch_max(generation, Ordering::SeqCst);
         let candidate = if package.entrypoints.worker.is_none() {
-            Arc::new(WorkerHost::spawn_lightweight(
-                package, generation, grants, broker,
-            )?)
+            Arc::new(
+                WorkerHost::spawn_lightweight_async(package, generation, grants, broker).await?,
+            )
         } else {
             let runtime = package
                 .entrypoints

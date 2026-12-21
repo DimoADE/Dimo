@@ -109,7 +109,10 @@ pub(super) fn pulse_rule_targets_bot(rule: &api_types::pulse::PulseRuleView, bot
     })
 }
 
-pub(super) fn pulse_rule_targets_group(rule: &api_types::pulse::PulseRuleView, group_id: &str) -> bool {
+pub(super) fn pulse_rule_targets_group(
+    rule: &api_types::pulse::PulseRuleView,
+    group_id: &str,
+) -> bool {
     rule.spec.targets.iter().any(|target| {
         matches!(
             target,
@@ -124,7 +127,10 @@ pub(super) fn normalize_remote_env_id(target_env_id: Option<&str>) -> Option<&st
         .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("local"))
 }
 
-pub(super) fn map_orchestration_error_to_bot_error(env_id: &str, err: OrchestrationError) -> BotError {
+pub(super) fn map_orchestration_error_to_bot_error(
+    env_id: &str,
+    err: OrchestrationError,
+) -> BotError {
     match err {
         OrchestrationError::NotFound(msg) => BotError::NotFound(msg),
         OrchestrationError::Unauthorized(msg) | OrchestrationError::Forbidden(msg) => {
@@ -144,10 +150,7 @@ pub(super) fn map_orchestration_error_to_bot_error(env_id: &str, err: Orchestrat
 }
 
 pub(super) fn extract_remote_history_messages(payload: &Value, limit: usize) -> Vec<String> {
-    let Some(items) = payload
-        .pointer("/history/items")
-        .and_then(Value::as_array)
-    else {
+    let Some(items) = payload.pointer("/history/items").and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut messages: Vec<String> = items
@@ -177,7 +180,9 @@ pub(super) fn extract_remote_history_messages(payload: &Value, limit: usize) -> 
 }
 
 pub(super) fn extract_remote_latest_assistant_summary(payload: &Value) -> Option<String> {
-    let items = payload.pointer("/history/items").and_then(Value::as_array)?;
+    let items = payload
+        .pointer("/history/items")
+        .and_then(Value::as_array)?;
     let latest = items.iter().rev().find_map(|item| {
         let role = item
             .get("role")
@@ -203,7 +208,10 @@ pub(super) fn extract_remote_latest_assistant_summary(payload: &Value) -> Option
     })
 }
 
-pub(super) fn extract_remote_pending_request(conversation_id: &str, payload: &Value) -> Option<Value> {
+pub(super) fn extract_remote_pending_request(
+    conversation_id: &str,
+    payload: &Value,
+) -> Option<Value> {
     let pending_permission = payload
         .get("pending_requests")
         .and_then(Value::as_array)
@@ -314,7 +322,9 @@ pub(super) fn extract_remote_pending_request(conversation_id: &str, payload: &Va
     }))
 }
 
-pub(super) fn parse_remote_permission_decision(response: &Value) -> (Option<String>, Option<String>) {
+pub(super) fn parse_remote_permission_decision(
+    response: &Value,
+) -> (Option<String>, Option<String>) {
     let nested = response.get("response");
     let option_id = response
         .get("optionId")
@@ -337,9 +347,10 @@ pub(super) fn parse_remote_permission_decision(response: &Value) -> (Option<Stri
             Some("allow_once".to_string())
         }
         Some("allow_always" | "allowalways" | "always") => Some("allow_always".to_string()),
-        Some("reject_once" | "rejectonce" | "reject" | "rejected" | "deny" | "denied" | "cancel" | "cancelled") => {
-            Some("reject_once".to_string())
-        }
+        Some(
+            "reject_once" | "rejectonce" | "reject" | "rejected" | "deny" | "denied" | "cancel"
+            | "cancelled",
+        ) => Some("reject_once".to_string()),
         Some("reject_always" | "rejectalways") => Some("reject_always".to_string()),
         Some("escalate") => Some("escalate".to_string()),
         _ => response
@@ -357,7 +368,6 @@ pub(super) fn parse_remote_permission_decision(response: &Value) -> (Option<Stri
 
     (decision, option_id)
 }
-
 
 pub(super) fn mcp_config_has_transport(config: &Value) -> bool {
     let has_http_endpoint = ["endpoint", "endpointUrl", "endpoint_url", "url"]
@@ -380,7 +390,12 @@ pub(super) fn mcp_config_has_transport(config: &Value) -> bool {
         .or_else(|| config.get("type"))
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
-        .is_some_and(|t| matches!(t.as_str(), "builtin_provider" | "native_provider" | "builtin"));
+        .is_some_and(|t| {
+            matches!(
+                t.as_str(),
+                "builtin_provider" | "native_provider" | "builtin"
+            )
+        });
     has_http_endpoint || has_stdio_command || has_builtin_provider
 }
 
@@ -604,7 +619,10 @@ pub(super) fn format_group_turn_prompt(
                 } else {
                     entry.reply_text.clone()
                 };
-                format!("### {} (Round {})\n{}", entry.bot_name, entry.round_number, body)
+                format!(
+                    "### {} (Round {})\n{}",
+                    entry.bot_name, entry.round_number, body
+                )
             })
             .collect();
         sections.push(format!(
@@ -618,7 +636,6 @@ pub(super) fn format_group_turn_prompt(
     );
     sections.join("\n\n")
 }
-
 
 pub(super) async fn queued_slot_matches_after_turn_event(
     pool: &SqlitePool,
@@ -766,8 +783,7 @@ pub(super) async fn extract_assistant_reply_for_turn(
         if turn.role != TurnRole::Assistant {
             continue;
         }
-        if turn_id_contradicts(&turn.id, &turn_id_str)
-            || turn_id_contradicts(row_id, &turn_id_str)
+        if turn_id_contradicts(&turn.id, &turn_id_str) || turn_id_contradicts(row_id, &turn_id_str)
         {
             continue;
         }
@@ -862,7 +878,6 @@ pub(super) async fn extract_latest_conversation_summary(
         .map(|(preview, _)| preview)
 }
 
-
 pub(super) fn resolve_bot_v2_roots(data_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let bots_root = bots_root_for_data_dir(data_dir);
     if cfg!(test) {
@@ -953,4 +968,3 @@ pub(super) fn spawn_bot_event_bridge(
         }
     }))
 }
-

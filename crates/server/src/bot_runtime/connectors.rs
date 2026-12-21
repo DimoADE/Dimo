@@ -228,7 +228,8 @@ impl BotRuntime {
         )
         .await?;
         if let Some(binding) = &response.binding {
-            self.evict_connector_binding_stdio(&binding.binding_id).await;
+            self.evict_connector_binding_stdio(&binding.binding_id)
+                .await;
             self.emit_event(BotHostEvent::BotChanged {
                 bot_id: bot.id.clone(),
             });
@@ -262,9 +263,7 @@ impl BotRuntime {
 
         let resolved_origin =
             origin.unwrap_or_else(|| BotInteractionOrigin::bot_dm(bot_id.to_string(), None));
-        let origin_group_id = resolved_origin
-            .effective_group_id()
-            .map(ToOwned::to_owned);
+        let origin_group_id = resolved_origin.effective_group_id().map(ToOwned::to_owned);
 
         let offer_record = BotConnectorOfferRecord {
             offer_id: offer_id.clone(),
@@ -388,7 +387,6 @@ impl BotRuntime {
         .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
         Ok(())
     }
-
 
     /// Accepts or dismisses a persisted [`BotConnectorOfferRecord`].
     ///
@@ -638,5 +636,4 @@ impl BotRuntime {
             needs_configuration: false,
         })
     }
-
 }

@@ -398,7 +398,7 @@ if (!gotLock) {
       try {
         uninstallCrashHandlers();
         powerBridge?.dispose();
-        remoteHostEvents.stop();
+        remoteHostEvents.disable();
         browserRpc?.stop();
         browser.destroy();
         windows?.setQuitting(true);
@@ -517,7 +517,7 @@ if (!gotLock) {
           const summary = `dimo-server exited unexpectedly (code=${info.code ?? 'null'}, signal=${info.signal ?? 'null'}, willRestart=${info.willRestart})`;
           recordCrash('electron-sidecar:unexpected-exit', summary);
           if (!info.willRestart) {
-            remoteHostEvents.stop();
+            remoteHostEvents.disable();
             browserRpc?.stop();
             browser.reconcileAfterSidecarRestart();
           }
@@ -528,7 +528,7 @@ if (!gotLock) {
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
           clearDbRecoveryMarker(activeDataDir);
           chrome?.setDataDir(activeDataDir);
-          remoteHostEvents.stop();
+          remoteHostEvents.disable();
           browserRpc?.stop();
           const reconciledTabs = browser.reconcileAfterSidecarRestart();
           if (reconciledTabs > 0) {
@@ -536,7 +536,7 @@ if (!gotLock) {
               `[electron:main] reconciled ${reconciledTabs} orphaned browser tab(s) after sidecar restart`
             );
           }
-          remoteHostEvents.start();
+          remoteHostEvents.enable();
           browserRpc?.start();
           void sidecar
             .fetchCapabilities({ forceRefresh: true, timeoutMs: 2_000 })
@@ -559,7 +559,7 @@ if (!gotLock) {
             error.stack
           );
           if (exhausted) {
-            remoteHostEvents.stop();
+            remoteHostEvents.disable();
             browserRpc?.stop();
             windows?.broadcastEvent(SIDECAR_EXITED_EVENT, {
               code: null,
@@ -599,6 +599,9 @@ if (!gotLock) {
           toast?.destroy();
         },
         onWindowClosed: (label, windowStillOpen) => {
+          if (!windowStillOpen && isHostWindowLabel(label)) {
+            remoteHostEvents.unregisterHostWindow(label);
+          }
           if (isQuitting) {
             return;
           }
@@ -609,6 +612,14 @@ if (!gotLock) {
           });
         },
       });
+
+      const originalOpenOrFocusHostWindow =
+        windows.openOrFocusHostWindow.bind(windows);
+      windows.openOrFocusHostWindow = (profile) => {
+        const label = originalOpenOrFocusHostWindow(profile);
+        remoteHostEvents.registerHostWindow(label);
+        return label;
+      };
 
       installSessionPermissionHandlers(
         session.defaultSession,
@@ -706,7 +717,7 @@ if (!gotLock) {
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
           clearDbRecoveryMarker(activeDataDir);
           chrome?.setDataDir(activeDataDir);
-          remoteHostEvents.start();
+          remoteHostEvents.enable();
           browserRpc?.start();
           const capabilities = await sidecar
             .fetchCapabilities({ forceRefresh: true, timeoutMs: 2_000 })
@@ -747,7 +758,7 @@ if (!gotLock) {
             exhausted: true,
           });
           powerBridge?.dispose();
-          remoteHostEvents.stop();
+          remoteHostEvents.disable();
           browserRpc?.stop();
           browser.destroy();
           toast?.destroy();

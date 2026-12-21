@@ -15,6 +15,63 @@ const HOST_ERROR_KIND_PREFIX =
 const ARTIFACT_CHANGED_OUTSIDE =
   'Artifact changed outside this editor; reload before saving';
 
+type CachedSheetFontFaces = {
+  ruleCount: number;
+  ownerText: string | null;
+  href: string | null;
+  faces: string;
+};
+
+const sheetFontFaceCache = new WeakMap<CSSStyleSheet, CachedSheetFontFaces>();
+
+function extractSheetFontFaces(sheet: CSSStyleSheet): string {
+  let rules: CSSRuleList | undefined;
+  try {
+    rules = sheet.cssRules;
+  } catch {
+    return '';
+  }
+  if (!rules) return '';
+  const ownerNode = sheet.ownerNode;
+  const ownerText =
+    ownerNode && ownerNode.nodeName === 'STYLE' ? ownerNode.textContent : null;
+  const href = sheet.href ?? null;
+  const cached = sheetFontFaceCache.get(sheet);
+  if (
+    cached &&
+    cached.ruleCount === rules.length &&
+    cached.ownerText === ownerText &&
+    cached.href === href
+  ) {
+    return cached.faces;
+  }
+  const faces: string[] = [];
+  for (const rule of rules) {
+    if (rule.constructor?.name === 'CSSFontFaceRule') {
+      faces.push(rule.cssText);
+    }
+  }
+  const joined = faces.join('\n');
+  sheetFontFaceCache.set(sheet, {
+    ruleCount: rules.length,
+    ownerText,
+    href,
+    faces: joined,
+  });
+  return joined;
+}
+
+function getCachedFontFacesCss(): string | undefined {
+  const faces: string[] = [];
+  for (const sheet of document.styleSheets) {
+    const sheetFaces = extractSheetFontFaces(sheet);
+    if (sheetFaces.length > 0) {
+      faces.push(sheetFaces);
+    }
+  }
+  return faces.length > 0 ? faces.join('\n') : undefined;
+}
+
 function hostErrorMessage(cause: unknown): string {
   if (typeof cause === 'string') return cause;
   if (cause instanceof Error) return cause.message;
@@ -339,23 +396,9 @@ export function AppSurfaceHost({
       const fontMono = styles.getPropertyValue('--font-mono').trim();
       if (fontUi) fonts.fontUi = fontUi;
       if (fontMono) fonts.fontMono = fontMono;
-      const faces: string[] = [];
-      for (const sheet of document.styleSheets) {
-        let rules: CSSRuleList | undefined;
-        try {
-          rules = sheet.cssRules;
-        } catch {
-          continue;
-        }
-        if (!rules) continue;
-        for (const rule of rules) {
-          if (rule.constructor?.name === 'CSSFontFaceRule') {
-            faces.push(rule.cssText);
-          }
-        }
-      }
-      if (faces.length > 0) {
-        fonts.fontFacesCss = faces.join('\n');
+      const fontFacesCss = getCachedFontFacesCss();
+      if (fontFacesCss) {
+        fonts.fontFacesCss = fontFacesCss;
       }
     } catch {
       /* Ignore font introspection failures in non-browser test environments. */

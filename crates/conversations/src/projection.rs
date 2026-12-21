@@ -546,8 +546,17 @@ impl ConversationProjector {
                 .unwrap_or(cursor);
             let short = (events.len() as i64) < PROJECTION_EVENT_PAGE;
             for record in &events {
-                ConversationStateApplier::apply_record(&mut *conn, record).await?;
-                fold.apply(record)?;
+                let parsed = match conversation_event_from_record(record) {
+                    ParsedEvent::Known(event) => Some(event),
+                    ParsedEvent::Unknown { .. } => None,
+                };
+                ConversationStateApplier::apply_record_with_parsed(
+                    &mut *conn,
+                    record,
+                    parsed.as_ref(),
+                )
+                .await?;
+                fold.apply_with_parsed(record, parsed.as_ref())?;
             }
             if short || last <= cursor {
                 break;
@@ -790,6 +799,17 @@ impl ProjectionFold {
         record: &ConversationEventRecord,
     ) -> Result<Vec<ConversationRowOp>, sqlx::Error> {
         Ok(self.fold_record(record))
+    }
+
+    pub(crate) fn apply_with_parsed(
+        &mut self,
+        record: &ConversationEventRecord,
+        parsed: Option<&ConversationEvent>,
+    ) -> Result<Vec<ConversationRowOp>, sqlx::Error> {
+        Ok(match parsed {
+            Some(event) => self.fold_typed_event(record, event),
+            None => self.fold_record(record),
+        })
     }
 
     fn collect_rows(self) -> (Vec<TimelineRow>, i64) {

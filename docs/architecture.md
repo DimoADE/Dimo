@@ -28,7 +28,7 @@ flowchart TB
   subgraph Core["Rust Application Core (HostRuntime / dimo-server)"]
     Agents["crates/agents\\nDedicated Native Agent Engines (Primary)\\n+ ACP v1/v2 Fallback (20 Built-in + Registry)"]
     Conv["crates/conversations\\nSQLite Single-Authority Projections\\n+ Turn Control + Cross-Agent Handoff"]
-    Collab["crates/bots + crates/delegation + crates/dimo-mcp\\nBot Home + GroupSpace + &Agent Delegation"]
+    Collab["crates/bots + crates/delegation + crates/dimo-cli\\nBot Home + GroupSpace + &Agent Delegation + Unified CLI"]
     Flow["crates/pulse + crates/workflows + crates/automation\\nEvent Engine + Dual-Primitive DAGs + Lease Scheduler"]
     Plug["crates/plugins + crates/artifacts + crates/browser-host\\nPlugin Kernel v4 + Full-Trust Workers + Browser Bridge"]
     GitSvc["crates/git + crates/services\\nGit Worktrees + PTY + File Ranking + Diffs"]
@@ -107,14 +107,14 @@ Dimo Bots and GroupSpaces are built-in Host capabilities ([`docs/specs/dimo-bot-
 - **Guarded 4-Tier Memory & Per-Bot Loopback Relay**: Memory tiers (`MEMORY.md` 80/120 line caps, `memory/topics/`, `memory/journal/`, `memory/archive.md`) enforce `<untrusted_memory_data>` prompt-injection fencing, `SecretScanner`, a 14-day Re-add Guard, and `builtin:memory-tidy-up`. Connectors isolate per Bot/Group via `/mcp/bot/<bot_id>` with Vault-backed secret injection and `connector_offer` proposals.
 - **Global GroupSpace (`~/.dimo/groups/<slug>/`)**: Multi-Bot spaces (`group_spaces_v2`, `group_memberships_v2`, `group_chat_messages_v2`) with `GROUP.md`, three governance modes (`supervisor_led` | `lead_coordinated` | `peer_round_robin`), 3-tier member roles (`supervisor` | `lead` | `member`), Markdown AST `@mention` routing, and `[PASS]` early turn yield.
 
-### `&Agent` LLM-Mediated Delegation (`crates/delegation` + `crates/dimo-mcp`)
+### `&Agent` LLM-Mediated Delegation (`crates/delegation` + `crates/dimo-cli`)
 
-Typing `&Agent` in the Composer inserts a structured mention ([ADR-0031](adr/0031-llm-mediated-delegation-and-ampersand-agent-mentions.md), [ADR-0065](adr/0065-composer-at-reference-panel.md)). The parent agent invokes `delegate_task` via `dimo-mcp` to spin up an audited, bounded child `DelegatedConversation`, or `thread_launch` / `create_threads` for durable top-level conversations.
+Typing `&Agent` in the Composer inserts a structured mention ([ADR-0031](adr/0031-llm-mediated-delegation-and-ampersand-agent-mentions.md), [ADR-0065](adr/0065-composer-at-reference-panel.md)). The parent agent invokes `dimo task delegate` via the unified `dimo` CLI to spin up an audited, bounded child `DelegatedConversation`, or `dimo session launch` / `dimo session create` for durable top-level conversations.
 
 ### Pulse Event-Driven Automation, Dual-Primitive Workflows & Scheduled Automations
 
 - **Pulse Event Engine (`crates/pulse`, `packages/pulse-sdk`, [ADR-0092](adr/0092-pulse-event-driven-automation-and-dual-primitive-workflows.md), [`docs/specs/pulse-automation-engine.md`](specs/pulse-automation-engine.md))**: Normalizes GitHub, Jira, Feishu, Custom SDK, and `TemporalSource` (Cron + one-shot timer + `InactivitySlaTracker`) events into `EventEnvelope`, verified by `StandardWebhookGateway` (HMAC + replay window + payload cap) and guarded by 3-layer anti-loop protection (`actor.isSelf`, `hopCount`, `ChainRateBreaker`) plus `enforce_mandate_origin`. Matched rules dispatch to `Session`, `Bot`, `Group`, `User`, or `Workflow` targets.
-- **Dual-Primitive DAG Workflows (`crates/workflows`, `crates/dimo-mcp`, [ADR-0045](adr/0045-workflows-orchestrate-conversation-turns.md))**: `*.dimo-workflow.json` source artifacts compile and publish into immutable `WorkflowDefinition` versions combining ephemeral `SessionStepSpec`, persistent `BotStepSpec` (with `BotMailboxPolicy`), `GroupStageStepSpec`, `UserGateStepSpec`, `BoundedLoopStepSpec`, `WaitForEventStepSpec`, `OutboxActionStepSpec`, and `ConditionBranchStepSpec`, supporting incremental `WorkflowGraphPatch`, breakpoints, `needs_review` safety stops, and checkpoint-verified partial reruns (`DerivedWorkflowRun`).
+- **Dual-Primitive DAG Workflows (`crates/workflows`, `crates/dimo-cli`, [ADR-0045](adr/0045-workflows-orchestrate-conversation-turns.md))**: `*.dimo-workflow.json` source artifacts compile and publish into immutable `WorkflowDefinition` versions combining ephemeral `SessionStepSpec`, persistent `BotStepSpec` (with `BotMailboxPolicy`), `GroupStageStepSpec`, `UserGateStepSpec`, `BoundedLoopStepSpec`, `WaitForEventStepSpec`, `OutboxActionStepSpec`, and `ConditionBranchStepSpec`, supporting incremental `WorkflowGraphPatch`, breakpoints, `needs_review` safety stops, and checkpoint-verified partial reruns (`DerivedWorkflowRun`).
 - **Scheduled Automations (`crates/automation`)**: Single-owner database lease triggers pinned to a Turn or exact published Workflow version, running in isolated Git worktrees by default with 30-day / 10 GiB retention.
 
 ---
@@ -142,7 +142,7 @@ Under **Everything is a Plugin** ([ADR-0046](adr/0046-full-stack-plugin-platform
 | `crates/bots` | File-first Bot Homes (`~/.dimo/bots/<slug>/`), global GroupSpaces (`~/.dimo/groups/<slug>/`), `BotItem` & `BotWorkerRun` orchestrator, 4-tier Guarded Memory (`SecretScanner`, Re-add Guard, Tidy-Up), and per-Bot connector/account bindings. |
 | `crates/conversations` | SQLite single-authority Turn lifecycle, `StreamingThrottleCoalescer`, `DirtyRowMap` projections, durable input queue, Turn Steering, and deterministic cross-agent handoff. |
 | `crates/delegation` & `crates/delegation-proto` | Broker, spawner, cross-Host delegation engine, and wire protocol for agent-to-agent delegation. |
-| `crates/dimo-mcp` (`dimo-mcp`) | Unified Host-managed stdio/HTTP MCP companion (`Dimo-superagent-mcp`) exposing Bot Coordinator/Worker, delegation, built-in browser (`browser_*`), Pulse, `workflow_*` authoring/debug, and `dimo.session-enhance` tools to agent sessions. |
+| `crates/dimo-cli` (`dimo`) | Unified `<15 ms` native Rust CLI exposing Host lifecycle, Workbench, Bot Coordinator/Worker, delegation, built-in browser (`dimo browser`), Pulse, workflows (`dimo workflow`), SaaS connectors, `dimo.session-enhance`, and plugin CLI extensions (`dimo x`). |
 | `crates/pulse` | Event-driven automation engine: `EventEnvelope` bus, `StandardWebhookGateway`, source normalizers, bounded AST filters, 3-layer anti-loop & mandate guards, and `TemporalSource`. |
 | `crates/workflows` | Immutable Dual-Primitive DAG `WorkflowDefinition` compiler, checkpointed `WorkflowRun` state machine, `WorkflowGraphPatch`, debug runs, and run subscriptions. |
 | `crates/automation` | Single-owner lease scheduler, due-claim transactions, recovery reconciliation, and worktree/disk retention GC. |
