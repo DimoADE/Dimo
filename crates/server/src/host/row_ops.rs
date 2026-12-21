@@ -57,7 +57,12 @@ impl ConversationEventSink for HostBusSink {
 pub struct HostRowOpPublisher {
     pipeline: ConversationLivePipeline,
     events: Arc<HostEventBus>,
+    conversation_wakes: tokio::sync::broadcast::Sender<Uuid>,
 }
+
+/// Wake ids are tiny and receivers treat a lag as "re-check now", so a small
+/// buffer is enough.
+const CONVERSATION_WAKE_CAPACITY: usize = 256;
 
 impl HostRowOpPublisher {
     pub fn new(
@@ -72,7 +77,14 @@ impl HostRowOpPublisher {
                 Arc::new(HostBusSink::new(Arc::clone(&events))),
             ),
             events,
+            conversation_wakes: tokio::sync::broadcast::channel(CONVERSATION_WAKE_CAPACITY).0,
         }
+    }
+
+    fn wake_conversation(&self, conversation_id: Uuid) {
+        self.events
+            .notify_durable_wake(DurableWakeTarget::Conversation(conversation_id));
+        let _ = self.conversation_wakes.send(conversation_id);
     }
 }
 
@@ -80,8 +92,7 @@ impl HostRowOpPublisher {
 impl ConversationEventPublisher for HostRowOpPublisher {
     async fn publish(&self, record: &ConversationEventRecord) {
         self.pipeline.publish(record).await;
-        self.events
-            .notify_durable_wake(DurableWakeTarget::Conversation(record.conversation_id));
+        self.wake_conversation(record.conversation_id);
     }
 
     async fn publish_batch(&self, records: &[ConversationEventRecord]) {
@@ -90,8 +101,7 @@ impl ConversationEventPublisher for HostRowOpPublisher {
         for record in records {
             if last_cid != Some(record.conversation_id) {
                 last_cid = Some(record.conversation_id);
-                self.events
-                    .notify_durable_wake(DurableWakeTarget::Conversation(record.conversation_id));
+                self.wake_conversation(record.conversation_id);
             }
         }
     }
@@ -104,6 +114,7 @@ impl ConversationEventPublisher for HostRowOpPublisher {
         self.pipeline
             .publish_reset(conversation_id, last_sequence)
             .await;
+        let _ = self.conversation_wakes.send(conversation_id);
     }
 
     async fn flush_conversation(&self, conversation_id: Uuid) {
@@ -112,6 +123,10 @@ impl ConversationEventPublisher for HostRowOpPublisher {
 
     async fn publish_session_workspace_switched(&self, payload: SessionWorkspaceSwitched) {
         self.pipeline.publish_session_workspace_switched(payload);
+    }
+
+    fn subscribe_conversation_wakes(&self) -> Option<tokio::sync::broadcast::Receiver<Uuid>> {
+        Some(self.conversation_wakes.subscribe())
     }
 }
 
