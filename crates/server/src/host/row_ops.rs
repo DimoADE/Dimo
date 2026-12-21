@@ -186,6 +186,97 @@ mod tests {
         .expect("append event")
     }
 
+    async fn create_turn(pool: &DbPool, conversation_id: Uuid) -> Uuid {
+        let turn_id = Uuid::new_v4();
+        ConversationTurnRecord::create_pending(
+            pool,
+            turn_id,
+            CreateConversationTurn {
+                conversation_id,
+                prompt_id: None,
+                text_preview: Some("hello"),
+                input_blocks_json: "[]",
+            },
+        )
+        .await
+        .expect("create pending turn");
+        turn_id
+    }
+
+    fn diagnostic(label: &str) -> ConversationEvent {
+        ConversationEvent::RawDiagnosticRecorded {
+            label: label.to_string(),
+            payload: None,
+        }
+    }
+
+    fn drain_wakes(rx: &mut tokio::sync::broadcast::Receiver<Uuid>) -> Vec<Uuid> {
+        let mut ids = Vec::new();
+        while let Ok(id) = rx.try_recv() {
+            ids.push(id);
+        }
+        ids
+    }
+
+    #[tokio::test]
+    async fn server_publisher_sends_conversation_wakes_for_scoped_wait() {
+        let pool = test_pool().await;
+        let bus = Arc::new(HostEventBus::new());
+        let publisher =
+            HostRowOpPublisher::new(pool.clone(), ConversationRowProjectors::default(), bus);
+        let mut wakes = publisher
+            .subscribe_conversation_wakes()
+            .expect("host publisher offers conversation wakes");
+
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let first_turn = create_turn(&pool, first).await;
+        let second_turn = create_turn(&pool, second).await;
+
+        let rec = append_event(
+            &pool,
+            first,
+            first_turn,
+            "raw_diagnostic_recorded",
+            &diagnostic("a"),
+        )
+        .await;
+        publisher.publish(&rec).await;
+        assert_eq!(drain_wakes(&mut wakes), vec![first]);
+
+        let batch = vec![
+            append_event(
+                &pool,
+                first,
+                first_turn,
+                "raw_diagnostic_recorded",
+                &diagnostic("b"),
+            )
+            .await,
+            append_event(
+                &pool,
+                first,
+                first_turn,
+                "raw_diagnostic_recorded",
+                &diagnostic("c"),
+            )
+            .await,
+            append_event(
+                &pool,
+                second,
+                second_turn,
+                "raw_diagnostic_recorded",
+                &diagnostic("d"),
+            )
+            .await,
+        ];
+        publisher.publish_batch(&batch).await;
+        assert_eq!(drain_wakes(&mut wakes), vec![first, second]);
+
+        publisher.publish_reset(second, 1).await;
+        assert_eq!(drain_wakes(&mut wakes), vec![second]);
+    }
+
     #[tokio::test]
     async fn server_publisher_previous_sequence_tracks_last_emitted_sequence_across_empty_records()
     {
