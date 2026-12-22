@@ -374,7 +374,8 @@ async fn successful_load_clears_the_recoverable_load_failure_notice() {
         failed_timeline
             .rows
             .iter()
-            .any(|row| matches!(row.row, ConversationTimelineRow::SessionNotice { .. }))
+            .any(|row| row.row_id == AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID
+                && matches!(row.row, ConversationTimelineRow::SessionNotice { .. }))
     );
     let mut realtime_projector =
         IncrementalRowProjector::load(&pool, conversation_id, load_failure.sequence)
@@ -396,10 +397,10 @@ async fn successful_load_clears_the_recoverable_load_failure_notice() {
     let ready_ops = realtime_projector
         .apply(&binding_ready)
         .expect("project successful binding in realtime");
-    assert!(ready_ops.iter().all(|op| !matches!(
+    assert!(ready_ops.iter().any(|op| matches!(
         op,
-        ConversationRowOp::Delete { row_id, .. }
-            if row_id == AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID
+        ConversationRowOp::Delete { row_id, revision }
+            if row_id == AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID && *revision == binding_ready.sequence
     )));
 
     let recovered = append_event(
@@ -417,7 +418,7 @@ async fn successful_load_clears_the_recoverable_load_failure_notice() {
     let ops = realtime_projector
         .apply(&recovered)
         .expect("project successful load recovery");
-    assert!(ops.iter().any(|op| matches!(
+    assert!(ops.iter().all(|op| !matches!(
         op,
         ConversationRowOp::Delete { row_id, .. }
             if row_id == AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID
