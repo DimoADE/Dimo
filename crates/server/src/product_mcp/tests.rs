@@ -122,13 +122,16 @@ async fn mcp_endpoint_handles_initialize_and_authenticated_tools_list() {
         tokens.clone(),
         Arc::new(NullParent),
     ));
-    let base = start_product_mcp_gateway_with_orchestration(
+    let base = start_product_mcp_gateway_with_isolated_browser(
         listener,
         tokens,
         gate,
         Arc::new(NullLookup),
         ProductMcpCommandHost::default(),
         None,
+        BotMcpToolsHost::default(),
+        Arc::new(BotSessionTokenRegistry::new()),
+        BrowserMcpToolsHost::default(),
     )
     .await
     .expect("start gateway");
@@ -170,7 +173,7 @@ async fn mcp_endpoint_handles_initialize_and_authenticated_tools_list() {
         .unwrap();
     assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-    // 3. tools/list with valid product token returns all 20 tools.
+    // 3. tools/list with valid product token returns all 20 orchestration tools without a browser.
     let list: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth("test-product-token")
@@ -476,7 +479,7 @@ async fn mcp_endpoint_enforces_coordinator_vs_worker_bot_v2_tools() {
         tokens.clone(),
         Arc::new(NullParent),
     ));
-    let base = start_product_mcp_gateway_with_bot_tools(
+    let base = start_product_mcp_gateway_with_isolated_browser(
         listener,
         tokens.clone(),
         gate,
@@ -485,6 +488,7 @@ async fn mcp_endpoint_enforces_coordinator_vs_worker_bot_v2_tools() {
         None,
         bot_tools,
         bot_sessions.clone(),
+        BrowserMcpToolsHost::default(),
     )
     .await
     .expect("start gateway");
@@ -492,7 +496,7 @@ async fn mcp_endpoint_enforces_coordinator_vs_worker_bot_v2_tools() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // 1. Coordinator tools/list exposes all 18 Bot v2 tools.
+    // 1. Coordinator tools/list exposes all 18 Bot v2 tools without a browser.
     let coord_list: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(coord_token)
@@ -1301,7 +1305,7 @@ async fn browser_mcp_tools_exposed_globally_and_gated_for_workers_and_settings()
             .as_array()
             .expect("tools")
             .iter()
-            .any(|t| t["name"] == "browser_list_tabs")
+            .any(|t| delegation_proto::is_browser_tool(t["name"].as_str().unwrap()))
     );
     let w_denied_call: Value = client
         .post(format!("{base}/mcp"))
