@@ -69,13 +69,13 @@ describe('collaboration contact row chrome', () => {
     expect(shown.overflow).toBeUndefined();
 
     const hiddenMeta = declarationsFor(
-      '.collaboration-space-row:hover .collaboration-space-meta--hide-on-hover, .collaboration-space-row:has(:focus-visible) .collaboration-space-meta--hide-on-hover, .collaboration-member-row:hover .collaboration-member-meta--hide-on-hover, .collaboration-member-row:has(:focus-visible) .collaboration-member-meta--hide-on-hover'
+      '.collaboration-space-row:hover .collaboration-space-meta--hide-on-hover, .collaboration-space-row:has(:focus-visible) .collaboration-space-meta--hide-on-hover, .collaboration-member-row:has(.collaboration-member-hover-actions):hover .collaboration-member-meta--hide-on-hover, .collaboration-member-row:has(.collaboration-member-hover-actions):has( :focus-visible ) .collaboration-member-meta--hide-on-hover'
     );
     expect(hiddenMeta.visibility?.value).toBe('hidden');
     expect(hiddenMeta.display).toBeUndefined();
 
     const hoveredSpaceMain = declarationsFor(
-      '.collaboration-space-row:hover .collaboration-contact-row-main, .collaboration-space-row:has(:focus-visible) .collaboration-contact-row-main'
+      '.collaboration-space-row:not(.is-renaming):hover .collaboration-contact-row-main, .collaboration-space-row:not(.is-renaming):has(:focus-visible) .collaboration-contact-row-main'
     );
     const collapse = (value: string | undefined) =>
       (value ?? '')

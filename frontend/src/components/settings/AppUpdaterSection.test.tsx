@@ -85,8 +85,7 @@ describe('AppUpdaterSection', () => {
 
     const currentVersion = await screen.findByText(/当前版本 v0.1.2/);
     expect(currentVersion).toBeVisible();
-    expect(currentVersion).toHaveClass('text-sm');
-    expect(currentVersion).not.toHaveClass('text-xs');
+    expect(currentVersion).toHaveClass('settings-row__label');
     const autoCheck = screen.getByText('自动检查应用更新');
     expect(autoCheck.tagName).toBe('LABEL');
     expect(autoCheck).toHaveClass('text-sm');
