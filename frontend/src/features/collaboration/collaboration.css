@@ -5214,7 +5214,7 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   height: 1.5rem;
   padding: 0 0.375rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-inner, 0.375rem);
+  border-radius: var(--radius-inner);
   background: var(--surface-content);
   color: var(--text-strong);
   font-size: 0.875rem;

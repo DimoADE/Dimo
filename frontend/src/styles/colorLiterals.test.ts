@@ -40,7 +40,7 @@ const ALPHA_ONLY_PROPERTIES = new Set([
 const LITERAL_COLOR_OWNERS: Record<string, true | readonly string[]> = {
   'components/agents/AgentTypeIcon.tsx': true,
   'components/connectors/connectorCatalog.ts': true,
-  'components/connectors/ConnectorMarketplace.tsx': [
+  'components/connectors/ConnectorMarketplaceParts.tsx': [
     'bg-[#181717]',
     'bg-[#171717]',
     'text-[#3ecf8e]',
