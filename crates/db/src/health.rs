@@ -48,14 +48,26 @@ pub struct DbRecoveryMarker {
     pub message: String,
 }
 
-fn move_file_safely(src: &Path, dst: &Path) -> std::io::Result<()> {
+/// Move `src` aside, or return `Ok(false)` if it is already gone. A failed open
+/// closes its SQLite connection in the background, which can delete the `-wal` and
+/// `-shm` files at any moment, so checking for existence first is not enough.
+fn move_file_if_present(src: &Path, dst: &Path) -> std::io::Result<bool> {
+    let source_gone = |err: &std::io::Error| {
+        err.kind() == std::io::ErrorKind::NotFound && matches!(src.try_exists(), Ok(false))
+    };
     match std::fs::rename(src, dst) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            std::fs::copy(src, dst)?;
-            std::fs::remove_file(src)?;
-            Ok(())
-        }
+        Ok(()) => return Ok(true),
+        Err(err) if source_gone(&err) => return Ok(false),
+        Err(_) => {}
+    }
+    match std::fs::copy(src, dst) {
+        Ok(_) => {}
+        Err(err) if source_gone(&err) => return Ok(false),
+        Err(err) => return Err(err),
+    }
+    match std::fs::remove_file(src) {
+        Err(err) if !source_gone(&err) => Err(err),
+        _ => Ok(true),
     }
 }
 
@@ -92,34 +104,25 @@ pub fn quarantine_corrupt_database(
         suffix += 1;
     }
 
-    let moved_main = if db_path.exists() {
-        move_file_safely(&db_path, &backup_path)?;
+    let moved_main = if move_file_if_present(&db_path, &backup_path)? {
         Some(backup_path.to_string_lossy().into_owned())
     } else {
         None
     };
 
     let wal_src = data_dir.join("db.sqlite-wal");
-    let wal_backup_path = if wal_src.exists() {
-        let mut os = backup_path.as_os_str().to_os_string();
-        os.push("-wal");
-        let dst = PathBuf::from(os);
-        move_file_safely(&wal_src, &dst)?;
-        Some(dst.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let mut wal_dst = backup_path.as_os_str().to_os_string();
+    wal_dst.push("-wal");
+    let wal_dst = PathBuf::from(wal_dst);
+    let wal_backup_path =
+        move_file_if_present(&wal_src, &wal_dst)?.then(|| wal_dst.to_string_lossy().into_owned());
 
     let shm_src = data_dir.join("db.sqlite-shm");
-    let shm_backup_path = if shm_src.exists() {
-        let mut os = backup_path.as_os_str().to_os_string();
-        os.push("-shm");
-        let dst = PathBuf::from(os);
-        move_file_safely(&shm_src, &dst)?;
-        Some(dst.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let mut shm_dst = backup_path.as_os_str().to_os_string();
+    shm_dst.push("-shm");
+    let shm_dst = PathBuf::from(shm_dst);
+    let shm_backup_path =
+        move_file_if_present(&shm_src, &shm_dst)?.then(|| shm_dst.to_string_lossy().into_owned());
 
     let marker = DbRecoveryMarker {
         kind: DbRecoveryKind::CorruptDatabase,
@@ -1140,6 +1143,34 @@ mod tests {
             .await
             .expect("writes resume after reset");
         tx.rollback().await.expect("rollback");
+    }
+
+    #[test]
+    fn move_file_if_present_tolerates_missing_sources_and_preserves_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("db.sqlite-wal");
+        let dst = dir.path().join("db.sqlite.corrupt.test-wal");
+
+        // SQLite may remove a sidecar before quarantine moves it.
+        assert!(!move_file_if_present(&src, &dst).unwrap());
+        assert!(!dst.exists());
+
+        std::fs::write(&src, b"WAL_CORRUPT").unwrap();
+
+        // A missing destination directory is a real move failure.
+        let invalid_dst = dir.path().join("missing").join("backup-wal");
+        assert_eq!(
+            move_file_if_present(&src, &invalid_dst).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(std::fs::read(&src).unwrap(), b"WAL_CORRUPT");
+
+        assert!(move_file_if_present(&src, &dst).unwrap());
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"WAL_CORRUPT");
+
+        assert!(!move_file_if_present(&src, &dst).unwrap());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"WAL_CORRUPT");
     }
 
     #[tokio::test]
