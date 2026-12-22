@@ -257,6 +257,7 @@ fn spawn_plugin_contribution_bridge(
             }
         }
     });
+    let t6 = crate::host::plugin_session_mcp::watch_shared_copies(control_plane.clone());
     let t5 = tokio::spawn(async move {
         let mut changes = control_plane.subscribe_catalog_changes();
         loop {
@@ -267,5 +268,5 @@ fn spawn_plugin_contribution_bridge(
             }
         }
     });
-    vec![t1, t2, t3, t4, t5]
+    vec![t1, t2, t3, t4, t5, t6]
 }

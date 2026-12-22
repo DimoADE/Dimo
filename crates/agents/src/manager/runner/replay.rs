@@ -1,5 +1,13 @@
 use super::*;
 
+fn is_remote_named(server: &acp::schema::v1::McpServer, name: &str) -> bool {
+    match server {
+        acp::schema::v1::McpServer::Http(server) => server.name == name,
+        acp::schema::v1::McpServer::Sse(server) => server.name == name,
+        _ => false,
+    }
+}
+
 impl AgentConnectionRunner {
     /// ZCode's `session/new` is a placeholder. The backend session exists only
     /// after `mode` is set, including when the placeholder already reports that
@@ -467,6 +475,8 @@ impl AgentConnectionRunner {
                         .collect();
                     stdio = stdio.env(env_vars);
                 }
+                // An Agent can hold one server per name.
+                servers.retain(|other| !is_remote_named(other, &stdio.name));
                 servers.push(acp::schema::v1::McpServer::Stdio(stdio));
             }
         }
@@ -546,5 +556,33 @@ impl AgentConnectionRunner {
             return Vec::new();
         };
         crate::omp_mcp::session_servers(&crate::omp_mcp::mcp_json_path(&home, &environment))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acp::schema::v1::{McpServer, McpServerHttp, McpServerSse, McpServerStdio};
+
+    use super::*;
+
+    #[test]
+    fn only_a_remote_server_of_the_same_name_gives_way_to_a_session_server() {
+        let url = "http://127.0.0.1:1";
+        assert!(is_remote_named(
+            &McpServer::Http(McpServerHttp::new("chat", url)),
+            "chat"
+        ));
+        assert!(is_remote_named(
+            &McpServer::Sse(McpServerSse::new("chat", url)),
+            "chat"
+        ));
+        assert!(!is_remote_named(
+            &McpServer::Http(McpServerHttp::new("other", url)),
+            "chat"
+        ));
+        assert!(!is_remote_named(
+            &McpServer::Stdio(McpServerStdio::new("chat", "node")),
+            "chat"
+        ));
     }
 }

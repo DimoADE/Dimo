@@ -1234,3 +1234,74 @@ async fn muse_tracker_evicts_terminal_items_turn_items_and_closed_full_access_se
     assert!(!server.is_alive());
     assert_eq!(server.tracker_counts_for_test().1, 0);
 }
+
+#[tokio::test]
+async fn muse_resolves_session_servers_only_when_it_applies_them() {
+    for granted in [json!([]), json!(["sessionMcp"])] {
+        let supported = granted == json!(["sessionMcp"]);
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, mut w) = tokio::io::split(server_io);
+        let peer = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            let mut turns = 0;
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let id = req.get("id").cloned();
+                match req["method"].as_str().unwrap_or("") {
+                    "initialize" => {
+                        let res = json!({"schema":{"version":1},"grantedCapabilities":granted});
+                        reply(&mut w, &id, res).await;
+                    }
+                    "session/start" => {
+                        assert_eq!(req["params"]["config"].is_object(), supported);
+                        reply(&mut w, &id, json!({"session":{"sessionId":"lazy-s"}})).await;
+                    }
+                    "turn/start" => {
+                        reply(&mut w, &id, json!({"turnId":"lazy-t"})).await;
+                        turns += 1;
+                        if turns == 2 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let spec = test_start_spec();
+        let server = MuseServer::connect_over_io_with_stderr(
+            spec.workspace_id,
+            false,
+            client_read,
+            client_write,
+            None,
+            None,
+            Arc::new(StderrTail::new()),
+        );
+        server.handshake().await.unwrap();
+        let driver = MuseNativeDriver::new();
+        let handle = driver.bind_existing_server(spec, server, None);
+        let resolved = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..2 {
+            let _events = driver
+                .send_prompt_with_mcp(
+                    &handle,
+                    EnginePromptRequest {
+                        prompt_id: Uuid::new_v4(),
+                        blocks: vec![ContentBlock::Text { text: "go".into() }],
+                        ..Default::default()
+                    },
+                    Box::pin(async {
+                        resolved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Some(json!({"plugin":{"command":"node","args":[],"env":{}}}))
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        // Resolving grants a plugin access to the Conversation.
+        let expected = usize::from(supported);
+        assert_eq!(resolved.load(std::sync::atomic::Ordering::SeqCst), expected);
+        peer.await.unwrap();
+    }
+}

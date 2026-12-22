@@ -14,7 +14,7 @@ async fn mcp_update_failure_preserves_each_servers_desired_agents() {
         assert!(
             persist_plugin_mcp_outcome(&store, &plugin_id, server, desired, true, None)
                 .await
-                .is_empty()
+                .is_ok()
         );
     }
     let root = tempfile::tempdir().unwrap();
@@ -84,7 +84,7 @@ async fn mcp_update_failure_preserves_each_servers_desired_agents() {
     assert!(
         persist_plugin_mcp_outcome(&store, &plugin_id, "first", &BTreeSet::new(), false, None)
             .await
-            .is_empty()
+            .is_ok()
     );
     configure_plugin_mcp(
         &store,
@@ -292,5 +292,35 @@ async fn stateless_plugin_mcp_converges_to_shared_http_relay_while_stateful_stay
     assert_eq!(kept_stdio["type"], "stdio");
     assert!(
         !crate::bot_mcp_relay::global_shared_plugin_mcp_relay().is_registered(&projected_stateful)
+    );
+}
+
+#[test]
+fn an_update_retires_dropped_names_but_not_a_server_that_became_scoped() {
+    let package = |mcp| {
+        let mut package = PluginPackage::for_test(
+            "acme.tools",
+            "Tools",
+            "1.0.0",
+            plugins::PluginSourceKind::Snapshot,
+            std::path::Path::new("/plugins/acme"),
+        );
+        package.mcp = mcp;
+        package
+    };
+    let shared = json!({"managedRuntime": {"entrypoint": "a.mjs", "hostScopes": ["storage.kv"]}});
+    let scoped = json!({"managedRuntime": {"entrypoint": "a.mjs", "hostScopes": ["conversation"]}});
+    let previous = package(json!({"chat": shared.clone(), "old": shared, "own": scoped.clone()}));
+    let current = package(json!({"chat": scoped}));
+    let retired = retired_mcp_names(&previous, &current);
+    assert!(
+        retired.contains(&"acme-tools-old".to_owned()),
+        "{retired:?}"
+    );
+    assert!(
+        !retired
+            .iter()
+            .any(|name| name.ends_with("-chat") || name.ends_with("-own")),
+        "{retired:?}"
     );
 }

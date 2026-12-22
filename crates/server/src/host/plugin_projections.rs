@@ -15,6 +15,7 @@ use plugins::{InstalledPlugin, PluginPackage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::plugin_session_mcp::plugin_mcp_is_conversation_scoped;
 use crate::domains::{ServerApplicationDomains, internal_error, parse, serialize};
 
 #[derive(Deserialize)]
@@ -201,13 +202,10 @@ impl ServerApplicationDomains {
         {
             skill_result = Err(error);
         }
-        for id in plugin_mcp_server_ids(previous) {
-            if !plugin_mcp_server_ids(current).contains(&id) {
-                crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
-                    .unregister_stateless_server(&id);
-                if let Err(error) = services::services::mcp::uninstall_server(id).await {
-                    tracing::warn!(?error, "could not remove retired plugin MCP projection");
-                }
+        for id in retired_mcp_names(&previous.package, &current.package) {
+            crate::bot_mcp_relay::global_shared_plugin_mcp_relay().unregister_stateless_server(&id);
+            if let Err(error) = services::services::mcp::uninstall_server(id).await {
+                tracing::warn!(?error, "could not remove retired plugin MCP projection");
             }
         }
         let bindings = store
@@ -587,7 +585,24 @@ fn plugin_mcp_server_ids(plugin: &InstalledPlugin) -> Vec<String> {
     package_mcp_server_ids(&plugin.package)
 }
 
+/// Names a package's MCP servers have in native Agent configs and the shared
+/// relay. Conversation-scoped servers are in neither, so an entry with such a
+/// name is someone else's.
 pub(crate) fn package_mcp_server_ids(package: &PluginPackage) -> Vec<String> {
+    projected_mcp_names(package, |spec| !plugin_mcp_is_conversation_scoped(spec))
+}
+
+/// Names of shared servers an update dropped. A server that became
+/// conversation-scoped is not one of them: its shared copies are removed by
+/// owner, see `plugin_session_mcp`, so that nobody else's entry is.
+fn retired_mcp_names(previous: &PluginPackage, current: &PluginPackage) -> Vec<String> {
+    let current = projected_mcp_names(current, |_| true);
+    let mut names = package_mcp_server_ids(previous);
+    names.retain(|name| !current.contains(name));
+    names
+}
+
+fn projected_mcp_names(package: &PluginPackage, include: impl Fn(&Value) -> bool) -> Vec<String> {
     let mut ids = package
         .mcp
         .get("mcpServers")
@@ -596,6 +611,7 @@ pub(crate) fn package_mcp_server_ids(package: &PluginPackage) -> Vec<String> {
         .map(|servers| {
             servers
                 .iter()
+                .filter(|(_, spec)| include(spec))
                 .flat_map(|(server_id, spec)| {
                     [
                         plugins::projected_mcp_server_id(package.id.as_str(), server_id, spec),
@@ -614,7 +630,11 @@ pub(crate) fn package_mcp_server_ids(package: &PluginPackage) -> Vec<String> {
     ids
 }
 
+/// The plugin a native MCP entry names as its owner, if any.
 pub(crate) fn spec_plugin_id(spec: &Value) -> Option<String> {
+    if let Some(plugin_id) = spec["headers"][crate::bot_mcp_relay::PLUGIN_ID_HEADER].as_str() {
+        return Some(plugin_id.to_owned());
+    }
     let env = spec.get("env")?.as_object()?;
     if let Some(plugin_id) = env
         .get(plugins::HOST_CALL_PLUGIN_ID_ENV)
@@ -840,10 +860,9 @@ pub async fn refresh_enabled_plugin_mcp_projections(
                 );
             }
         } else if host_call.endpoint().is_some() {
-            let generation = control_plane
-                .active_generation(plugin.id())
-                .await
-                .unwrap_or(0);
+            let Some(generation) = control_plane.active_generation(plugin.id()).await else {
+                continue;
+            };
             if let Err(error) = host_call.issue(plugin.id(), generation) {
                 tracing::warn!(
                     plugin_id = plugin.id(),
@@ -855,7 +874,7 @@ pub async fn refresh_enabled_plugin_mcp_projections(
     }
 }
 
-enum McpProjectionSelection<'a> {
+pub(super) enum McpProjectionSelection<'a> {
     Configure {
         all_agents: bool,
         desired: &'a BTreeSet<String>,
@@ -863,7 +882,7 @@ enum McpProjectionSelection<'a> {
     Refresh,
 }
 
-async fn configure_plugin_mcp(
+pub(super) async fn configure_plugin_mcp(
     store: &PluginHostStore,
     control_plane: &plugins::PluginControlPlane,
     worker_runtime: &plugins::PluginWorkerRuntimeProvider,
@@ -891,17 +910,12 @@ async fn configure_plugin_mcp(
         .cloned()
         .unwrap_or_default();
     let mut errors = Vec::new();
-    for retired in desired_by_server
+    let retired_servers: Vec<_> = desired_by_server
         .keys()
         .filter(|id| !servers.contains_key(*id))
-    {
-        if let Err(error) = store
-            .delete_plugin_mcp_bindings_for_server(plugin.id(), retired)
-            .await
-        {
-            errors.push(format!("{retired} binding removal: {error}"));
-        }
-    }
+        .cloned()
+        .collect();
+    let mut selections_saved = !servers.is_empty();
     for (server_id, spec) in servers {
         let (all_agents, desired) = match &selection {
             McpProjectionSelection::Configure {
@@ -930,7 +944,8 @@ async fn configure_plugin_mcp(
         };
         let projected_id = plugins::projected_mcp_server_id(plugin.id(), &server_id, &spec);
         let legacy_id = plugins::legacy_projected_mcp_server_id(plugin.id(), &server_id, &spec);
-        if legacy_id != projected_id {
+        let conversation_scoped = plugin_mcp_is_conversation_scoped(&spec);
+        if legacy_id != projected_id && !conversation_scoped {
             crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
                 .unregister_stateless_server(&legacy_id);
             let _ = services::services::mcp::uninstall_server(legacy_id).await;
@@ -947,6 +962,12 @@ async fn configure_plugin_mcp(
         .await;
         let mut applied = false;
         let error_message = match materialized {
+            // Delivered per Agent session with that session's Conversation id.
+            // Native configs and the shared relay are not this server's.
+            result if conversation_scoped => {
+                applied = matches!(result, Ok(Some(_))) && (all_agents || !desired.is_empty());
+                result.err().map(|error| error.to_string())
+            }
             Err(error) => {
                 crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
                     .unregister_stateless_server(&projected_id);
@@ -997,17 +1018,32 @@ async fn configure_plugin_mcp(
         if let Some(error) = &error_message {
             errors.push(format!("{server_id}: {error}"));
         }
-        errors.extend(
-            persist_plugin_mcp_outcome(
-                store,
-                plugin.id(),
-                &server_id,
-                desired,
-                applied,
-                error_message.as_deref(),
-            )
-            .await,
-        );
+        let saved = persist_plugin_mcp_outcome(
+            store,
+            plugin.id(),
+            &server_id,
+            desired,
+            applied,
+            error_message.as_deref(),
+        )
+        .await;
+        if let Err(error) = saved {
+            selections_saved = false;
+            errors.push(error);
+        }
+    }
+    // Until the current servers' selections are saved, and in a version without
+    // servers, the retired ones are the only record of which Agents this plugin
+    // may reach.
+    if selections_saved {
+        for retired in &retired_servers {
+            if let Err(error) = store
+                .delete_plugin_mcp_bindings_for_server(plugin.id(), retired)
+                .await
+            {
+                errors.push(format!("{retired} binding removal: {error}"));
+            }
+        }
     }
     errors
 }
@@ -1019,32 +1055,29 @@ async fn persist_plugin_mcp_outcome(
     desired: &BTreeSet<String>,
     applied: bool,
     error_message: Option<&str>,
-) -> Vec<String> {
-    let mut errors = Vec::new();
+) -> Result<(), String> {
     let known_agents = skills::skill_capable_agent_ids()
         .into_iter()
         .collect::<BTreeSet<_>>();
-    for agent_id in &known_agents {
-        let wanted = desired.contains(agent_id);
-        let binding_error_code =
-            (wanted && error_message.is_some()).then_some("mcp_projection_failed");
-        let binding_error_message = if wanted { error_message } else { None };
-        if let Err(error) = store
-            .upsert_plugin_mcp_binding(&PluginMcpBindingWrite {
+    let bindings = known_agents
+        .iter()
+        .map(|agent_id| {
+            let wanted = desired.contains(agent_id);
+            PluginMcpBindingWrite {
                 plugin_id,
                 mcp_id: server_id,
                 agent_id,
                 desired: wanted,
                 applied: wanted && applied,
-                error_code: binding_error_code,
-                error_message: binding_error_message,
-            })
-            .await
-        {
-            errors.push(format!("{server_id}/{agent_id} binding: {error}"));
-        }
-    }
-    errors
+                error_code: (wanted && error_message.is_some()).then_some("mcp_projection_failed"),
+                error_message: if wanted { error_message } else { None },
+            }
+        })
+        .collect::<Vec<_>>();
+    store
+        .save_plugin_mcp_bindings(&bindings)
+        .await
+        .map_err(|error| format!("{server_id} bindings: {error}"))
 }
 
 async fn materialize_worker_http_mcp(
@@ -1174,6 +1207,7 @@ pub(crate) async fn materialize_plugin_mcp_spec(
             "managed MCP `{server_id}` entrypoint escapes the installed package"
         )));
     }
+    let conversation_scoped = plugin_mcp_is_conversation_scoped(&spec);
     let node = worker_runtime.resolve().await.map_err(internal_error)?;
     let scopes = managed
         .get("hostScopes")
@@ -1208,6 +1242,10 @@ pub(crate) async fn materialize_plugin_mcp_spec(
     else {
         return Ok(None);
     };
+    if conversation_scoped {
+        // One process per Agent session: never fold onto the shared relay.
+        return Ok(Some(injected));
+    }
     Ok(Some(
         try_converge_stateless_plugin_mcp(
             projected_id,
@@ -1298,16 +1336,17 @@ async fn try_converge_stateless_plugin_mcp(
     }
 }
 
-async fn inject_plugin_host_call(
+pub(super) async fn inject_plugin_host_call(
     control_plane: &plugins::PluginControlPlane,
     host_call: &plugins::PluginHostCall,
     plugin: &InstalledPlugin,
     mut spec: Value,
 ) -> Result<Option<Value>, ApplicationError> {
-    let generation = control_plane
-        .active_generation(plugin.id())
-        .await
-        .unwrap_or(0);
+    // Withdrawal can race runtime resolution. Never issue a generation-zero
+    // credential for a server that can no longer be delivered.
+    let Some(generation) = control_plane.active_generation(plugin.id()).await else {
+        return Ok(None);
+    };
     let ctx = host_call
         .issue(plugin.id(), generation)
         .map_err(|error| ApplicationError::internal(error.to_string()))?;

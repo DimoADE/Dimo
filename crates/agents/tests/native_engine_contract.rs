@@ -1166,6 +1166,10 @@ async fn steer_fork_fail_closed_official_thread_rollback_and_model_consistency()
                     )
                     .await;
                 }
+                "thread/unsubscribe" => {
+                    assert_eq!(req["params"]["threadId"], "thr-fork-9");
+                    write_rpc_ok(&mut server_write, &id, json!({ "status": "unsubscribed" })).await;
+                }
                 "thread/rollback" => {
                     assert_eq!(req["params"]["beforeTurnId"], "turn-7");
                     write_rpc_ok(&mut server_write, &id, json!({ "rolledBack": true })).await;

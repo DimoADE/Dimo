@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path, str::FromStr};
 
+use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use uuid::Uuid;
 
@@ -110,6 +111,34 @@ impl PluginHostStore {
         Ok(pool)
     }
 
+    /// Make every plugin audit write fail, or work again.
+    pub async fn fail_audit_writes_for_tests(
+        &self,
+        fail: bool,
+    ) -> Result<(), PluginHostStoreError> {
+        let statement = if fail {
+            "CREATE TRIGGER fail_audit_for_tests BEFORE INSERT ON plugin_audit_v4
+             BEGIN SELECT RAISE(ABORT, 'audit write failed'); END"
+        } else {
+            "DROP TRIGGER fail_audit_for_tests"
+        };
+        sqlx::query(statement).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Make every write of Codex's MCP selection fail. Agents that sort before
+    /// it, such as Claude Code, are written first.
+    pub async fn fail_mcp_binding_writes_for_tests(&self) -> Result<(), PluginHostStoreError> {
+        sqlx::query(
+            "CREATE TRIGGER fail_mcp_binding_for_tests BEFORE INSERT ON plugin_mcp_bindings_v4
+             WHEN NEW.agent_id = 'codex'
+             BEGIN SELECT RAISE(ABORT, 'binding write failed'); END",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn in_memory_migrated_for_tests() -> Result<Self, PluginHostStoreError> {
         Ok(Self::from_pool(
             Self::in_memory_migrated_pool_for_tests().await?,
@@ -120,14 +149,25 @@ impl PluginHostStore {
     // Plugin conversation bindings & scratch workspaces
     // -------------------------------------------------------------------------
 
+    /// Whether the plugin may use this Conversation. A binding from an MCP
+    /// session counts only while the plugin is enabled and the generation it was
+    /// granted to is published. Withdrawing or replacing that generation ends
+    /// access by itself; deleting the binding is cleanup.
     pub async fn is_conversation_bound(
         &self,
         plugin_id: &str,
         conversation_id: Uuid,
     ) -> Result<bool, PluginHostStoreError> {
         let bound = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM plugin_conversation_bindings
-             WHERE plugin_id = ? AND conversation_id = ?",
+            "SELECT COUNT(*) FROM plugin_conversation_bindings AS binding
+             WHERE plugin_id = ? AND conversation_id = ?
+               AND (origin <> 'mcp_session' OR (
+                 EXISTS (SELECT 1 FROM plugin_activation_intents_v4 AS intent
+                         WHERE intent.plugin_id = binding.plugin_id AND intent.enabled = 1)
+                 AND EXISTS (SELECT 1 FROM plugin_generations_v4 AS generation
+                             WHERE generation.plugin_id = binding.plugin_id
+                               AND generation.generation_id = binding.generation_id
+                               AND generation.state IN ('active', 'active_degraded'))))",
         )
         .bind(plugin_id)
         .bind(conversation_id)
@@ -152,13 +192,79 @@ impl PluginHostStore {
         Ok(())
     }
 
+    /// Bind a Conversation because the Host delivered the plugin's
+    /// conversation-scoped MCP server into its Agent session. A binding new to
+    /// this generation is committed together with its audit record. One the
+    /// plugin created, or already granted to this generation, is kept.
+    pub async fn bind_conversation_for_mcp_session(
+        &self,
+        plugin_id: &str,
+        conversation_id: Uuid,
+        generation: u64,
+        audit_evidence: &Value,
+    ) -> Result<(), PluginHostStoreError> {
+        let mut tx = self.pool.begin().await?;
+        let result = sqlx::query(
+            "INSERT INTO plugin_conversation_bindings
+                 (plugin_id, conversation_id, origin, generation_id)
+             VALUES (?, ?, 'mcp_session', ?)
+             ON CONFLICT(plugin_id, conversation_id) DO UPDATE SET
+                 generation_id = excluded.generation_id
+             WHERE origin = 'mcp_session' AND generation_id IS NOT excluded.generation_id",
+        )
+        .bind(plugin_id)
+        .bind(conversation_id)
+        .bind(i64::try_from(generation).map_err(|error| sqlx::Error::Encode(error.into()))?)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() > 0 {
+            let event = "conversation.binding.granted";
+            insert_plugin_audit(&mut tx, plugin_id, event, audit_evidence).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Drop every MCP-session binding of a plugin (disable, uninstall, new
+    /// generation) together with an audit record. Bindings for Conversations
+    /// the plugin created stay with the Conversation.
+    pub async fn revoke_mcp_session_conversation_bindings(
+        &self,
+        plugin_id: &str,
+    ) -> Result<(), PluginHostStoreError> {
+        let mut tx = self.pool.begin().await?;
+        let count = sqlx::query(
+            "DELETE FROM plugin_conversation_bindings
+             WHERE plugin_id = ? AND origin = 'mcp_session'",
+        )
+        .bind(plugin_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if count > 0 {
+            let evidence = json!({"origin": "mcp_session", "count": count});
+            let event = "conversation.binding.revoked";
+            insert_plugin_audit(&mut tx, plugin_id, event, &evidence).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Conversations the plugin may use, as in [`Self::is_conversation_bound`].
     pub async fn list_bound_conversation_ids(
         &self,
         plugin_id: &str,
     ) -> Result<Vec<Uuid>, PluginHostStoreError> {
         sqlx::query_scalar::<_, Uuid>(
-            "SELECT conversation_id FROM plugin_conversation_bindings
+            "SELECT conversation_id FROM plugin_conversation_bindings AS binding
              WHERE plugin_id = ?
+               AND (origin <> 'mcp_session' OR (
+                 EXISTS (SELECT 1 FROM plugin_activation_intents_v4 AS intent
+                         WHERE intent.plugin_id = binding.plugin_id AND intent.enabled = 1)
+                 AND EXISTS (SELECT 1 FROM plugin_generations_v4 AS generation
+                             WHERE generation.plugin_id = binding.plugin_id
+                               AND generation.generation_id = binding.generation_id
+                               AND generation.state IN ('active', 'active_degraded'))))
              ORDER BY created_at DESC",
         )
         .bind(plugin_id)
@@ -417,11 +523,14 @@ impl PluginHostStore {
         Ok(())
     }
 
-    pub async fn upsert_plugin_mcp_binding(
+    /// Save one server's selection for every given Agent, or none of it.
+    pub async fn save_plugin_mcp_bindings(
         &self,
-        binding: &PluginMcpBindingWrite<'_>,
+        bindings: &[PluginMcpBindingWrite<'_>],
     ) -> Result<(), PluginHostStoreError> {
-        sqlx::query(
+        let mut tx = self.pool.begin().await?;
+        for binding in bindings {
+            sqlx::query(
             "INSERT INTO plugin_mcp_bindings_v4
                  (plugin_id, mcp_id, agent_id, desired, applied, error_code, error_message, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -439,8 +548,10 @@ impl PluginHostStore {
         .bind(i64::from(binding.applied))
         .bind(binding.error_code)
         .bind(binding.error_message)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -752,4 +863,27 @@ fn workspace_db_error(error: WorkspaceError) -> sqlx::Error {
         WorkspaceError::Database(error) => error,
         other => sqlx::Error::Protocol(other.to_string()),
     }
+}
+
+async fn insert_plugin_audit(
+    connection: &mut sqlx::SqliteConnection,
+    plugin_id: &str,
+    event: &str,
+    evidence: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO plugin_audit_v4 (plugin_id, publisher, event, evidence_json, created_at)
+         VALUES (
+             ?,
+             COALESCE((SELECT publisher FROM plugin_installations_v4 WHERE plugin_id = ?), ''),
+             ?, ?, datetime('now','subsec')
+         )",
+    )
+    .bind(plugin_id)
+    .bind(plugin_id)
+    .bind(event)
+    .bind(evidence.to_string())
+    .execute(connection)
+    .await?;
+    Ok(())
 }

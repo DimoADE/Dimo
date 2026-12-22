@@ -33,8 +33,8 @@ pub use config_io::{patch_grok_product_mcp_startup_timeout, read_session_forward
 pub use error::McpError;
 use error::{bad, not_found};
 pub use local_servers::{
-    scan_local, scan_local_sync, uninstall_server, uninstall_servers_best_effort,
-    upsert_local_server,
+    scan_local, scan_local_sync, uninstall_owned_servers, uninstall_server,
+    uninstall_servers_best_effort, upsert_local_server,
 };
 pub use marketplace::{
     get_marketplace_server_detail, install_marketplace_server, list_marketplaces,
