@@ -38,7 +38,6 @@ use serde_json::Value;
 use services::services::{
     agent_management::AgentManagementApplicationService, agent_registry::AgentRegistrySnapshotStore,
 };
-use sha2::{Digest, Sha256};
 
 pub(crate) use self::{
     account_catalog_sync::{ExplicitCatalogSyncAction, sync_catalog_after_explicit_change},
@@ -745,10 +744,7 @@ async fn reconcile_legacy_shim_lock(
     probed_version: Option<&str>,
 ) {
     let sha256 = match native_path {
-        Some(path) => tokio::fs::read(path)
-            .await
-            .ok()
-            .map(|bytes| format!("{:x}", Sha256::digest(bytes))),
+        Some(path) => agents::file_sha256(path).await.ok(),
         None => None,
     };
     let _ = AgentManagementApplicationService::new(pool.clone())

@@ -794,8 +794,7 @@ pub(in super::super) async fn probe_version_with_path(
 }
 
 pub(in super::super) async fn file_sha256(path: &Path) -> anyhow::Result<String> {
-    let bytes = tokio::fs::read(path).await?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(agents::file_sha256(path).await?)
 }
 
 pub(super) const INSTALL_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);

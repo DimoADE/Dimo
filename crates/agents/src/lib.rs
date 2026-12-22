@@ -261,12 +261,12 @@ pub use install_planner::{
 };
 pub use launch_gate::{
     LaunchComponentEvidence, LaunchGate, LaunchGateError, bind_runtime_executable_env,
-    discover_acp_launch_lock_in_dirs, discover_path_acp_launch_lock, launch_program_available,
-    launch_program_is_legacy_acp_shim, launch_program_is_vendor_cli, lifecycle_ready_for_path_acp,
-    missing_launch_program_error, prefer_path_launch_program, probe_launch_candidate_executable,
-    probe_output_indicates_broken_executable, runtime_executable_env_key,
-    sanitize_runtime_executable_env, sanitize_runtime_executable_lock_env,
-    validate_antigravity_version,
+    discover_acp_launch_lock_in_dirs, discover_path_acp_launch_lock, file_sha256,
+    launch_program_available, launch_program_is_legacy_acp_shim, launch_program_is_vendor_cli,
+    lifecycle_ready_for_path_acp, missing_launch_program_error, prefer_path_launch_program,
+    probe_launch_candidate_executable, probe_output_indicates_broken_executable,
+    runtime_executable_env_key, sanitize_runtime_executable_env,
+    sanitize_runtime_executable_lock_env, validate_antigravity_version,
 };
 pub use lifecycle::{
     BUSY_LIFECYCLE_MESSAGE, ComponentOwnership, LifecycleAction, LifecycleBlockReason,
