@@ -222,8 +222,12 @@ fn shared_node_runner_rejects_pending_host_calls_on_dispose() {
 #[test]
 fn shared_node_runner_times_out_stale_host_calls() {
     assert!(
-        SHARED_NODE_RUNNER_SCRIPT.contains(", 30000)"),
-        "host.call must arm a 30s timeout"
+        SHARED_NODE_RUNNER_SCRIPT.contains("}, callTimeoutMs);"),
+        "host.call must arm its timeout"
+    );
+    assert!(
+        SHARED_NODE_RUNNER_SCRIPT.contains(": 30000;"),
+        "host.call must default to a 30s timeout"
     );
     assert!(
         SHARED_NODE_RUNNER_SCRIPT.contains("clearTimeout(timer)"),

@@ -1064,3 +1064,70 @@ async fn close_reader_allows_wal_checkpoint_truncate_without_busy() {
 
     db.writer().as_pool().close().await;
 }
+
+#[tokio::test]
+async fn commit_fence_does_not_reuse_an_unobserved_writer_release() {
+    use std::{future::ready, sync::mpsc};
+
+    use tokio::sync::oneshot;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = super::DBService::new_at(dir.path()).await.unwrap();
+    let fence = db.commit_fence();
+
+    // Advance the generation while no watch receiver exists.
+    let mut conn = db.write_pool().acquire().await.unwrap();
+    sqlx::query("CREATE TABLE fence_probe (id INTEGER PRIMARY KEY)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    conn.return_to_pool().await;
+
+    let mut conn = db.write_pool().acquire().await.unwrap();
+    let before = fence.current_generation();
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let mut entered_tx = Some(entered_tx);
+
+    conn.lock_handle().await.unwrap().set_commit_hook(move || {
+        if let Some(tx) = entered_tx.take() {
+            let _ = tx.send(());
+            return resume_rx.recv().is_ok();
+        }
+        true
+    });
+
+    let writer = tokio::spawn(async move {
+        sqlx::query_scalar::<_, i64>("INSERT INTO fence_probe (id) VALUES (1) RETURNING id")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+    });
+
+    entered_rx.await.unwrap();
+
+    let mut wait = std::pin::pin!(fence.wait_for_commit());
+    let returned_early = tokio::select! {
+        biased;
+        () = &mut wait => true,
+        () = ready(()) => false,
+    };
+    let during = fence.current_generation();
+
+    // Always unblock SQLite before making assertions.
+    resume_tx.send(()).unwrap();
+    assert_eq!(writer.await.unwrap(), 1);
+    assert_eq!(during, before);
+    assert!(
+        !returned_early,
+        "fence accepted a previous release while SQLite was still committing"
+    );
+
+    wait.await;
+
+    let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fence_probe WHERE id = 1")
+        .fetch_one(db.read_pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}

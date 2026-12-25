@@ -1,8 +1,6 @@
-use std::{fs, sync::Mutex, time::Instant};
+use std::{fs, time::Instant};
 
 use super::*;
-
-static GIT_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn os(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
@@ -92,23 +90,40 @@ fn large_git_stdout_does_not_deadlock() {
 
 #[test]
 fn inherited_git_dir_does_not_override_minus_c() {
-    let _guard = GIT_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let repo_a = init_temp_repo();
+    const CHILD_ENV: &str = "DIMO_TEST_INHERITED_GIT_DIR_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        // The environment is process-wide, so setting GIT_DIR here would redirect
+        // the git commands of tests running in parallel. Use a child process.
+        let repo_a = init_temp_repo();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::tests::inherited_git_dir_does_not_override_minus_c",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("GIT_DIR", repo_a.path().join(".git"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child test failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    assert!(std::env::var_os("GIT_DIR").is_some());
     let repo_b = init_temp_repo();
     fs::write(repo_b.path().join("from-b"), "b\n").unwrap();
     let git = GitCli::new();
     git.git(repo_b.path(), ["add", "from-b"]).unwrap();
     git.git(repo_b.path(), ["commit", "-m", "b"]).unwrap();
 
-    // SAFETY: serialized by GIT_ENV_LOCK for the duration of this test.
-    unsafe {
-        std::env::set_var("GIT_DIR", repo_a.path().join(".git"));
-    }
-    let listed = git.list_worktrees(repo_b.path());
-    unsafe {
-        std::env::remove_var("GIT_DIR");
-    }
-    let entries = listed.expect("list worktrees of repo B");
+    let entries = git
+        .list_worktrees(repo_b.path())
+        .expect("list worktrees of repo B");
     let repo_b_canon =
         fs::canonicalize(repo_b.path()).unwrap_or_else(|_| repo_b.path().to_path_buf());
     assert!(

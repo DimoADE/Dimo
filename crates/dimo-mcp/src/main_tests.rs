@@ -41,7 +41,8 @@ mod parent_watch_tests {
     fn wait_for_parent_exit_detects_terminated_child_process_and_missing_pid() {
         assert!(!wait_for_parent_exit(0));
         assert!(!wait_for_parent_exit(std::process::id()));
-        assert!(wait_for_parent_exit(u32::MAX));
+        // Above every platform's PID limit, but still a valid Unix `pid_t`.
+        assert!(wait_for_parent_exit(i32::MAX as u32));
 
         #[cfg(windows)]
         let mut child = std::process::Command::new("cmd")

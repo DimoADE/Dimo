@@ -363,11 +363,11 @@ async fn official_marketplace_404_falls_back_to_github_and_resolves_or_reports_c
     ]);
     let app = Router::new()
         .route(
-            "/repos/DimoADE/Dimo-plugin-browser/releases",
+            "/repos/DimoADE/Dimo-plugin-session-enhance/releases",
             get(|| async { Json(json!([])) }),
         )
         .route(
-            "/repos/DimoADE/Dimo-plugin-browser/tags",
+            "/repos/DimoADE/Dimo-plugin-session-enhance/tags",
             get(|| async { Json(json!([])) }),
         )
         .route(
@@ -382,7 +382,10 @@ async fn official_marketplace_404_falls_back_to_github_and_resolves_or_reports_c
     });
     let resolver = PluginUpdateResolver::with_github_api(&origin).unwrap();
 
-    for (owner, plugin_name) in [("dimo", "browser"), ("vibex", "vibex.browser")] {
+    for (owner, plugin_name) in [
+        ("dimo", "session-enhance"),
+        ("vibex", "vibex.session-enhance"),
+    ] {
         let source = PluginSourceLock {
             source_kind: "marketplace".into(),
             origin: format!("{origin}/marketplace/{owner}/{plugin_name}"),
@@ -425,15 +428,15 @@ async fn non_official_marketplace_404_and_server_outage_still_fail() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new()
         .route(
-            "/api/marketplace/v1/listing/dimo/browser/versions",
+            "/api/marketplace/v1/listing/dimo/session-enhance/versions",
             get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
         )
         .route(
-            "/repos/DimoADE/Dimo-plugin-browser/releases",
+            "/repos/DimoADE/Dimo-plugin-session-enhance/releases",
             get(|| async { Json(json!([])) }),
         )
         .route(
-            "/repos/DimoADE/Dimo-plugin-browser/tags",
+            "/repos/DimoADE/Dimo-plugin-session-enhance/tags",
             get(|| async { Json(json!([])) }),
         );
     let task = tokio::spawn(async move {
@@ -454,9 +457,9 @@ async fn non_official_marketplace_404_and_server_outage_still_fail() {
 
     let outage = PluginSourceLock {
         source_kind: "marketplace".into(),
-        origin: format!("{origin}/marketplace/dimo/browser"),
+        origin: format!("{origin}/marketplace/dimo/session-enhance"),
         owner: "dimo".into(),
-        plugin_name: "browser".into(),
+        plugin_name: "session-enhance".into(),
         tag: "2.0.0".into(),
         version: "2.0.0".into(),
         package_digest: "old".into(),

@@ -873,8 +873,8 @@ mod tests {
 
         // Deleted file reported with Windows `\\?\` prefix must produce IndexDelta::Remove.
         let deleted_extended = std::path::PathBuf::from(format!(
-            r"\\?\{}\src\removed_file.rs",
-            canonical_root.display()
+            r"\\?\{}",
+            canonical_root.join("src").join("removed_file.rs").display()
         ));
         let remove_deltas = super::compute_incremental_deltas(
             &canonical_root,

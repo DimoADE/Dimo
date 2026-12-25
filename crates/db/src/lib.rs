@@ -399,7 +399,9 @@ impl CommitVisibilityFence {
     /// Invoked lock-free from `WritePool`'s `after_release` hook.
     pub fn after_release(&self) -> u64 {
         let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.watch_tx.send(next);
+        // `send` drops the value when no one is subscribed, leaving the next
+        // `wait_for_commit` with a stale start generation that ends its wait early.
+        self.watch_tx.send_replace(next);
         next
     }
 
