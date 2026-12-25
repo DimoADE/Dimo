@@ -59,6 +59,184 @@ fn build_mode_state(
     SessionModeState::new(initial, modes)
 }
 
+fn build_effort_option_for_model(
+    spec: &EngineEffortSpec,
+    model_efforts: &HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)>,
+    model_id: Option<&str>,
+) -> AcpSessionConfigOption {
+    let model_entry = model_id.and_then(|id| model_efforts.get(id));
+    let raw_choices = model_entry
+        .map(|(choices, _)| choices.as_slice())
+        .filter(|choices| !choices.is_empty())
+        .unwrap_or(&spec.choices);
+    let default_value = model_entry
+        .and_then(|(_, default_eff)| default_eff.as_deref())
+        .filter(|eff| raw_choices.iter().any(|c| c.id == *eff))
+        .or_else(|| {
+            raw_choices
+                .iter()
+                .any(|c| c.id == spec.default_value)
+                .then_some(spec.default_value.as_str())
+        })
+        .or_else(|| raw_choices.first().map(|c| c.id.as_str()))
+        .unwrap_or(spec.default_value.as_str());
+    let choices = raw_choices
+        .iter()
+        .map(|choice| {
+            build_select_choice(
+                choice.id.clone(),
+                choice.label.clone(),
+                choice.description.clone(),
+            )
+        })
+        .collect();
+    AcpSessionConfigOption::select(
+        "effort",
+        "推理强度",
+        default_value.to_string(),
+        SessionConfigSelectOptions::Ungrouped(choices),
+    )
+    .category(SessionConfigOptionCategory::ThoughtLevel)
+}
+
+fn sync_effort_option_for_model(
+    options: &mut [AcpSessionConfigOption],
+    model_id: &str,
+    model_efforts: &HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)>,
+    default_spec: Option<&EngineEffortSpec>,
+) -> Option<String> {
+    let spec = default_spec?;
+    let effort_opt = options.iter_mut().find(|o| o.id.0.as_ref() == "effort")?;
+    let SessionConfigKind::Select(select) = &mut effort_opt.kind else {
+        return None;
+    };
+    let model_entry = model_efforts.get(model_id);
+    let raw_choices = model_entry
+        .map(|(choices, _)| choices.as_slice())
+        .filter(|choices| !choices.is_empty())
+        .unwrap_or(&spec.choices);
+    let next_choices: Vec<SessionConfigSelectOption> = raw_choices
+        .iter()
+        .map(|choice| {
+            build_select_choice(
+                choice.id.clone(),
+                choice.label.clone(),
+                choice.description.clone(),
+            )
+        })
+        .collect();
+    let current = select.current_value.0.to_string();
+    let next_value = if next_choices.iter().any(|c| c.value.0.as_ref() == current) {
+        current
+    } else {
+        model_entry
+            .and_then(|(_, default_eff)| default_eff.as_deref())
+            .filter(|eff| next_choices.iter().any(|c| c.value.0.as_ref() == *eff))
+            .or_else(|| {
+                next_choices
+                    .iter()
+                    .any(|c| c.value.0.as_ref() == spec.default_value)
+                    .then_some(spec.default_value.as_str())
+            })
+            .or_else(|| next_choices.first().map(|c| c.value.0.as_ref()))
+            .unwrap_or(spec.default_value.as_str())
+            .to_string()
+    };
+    select.options = SessionConfigSelectOptions::Ungrouped(next_choices);
+    select.current_value = SessionConfigValueId::new(next_value.clone());
+    Some(next_value)
+}
+
+fn build_service_tier_option_for_model(
+    model_service_tiers: &HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)>,
+    model_id: Option<&str>,
+) -> Option<AcpSessionConfigOption> {
+    if model_service_tiers.is_empty() {
+        return None;
+    }
+    let model_entry = model_id.and_then(|id| model_service_tiers.get(id));
+    let raw_choices = model_entry
+        .map(|(choices, _)| choices.as_slice())
+        .filter(|choices| !choices.is_empty())
+        .or_else(|| {
+            model_service_tiers
+                .values()
+                .map(|(choices, _)| choices.as_slice())
+                .find(|choices| !choices.is_empty())
+        })?;
+    let default_value = model_entry
+        .and_then(|(_, default_tier)| default_tier.as_deref())
+        .filter(|tier| raw_choices.iter().any(|c| c.id == *tier))
+        .or_else(|| {
+            raw_choices
+                .iter()
+                .find(|c| c.id.eq_ignore_ascii_case("default"))
+                .map(|c| c.id.as_str())
+        })
+        .or_else(|| raw_choices.first().map(|c| c.id.as_str()))
+        .unwrap_or("default");
+    let choices = raw_choices
+        .iter()
+        .map(|choice| {
+            build_select_choice(
+                choice.id.clone(),
+                choice.label.clone(),
+                choice.description.clone(),
+            )
+        })
+        .collect();
+    Some(
+        AcpSessionConfigOption::select(
+            "service_tier",
+            "速度",
+            default_value.to_string(),
+            SessionConfigSelectOptions::Ungrouped(choices),
+        )
+        .category(SessionConfigOptionCategory::Other("service_tier".to_string())),
+    )
+}
+
+fn sync_service_tier_option_for_model(
+    options: &mut [AcpSessionConfigOption],
+    model_id: &str,
+    model_service_tiers: &HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)>,
+) -> Option<String> {
+    let tier_opt = options
+        .iter_mut()
+        .find(|o| o.id.0.as_ref() == "service_tier")?;
+    let SessionConfigKind::Select(select) = &mut tier_opt.kind else {
+        return None;
+    };
+    let model_entry = model_service_tiers.get(model_id);
+    let raw_choices = model_entry
+        .map(|(choices, _)| choices.as_slice())
+        .unwrap_or(&[]);
+    let next_choices: Vec<SessionConfigSelectOption> = raw_choices
+        .iter()
+        .map(|choice| {
+            build_select_choice(
+                choice.id.clone(),
+                choice.label.clone(),
+                choice.description.clone(),
+            )
+        })
+        .collect();
+    let current = select.current_value.0.to_string();
+    let next_value = if next_choices.iter().any(|c| c.value.0.as_ref() == current) {
+        current
+    } else {
+        model_entry
+            .and_then(|(_, default_tier)| default_tier.as_deref())
+            .filter(|tier| next_choices.iter().any(|c| c.value.0.as_ref() == *tier))
+            .or_else(|| next_choices.first().map(|c| c.value.0.as_ref()))
+            .unwrap_or("default")
+            .to_string()
+    };
+    select.options = SessionConfigSelectOptions::Ungrouped(next_choices);
+    select.current_value = SessionConfigValueId::new(next_value.clone());
+    Some(next_value)
+}
+
 fn build_effort_option(spec: &EngineEffortSpec) -> AcpSessionConfigOption {
     let choices = spec
         .choices
@@ -341,12 +519,42 @@ impl AgentConnectionRunner {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| driver.resolve_default_model(&merged_env));
+        let model_efforts: HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)> =
+            models
+                .iter()
+                .filter(|m| !m.supported_efforts.is_empty())
+                .map(|m| (m.id.clone(), (m.supported_efforts.clone(), m.default_effort.clone())))
+                .collect();
+        let model_service_tiers: HashMap<
+            String,
+            (Vec<crate::engine::EngineSelectChoice>, Option<String>),
+        > = models
+            .iter()
+            .filter(|m| !m.service_tiers.is_empty())
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    (m.service_tiers.clone(), m.default_service_tier.clone()),
+                )
+            })
+            .collect();
         let mut raw_options = Vec::new();
+        let mut active_model_id: Option<String> = None;
         if let Some(model_opt) = build_model_option(&models, default_model_env.as_deref()) {
+            if let SessionConfigKind::Select(ref select) = model_opt.kind {
+                active_model_id = Some(select.current_value.0.to_string());
+            }
             raw_options.push(model_opt);
         }
-        if let Some(effort_opt) = engine_caps.effort.as_ref().map(build_effort_option) {
+        if let Some(effort_opt) = engine_caps.effort.as_ref().map(|spec| {
+            build_effort_option_for_model(spec, &model_efforts, active_model_id.as_deref())
+        }) {
             raw_options.push(effort_opt);
+        }
+        if let Some(tier_opt) =
+            build_service_tier_option_for_model(&model_service_tiers, active_model_id.as_deref())
+        {
+            raw_options.push(tier_opt);
         }
 
         let mut asserted = BTreeMap::new();
@@ -376,14 +584,37 @@ impl AgentConnectionRunner {
                     );
                 }
             }
+            // Apply preferred model first so per-model effort choices are aligned
+            // before applying any preferred effort value.
+            if let Some(model_pref) = preferences
+                .config
+                .iter()
+                .find(|item| canonical_native_config_key(&item.key) == "model")
+            {
+                let val = model_pref.value.trim();
+                if !val.is_empty()
+                    && update_select_option_value(&mut raw_options, "model", val, true)
+                {
+                    asserted.insert("model".to_string(), val.to_string());
+                    sync_effort_option_for_model(
+                        &mut raw_options,
+                        val,
+                        &model_efforts,
+                        engine_caps.effort.as_ref(),
+                    );
+                    sync_service_tier_option_for_model(&mut raw_options, val, &model_service_tiers);
+                }
+            }
             for item in &preferences.config {
                 let val = item.value.trim();
                 if val.is_empty() {
                     continue;
                 }
                 let canonical_key = canonical_native_config_key(&item.key);
-                let allow_custom = canonical_key == "model";
-                if update_select_option_value(&mut raw_options, canonical_key, val, allow_custom) {
+                if canonical_key == "model" {
+                    continue;
+                }
+                if update_select_option_value(&mut raw_options, canonical_key, val, false) {
                     asserted.insert(canonical_key.to_string(), val.to_string());
                 }
             }
@@ -402,6 +633,9 @@ impl AgentConnectionRunner {
             entry.config_options = unified_options;
             entry.mode_uses_set_mode = mode_uses_set_mode;
             entry.session_model_ids = model_ids;
+            entry.model_efforts = model_efforts;
+            entry.model_service_tiers = model_service_tiers;
+            entry.default_effort_spec = engine_caps.effort;
             entry.last_model_id = last_model_id;
             entry.available_commands = Some(commands);
             entry.asserted_config_values = asserted;
@@ -570,6 +804,28 @@ impl AgentConnectionRunner {
                 entry.drift_retry_counts.remove(&canonical_key);
                 if canonical_key == "model" {
                     entry.last_model_id = Some(val_str.to_string());
+                    let model_efforts = entry.model_efforts.clone();
+                    let default_effort_spec = entry.default_effort_spec.clone();
+                    if let Some(synced_effort) = sync_effort_option_for_model(
+                        &mut entry.config_options,
+                        val_str,
+                        &model_efforts,
+                        default_effort_spec.as_ref(),
+                    ) {
+                        entry
+                            .asserted_config_values
+                            .insert("effort".to_string(), synced_effort);
+                    }
+                    let model_service_tiers = entry.model_service_tiers.clone();
+                    if let Some(synced_tier) = sync_service_tier_option_for_model(
+                        &mut entry.config_options,
+                        val_str,
+                        &model_service_tiers,
+                    ) {
+                        entry
+                            .asserted_config_values
+                            .insert("service_tier".to_string(), synced_tier);
+                    }
                 }
                 drop(controls);
                 let mut prefs = self.preferred_controls.write().await;
@@ -662,7 +918,7 @@ impl AgentConnectionRunner {
         session_id: AgentSessionId,
         mode_override: Option<&str>,
         config_overrides: &[AgentSessionConfigOverride],
-    ) -> (Option<String>, Option<String>, Option<String>) {
+    ) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
         let explicit_mode = mode_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -687,7 +943,7 @@ impl AgentConnectionRunner {
             }
         }
         let yolo = *self.auto_approve_mode.lock().await == AgentAutoApproveMode::Yolo;
-        let (preferred_model, preferred_effort, preferred_mode) = {
+        let (preferred_model, preferred_effort, preferred_service_tier, preferred_mode) = {
             let prefs_guard = self.preferred_controls.read().await;
             let prefs = prefs_guard.get(&session_id);
             let model = prefs.and_then(|p| {
@@ -704,12 +960,19 @@ impl AgentConnectionRunner {
                     .map(|o| o.value.trim().to_string())
                     .filter(|s| !s.is_empty())
             });
+            let service_tier = prefs.and_then(|p| {
+                p.config
+                    .iter()
+                    .find(|o| canonical_native_config_key(&o.key) == "service_tier")
+                    .map(|o| o.value.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
             let mode = prefs
                 .and_then(|p| p.mode.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            (model, effort, mode)
+            (model, effort, service_tier, mode)
         };
         let controls_guard = self.session_controls.read().await;
         let stored = controls_guard.get(&session_id);
@@ -753,6 +1016,21 @@ impl AgentConnectionRunner {
             })
             .or(preferred_effort);
 
+        let service_tier = config_overrides
+            .iter()
+            .find(|o| canonical_native_config_key(&o.key) == "service_tier")
+            .map(|o| o.value.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                stored.and_then(|s| {
+                    s.asserted_config_values
+                        .get("service_tier")
+                        .cloned()
+                        .or_else(|| current_select_option_value(&s.config_options, "service_tier"))
+                })
+            })
+            .or(preferred_service_tier);
+
         let raw_mode = explicit_mode
             .or_else(|| stored.and_then(|s| s.asserted_config_values.get("mode").cloned()))
             .or_else(|| stored.and_then(|s| current_select_option_value(&s.config_options, "mode")))
@@ -773,13 +1051,14 @@ impl AgentConnectionRunner {
             }
         });
 
-        (model, effort, effective_mode)
+        (model, effort, service_tier, effective_mode)
     }
 }
 
 fn canonical_native_config_key(key: &str) -> &str {
     match key.trim() {
         "reasoning_effort" | "thought_level" | "reasoning" | "thinking" => "effort",
+        "service_tier" | "serviceTier" | "speed" => "service_tier",
         other => other,
     }
 }

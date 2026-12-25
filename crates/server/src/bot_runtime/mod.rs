@@ -148,6 +148,7 @@ mod group_sessions;
 mod handoff;
 mod helpers;
 mod settlement;
+mod space_collab;
 mod worker_adapter;
 mod worker_adapter_impl;
 
@@ -871,6 +872,20 @@ impl BotRuntime {
             },
         );
 
+        let runtime_for_space_collab = self.clone();
+        let space_collaboration_handler: crate::bot_mcp_tools::SpaceCollaborationHandler = Arc::new(
+            move |claims: Option<crate::bot_mcp_tools::BotMcpCallerClaims>,
+                  tool_name: String,
+                  args: Value| {
+                let runtime = runtime_for_space_collab.clone();
+                Box::pin(async move {
+                    runtime
+                        .handle_space_collaboration(claims, &tool_name, args)
+                        .await
+                })
+            },
+        );
+
         let mut mcp_context_builder = BotMcpToolsContext::new(
             self.homes.clone() as Arc<dyn BotHomeService>,
             self.items.clone() as Arc<dyn BotItemService>,
@@ -881,7 +896,8 @@ impl BotRuntime {
         .with_events(events)
         .with_relay_tokens(self.relay_tokens.clone())
         .with_offer_persister(offer_persister)
-        .with_google_setup_controller(google_setup_controller);
+        .with_google_setup_controller(google_setup_controller)
+        .with_space_collaboration_handler(space_collaboration_handler);
         if let Some(engine) = pulse_engine {
             mcp_context_builder = mcp_context_builder.with_pulse_engine(engine);
         }

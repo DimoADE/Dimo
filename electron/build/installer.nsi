@@ -145,14 +145,22 @@ Function .onInit
   SetShellVarContext current
 
   ; Restore previous Electron install location, falling back to legacy Tauri
-  ; location, then %LOCALAPPDATA%\Programs\Dimo.
+  ; location, then %LOCALAPPDATA%\Programs\Dimo. Sanitize and validate registry
+  ; values (e.g. quoted legacy Tauri paths or disconnected drives) before use.
+  StrCpy $1 "invalid"
   ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
-  ${If} $0 == ""
+  ${If} $0 != ""
+    !insertmacro DimoValidateInstallPath $0 $1
+  ${EndIf}
+  ${If} $1 != "ok"
   ${AndIf} "${UNINSTALL_APP_KEY}" != "Dimo"
     ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dimo" "InstallLocation"
+    ${If} $0 != ""
+      !insertmacro DimoValidateInstallPath $0 $1
+    ${EndIf}
   ${EndIf}
 
-  ${If} $0 != ""
+  ${If} $1 == "ok"
     StrCpy $INSTDIR $0
   ${Else}
     StrCpy $0 "$LOCALAPPDATA\Programs"
@@ -173,6 +181,7 @@ Function .onInit
 
   ; Allow explicit /D= override
   !insertmacro DimoGetDParameter $R0
+  !insertmacro DimoSanitizeInstallPath $R0
   ${If} $R0 != ""
     StrCpy $INSTDIR $R0
   ${EndIf}
@@ -350,9 +359,11 @@ Section "install" INSTALL_SECTION_ID
       ${EndIf}
     ${EndIf}
 
-    Delete "$DimoExistingDir\${UNINSTALL_FILENAME}"
-    Delete "$DimoExistingDir\uninstall.exe"
-    RMDir "$DimoExistingDir"
+    ${If} $DimoExistingDir != ""
+      Delete "$DimoExistingDir\${UNINSTALL_FILENAME}"
+      Delete "$DimoExistingDir\uninstall.exe"
+      RMDir "$DimoExistingDir"
+    ${EndIf}
     Goto dimo_install_done
   ${EndIf}
 
@@ -385,7 +396,8 @@ Section "install" INSTALL_SECTION_ID
     ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dimo" "UninstallString"
     ${If} $R0 != ""
       ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dimo" "InstallLocation"
-      ${If} $R1 == ""
+      !insertmacro DimoValidateInstallPath $R1 $R2
+      ${If} $R2 != "ok"
         StrCpy $R1 "$INSTDIR"
       ${EndIf}
       !insertmacro GetInQuotes $R2 "$R0"

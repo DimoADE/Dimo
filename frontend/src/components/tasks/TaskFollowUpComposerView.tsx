@@ -13,6 +13,7 @@ import {
   useConversationPluginConfirms,
 } from '@/components/NormalizedConversation/conversation/PluginConfirmCard';
 import { RateLimitRecoveryBanner } from '@/components/NormalizedConversation/RateLimitRecoveryBanner';
+import { SessionMcpTray } from './follow-up/SessionMcpTray';
 import {
   SessionComposerAttachmentDrawer,
   SessionComposerInput,
@@ -125,6 +126,8 @@ export function TaskFollowUpComposerView(props: any) {
     attachedImagePaths,
     handleStashDraft,
     handleRestoreDraft,
+    mcpTrayOpen,
+    onCloseMcpTray,
   } = props;
 
   const hasPendingPluginConfirms = useConversationPluginConfirms(sessionId);
@@ -167,6 +170,12 @@ export function TaskFollowUpComposerView(props: any) {
                 onCancelWait={activeRateLimit.onCancelWait}
               />
             ) : null}
+
+            <SessionMcpTray
+              open={Boolean(mcpTrayOpen)}
+              sessionId={sessionId}
+              onClose={onCloseMcpTray ?? (() => undefined)}
+            />
           </div>
         </div>
 

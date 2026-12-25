@@ -459,7 +459,16 @@ fn codex_native_reasoning_effort_includes_max_and_ultra() {
 
     assert_eq!(
         values,
-        ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+        ]
     );
 }
 

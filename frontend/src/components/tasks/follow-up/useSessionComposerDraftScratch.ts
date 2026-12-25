@@ -70,25 +70,83 @@ export function useSessionComposerDraftScratch({
     scratch?.revision ?? null
   );
 
+  type PendingDraftSnapshot = {
+    scratchId: string | undefined;
+    workspaceId: string | null | undefined;
+    message: string;
+    images: string[];
+    executorProfileId: ExecutorProfileId | null;
+    hasExistingScratch: boolean;
+    scratchData: ReturnType<typeof extractDraftFollowUpData>;
+    preserveSessionControls: boolean;
+    expectedRevision: number;
+    updateScratch: typeof updateScratch;
+  };
+  const pendingDraftRef = useRef<PendingDraftSnapshot | null>(null);
+
   const rememberRevision = (revision: number) => {
     lastSavedRevisionRef.current = revision;
     setLastSavedRevision(revision);
   };
 
+  const flushPendingDraftForDeparture = useCallback(() => {
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    cancelDebouncedSaveRef.current();
+    if (!pending || !pending.workspaceId || !pending.scratchId) return;
+    if (
+      !shouldPersistDraftFollowUp({
+        message: pending.message,
+        images: pending.images,
+        executorProfileId: pending.executorProfileId,
+        hasExistingScratch: pending.hasExistingScratch,
+      })
+    ) {
+      return;
+    }
+    const update = buildDraftFollowUpScratchUpdate(
+      pending.message,
+      pending.images,
+      pending.executorProfileId,
+      pending.preserveSessionControls ? pending.scratchData : undefined
+    );
+    if (!update) return;
+    void pending
+      .updateScratch({
+        ...update,
+        expected_revision: pending.expectedRevision,
+      })
+      .catch((e) => {
+        console.error('Failed to flush follow-up draft', e);
+      });
+  }, []);
+
   const discardInFlightSaves = () => {
     saveGenerationRef.current += 1;
+    pendingDraftRef.current = null;
     cancelDebouncedSaveRef.current();
   };
 
   const activeScratchIdRef = useRef(scratchId);
   useEffect(() => {
     if (activeScratchIdRef.current === scratchId) return;
+    // Flush any unsaved debounced edit for the previous scratch target before
+    // switching projects or sessions so drafts are never lost within the
+    // debounce window.
+    flushPendingDraftForDeparture();
     activeScratchIdRef.current = scratchId;
     saveGenerationRef.current += 1;
-    cancelDebouncedSaveRef.current();
     lastSavedRevisionRef.current = null;
     setLastSavedRevision(null);
-  }, [scratchId]);
+  }, [flushPendingDraftForDeparture, scratchId]);
+
+  // Flush any pending debounced draft on unmount (e.g., switching projects
+  // before the 500ms debounce fires).
+  useEffect(() => {
+    return () => {
+      flushPendingDraftForDeparture();
+    };
+  }, [flushPendingDraftForDeparture]);
 
   useEffect(() => {
     if (!scratch) {
@@ -110,6 +168,8 @@ export function useSessionComposerDraftScratch({
       executorProfileId: ExecutorProfileId | null,
       images: string[] = attachedImagePathsRef.current
     ) => {
+      pendingDraftRef.current = null;
+      cancelDebouncedSaveRef.current();
       if (!workspaceId) return;
       if (
         !shouldPersistDraftFollowUp({
@@ -150,7 +210,7 @@ export function useSessionComposerDraftScratch({
     [preserveSessionControls, scratchData, updateScratch, workspaceId]
   );
 
-  const { debounced: setFollowUpMessage, cancel: cancelDebouncedSave } =
+  const { debounced: scheduleDebouncedSave, cancel: cancelDebouncedSave } =
     useDebouncedCallback(
       useCallback(
         (value: string) =>
@@ -162,6 +222,34 @@ export function useSessionComposerDraftScratch({
       ),
       500
     );
+  const setFollowUpMessage = useCallback(
+    (value: string) => {
+      pendingDraftRef.current = {
+        scratchId,
+        workspaceId,
+        message: value,
+        images: [...attachedImagePathsRef.current],
+        executorProfileId:
+          executorProfileRef?.current ?? latestExecutorProfileRef.current,
+        hasExistingScratch: !!scratchRef.current,
+        scratchData,
+        preserveSessionControls,
+        expectedRevision:
+          lastSavedRevisionRef.current ?? scratchRef.current?.revision ?? 0,
+        updateScratch,
+      };
+      scheduleDebouncedSave(value);
+    },
+    [
+      executorProfileRef,
+      preserveSessionControls,
+      scheduleDebouncedSave,
+      scratchData,
+      scratchId,
+      updateScratch,
+      workspaceId,
+    ]
+  );
   const cancelPendingDraftWrites = useCallback(() => {
     discardInFlightSaves();
   }, []);

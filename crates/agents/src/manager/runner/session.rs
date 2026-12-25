@@ -103,7 +103,7 @@ impl AgentConnectionRunner {
         let session_working_dir = self
             .resolve_session_working_dir(working_dir, &external_session_id)
             .await;
-        let mut resume_auth_error: Option<acp::Error> = None;
+        let mut resume_error: Option<acp::Error> = None;
         if support.resume {
             *self.pending_session_id.lock().await = Some(session_id);
             self.emit_connection_status(AgentConnectionStatus::Recovering, None, Some(session_id));
@@ -171,21 +171,19 @@ impl AgentConnectionRunner {
                         session_id.0,
                         &error.to_string(),
                     );
-                    if matches!(
-                        classify_session_load_error(&error),
-                        SessionLoadFailureReason::AuthenticationRequired { .. }
-                    ) {
-                        resume_auth_error = Some(error);
-                    }
+                    resume_error = Some(error);
                 }
             }
         }
 
-        // Always try load after resume misses. Some agents implement load
-        // without advertising it; falling through to session/new would stitch a
-        // cold thread into this conversation.
-        let attempted_load = true;
-        let load_result = if attempted_load {
+        // Only probe `session/load` when the agent advertises `load_session` or
+        // did not support `session/resume`. Calling `session/load` after a failed
+        // `session/resume` on a resume-only agent (such as Antigravity) would
+        // return `-32601 Method not found`, masking the real resume error and
+        // falsely triggering `SilentNew` (wiping the saved thread).
+        let should_attempt_load = support.load || !support.resume;
+        let attempted_restore = support.resume || should_attempt_load;
+        let load_result = if should_attempt_load {
             *self.pending_session_id.lock().await = Some(session_id);
             self.begin_load_replay(session_id, &external_session_id)
                 .await;
@@ -201,8 +199,13 @@ impl AgentConnectionRunner {
                 .await;
             self.end_load_replay(session_id, &external_session_id, result.is_ok())
                 .await;
-            result
-        } else if let Some(error) = resume_auth_error {
+            match result {
+                Err(load_err) if is_method_not_found_error(&load_err) => {
+                    Err(resume_error.unwrap_or(load_err))
+                }
+                other => other,
+            }
+        } else if let Some(error) = resume_error {
             Err(error)
         } else {
             Err(acp::Error::method_not_found())
@@ -266,7 +269,7 @@ impl AgentConnectionRunner {
                     &external_session_id,
                     companion_capabilities,
                     error,
-                    attempted_load,
+                    attempted_restore,
                 )
                 .await
             }

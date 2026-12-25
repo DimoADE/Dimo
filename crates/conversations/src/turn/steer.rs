@@ -798,23 +798,7 @@ impl ConversationSessionService {
             }
         })
         .await;
-        let decision = match &response {
-            AgentPermissionResponse::Selected {
-                option_id,
-                persist,
-                persist_for_agent,
-                ..
-            } => {
-                if *persist || *persist_for_agent || option_id == "allow_always" {
-                    "allow_always"
-                } else if option_id == "allow_once" || option_id.starts_with("allow") {
-                    "allow_once"
-                } else {
-                    "deny"
-                }
-            }
-            AgentPermissionResponse::Cancelled => "deny",
-        };
+        let decision = collaboration_card_decision_for_permission_response(&response);
         let delivery_ctx =
             crate::ScopedConversationControl::new(self.ctx.clone()).delivery_context();
         if let Err(error) = crate::collaboration_cards::resolve_approval_card_if_pending(
@@ -1043,4 +1027,94 @@ pub(super) fn steering_receipt(
         delivery_mode,
         restarted_turn_id: record.restarted_turn_id,
     })
+}
+
+pub(crate) fn collaboration_card_decision_for_permission_response(
+    response: &AgentPermissionResponse,
+) -> &'static str {
+    match response {
+        AgentPermissionResponse::Selected {
+            option_id,
+            persist,
+            persist_for_agent,
+            ..
+        } => {
+            if *persist
+                || *persist_for_agent
+                || matches!(
+                    option_id.as_str(),
+                    "allow_always" | "acceptAlways" | "acceptForSession" | "approvedForSession"
+                )
+            {
+                "allow_always"
+            } else if agents::permissions::is_allow_permission_option_id(option_id) {
+                "allow_once"
+            } else {
+                "deny"
+            }
+        }
+        AgentPermissionResponse::Cancelled => "deny",
+    }
+}
+
+#[cfg(test)]
+mod permission_decision_tests {
+    use super::collaboration_card_decision_for_permission_response;
+    use agents::AgentPermissionResponse;
+
+    #[test]
+    fn maps_codex_and_acp_permission_responses_without_misclassifying_accept_as_deny() {
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
+                "accept"
+            )),
+            "allow_once"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
+                "allow-prefix-1"
+            )),
+            "allow_once"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
+                "acceptForSession"
+            )),
+            "allow_always"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
+                "acceptAlways"
+            )),
+            "allow_always"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected_persist("accept")
+            ),
+            "allow_always"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected_persist_for_agent("accept")
+            ),
+            "allow_always"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
+                "decline"
+            )),
+            "deny"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
+                "cancel"
+            )),
+            "deny"
+        );
+        assert_eq!(
+            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::Cancelled),
+            "deny"
+        );
+    }
 }

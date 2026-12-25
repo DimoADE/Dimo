@@ -58,6 +58,7 @@ import {
   COLLAB_DM_BOOTSTRAP_SUFFIX,
   DEFAULT_MASTER_BOT_NAME,
   DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+  DEFAULT_MASTER_BOT_PERSONA_PROMPT_EN,
   extractEnvelopeCrossChatMeta,
 } from './spaceModel';
 
@@ -940,12 +941,13 @@ describe('create group chat defaults', () => {
 });
 
 describe('collab DM bootstrap prompt', () => {
-  it('generates concise DS-Bot kickoff prompts for user-created, bot-created, and master bots', () => {
+  it('generates concise English kickoff prompts when UI language is English', () => {
     const prompt = buildCollabDmBootstrapPrompt({
-      userName: '你',
-      botName: '小E',
-      personaPrompt: '擅长写代码的搭档',
+      userName: 'You',
+      botName: 'Alex',
+      personaPrompt: 'Coding partner',
       spaceId: 'direct:member-e',
+      language: 'en',
     });
     expect(isCollabDmBootstrapPrompt(prompt)).toBe(true);
     expect(
@@ -956,6 +958,39 @@ describe('collab DM bootstrap prompt', () => {
     expect(prompt.startsWith(COLLAB_DM_BOOTSTRAP_PREFIX)).toBe(true);
     expect(prompt.endsWith(COLLAB_DM_BOOTSTRAP_SUFFIX)).toBe(true);
     expect(stripCollabDmBootstrapTags(prompt)).toBe(
+      'The user just created you. Greet the user in one brief sentence, then ask one short question about what to focus on next.\nIf your persona specifies otherwise, follow your persona.'
+    );
+    expect(prompt).not.toContain('direct:member-e');
+
+    const botCreatedPrompt = buildCollabDmBootstrapPrompt({
+      botName: 'Hailer',
+      creatorName: 'Lander',
+      language: 'en',
+    });
+    expect(stripCollabDmBootstrapTags(botCreatedPrompt)).toBe(
+      'Lander just created you for the user. Greet the user in one brief sentence, then ask one short question about where to start. Keep it brief.\nIf your persona specifies otherwise, follow your persona.'
+    );
+
+    const masterPrompt = buildCollabDmBootstrapPrompt({
+      botName: DEFAULT_MASTER_BOT_NAME,
+      personaPrompt: DEFAULT_MASTER_BOT_PERSONA_PROMPT_EN,
+      language: 'en',
+    });
+    expect(stripCollabDmBootstrapTags(masterPrompt)).toBe(
+      "You have just been set as the user's Master Bot. Greet the user in one or two brief sentences: explain that you help coordinate and manage the Bot team and that they can come to you for anything needing a decision, then ask one short question about what they would like the team to help with first.\nIf your persona specifies otherwise, follow your persona."
+    );
+    expect(isCollabDmBootstrapPrompt('Hello')).toBe(false);
+  });
+
+  it('generates concise Chinese kickoff prompts when UI language is zh-CN', () => {
+    const prompt = buildCollabDmBootstrapPrompt({
+      userName: '你',
+      botName: '小E',
+      personaPrompt: '擅长写代码的搭档',
+      spaceId: 'direct:member-e',
+      language: 'zh-CN',
+    });
+    expect(stripCollabDmBootstrapTags(prompt)).toBe(
       '用户刚创建了你。请用一句简短的话向用户打个招呼，再用一个简短的问题询问接下来重点做什么。\n如果人设另有说明，以人设为准。'
     );
     expect(prompt).not.toContain('# 身份');
@@ -965,6 +1000,7 @@ describe('collab DM bootstrap prompt', () => {
     const botCreatedPrompt = buildCollabDmBootstrapPrompt({
       botName: 'Hailer',
       creatorName: 'Lander',
+      language: 'zh-CN',
     });
     expect(stripCollabDmBootstrapTags(botCreatedPrompt)).toBe(
       'Lander 刚为用户创建了你。请用一句简短的话向用户打个招呼，再用一个简短的问题询问从哪里开始，保持简短。\n如果人设另有说明，以人设为准。'
@@ -974,6 +1010,7 @@ describe('collab DM bootstrap prompt', () => {
       botName: DEFAULT_MASTER_BOT_NAME,
       personaPrompt: DEFAULT_MASTER_BOT_PERSONA_PROMPT,
       isMaster: true,
+      language: 'zh-CN',
     });
     expect(stripCollabDmBootstrapTags(masterPrompt)).toBe(
       '你刚被设为用户的总管 Bot。请用一两句简短的话向用户打个招呼：说明你会帮用户统筹管理 Bot 团队，有需要决策的事都可以找你；再用一个简短的问题询问最想先让团队帮什么忙。\n如果人设另有说明，以人设为准。'

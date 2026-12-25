@@ -247,6 +247,31 @@ impl AgentConnectionRunner {
             .await
     }
 
+    pub(in crate::manager) async fn has_running_async_tasks_for(
+        &self,
+        session_id: AgentSessionId,
+    ) -> bool {
+        self.session_controls
+            .read()
+            .await
+            .get(&session_id)
+            .is_some_and(|state| {
+                state
+                    .async_tasks
+                    .iter()
+                    .any(|task| !crate::async_tasks::async_task_state_is_terminal(&task.state))
+            })
+    }
+
+    pub(in crate::manager) fn note_turn_probe_progress(&self, session_id: Option<AgentSessionId>) {
+        if let Ok(guard) = self.active_turn_probe.lock()
+            && let Some((active_session, probe)) = guard.as_ref()
+            && session_id.is_none_or(|sid| sid == *active_session)
+        {
+            probe.note_progress();
+        }
+    }
+
     pub(in crate::manager) async fn cancel_pending_interactions(&self, session_id: AgentSessionId) {
         let pending = {
             let mut pending_permissions = self.pending_permissions.lock().await;

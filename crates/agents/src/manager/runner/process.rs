@@ -244,6 +244,36 @@ pub(in crate::manager) fn prompt_idle_timeout() -> Option<Duration> {
     prompt_idle_timeout_from_env(std::env::var(PROMPT_IDLE_TIMEOUT_ENV).ok().as_deref())
 }
 
+/// Resolves the prompt idle watchdog ceiling for a specific agent.
+///
+/// Antigravity delegates native subagents via reactive wakeup (`invoke_subagent`),
+/// where the parent `session/prompt` legitimately stays silent for >600s while
+/// waiting on child agents (matching Orca's `timeoutMs: null` for ACP prompts).
+/// When `DIMO_PROMPT_IDLE_TIMEOUT_SECS` is not explicitly configured, Antigravity
+/// disables the blind idle kill while still relying on process exit / stdout EOF
+/// monitoring and the 15s `WaitingModel` advisory.
+pub(in crate::manager) fn prompt_idle_timeout_for_agent(
+    agent_id: &AgentId,
+    env: &HashMap<String, String>,
+) -> Option<Duration> {
+    if let Some(value) = env
+        .get(PROMPT_IDLE_TIMEOUT_ENV)
+        .map(String::as_str)
+        .filter(|v| !v.trim().is_empty())
+    {
+        return prompt_idle_timeout_from_env_value(Some(value));
+    }
+    if let Ok(value) = std::env::var(PROMPT_IDLE_TIMEOUT_ENV)
+        && !value.trim().is_empty()
+    {
+        return prompt_idle_timeout_from_env_value(Some(&value));
+    }
+    if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
+        return None;
+    }
+    Some(Duration::from_secs(DEFAULT_PROMPT_IDLE_TIMEOUT_SECS))
+}
+
 pub(in crate::manager) fn prompt_idle_timeout_from_env(value: Option<&str>) -> Option<Duration> {
     match value {
         Some(value) if !value.trim().is_empty() => prompt_idle_timeout_from_env_value(Some(value)),
@@ -356,5 +386,28 @@ mod tests {
             session_prep_timeout_for_agent(&agy, &env),
             Duration::from_secs(95)
         );
+    }
+
+    #[test]
+    fn antigravity_disables_default_prompt_idle_timeout_while_honoring_explicit_override() {
+        let agy = AgentId::parse("antigravity").unwrap();
+        let codex = AgentId::parse("codex").unwrap();
+        let empty = HashMap::new();
+
+        if std::env::var_os(PROMPT_IDLE_TIMEOUT_ENV).is_none() {
+            assert_eq!(prompt_idle_timeout_for_agent(&agy, &empty), None);
+            assert_eq!(
+                prompt_idle_timeout_for_agent(&codex, &empty),
+                Some(Duration::from_secs(DEFAULT_PROMPT_IDLE_TIMEOUT_SECS))
+            );
+        }
+
+        let explicit = HashMap::from([(PROMPT_IDLE_TIMEOUT_ENV.to_string(), "1800".to_string())]);
+        assert_eq!(
+            prompt_idle_timeout_for_agent(&agy, &explicit),
+            Some(Duration::from_secs(1800))
+        );
+        let disabled = HashMap::from([(PROMPT_IDLE_TIMEOUT_ENV.to_string(), "0".to_string())]);
+        assert_eq!(prompt_idle_timeout_for_agent(&codex, &disabled), None);
     }
 }

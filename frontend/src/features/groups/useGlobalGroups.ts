@@ -177,6 +177,7 @@ export function useGlobalGroups(status?: BotStatus) {
       hydrateGroupTagHuesFromBackend(groups);
       return groups;
     },
+    staleTime: 30_000,
   });
 }
 

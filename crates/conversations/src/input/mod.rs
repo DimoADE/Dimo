@@ -531,7 +531,11 @@ impl ConversationInputControl {
             let deliver_at = Utc::now() + Duration::seconds(delay_seconds);
             let now = Utc::now();
             let delayed_id = input.input_id;
-            let delayed_op_id = input.operation_id;
+            // Keep the delayed row's operation_id distinct from `input.operation_id`
+            // (used below to cancel the original queued input in `conversation_events`),
+            // otherwise promoting the delayed row collides with the cancel event's
+            // idempotency key and silently fails.
+            let delayed_op_id = Uuid::new_v5(&input.operation_id, b"delayed-input-schedule");
             let deliver_at_stamp = deliver_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             let now_stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             sqlx::query(

@@ -45,6 +45,18 @@ export interface ProviderInstanceConfig {
   authMode: ProviderAuthMode;
   isDefault: boolean;
   hasActiveSessions?: boolean;
+  rateLimitedUntil?: string | null;
+}
+
+export interface AccountCooldown {
+  agentId: string;
+  instanceId: string;
+  resetAt: string;
+}
+
+export interface ProviderInstancesFailoverStatus {
+  autoFailoverEnabled: boolean;
+  cooldowns: AccountCooldown[];
 }
 
 export interface UpsertProviderInstanceInput {
@@ -90,6 +102,8 @@ export interface ProviderInstancesApi {
       | UpsertProviderInstanceInput
       | { agentId: string; instanceId: string }
   ): Promise<ProviderConnectionTestResult>;
+  failoverStatus(): Promise<ProviderInstancesFailoverStatus>;
+  setAutoFailover(enabled: boolean): Promise<ProviderInstancesFailoverStatus>;
 }
 
 export interface AgentInstanceOption {
@@ -98,6 +112,7 @@ export interface AgentInstanceOption {
   displayName: string;
   isLocal: boolean;
   isDefault: boolean;
+  rateLimitedUntil?: string | null;
   raw: ProviderInstanceConfig | null;
 }
 
@@ -155,10 +170,22 @@ export function normalizeProviderInstanceIdForApi(
 export function buildAgentInstanceOptions(
   agentId: string | null | undefined,
   instances: ReadonlyArray<ProviderInstanceConfig>,
-  localLabel = '本地实例'
+  localLabel = '本地实例',
+  cooldowns: ReadonlyArray<AccountCooldown> = []
 ): AgentInstanceOption[] {
   const canonical = canonicalProviderAgentId(agentId);
   if (!canonical) return [];
+  const cooldownMap = new Map<string, string>();
+  const nowMs = Date.now();
+  for (const cd of cooldowns) {
+    if (canonicalProviderAgentId(cd.agentId) !== canonical) continue;
+    const resetMs = Date.parse(cd.resetAt);
+    if (!Number.isFinite(resetMs) || resetMs <= nowMs) continue;
+    const key =
+      normalizeProviderInstanceIdForApi(cd.instanceId) ??
+      LOCAL_PROVIDER_INSTANCE_ID;
+    cooldownMap.set(key, cd.resetAt);
+  }
   const customForAgent = instances.filter(
     (item) =>
       canonicalProviderAgentId(item.agentId) === canonical &&
@@ -172,6 +199,7 @@ export function buildAgentInstanceOptions(
       displayName: localLabel,
       isLocal: true,
       isDefault: !hasCustomDefault,
+      rateLimitedUntil: cooldownMap.get(LOCAL_PROVIDER_INSTANCE_ID) ?? null,
       raw: null,
     },
     ...customForAgent.map((item) => ({
@@ -180,6 +208,8 @@ export function buildAgentInstanceOptions(
       displayName: item.displayName,
       isLocal: false,
       isDefault: item.isDefault,
+      rateLimitedUntil:
+        cooldownMap.get(item.instanceId) ?? item.rateLimitedUntil ?? null,
       raw: item,
     })),
   ];
@@ -364,6 +394,12 @@ export function normalizeProviderInstanceConfig(
     hasActiveSessions: Boolean(
       rec.hasActiveSessions ?? rec.has_active_sessions ?? false
     ),
+    rateLimitedUntil:
+      typeof rec.rateLimitedUntil === 'string'
+        ? rec.rateLimitedUntil
+        : typeof rec.rate_limited_until === 'string'
+          ? rec.rate_limited_until
+          : null,
   };
 }
 
@@ -489,6 +525,74 @@ export function createProviderInstancesApi(
             : typeof raw?.message === 'string'
               ? raw.message
               : null,
+      };
+    },
+
+    async failoverStatus(): Promise<ProviderInstancesFailoverStatus> {
+      if (isUnavailableProviderTransport(transport)) {
+        return { autoFailoverEnabled: true, cooldowns: [] };
+      }
+      try {
+        const raw = await call<Record<string, unknown>>(
+          'provider_instances_failover_status'
+        );
+        const cooldowns = Array.isArray(raw?.cooldowns)
+          ? raw.cooldowns
+              .filter(
+                (item): item is Record<string, unknown> =>
+                  Boolean(item) && typeof item === 'object'
+              )
+              .map((item) => ({
+                agentId: String(item.agentId ?? item.agent_id ?? ''),
+                instanceId: String(
+                  item.instanceId ?? item.instance_id ?? LOCAL_PROVIDER_INSTANCE_ID
+                ),
+                resetAt: String(item.resetAt ?? item.reset_at ?? ''),
+              }))
+              .filter((item) => item.agentId && item.resetAt)
+          : [];
+        return {
+          autoFailoverEnabled: Boolean(
+            raw?.autoFailoverEnabled ?? raw?.auto_failover_enabled ?? true
+          ),
+          cooldowns,
+        };
+      } catch (error) {
+        if (isUnimplementedError(error)) {
+          return { autoFailoverEnabled: true, cooldowns: [] };
+        }
+        throw error;
+      }
+    },
+
+    async setAutoFailover(
+      enabled: boolean
+    ): Promise<ProviderInstancesFailoverStatus> {
+      const raw = await call<Record<string, unknown>>(
+        'provider_instances_set_auto_failover',
+        { request: { enabled } }
+      );
+      emitProviderInstancesChanged();
+      const cooldowns = Array.isArray(raw?.cooldowns)
+        ? raw.cooldowns
+            .filter(
+              (item): item is Record<string, unknown> =>
+                Boolean(item) && typeof item === 'object'
+            )
+            .map((item) => ({
+              agentId: String(item.agentId ?? item.agent_id ?? ''),
+              instanceId: String(
+                item.instanceId ?? item.instance_id ?? LOCAL_PROVIDER_INSTANCE_ID
+              ),
+              resetAt: String(item.resetAt ?? item.reset_at ?? ''),
+            }))
+            .filter((item) => item.agentId && item.resetAt)
+        : [];
+      return {
+        autoFailoverEnabled: Boolean(
+          raw?.autoFailoverEnabled ?? raw?.auto_failover_enabled ?? enabled
+        ),
+        cooldowns,
       };
     },
   };

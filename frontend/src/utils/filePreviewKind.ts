@@ -181,3 +181,65 @@ export function isBinaryContentError(error: unknown) {
     normalized.includes('valid utf-8')
   );
 }
+
+const FILE_NOT_FOUND_ERROR_CODES = new Set(['not_found', 'enoent']);
+
+/**
+ * Returns true only for explicit file-not-found errors (HTTP 404 / `not_found`
+ * / `ENOENT` or an unstructured missing-file message). Transport, network,
+ * timeout, server 5xx, and protocol errors must return false so preview panels
+ * surface them immediately instead of triggering fallback workspace search.
+ */
+export function isFileNotFoundError(error: unknown): boolean {
+  if (!error) {
+    return false;
+  }
+
+  if (typeof error === 'object') {
+    const record = error as { status?: unknown; code?: unknown };
+    const status =
+      typeof record.status === 'number' ? record.status : undefined;
+    const code =
+      typeof record.code === 'string'
+        ? record.code.trim().toLowerCase()
+        : undefined;
+
+    if (status !== undefined) {
+      if (status !== 404) {
+        return false;
+      }
+      if (!code || code === 'remote_http_error') {
+        return true;
+      }
+      return FILE_NOT_FOUND_ERROR_CODES.has(code);
+    }
+
+    if (code) {
+      return FILE_NOT_FOUND_ERROR_CODES.has(code);
+    }
+  }
+
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof error === 'object' &&
+            'message' in error &&
+            typeof (error as { message?: unknown }).message === 'string'
+          ? (error as { message: string }).message
+          : '';
+
+  const normalized = message.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+
+  return (
+    normalized.includes('file not found') ||
+    normalized.includes('no such file or directory') ||
+    normalized.includes('cannot find the file') ||
+    normalized.includes('cannot find the path') ||
+    /\benoent\b/.test(normalized)
+  );
+}

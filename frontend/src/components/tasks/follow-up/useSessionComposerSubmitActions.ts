@@ -40,6 +40,7 @@ export function useSessionComposerSubmitActions({
   onSteerFollowUp,
   onQueueError,
   onRestoreFailedQueueDraft,
+  onOpenMcpTray,
 }: {
   localMessage: string;
   conflictResolutionInstructions: string | null | undefined;
@@ -73,6 +74,7 @@ export function useSessionComposerSubmitActions({
     draftMessage: string,
     imagePaths: string[]
   ) => void;
+  onOpenMcpTray?: () => void;
 }) {
   const handleQueueMessage = useCallback(
     async (submittedMessage?: string) => {
@@ -131,6 +133,13 @@ export function useSessionComposerSubmitActions({
 
   const handleComposerSubmit = useCallback(
     (submittedMessage: string): boolean => {
+      if (onOpenMcpTray && /^\/mcp\s*$/i.test(submittedMessage.trim())) {
+        cancelDebouncedSave();
+        void saveToScratch('', effectiveExecutorProfile, []);
+        void onAfterQueueCleanup();
+        onOpenMcpTray();
+        return true;
+      }
       const action = getSubmitShortcutAction({
         isAttemptRunning,
         isQueued,
@@ -186,9 +195,12 @@ export function useSessionComposerSubmitActions({
       isEditingQueued,
       isQueued,
       messageSendMode,
+      onAfterQueueCleanup,
+      onOpenMcpTray,
       onSteerFollowUp,
       onSubmitFollowUp,
       reviewMarkdown,
+      saveToScratch,
     ]
   );
 

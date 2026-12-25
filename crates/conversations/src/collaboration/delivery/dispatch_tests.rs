@@ -108,7 +108,7 @@ async fn split_missed_group_context_pins_root_task_verbatim_past_15_messages_and
     );
     // Older intervening chatter should still be collapsed cleanly without folding #1.
     assert!(
-        pre.contains("已折叠"),
+        pre.contains("collapsed"),
         "older intervening messages beyond verbatim window should be folded: {pre}"
     );
     assert!(

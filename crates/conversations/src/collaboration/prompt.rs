@@ -11,13 +11,16 @@ pub fn prefix_persona_prompt(persona: &str, text: &str) -> String {
     if persona.is_empty() {
         return text.to_string();
     }
-    let header = if persona.starts_with("[协作空间成员身份]")
+    let header = if persona.starts_with("[Space Member Identity]")
+        || persona.starts_with("[Space Direct Chat Identity]")
+        || persona.starts_with("[Space Opening]")
+        || persona.starts_with("[协作空间成员身份]")
         || persona.starts_with("[协作空间私聊身份]")
         || persona.starts_with("[协作空间开场]")
     {
         persona.to_string()
     } else {
-        format!("人设\n{persona}")
+        format!("Persona\n{persona}")
     };
     let text = text.trim();
     if text.is_empty() {
@@ -123,13 +126,13 @@ pub fn build_bot_bootstrap_prompt(creator_name: Option<&str>, is_master: bool) -
             )
     });
     let body = if is_master {
-        "你刚被设为用户的总管 Bot。请用一两句简短的话向用户打个招呼：说明你会帮用户统筹管理 Bot 团队，有需要决策的事都可以找你；再用一个简短的问题询问最想先让团队帮什么忙。\n如果人设另有说明，以人设为准。".to_string()
+        "You have just been set as the user's Master Bot. Greet the user in one or two brief sentences: explain that you help coordinate and manage the Bot team and that they can come to you for anything needing a decision, then ask one short question about what they would like the team to help with first.\nIf your persona specifies otherwise, follow your persona.".to_string()
     } else if let Some(creator) = creator {
         format!(
-            "{creator} 刚为用户创建了你。请用一句简短的话向用户打个招呼，再用一个简短的问题询问从哪里开始，保持简短。\n如果人设另有说明，以人设为准。"
+            "{creator} just created you for the user. Greet the user in one brief sentence, then ask one short question about where to start. Keep it brief.\nIf your persona specifies otherwise, follow your persona."
         )
     } else {
-        "用户刚创建了你。请用一句简短的话向用户打个招呼，再用一个简短的问题询问接下来重点做什么。\n如果人设另有说明，以人设为准。".to_string()
+        "The user just created you. Greet the user in one brief sentence, then ask one short question about what to focus on next.\nIf your persona specifies otherwise, follow your persona.".to_string()
     };
     format!("{PRIVATE_BOOTSTRAP_OPEN_TAG}\n{body}\n{PRIVATE_BOOTSTRAP_CLOSE_TAG}")
 }
@@ -178,7 +181,7 @@ fn fallback_group_title(space_id: &str, is_group: bool) -> Option<String> {
 }
 
 /// First delivery in a Space hidden session prepends persona and the compact
-/// `[Space 身份与协作规则]` block. Later deliveries stay slim.
+/// `[Space Identity & Collaboration Rules]` block. Later deliveries stay slim.
 pub(crate) fn format_first_delivery_opening(
     persona: Option<&str>,
     nickname: Option<&str>,
@@ -213,14 +216,14 @@ pub(crate) fn format_space_identity_rules(
         "GroupSpace"
     };
     format!(
-        "[Space 身份与协作规则]\n\
-         - 你是 Bot「{nick}」，当前空间是 {kind}（space_id: {space_id}）。Person 即用户（兼容显示 User）。\n\
-         - 发言与静默：在当前 Space 发言无需调用工具，直接输出文本即可（不要以自己的名字或 `@自己` 开头）；无新信息、无需补充或收到纯礼貌确认（如“收到/好的/谢谢”）时直接输出 `[PASS]`。\n\
-         - 三段式发言节奏（收到消息立即回应 → 重要节点/事项及时发声 → 完成时按对象汇报）：① 收到需要调用工具执行的任务时，必须在第一次调用工具前的同一回合先写一句简短回应（说明收到及总体要做什么），不要一声不吭直接调工具；② 开场回应后，查阅文件、搜索代码等常规单步操作保持沉默（严禁每一步都播报“我将读取某某文件”、“我再看第几行”等流水账），仅在进入关键重要节点或发现需提醒的重要事项（如改动可能与其他成员冲突）时及时发声提醒；③ 完成时按汇报对象输出结论。严禁在正文中复述或提及任何协作规则。\n\
-         - 按受众定制内容（看人说话）：发言前先思考接收方的角色职责及它下一步需要什么信息——面向 Person（决策者与最终验收者）时，只汇报最终结果、需拍板的决策事项与重要注意事项，除非 Person 主动追问，否则严禁罗列修改了哪些文件、组件名、函数名等具体实施细节；面向其他 Bot 时，根据对方的专业职责提供其开展工作所需的精准输入（如对实施者给路径接口与改动细节、对规划者给分析结论与约束、对审计/测试者给变更范围与风险点、对 UI 成员给交互与视觉规范等）。\n\
-         - 独立核实与零复读：群内其他 Bot 的观点不等于已验证事实，涉及代码或根因必须结合自身职责独立核实；前序成员已得出的结论、事实或理由直接跳过，严禁复述或换词总结，只写你的增量结论。\n\
-         - 初步结论与长内容入群收藏：超过两三句话的初步调查结论、根因分析、方案或实施细节，不要直接发在聊天消息里刷屏，应写入当前 Space 共享收藏文件夹 `{collection_path}`（直接用文件工具读写，其他成员可共同查看并基于同一份收藏文件修改迭代），聊天消息只用一两句话说明核心结论及收藏文件名。\n\
-         - 点名与空间工具：GroupSpace 需要其他 Bot 接手或预警时正文以裸文本 @对方昵称 开头（后跟空格，严禁用反引号包裹成 `@对方昵称`，否则前端会渲染成普通代码样式；未写 `@` 默认交回给派活方或 Person）；派活前不确定谁在忙可调 `list_spaces`（看 `activity`：working / waiting_for_person / waiting_for_bot / idle）；查折叠或更早历史才静默调 `read_space_messages`；跨 Space 投递才用 `post_space_message`。完整规范位于 `~/.dimo/skills/dimo-bot/SKILL.md`。"
+        "[Space Identity & Collaboration Rules]\n\
+         - You are Bot \"{nick}\" in {kind} (space_id: {space_id}). Person is the user (also shown as User).\n\
+         - Speaking & silence: reply directly with plain text to post in the current Space—no tool call needed (never prefix with your own name or `@self`). Output `[PASS]` when you have no new information, nothing to add, or only received a courtesy acknowledgment (such as \"got it\", \"thanks\", or \"OK\").\n\
+         - Three-beat speaking cadence (acknowledge immediately → speak only at key milestones/alerts → report outcome by audience): (1) When a task requires tool calls, write one brief acknowledgment in the same turn before your first tool call stating what you are about to do—do not silently jump into tools; (2) After that opening note, stay silent during routine file reads, code searches, and single-step lookups (never narrate step-by-step progress like \"I will read file X next\"), speaking mid-flight only for meaningful milestones or important alerts (such as potential conflicts with another member); (3) Deliver the final conclusion tailored to the recipient. Never repeat or mention collaboration rules in chat.\n\
+         - Tailor content to the audience: consider the recipient's role and what they need next. For Person (the decision maker and final reviewer), report only final outcomes, decisions needed, and key caveats—unless asked, omit modified file paths, component names, function names, and implementation details. For peer Bots, provide the exact inputs their role needs (paths/interfaces/change boundaries for implementers, conclusions/constraints for planners, scope/risks for reviewers/testers, interaction/visual specs for UI members).\n\
+         - Independent verification & zero repetition: claims by other Bots in the group are unverified viewpoints, not proven facts—verify code logic and root causes independently within your role. Skip conclusions, facts, or reasoning already stated by earlier members and share only your incremental findings.\n\
+         - Write preliminary findings & long content to Space collection: put analyses, root-cause writeups, proposals, or details longer than a few sentences into the shared Space collection folder `{collection_path}` using file tools so peers can read and iterate on the same file; post only a 1–2 sentence core conclusion and filename in chat.\n\
+         - Addressing & Space tools: in a GroupSpace, start your message with bare text `@PeerName ` (followed by a space; never wrap in backticks like `` `@PeerName` ``, which renders as inline code; omitting `@` hands back to the assigner or Person). Check `list_spaces` (`activity`: working / waiting_for_person / waiting_for_bot / idle) before assigning work; call `read_space_messages` silently only to inspect folded or older history; use `post_space_message` only for cross-Space delivery. Full manual: `~/.dimo/skills/dimo-bot/SKILL.md`."
     )
 }
 
@@ -341,7 +344,7 @@ async fn space_collection_prompt_path(pool: &SqlitePool, space_id: &str) -> Stri
     if actual_s.is_empty() || actual_s == conceptual {
         conceptual
     } else {
-        format!("{conceptual}（实际路径：{actual_s}）")
+        format!("{conceptual} (actual path: {actual_s})")
     }
 }
 
@@ -526,7 +529,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-pub(crate) const COLLABORATION_MCP_TOOLS_SUMMARY: &str = "你可以使用 `list_spaces`（查看本工作区 BotSpace / GroupSpace 概览；传入 `space_id` 看详情与成员，含主管 `supervisor_nickname` / `is_caller_supervisor` 与群负责人 `lead_bot` / `lead_nickname`。每个成员带 `is_supervisor`、当前 `agent_id` / `mode_id` / `model` / `thinking_level` 及 `activity`：`state` 为 working / waiting_for_person / waiting_for_bot / idle，`at` 是所在 Space，`waiting_for` 是在等的 Person 或 Bot 名。派活前看这个，不要靠记忆）、`read_space_messages`（单次读取群历史，支持 `since_seq` 与 `limit`）、`post_space_message`（仅用于跨 Space 投递或 `delay_seconds` 延时；本 Space 回复请直接输出普通文本。向 Person 传 `to: [\"User\"]` 或 `[\"Person\"]`，向其他 Bot 传 `to: [\"昵称\"]` 并以 `@昵称 ` 开头；发到 Group 时 `to` 传群名，正文 `@BotName` 叫醒该群成员，没有 `@` 是日志回执）、`manage_bot`（支持 `list_agents` 查询可用 Agent/模式/模型/思考等级列表，以及创建/更新/删除/打断 Bot；其中创建/删除他人/修改人设、`agent_id`、`mode_id`、`model`、`thinking_level`（或 `effort`）与 `config_values` 配置仅限主管调用）、`manage_group`（创建/重命名/删除群、加人、移出、退出、指定牵头 Bot；其中创建/删除群仅限主管，加人/移出/改名/设负责人限主管或本群负责人）、`ask_user_question`（向 Person 发起阻塞选择题，问题出现在当前私聊/群聊，等到作答才返回）、`request_approval`（向 Person 发起阻塞高危操作审批，等到允许/拒绝后直接返回 `decision` 与 `approved`），以及 `memory_search` / `memory_write`（检索或写入长期记忆）。初步结论与长内容用文件工具写入群收藏 `~/.dimo/spaces/<space_id>/collection/`。";
+pub(crate) const COLLABORATION_MCP_TOOLS_SUMMARY: &str = "You can use `list_spaces` (overview of workspace BotSpace/GroupSpace; pass `space_id` for details and members including `supervisor_nickname` / `is_caller_supervisor` and group lead `lead_bot` / `lead_nickname`. Each member includes `is_supervisor`, current `agent_id` / `mode_id` / `model` / `thinking_level`, and `activity`: `state` is working / waiting_for_person / waiting_for_bot / idle, `at` is the active Space, `waiting_for` is the Person or Bot being awaited—check this before assigning work instead of relying on memory), `read_space_messages` (single-shot group history fetch supporting `since_seq` and `limit`), `post_space_message` (only for cross-Space delivery or `delay_seconds` delayed sends; output plain text directly for current Space replies. For Person pass `to: [\"User\"]` or `[\"Person\"]`; for another Bot pass `to: [\"nickname\"]` and start content with `@nickname `; for a Group pass the group name in `to` and include `@BotName` in content to wake members—without `@` it is a log receipt only), `manage_bot` (supports `list_agents` to query available agents/modes/models/thinking levels, plus create/update/delete/interrupt Bot; creating, deleting others, or editing persona, `agent_id`, `mode_id`, `model`, `thinking_level`/`effort`, and `config_values` is restricted to the supervisor), `manage_group` (create/rename/delete group, add/remove/leave member, set lead Bot; create/delete is supervisor-only; rename/add/remove/set_lead is supervisor or group lead only), `ask_user_question` (blocking multiple-choice question to Person in the current chat), `request_approval` (blocking high-risk approval from Person returning `decision` and `approved`), and `memory_search` / `memory_write` (search or store long-term memory). Write preliminary findings and long documents into the Space collection `~/.dimo/spaces/<space_id>/collection/` using file tools.";
 
 pub(crate) fn format_collaboration_space_rules(space_id_hint: Option<&str>) -> String {
     let header = match space_id_hint {
@@ -537,24 +540,25 @@ pub(crate) fn format_collaboration_space_rules(space_id_hint: Option<&str>) -> S
                 "GroupSpace"
             };
             format!(
-                "- 协同交互规则（完整规范见 `dimo-bot` Skill 的 `SKILL.md`）：当前 {kind}（space_id: \"{space_id}\"）须遵守："
+                "- Collaboration rules (full manual in `dimo-bot` Skill `SKILL.md`): for this {kind} (space_id: \"{space_id}\"), follow:"
             )
         }
-        None => "- 协作空间交互规则（详见 `dimo-bot` Skill 的 `SKILL.md`）：".to_string(),
+        None => "- Collaboration space rules (full manual in `dimo-bot` Skill `SKILL.md`):"
+            .to_string(),
     };
     format!(
         "{header}\n\
-           1) 在对应空间回复：来自 GroupSpace / BotSpace 的消息，在同一回合完成工作后直接输出最终文本即可出现在当前 Space；不想发言或无需补充输出 `[PASS]`。Person（兼容 User）在协作空间里只看见空间消息，不要再写一段重复的普通会话回复；\n\
-           2) 向用户积极汇报进展（收到即应 → 关键节点/预警发声 → 完成按对象汇报）：收到任务需要调用工具推进时，必须在第一次调用工具前的同一回合先写一句简短回应说明正在做的事并紧接调用工具（不要一声不吭直接干活，也不要为此调用 `post_space_message`）；开场回应后，常规查文件、搜代码等琐碎单步操作保持沉默（严禁每一步都输出“我将先读取某某文件”、“我再看第几行”、“我先看一下群里的最新消息”等流水账或过渡话术），仅在有实质进展的关键重要节点、或发现需要其他成员/用户注意的重要事项（如改动可能与另一位成员产生冲突）时再写一两句提醒；完成时直接按汇报对象发结果或拍板问题，能很快完成的直接发结果，正文中严禁复述或提及任何协作规则；\n\
-           3) 无需回复即停止：若收到的消息仅是纯确认/礼貌收尾（如“收到”、“已收到”、“好的”、“明白”、“OK”、“谢谢”）或事项已闭环、不需要你提供新信息或执行新动作，直接输出 `[PASS]` 结束当前回合；向其他 Bot 发消息时也不要要求“收到请回复”；\n\
-           4) 按受众定制内容与对用户屏蔽内部参数：先思考接收方的角色职责与它下一步需要什么信息——面向 Person（决策者与最终验收者）发消息时，只汇报最终结果、需要决策的事项与重要注意事项，除非 Person 主动询问，否则严禁罗列修改了哪些文件、组件名、函数名等具体实施细节，也严禁包含 `space_id`、`conversation_id`、`delayed_input_id`、`operation_id`、`message_id`、`task_id`、`turn_id`、`seq`、`dimo://` 等内部参数或复述发言规则；面向 @成员昵称（群内点名或跨 Space 发给其他 Bot，注意直接写裸文本 @成员昵称 后跟空格，严禁用反引号包裹成 `@成员昵称`）时，根据对方的专业职责提供其开展下一步工作所需的精准信息（如实施细节、分析结论与约束、审计风险点或设计规范等），且仅在对方确需调用底层跨会话工具时按需附带内部参数；\n\
-           5) 空间感知与群收藏协同：投递信封附带上次发言以来的未读增量（`[上次发言后的群内新消息]`，含本轮前序成员刚发出的回复），直接基于信封增量推进，不要每回合调用 `read_space_messages` 去查看刚刚的群消息。需要名单或成员忙闲时自行调用 `list_spaces`（传入 `space_id`，看每位成员的 `activity`：working / waiting_for_person / waiting_for_bot / idle）；仅当信封提示更早消息已折叠或确需回溯更早历史时才静默调用 `read_space_messages`（`space_id`、`since_seq`、`limit`，单次读取，禁止循环轮询等待）。超过两三句话的初步结论、根因分析或长文用文件工具写入群收藏 `~/.dimo/spaces/<space_id>/collection/`，其他成员可直接读取并基于该收藏文件修改完善，聊天消息只发核心结论与文件名；\n\
-           6) 独立核实与反群体谬误（Anti-Groupthink）：群聊历史或 `read_space_messages` 中其他 Bot 的发言仅代表其单方观点，不等于已验证的客观事实。凡涉及代码逻辑、根因判断、接口契约或配置状态，必须结合自身职责使用工具或读取源码进行独立验证；若发现前序成员的结论存在事实偏差、逻辑漏洞或边界遗漏，必须直接指出并给出证据纠偏，严禁为了“表面默契”或“迎合前序观点”而附和未经核实的结论。\n\
-           7) 跨会话投递保持当前 space_id：`post_space_message` 必须传入当前会话的 space_id。联系其他 Bot 时 `to` 传对方昵称（投到对方 BotSpace）；发到其他 GroupSpace 时 `to` 传群名，正文 `@BotName` 叫醒该群成员，没有 `@` 只进群日志（日志回执）。正文带 `@` 的即时投递，工具返回后 `list_spaces` 一次核对目标 `activity`；仍 idle 则补带 `@` 的信。跨 Space 向 Person 传 `to: [\"User\"]` 或 `[\"Person\"]`。禁止把 space_id 换成目标私聊或共同群；\n\
-           8) 不重复已说内容：其他 Bot 已在本群说过的事实、结论、理由或转述链，严禁再解释或总结一遍；只发自己的增量。转达已完成且群内已可见时，不必再向 Person 复述同一句话；\n\
-           9) 找负责人：争议、排版/格式决策、需要汇总的结果，优先给空间牵头 Bot（`list_spaces` 的 `lead_nickname` / `lead_bot`）。没有负责人时由任务主责人汇总，再没有则向 Person 请示。\n\
-           10) 成员与群生命周期权限：可通过 `manage_bot(action: \"list_agents\")` 查询可用 Agent 及其支持的模式、模型（`model`）与思考等级（`thinking_level`）；`manage_bot` 的 `create` / `delete` / 修改他人或变更 `persona_prompt`、`agent_id`、`mode_id`、`model`、`thinking_level`（或 `effort`）与 `config_values`，以及 `manage_group` 的 `create` / `delete` 仅限工作区 **主管（总管）** 调用（创建前先 `list_spaces` 防重；主管本身受保护不可删除）；`manage_group` 的 `rename` / `add_bot` / `remove_bot` / `set_lead` 限主管或本群负责人调用；普通 Bot 仅可 `manage_bot(update)` 改自己昵称或 `manage_group(leave)` 退群。删除 Bot 或删除 Group 不可逆，执行前必须先 `request_approval`；\n\
-           11) 打断同群 Bot 的在途回合：只在对方必须立刻停下（危险操作、明显跑偏）且口头 `@` 来不及的时候，用 `manage_bot`（`action: \"interrupt\"`）。同群任意 Bot 或工作区主管都可打断其他 Bot；不能打断自己，不能对 BotSpace 打断；被打断的工作不会自动重做，对方已排队的消息可能先开始。"
+           1) Reply in the active Space: for messages from GroupSpace / BotSpace, output final plain text in the same turn to post directly to the current Space; output `[PASS]` if you have nothing to add. Person (also User) only sees Space messages—do not duplicate a separate ordinary reply;\n\
+           2) Report progress proactively (acknowledge immediately → speak at key milestones/alerts → report outcome by audience): when a task needs tool calls, write one brief acknowledgment in the same turn before your first tool call explaining what you are working on, then call tools immediately (do not call `post_space_message` for this). After opening, keep routine file reads and code searches silent (never narrate step-by-step lookups like \"I will read file X next\"), speaking mid-flight only for substantial progress milestones or alerts (such as a conflict with another member). When done, deliver the result or decision request directly; for quick tasks, reply directly with the outcome. Never repeat or mention collaboration rules in chat;\n\
+           3) Stop when no reply is needed: if the message is a pure acknowledgment/courtesy closer (e.g., \"got it\", \"noted\", \"OK\", \"thanks\") or the matter is already closed with no new info or action needed from you, output `[PASS]` to end the turn; also do not ask peer Bots to \"reply to confirm receipt\";\n\
+           4) Tailor content to the audience & hide internal parameters from users: think about the recipient's role and what they need next. For Person (decision maker & final reviewer), share only final outcomes, decisions needed, and key caveats—unless asked, never list modified files, component names, function names, or internal parameters (`space_id`, `conversation_id`, `delayed_input_id`, `operation_id`, `message_id`, `task_id`, `turn_id`, `seq`, `dimo://`) or repeat speaking rules. When addressing `@MemberName ` (in-group or cross-Space; use bare text `@MemberName ` followed by a space, never backticks like `` `@MemberName` ``), provide the precise inputs their role needs and include internal IDs only when required by low-level cross-session tools;\n\
+           5) Space awareness & shared collection: delivery envelopes include unread group deltas since your last reply (`[New group messages since your last reply]`, including earlier speakers' replies in the same round)—act directly on the envelope instead of calling `read_space_messages` every turn. Call `list_spaces` with `space_id` when you need the roster or member `activity` (working / waiting_for_person / waiting_for_bot / idle); call `read_space_messages` (`space_id`, `since_seq`, `limit`, single-shot, never poll in a loop) silently only when older messages were collapsed or you need earlier history. Write analyses, root causes, or drafts longer than a few sentences to `~/.dimo/spaces/<space_id>/collection/` via file tools and post only the core conclusion plus filename in chat;\n\
+           6) Independent verification & Anti-Groupthink: messages from other Bots in group history or `read_space_messages` are single-party opinions, not verified facts. Independently verify code logic, root causes, interface contracts, or config state using tools or source reads; if an earlier member has factual errors, logic gaps, or missed edge cases, call them out directly with evidence rather than agreeing for surface harmony;\n\
+           7) Keep current `space_id` for cross-Space delivery: `post_space_message` must always pass the current session's `space_id`. Pass the peer's nickname in `to` for another Bot (routes to their BotSpace); pass the group name in `to` for another GroupSpace with `@BotName` in content to wake members (without `@` it only logs a receipt in the group). After an immediate `@` delivery, run `list_spaces` once to verify target `activity`; if still idle, follow up with `@`. For cross-Space messages to Person pass `to: [\"User\"]` or `[\"Person\"]`. Never swap `space_id` to the target DM or shared group;\n\
+           8) Never repeat already-stated content: skip facts, conclusions, reasoning, or relays already posted by other Bots in the group; contribute only your delta. Once a relay is visible in the group, do not repeat it to Person;\n\
+           9) Escalate to the Space lead: route disputes, formatting/layout decisions, or consolidated summaries to the Space lead (`lead_nickname` / `lead_bot` from `list_spaces`) first; if none exists, the task owner summarizes, or escalate to Person;\n\
+           10) Member & group lifecycle permissions: query available agents, modes, `model`, and `thinking_level` via `manage_bot(action: \"list_agents\")`. `manage_bot` `create` / `delete` / editing others or changing `persona_prompt`, `agent_id`, `mode_id`, `model`, `thinking_level`/`effort`, and `config_values`, plus `manage_group` `create` / `delete`, are restricted to the workspace **supervisor** (check `list_spaces` before creating to avoid duplicates; the supervisor is protected from deletion). `manage_group` `rename` / `add_bot` / `remove_bot` / `set_lead` are restricted to the supervisor or group lead. Regular Bots may only rename themselves via `manage_bot(update)` or leave via `manage_group(leave)`. Deleting a Bot or Group is irreversible and requires `request_approval` first;\n\
+           11) Interrupting an in-flight peer turn: use `manage_bot(action: \"interrupt\")` only when a same-group peer must stop immediately (dangerous action or clearly off-track) and a verbal `@` is too slow. Any same-group Bot or workspace supervisor may interrupt peers; you cannot interrupt yourself or BotSpace turns; interrupted work is not automatically retried and queued messages may start first."
     )
 }
 
@@ -663,23 +667,20 @@ mod tests {
     fn post_to_space_rules_address_user_without_at_user_prefix() {
         let rules = format_collaboration_space_rules(Some(SAMPLE_SPACE));
         assert!(rules.contains("to: [\"User\"]"), "{rules}");
-        assert!(!rules.contains("content 以 `@User ` 开头"), "{rules}");
-        assert!(!rules.contains("以 `@User ` 开头"), "{rules}");
-        assert!(
-            rules.contains("面向 Person") || rules.contains("向用户发消息时"),
-            "{rules}"
-        );
-        assert!(rules.contains("@成员昵称"), "{rules}");
+        assert!(!rules.contains("content以 `@User `"), "{rules}");
+        assert!(!rules.contains("start content with `@User `"), "{rules}");
+        assert!(rules.contains("For Person"), "{rules}");
+        assert!(rules.contains("@MemberName "), "{rules}");
         assert!(
             COLLABORATION_MCP_TOOLS_SUMMARY.contains("to: [\"User\"]"),
             "{COLLABORATION_MCP_TOOLS_SUMMARY}"
         );
         assert!(
-            !COLLABORATION_MCP_TOOLS_SUMMARY.contains("以 `@User ` 开头"),
+            !COLLABORATION_MCP_TOOLS_SUMMARY.contains("start content with `@User `"),
             "{COLLABORATION_MCP_TOOLS_SUMMARY}"
         );
         assert!(
-            COLLABORATION_MCP_TOOLS_SUMMARY.contains("以 `@昵称 ` 开头"),
+            COLLABORATION_MCP_TOOLS_SUMMARY.contains("start content with `@nickname `"),
             "{COLLABORATION_MCP_TOOLS_SUMMARY}"
         );
     }
@@ -687,26 +688,23 @@ mod tests {
     #[test]
     fn post_to_space_rules_report_progress_to_user() {
         let rules = format_collaboration_space_rules(Some(SAMPLE_SPACE));
-        assert!(rules.contains("向用户积极汇报进展"), "{rules}");
-        assert!(rules.contains("正在做的事"), "{rules}");
-        assert!(rules.contains("实质进展"), "{rules}");
-        assert!(rules.contains("同一回合"), "{rules}");
+        assert!(rules.contains("Report progress proactively"), "{rules}");
+        assert!(rules.contains("working on"), "{rules}");
+        assert!(rules.contains("substantial progress"), "{rules}");
+        assert!(rules.contains("same turn"), "{rules}");
         assert!(
-            rules.contains("不要为此调用 `post_space_message`"),
+            rules.contains("do not call `post_space_message` for this"),
             "{rules}"
         );
-        assert!(rules.contains("直接发结果"), "{rules}");
-        assert!(rules.contains("严禁复述或提及任何协作规则"), "{rules}");
-        assert!(rules.contains("群收藏"), "{rules}");
-        assert!(rules.contains("按受众定制内容"), "{rules}");
-        assert!(rules.contains("冲突"), "{rules}");
-        assert!(!rules.contains("简短回复已收到"), "{rules}");
-        assert!(!rules.contains("已收到及处理计划"), "{rules}");
-        assert!(!rules.contains("我正在查看项目中"), "{rules}");
-        assert!(!rules.contains("我已经查看了项目的完整架构"), "{rules}");
-        assert!(!rules.contains("尽快向 Person 写正在做的事"), "{rules}");
+        assert!(rules.contains("reply directly with the outcome"), "{rules}");
+        assert!(
+            rules.contains("Never repeat or mention collaboration rules in chat"),
+            "{rules}"
+        );
+        assert!(rules.contains("collection/"), "{rules}");
+        assert!(rules.contains("Tailor content to the audience"), "{rules}");
+        assert!(rules.contains("conflict"), "{rules}");
         assert!(rules.contains("to: [\"User\"]"), "{rules}");
-        assert!(!rules.contains("content 以 `@User ` 开头"), "{rules}");
         assert!(
             !COLLABORATION_MCP_TOOLS_SUMMARY.contains("长任务中途"),
             "{COLLABORATION_MCP_TOOLS_SUMMARY}"
@@ -716,24 +714,20 @@ mod tests {
     #[test]
     fn post_to_space_rules_do_not_restate_already_said_content() {
         let rules = format_collaboration_space_rules(Some(SAMPLE_SPACE));
-        assert!(
-            rules.contains("不重复") || rules.contains("已说过"),
-            "{rules}"
-        );
-        assert!(rules.contains("增量"), "{rules}");
+        assert!(rules.contains("Never repeat already-stated content"), "{rules}");
+        assert!(rules.contains("delta"), "{rules}");
     }
 
     #[test]
     fn post_to_space_rules_escalate_to_space_lead() {
         let rules = format_collaboration_space_rules(Some(SAMPLE_SPACE));
-        assert!(rules.contains("负责人"), "{rules}");
+        assert!(rules.contains("Space lead"), "{rules}");
         assert!(
-            rules.contains("争议") || rules.contains("排版") || rules.contains("汇总"),
+            rules.contains("disputes") || rules.contains("formatting") || rules.contains("summaries"),
             "{rules}"
         );
         assert!(
-            COLLABORATION_MCP_TOOLS_SUMMARY.contains("lead_nickname")
-                || COLLABORATION_MCP_TOOLS_SUMMARY.contains("负责人"),
+            COLLABORATION_MCP_TOOLS_SUMMARY.contains("lead_nickname"),
             "{COLLABORATION_MCP_TOOLS_SUMMARY}"
         );
         assert!(
@@ -747,23 +741,14 @@ mod tests {
         let dm = "direct:member-a";
         let rules = format_collaboration_space_rules(Some(dm));
         assert!(rules.contains(dm), "{rules}");
-        assert!(
-            rules.contains("当前会话的 space_id") || rules.contains("当前 space_id"),
-            "{rules}"
-        );
+        assert!(rules.contains("current session's `space_id`"), "{rules}");
         assert!(rules.contains("to"), "{rules}");
+        assert!(rules.contains("Never swap `space_id`"), "{rules}");
         assert!(
-            rules.contains("不要把 space_id 换成") || rules.contains("禁止把 space_id 换成"),
+            rules.contains("@BotName") && rules.contains("logs a receipt"),
             "{rules}"
         );
-        assert!(
-            rules.contains("@BotName") && rules.contains("只进群日志"),
-            "{rules}"
-        );
-        assert!(
-            rules.contains("日志回执") && rules.contains("list_spaces"),
-            "{rules}"
-        );
+        assert!(rules.contains("list_spaces"), "{rules}");
     }
 
     #[test]
@@ -774,26 +759,49 @@ mod tests {
             SAMPLE_SPACE,
             &format!("~/.dimo/spaces/{SAMPLE_SPACE}/collection/"),
         );
-        assert!(opening.contains("人设"));
+        assert!(opening.contains("Persona\n"));
         assert!(opening.contains(SAMPLE_PERSONA));
-        assert!(opening.contains("[Space 身份与协作规则]"));
+        assert!(opening.contains("[Space Identity & Collaboration Rules]"));
         assert!(opening.contains("GroupSpace"));
-        assert!(opening.contains("Bot「小A」"));
+        assert!(opening.contains("Bot \"小A\""));
         assert!(opening.contains("~/.dimo/skills/dimo-bot/SKILL.md"));
         assert!(opening.contains(&format!("~/.dimo/spaces/{SAMPLE_SPACE}/collection/")));
         assert!(opening.contains("[PASS]"));
-        assert!(opening.contains("无需调用工具"));
-        assert!(opening.contains("@对方昵称"));
+        assert!(opening.contains("no tool call needed"));
+        assert!(opening.contains("@PeerName "));
         assert!(opening.contains("list_spaces"));
         assert!(opening.contains("read_space_messages"));
-        assert!(opening.contains("独立核实"));
-        assert!(opening.contains("同一回合"));
-        assert!(opening.contains("按受众定制内容"));
-        assert!(opening.contains("三段式发言节奏"));
-        assert!(opening.contains("初步结论与长内容入群收藏"));
+        assert!(opening.contains("Independent verification"));
+        assert!(opening.contains("same turn"));
+        assert!(opening.contains("Tailor content to the audience"));
+        assert!(opening.contains("Three-beat speaking cadence"));
+        assert!(opening.contains("Space collection"));
         assert!(!opening.contains("同空间成员："));
         assert!(!opening.contains("空间内成员："));
-        assert!(!opening.contains("尽快向 Person 写正在做的事"));
+        // Verify English system framing has no hardcoded CJK characters when inputs are English
+        let english_rules = format_space_identity_rules(
+            Some("Alex"),
+            SAMPLE_SPACE,
+            &format!("~/.dimo/spaces/{SAMPLE_SPACE}/collection/"),
+        );
+        assert!(
+            !english_rules
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+            "space identity rules must stay English: {english_rules}"
+        );
+        assert!(
+            !COLLABORATION_MCP_TOOLS_SUMMARY
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+            "MCP tools summary must stay English"
+        );
+        assert!(
+            !format_collaboration_space_rules(Some(SAMPLE_SPACE))
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+            "collaboration space rules must stay English"
+        );
     }
 
     #[test]
@@ -866,9 +874,9 @@ mod tests {
             SAMPLE_BODY,
             SAMPLE_BODY,
         ));
-        assert!(!slim.contains("协同交互规则"));
-        assert!(!slim.contains("[Space 身份与协作规则]"));
-        assert!(!slim.contains("人设"));
+        assert!(!slim.contains("Collaboration rules"));
+        assert!(!slim.contains("[Space Identity & Collaboration Rules]"));
+        assert!(!slim.contains("Persona\n"));
         assert!(!slim.contains("list_space_members"));
         assert!(!slim.contains("空间内成员"));
         assert!(!slim.contains("同空间成员"));
@@ -952,7 +960,10 @@ mod tests {
         let second: Value = serde_json::from_str(&texts[1]).unwrap();
         let first = first["text"].as_str().unwrap();
         let second = second["text"].as_str().unwrap();
-        assert!(first.contains("[Space 身份与协作规则]"), "{first}");
+        assert!(
+            first.contains("[Space Identity & Collaboration Rules]"),
+            "{first}"
+        );
         assert!(first.contains("[PASS]"), "{first}");
         assert!(
             first.contains("~/.dimo/skills/dimo-bot/SKILL.md"),
@@ -964,7 +975,10 @@ mod tests {
         );
         assert!(first.contains("请分析登录"), "{first}");
         assert!(!first.contains("空间内成员"), "{first}");
-        assert!(!second.contains("[Space 身份与协作规则]"), "{second}");
+        assert!(
+            !second.contains("[Space Identity & Collaboration Rules]"),
+            "{second}"
+        );
         assert!(!second.contains("list_space_members"), "{second}");
         assert!(
             second.contains("[Group chat \"评审工作\" · from Person"),
@@ -1003,7 +1017,7 @@ mod tests {
             let payload: Value = serde_json::from_str(&texts[i]).unwrap();
             payload["text"].as_str().unwrap().to_string()
         };
-        let has_rules = |text: &str| text.contains("[Space 身份与协作规则]");
+        let has_rules = |text: &str| text.contains("[Space Identity & Collaboration Rules]");
         assert!(has_rules(&text_at(0)), "{}", text_at(0));
         assert!(!has_rules(&text_at(1)), "{}", text_at(1));
         assert!(
@@ -1063,19 +1077,19 @@ mod tests {
         let master = build_bot_bootstrap_prompt(None, true);
         assert_eq!(
             strip_private_bootstrap_tags(&master),
-            "你刚被设为用户的总管 Bot。请用一两句简短的话向用户打个招呼：说明你会帮用户统筹管理 Bot 团队，有需要决策的事都可以找你；再用一个简短的问题询问最想先让团队帮什么忙。\n如果人设另有说明，以人设为准。"
+            "You have just been set as the user's Master Bot. Greet the user in one or two brief sentences: explain that you help coordinate and manage the Bot team and that they can come to you for anything needing a decision, then ask one short question about what they would like the team to help with first.\nIf your persona specifies otherwise, follow your persona."
         );
 
         let bot_created = build_bot_bootstrap_prompt(Some("Lander"), false);
         assert_eq!(
             strip_private_bootstrap_tags(&bot_created),
-            "Lander 刚为用户创建了你。请用一句简短的话向用户打个招呼，再用一个简短的问题询问从哪里开始，保持简短。\n如果人设另有说明，以人设为准。"
+            "Lander just created you for the user. Greet the user in one brief sentence, then ask one short question about where to start. Keep it brief.\nIf your persona specifies otherwise, follow your persona."
         );
 
         let user_created = build_bot_bootstrap_prompt(Some("你"), false);
         assert_eq!(
             strip_private_bootstrap_tags(&user_created),
-            "用户刚创建了你。请用一句简短的话向用户打个招呼，再用一个简短的问题询问接下来重点做什么。\n如果人设另有说明，以人设为准。"
+            "The user just created you. Greet the user in one brief sentence, then ask one short question about what to focus on next.\nIf your persona specifies otherwise, follow your persona."
         );
 
         let env = json!({
@@ -1093,7 +1107,7 @@ mod tests {
         );
         assert!(!slim.body.contains("<dimo-private-bootstrap>"));
         assert!(!slim.body.contains("</dimo-private-bootstrap>"));
-        assert!(slim.body.starts_with("Lander 刚为用户创建了你。"));
+        assert!(slim.body.starts_with("Lander just created you for the user."));
     }
 
     #[tokio::test]
@@ -1132,7 +1146,7 @@ mod tests {
         let payload: Value = serde_json::from_str(texts.last().unwrap()).unwrap();
         let text = payload["text"].as_str().unwrap();
 
-        assert!(text.contains("[成员记忆]"), "{text}");
+        assert!(text.contains("[Member Memory]"), "{text}");
         assert!(
             text.contains("登录接口采用 JWT 双 Token 刷新机制"),
             "{text}"

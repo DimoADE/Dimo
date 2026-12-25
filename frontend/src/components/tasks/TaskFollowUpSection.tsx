@@ -501,21 +501,6 @@ export function TaskFollowUpSection({
     setActiveExecutorProfile(effectiveExecutorProfile);
   }, [effectiveExecutorProfile, setActiveExecutorProfile]);
 
-  useSessionComposerExecutorProfileHydration({
-    scratchId: scratchIdValue,
-    scratchExecutorProfile: compatibleScratchExecutorProfile,
-    defaultExecutorProfile,
-    selectedExecutorProfile,
-    setSelectedExecutorProfile,
-    effectiveExecutorProfile,
-    executorProfileRef,
-    isScratchLoading,
-    isSessionExecutorLoading: isAwaitingSessionExecutor,
-    resolvedSessionExecutor,
-    localMessage,
-    saveToScratch,
-  });
-
   const [instanceSwitchedScope, setInstanceSwitchedScope] = useState<
     string | null
   >(null);
@@ -591,26 +576,42 @@ export function TaskFollowUpSection({
     () => JSON.parse(queuedDraftTextKey) as string[],
     [queuedDraftTextKey]
   );
-  const { handleAfterSendCleanup } = useSessionComposerDraftHydration({
+  const { handleAfterSendCleanup, isDraftHydrated } =
+    useSessionComposerDraftHydration({
+      scratchId: scratchIdValue,
+      isScratchLoading: isScratchLoading || isQueueStatusPending,
+      scratchData,
+      localMessage,
+      hasLocalImages: attachedImages.length > 0,
+      setLocalMessage,
+      setAttachedImages,
+      setSelectedMode,
+      setSelectedConfigValues,
+      allowSessionControlsHydration: draftControls,
+      cancelDebouncedSave,
+      deleteScratch,
+      savedRevision: lastSavedRevision,
+      serverRevision: scratchRevision,
+      queuedMessageTexts: queuedDraftTexts,
+      isEditingQueued: Boolean(editingInput),
+      onQueuedDraftSuppressed: () => {
+        void saveToScratch('', effectiveExecutorProfile, []);
+      },
+    });
+  useSessionComposerExecutorProfileHydration({
     scratchId: scratchIdValue,
-    isScratchLoading: isScratchLoading || isQueueStatusPending,
-    scratchData,
+    scratchExecutorProfile: compatibleScratchExecutorProfile,
+    defaultExecutorProfile,
+    selectedExecutorProfile,
+    setSelectedExecutorProfile,
+    effectiveExecutorProfile,
+    executorProfileRef,
+    isScratchLoading,
+    isDraftHydrated,
+    isSessionExecutorLoading: isAwaitingSessionExecutor,
+    resolvedSessionExecutor,
     localMessage,
-    hasLocalImages: attachedImages.length > 0,
-    setLocalMessage,
-    setAttachedImages,
-    setSelectedMode,
-    setSelectedConfigValues,
-    allowSessionControlsHydration: draftControls,
-    cancelDebouncedSave,
-    deleteScratch,
-    savedRevision: lastSavedRevision,
-    serverRevision: scratchRevision,
-    queuedMessageTexts: queuedDraftTexts,
-    isEditingQueued: Boolean(editingInput),
-    onQueuedDraftSuppressed: () => {
-      void saveToScratch('', effectiveExecutorProfile, []);
-    },
+    saveToScratch,
   });
   const editDraftSessionIdRef = useRef(sessionId);
   editDraftSessionIdRef.current = sessionId;
@@ -1123,6 +1124,10 @@ export function TaskFollowUpSection({
     isEditable,
   });
 
+  const [mcpTrayOpen, setMcpTrayOpen] = useState(false);
+  const handleOpenMcpTray = useCallback(() => setMcpTrayOpen(true), []);
+  const handleCloseMcpTray = useCallback(() => setMcpTrayOpen(false), []);
+
   const { handleComposerSubmit } = useSessionComposerSubmitActions({
     localMessage,
     conflictResolutionInstructions,
@@ -1143,6 +1148,7 @@ export function TaskFollowUpSection({
     onSteerFollowUp: handleSteerComposerSubmit,
     onQueueError: setFollowUpError,
     onRestoreFailedQueueDraft: handleRestoreFailedQueueDraft,
+    onOpenMcpTray: handleOpenMcpTray,
   });
 
   const { handleEditorChange } = useSessionComposerEditorChange({
@@ -1310,22 +1316,40 @@ export function TaskFollowUpSection({
     ]
   );
 
+  const {
+    autoFailoverEnabled: providerAutoFailoverEnabled,
+    hasMultipleInstances: providerHasMultipleInstances,
+    options: providerInstanceOptions,
+    selectedInstanceId: providerSelectedInstanceId,
+    setAutoFailover: setProviderAutoFailover,
+    supportsAutoFailover: providerSupportsAutoFailover,
+  } = providerInstances;
+
   const providerInstanceConfig = useMemo<SessionProviderInstanceConfig | null>(
     () =>
-      providerInstances.hasMultipleInstances
+      providerHasMultipleInstances
         ? {
-            options: providerInstances.options,
-            selectedInstanceId: providerInstances.selectedInstanceId,
+            options: providerInstanceOptions,
+            selectedInstanceId: providerSelectedInstanceId,
             disabled: !isEditable,
             onSelectInstance: handleSelectProviderInstance,
+            autoFailoverEnabled: providerAutoFailoverEnabled,
+            onToggleAutoFailover: providerSupportsAutoFailover
+              ? (enabled) => {
+                  void setProviderAutoFailover(enabled);
+                }
+              : undefined,
           }
         : null,
     [
       handleSelectProviderInstance,
       isEditable,
-      providerInstances.hasMultipleInstances,
-      providerInstances.options,
-      providerInstances.selectedInstanceId,
+      providerAutoFailoverEnabled,
+      providerHasMultipleInstances,
+      providerInstanceOptions,
+      providerSelectedInstanceId,
+      providerSupportsAutoFailover,
+      setProviderAutoFailover,
     ]
   );
 
@@ -1462,6 +1486,8 @@ export function TaskFollowUpSection({
       clearComments={clearComments}
       workspaceIdValue={workspaceIdValue}
       hasDraft={hasDraft}
+      mcpTrayOpen={mcpTrayOpen}
+      onCloseMcpTray={handleCloseMcpTray}
       getLatestDraftValue={getLatestDraftValue}
       attachedImagePaths={attachedImagePaths}
       handleStashDraft={handleStashDraft}

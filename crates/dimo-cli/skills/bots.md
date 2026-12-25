@@ -42,7 +42,7 @@ Always pass `--json` for structured output. Coordinator-only commands return exi
 | `dimo bot create --name <n> [--agent <a>] [--model <m>] [--persona <text\|@file>]` | Create a Bot record. |
 | `dimo bot update <bot_id> [--name <n>] [--agent <a>] [--model <m>] [--status active\|paused\|archived]` | Update a Bot record. |
 | `dimo group list` / `dimo group get <group_id>` / `dimo group create --name <n>` / `dimo group update <group_id> [--name <n>]` | Manage multi-Bot GroupSpaces. |
-| `dimo space list [--space <id>]` / `dimo space read <id> [--since-seq <n>] [--limit <n>]` / `dimo space post <id> --message <text\|@file> [--to <nick>...]` | Collaborate across BotSpaces and GroupSpaces. |
+| `dimo space list [--space <id\|name>]` / `dimo space read <id\|name> [--since-seq <n>] [--limit <n>]` / `dimo space post <id\|name> --message <text\|@file> [--to <nick>...]` | Collaborate across BotSpaces (1v1 Bot-to-Bot DM) and GroupSpaces (including groups you are not a member of). |
 
 ## Common Pitfalls
 - Never pass plaintext API keys or passwords into `bot memory write`; SecretScanner rejects and redacts them.

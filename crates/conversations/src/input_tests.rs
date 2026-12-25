@@ -1488,3 +1488,175 @@ async fn submit_owner_guard_allows_bot_v2_migrated_and_unpinned_legacy_conversat
         Err(ConversationInputControlError::ContinuationNotAllowed)
     ));
 }
+
+#[tokio::test]
+async fn converted_delayed_input_promotes_to_queued_preserving_payload_and_on_done_session() {
+    let pool = setup_pool().await;
+    let conversation_id = Uuid::new_v4();
+    let workspace_id = Uuid::new_v4();
+    ConversationRecord::create(
+        &pool,
+        conversation_id,
+        CreateConversationRecord {
+            workspace_id,
+            task_id: None,
+            title: None,
+            initial_prompt: None,
+            status: None,
+            executor: Some("codex"),
+        },
+    )
+    .await
+    .expect("create conversation");
+    sqlx::query("UPDATE sessions SET status = 'inprogress', agent_id = 'codex' WHERE id = ?")
+        .bind(conversation_id)
+        .execute(&pool)
+        .await
+        .expect("set session active");
+    let control = ConversationInputControl::new(pool.clone());
+
+    let mut rich_payload = payload("check deployment");
+    rich_payload.workspace_id = workspace_id;
+    rich_payload.display_text = Some("Check @deploy.yml".to_string());
+    rich_payload.images = vec!["img-1.png".to_string()];
+    rich_payload.mode_override = Some("plan".to_string());
+    rich_payload.file_refs = vec![agents::ConversationFileRef {
+        path: "deploy.yml".to_string(),
+        start_line: Some(1),
+        end_line: Some(10),
+    }];
+
+    let queued = control
+        .submit(SubmitConversationInput {
+            conversation_id,
+            operation_id: Uuid::new_v4(),
+            payload: rich_payload.clone(),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit queued input");
+
+    let convert_op_id = Uuid::new_v4();
+    let converted = control
+        .update(UpdateConversationInput {
+            conversation_id,
+            input_id: queued.id,
+            operation_id: convert_op_id,
+            expected_revision: queued.revision,
+            payload: rich_payload.clone(),
+            delay_seconds: Some(60),
+        })
+        .await
+        .expect("convert queued input to delayed");
+    assert_eq!(converted.status, ConversationInputStatus::Scheduled);
+
+    // Even if the user viewed the finished turn (setting session status to `done`)
+    // before the timer fires, a user delayed message must still promote.
+    sqlx::query("UPDATE sessions SET status = 'done' WHERE id = ?")
+        .bind(conversation_id)
+        .execute(&pool)
+        .await
+        .expect("mark session done");
+
+    sqlx::query(
+        "UPDATE conversation_delayed_inputs SET deliver_at = '2000-01-01T00:00:00.000Z' WHERE id = ?",
+    )
+    .bind(queued.id.to_string())
+    .execute(&pool)
+    .await
+    .expect("make delayed input due");
+
+    let promoted_count = crate::collaboration::promote_due_delayed_inputs(&pool)
+        .await
+        .expect("promote due delayed inputs");
+    assert_eq!(promoted_count, 1);
+
+    // Re-running promotion is idempotent.
+    assert_eq!(
+        crate::collaboration::promote_due_delayed_inputs(&pool)
+            .await
+            .expect("second promote"),
+        0
+    );
+
+    let delayed_status: String =
+        sqlx::query_scalar("SELECT status FROM conversation_delayed_inputs WHERE id = ?")
+            .bind(queued.id.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect("delayed status");
+    assert_eq!(delayed_status, "promoted");
+
+    let listed = control.list(conversation_id).await.expect("list inputs");
+    let active_queued: Vec<_> = listed
+        .into_iter()
+        .filter(|item| item.status == ConversationInputStatus::Queued)
+        .collect();
+    assert_eq!(active_queued.len(), 1);
+    assert_eq!(active_queued[0].payload.text, "check deployment");
+    assert_eq!(
+        active_queued[0].payload.display_text.as_deref(),
+        Some("Check @deploy.yml")
+    );
+    assert_eq!(active_queued[0].payload.images, vec!["img-1.png".to_string()]);
+    assert_eq!(active_queued[0].payload.mode_override.as_deref(), Some("plan"));
+    assert_eq!(
+        active_queued[0].payload.file_refs,
+        vec![agents::ConversationFileRef {
+            path: "deploy.yml".to_string(),
+            start_line: Some(1),
+            end_line: Some(10),
+        }]
+    );
+
+    // Simulate a pre-existing DB row whose delayed operation_id collided with
+    // the cancellation event's operation_id before the fix.
+    let legacy_queued = control
+        .submit(SubmitConversationInput {
+            conversation_id,
+            operation_id: Uuid::new_v4(),
+            payload: payload("legacy delayed"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit legacy queued");
+    let legacy_convert_op = Uuid::new_v4();
+    control
+        .update(UpdateConversationInput {
+            conversation_id,
+            input_id: legacy_queued.id,
+            operation_id: legacy_convert_op,
+            expected_revision: legacy_queued.revision,
+            payload: payload("legacy delayed"),
+            delay_seconds: Some(60),
+        })
+        .await
+        .expect("convert legacy queued");
+    sqlx::query(
+        "UPDATE conversation_delayed_inputs SET operation_id = ?, deliver_at = '2000-01-01T00:00:00.000Z' WHERE id = ?",
+    )
+    .bind(legacy_convert_op.to_string())
+    .bind(legacy_queued.id.to_string())
+    .execute(&pool)
+    .await
+    .expect("overwrite with colliding legacy operation_id");
+
+    let legacy_promoted = crate::collaboration::promote_due_delayed_inputs(&pool)
+        .await
+        .expect("promote colliding legacy row");
+    assert_eq!(legacy_promoted, 1);
+
+    let queued_after_legacy: Vec<_> = control
+        .list(conversation_id)
+        .await
+        .expect("list after legacy")
+        .into_iter()
+        .filter(|item| item.status == ConversationInputStatus::Queued)
+        .collect();
+    assert_eq!(queued_after_legacy.len(), 2);
+    assert!(
+        queued_after_legacy
+            .iter()
+            .any(|item| item.payload.text == "legacy delayed")
+    );
+}

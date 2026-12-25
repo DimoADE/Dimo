@@ -8,8 +8,13 @@ import { useRef, useEffect } from 'react';
 export function useDebouncedCallback<Args extends unknown[]>(
   callback: (...args: Args) => void,
   delay: number
-): { debounced: (...args: Args) => void; cancel: () => void } {
+): {
+  debounced: (...args: Args) => void;
+  cancel: () => void;
+  flush: () => void;
+} {
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingArgsRef = useRef<Args | null>(null);
   const callbackRef = useRef(callback);
   const delayRef = useRef(delay);
 
@@ -29,7 +34,9 @@ export function useDebouncedCallback<Args extends unknown[]>(
     return () => {
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
+      pendingArgsRef.current = null;
     };
   }, []);
 
@@ -38,8 +45,14 @@ export function useDebouncedCallback<Args extends unknown[]>(
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
     }
+    pendingArgsRef.current = args;
     timeoutRef.current = setTimeout(() => {
-      callbackRef.current(...args);
+      timeoutRef.current = null;
+      const latestArgs = pendingArgsRef.current;
+      pendingArgsRef.current = null;
+      if (latestArgs) {
+        callbackRef.current(...latestArgs);
+      }
     }, delayRef.current);
   });
 
@@ -49,7 +62,22 @@ export function useDebouncedCallback<Args extends unknown[]>(
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
+    pendingArgsRef.current = null;
   });
 
-  return { debounced: debouncedRef.current, cancel: cancelRef.current };
+  // Flush pending invocation immediately when leaving a view or switching target
+  const flushRef = useRef(() => {
+    if (!timeoutRef.current || !pendingArgsRef.current) return;
+    clearTimeout(timeoutRef.current);
+    timeoutRef.current = null;
+    const latestArgs = pendingArgsRef.current;
+    pendingArgsRef.current = null;
+    callbackRef.current(...latestArgs);
+  });
+
+  return {
+    debounced: debouncedRef.current,
+    cancel: cancelRef.current,
+    flush: flushRef.current,
+  };
 }

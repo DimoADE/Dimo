@@ -592,6 +592,75 @@ impl AgentConnectionManager {
             *shared_ws.lock().unwrap_or_else(|e| e.into_inner()) = workspace_id;
         }
     }
+}
+
+/// Snapshot of currently in-flight agent turns and background async tasks across
+/// all live connections, used by the desktop daemon to decide whether Electron
+/// should detach instead of terminating `dimo-server` on exit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveWorkSummary {
+    pub active_turns: usize,
+    pub active_async_tasks: usize,
+    pub live_connections: usize,
+}
+
+impl ActiveWorkSummary {
+    pub fn has_active_work(&self) -> bool {
+        self.active_turns > 0 || self.active_async_tasks > 0
+    }
+}
+
+impl AgentConnectionManager {
+    /// Returns a non-blocking count of live connections, active in-flight turns,
+    /// and non-terminal background async tasks.
+    pub async fn active_work_summary(&self) -> ActiveWorkSummary {
+        let connections = self.connections.lock().await;
+        let mut live_connections = 0usize;
+        let mut active_turns = 0usize;
+        let mut active_async_tasks = 0usize;
+        for connection in connections.values() {
+            if connection.task.is_finished() {
+                continue;
+            }
+            live_connections += 1;
+            let has_turn = !connection
+                .active_prompt
+                .try_lock()
+                .is_ok_and(|guard| guard.is_none())
+                || !connection
+                    .pending_session_id
+                    .try_lock()
+                    .is_ok_and(|guard| guard.is_none())
+                || !connection
+                    .pending_permissions
+                    .try_lock()
+                    .is_ok_and(|guard| guard.is_empty())
+                || !connection
+                    .pending_elicitations
+                    .try_lock()
+                    .is_ok_and(|guard| guard.is_empty());
+            if has_turn {
+                active_turns += 1;
+            }
+            if let Ok(controls) = connection.session_controls.try_read() {
+                for state in controls.values() {
+                    active_async_tasks += state
+                        .async_tasks
+                        .iter()
+                        .filter(|task| {
+                            !crate::async_tasks::async_task_state_is_terminal(&task.state)
+                        })
+                        .count();
+                }
+            }
+        }
+        ActiveWorkSummary {
+            active_turns,
+            active_async_tasks,
+            live_connections,
+        }
+    }
 
     /// Samples current slot and memory pressure signals without blocking on any
     /// per-connection async locks.
@@ -763,7 +832,9 @@ impl AgentConnectionManager {
                 let controls = candidate.session_controls.read().await;
                 if bound_sessions.iter().any(|session_id| {
                     controls.get(session_id).is_some_and(|state| {
-                        state.async_tasks.iter().any(|task| task.state == "running")
+                        state.async_tasks.iter().any(|task| {
+                            !crate::async_tasks::async_task_state_is_terminal(&task.state)
+                        })
                     })
                 }) {
                     continue;

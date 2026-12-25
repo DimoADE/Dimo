@@ -405,7 +405,9 @@ if (!gotLock) {
         // Mark sidecar as shutting down and start its graceful stop before
         // destroying windows so window `closed` handlers skip firing unawaited
         // `notifyWindowDestroyed` HTTP requests during exit.
-        const sidecarShutdown = sidecar.shutdown();
+        const sidecarShutdown = sidecar.shutdown({
+          detachIfBusy: !installingUpdate,
+        });
         toast?.destroy();
         chrome?.destroy();
         for (const win of windows?.allWindows() ?? []) {

@@ -1132,7 +1132,7 @@ export function IDELayout({
     effectiveActiveTab === 'workspace' && workspaceSidebarState.visible;
   const workspaceSidebar = showWorkspaceSidebar ? (
     <WorkspaceSidebar
-      key={projectKey}
+      projectKey={currentLayoutProject}
       side={workspaceSidebarState.side}
       width={
         workspaceSidebarState.side === 'left'
@@ -1184,159 +1184,161 @@ export function IDELayout({
           className={`workspace-stage-host workspace-stage-host-sidebar-${workspaceStageSidebarSide} relative flex min-h-0 flex-1 min-w-0 flex-col`}
           data-canvas-stage-active={isWorkspaceCanvasMode ? 'true' : undefined}
         >
-          <MobileDeviceConnectBanner />
-          <GithubStarPrompt />
-          {showZeroProjectStage ? <WorkspaceZeroProjectStage /> : null}
+          <ProjectLayoutScope>
+            <MobileDeviceConnectBanner />
+            <GithubStarPrompt />
+            {showZeroProjectStage ? <WorkspaceZeroProjectStage /> : null}
 
-          {hasProject && isDockviewMounted ? (
-            <SurfaceVisibilityProvider
-              visible={effectiveActiveTab === 'workspace'}
-            >
-              <div
-                className="min-h-0 flex-1"
-                style={
-                  effectiveActiveTab === 'workspace'
-                    ? undefined
-                    : { display: 'none' }
-                }
-                aria-hidden={effectiveActiveTab !== 'workspace'}
+            {hasProject && isDockviewMounted ? (
+              <SurfaceVisibilityProvider
+                visible={effectiveActiveTab === 'workspace'}
               >
                 <div
-                  ref={setDockviewHostNode}
-                  className={`tab-bar-drop-zone ${isTabBarDragOver ? 'is-drag-over' : ''}`}
-                  onDragOver={handleTabBarDragOver}
-                  onDragLeave={handleTabBarDragLeave}
-                  onDrop={handleTabBarDrop}
+                  className="min-h-0 flex-1"
+                  style={
+                    effectiveActiveTab === 'workspace'
+                      ? undefined
+                      : { display: 'none' }
+                  }
+                  aria-hidden={effectiveActiveTab !== 'workspace'}
                 >
-                  <DockviewReact
-                    components={panelComponents}
-                    defaultTabComponent={WorkspaceDockviewTab}
-                    leftHeaderActionsComponent={WorkspaceTabAddMenu}
-                    onReady={handleReady}
-                    className="dockview-theme-light dockview-theme-ayu"
-                    disableAutoResizing={true}
-                    disableFloatingGroups={true}
-                    dndEdges={DOCKVIEW_DND_EDGES}
-                  />
-                </div>
-              </div>
-            </SurfaceVisibilityProvider>
-          ) : null}
-
-          {isWorkspaceCanvasMode ? (
-            <div
-              className="kanban-overlay absolute top-0 bottom-0 z-30 min-w-0"
-              style={{
-                left: canvasStageInsets.left,
-                right: canvasStageInsets.right,
-                width: `calc(100% - ${canvasStageInsets.left + canvasStageInsets.right}px)`,
-              }}
-              data-testid="workspace-canvas-stage"
-            >
-              {canvasStageInsets.left > 0 ? (
-                <div
-                  aria-hidden="true"
-                  data-testid="workspace-canvas-sash-proxy-left"
-                  className="workspace-canvas-sash-proxy absolute top-0 bottom-0 -left-1 z-30 w-2 cursor-ew-resize"
-                  onPointerDown={(event) =>
-                    forwardCanvasBoundarySashPointerDown('left', event)
-                  }
-                />
-              ) : null}
-              {canvasStageInsets.right > 0 ? (
-                <div
-                  aria-hidden="true"
-                  data-testid="workspace-canvas-sash-proxy-right"
-                  className="workspace-canvas-sash-proxy absolute top-0 bottom-0 -right-1 z-30 w-2 cursor-ew-resize"
-                  onPointerDown={(event) =>
-                    forwardCanvasBoundarySashPointerDown('right', event)
-                  }
-                />
-              ) : null}
-              <ConversationErrorBoundary
-                resetKey={projectKey}
-                label="Workspace canvas failed to render"
-              >
-                <Suspense fallback={null}>
-                  <LazyWorkspaceCanvasStage
-                    presentation="canvas"
-                    workspaceStage
-                    zoneOrder={['list', 'monitor', 'session']}
-                  />
-                </Suspense>
-              </ConversationErrorBoundary>
-            </div>
-          ) : null}
-
-          {showStageCreationOverlay ? (
-            <WorkspaceStageCreationOverlay
-              canvasInsets={isWorkspaceCanvasMode ? canvasStageInsets : null}
-              enabled={isLayoutScopeReady}
-              apiRef={apiRef}
-              readyDockviewApi={readyDockviewApi}
-              dockviewRootRef={dockviewRootRef}
-              arrangement={arrangement}
-              isDockviewMounted={isDockviewMounted}
-              serializedLayout={serializedLayout}
-              hostRef={setStageCreationHostNode}
-            />
-          ) : null}
-
-          {hasProject ? (
-            <KeepAliveSurface
-              active={effectiveActiveTab === 'kanban'}
-              evictAfterMs={KANBAN_INACTIVE_EVICT_MS}
-              className="kanban-overlay absolute inset-0 z-30"
-            >
-              <Suspense
-                fallback={
-                  <div className="kanban-loading-state flex h-full w-full items-center justify-center p-6 text-sm">
-                    <div className="workspace-loading-panel flex items-center gap-3 px-4 py-3">
-                      <div className="h-4 w-4 animate-spin rounded-full border border-primary border-t-transparent" />
-                      <span>Loading Kanban...</span>
-                    </div>
+                  <div
+                    ref={setDockviewHostNode}
+                    className={`tab-bar-drop-zone ${isTabBarDragOver ? 'is-drag-over' : ''}`}
+                    onDragOver={handleTabBarDragOver}
+                    onDragLeave={handleTabBarDragLeave}
+                    onDrop={handleTabBarDrop}
+                  >
+                    <DockviewReact
+                      components={panelComponents}
+                      defaultTabComponent={WorkspaceDockviewTab}
+                      leftHeaderActionsComponent={WorkspaceTabAddMenu}
+                      onReady={handleReady}
+                      className="dockview-theme-light dockview-theme-ayu"
+                      disableAutoResizing={true}
+                      disableFloatingGroups={true}
+                      dndEdges={DOCKVIEW_DND_EDGES}
+                    />
                   </div>
-                }
-              >
-                <LazyKanbanBoard />
-              </Suspense>
-            </KeepAliveSurface>
-          ) : null}
+                </div>
+              </SurfaceVisibilityProvider>
+            ) : null}
 
-          {ActiveSdkTabComponent ? (
-            <div className="kanban-overlay absolute inset-0 z-30">
-              <PluginBoundary
-                key={
-                  activeSdkTabView?.id ??
-                  activeSdkTabView?.pluginId ??
-                  'sdk-tab'
-                }
-                pluginId={
-                  activeSdkTabView?.pluginId ??
-                  activeSdkTabView?.id ??
-                  'sdk-tab'
-                }
-                slot="app.tab"
+            {isWorkspaceCanvasMode ? (
+              <div
+                className="kanban-overlay absolute top-0 bottom-0 z-30 min-w-0"
+                style={{
+                  left: canvasStageInsets.left,
+                  right: canvasStageInsets.right,
+                  width: `calc(100% - ${canvasStageInsets.left + canvasStageInsets.right}px)`,
+                }}
+                data-testid="workspace-canvas-stage"
               >
-                <ActiveSdkTabComponent
+                {canvasStageInsets.left > 0 ? (
+                  <div
+                    aria-hidden="true"
+                    data-testid="workspace-canvas-sash-proxy-left"
+                    className="workspace-canvas-sash-proxy absolute top-0 bottom-0 -left-1 z-30 w-2 cursor-ew-resize"
+                    onPointerDown={(event) =>
+                      forwardCanvasBoundarySashPointerDown('left', event)
+                    }
+                  />
+                ) : null}
+                {canvasStageInsets.right > 0 ? (
+                  <div
+                    aria-hidden="true"
+                    data-testid="workspace-canvas-sash-proxy-right"
+                    className="workspace-canvas-sash-proxy absolute top-0 bottom-0 -right-1 z-30 w-2 cursor-ew-resize"
+                    onPointerDown={(event) =>
+                      forwardCanvasBoundarySashPointerDown('right', event)
+                    }
+                  />
+                ) : null}
+                <ConversationErrorBoundary
+                  resetKey={projectKey}
+                  label="Workspace canvas failed to render"
+                >
+                  <Suspense fallback={null}>
+                    <LazyWorkspaceCanvasStage
+                      presentation="canvas"
+                      workspaceStage
+                      zoneOrder={['list', 'monitor', 'session']}
+                    />
+                  </Suspense>
+                </ConversationErrorBoundary>
+              </div>
+            ) : null}
+
+            {showStageCreationOverlay ? (
+              <WorkspaceStageCreationOverlay
+                canvasInsets={isWorkspaceCanvasMode ? canvasStageInsets : null}
+                enabled={isLayoutScopeReady}
+                apiRef={apiRef}
+                readyDockviewApi={readyDockviewApi}
+                dockviewRootRef={dockviewRootRef}
+                arrangement={arrangement}
+                isDockviewMounted={isDockviewMounted}
+                serializedLayout={serializedLayout}
+                hostRef={setStageCreationHostNode}
+              />
+            ) : null}
+
+            {hasProject ? (
+              <KeepAliveSurface
+                active={effectiveActiveTab === 'kanban'}
+                evictAfterMs={KANBAN_INACTIVE_EVICT_MS}
+                className="kanban-overlay absolute inset-0 z-30"
+              >
+                <Suspense
+                  fallback={
+                    <div className="kanban-loading-state flex h-full w-full items-center justify-center p-6 text-sm">
+                      <div className="workspace-loading-panel flex items-center gap-3 px-4 py-3">
+                        <div className="h-4 w-4 animate-spin rounded-full border border-primary border-t-transparent" />
+                        <span>Loading Kanban...</span>
+                      </div>
+                    </div>
+                  }
+                >
+                  <LazyKanbanBoard />
+                </Suspense>
+              </KeepAliveSurface>
+            ) : null}
+
+            {ActiveSdkTabComponent ? (
+              <div className="kanban-overlay absolute inset-0 z-30">
+                <PluginBoundary
+                  key={
+                    activeSdkTabView?.id ??
+                    activeSdkTabView?.pluginId ??
+                    'sdk-tab'
+                  }
+                  pluginId={
+                    activeSdkTabView?.pluginId ??
+                    activeSdkTabView?.id ??
+                    'sdk-tab'
+                  }
+                  slot="app.tab"
+                >
+                  <ActiveSdkTabComponent
+                    workspaceId={surfaceWorkspaceId}
+                    projectId={projectId ?? null}
+                  />
+                </PluginBoundary>
+              </div>
+            ) : null}
+
+            {activePluginTab ? (
+              <div className="kanban-overlay absolute inset-0 z-30">
+                <PluginRemoteView
+                  item={activePluginTab}
+                  slot="app.tab"
+                  enabled
                   workspaceId={surfaceWorkspaceId}
                   projectId={projectId ?? null}
                 />
-              </PluginBoundary>
-            </div>
-          ) : null}
-
-          {activePluginTab ? (
-            <div className="kanban-overlay absolute inset-0 z-30">
-              <PluginRemoteView
-                item={activePluginTab}
-                slot="app.tab"
-                enabled
-                workspaceId={surfaceWorkspaceId}
-                projectId={projectId ?? null}
-              />
-            </div>
-          ) : null}
+              </div>
+            ) : null}
+          </ProjectLayoutScope>
         </div>
       </RightPanelSlotContext.Provider>
     </div>
@@ -1358,7 +1360,7 @@ export function IDELayout({
         </div>
       )}
 
-      <ProjectLayoutScope>{layoutBody}</ProjectLayoutScope>
+      {layoutBody}
 
       {hasProject && rightPanelContent && sessionContentHost ? (
         <RightPanelSlotContext.Provider value={sessionPlacement}>

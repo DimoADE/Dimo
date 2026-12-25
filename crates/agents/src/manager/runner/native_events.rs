@@ -487,14 +487,9 @@ impl AgentConnectionRunner {
                                         .find(|opt| opt.id == option_id)
                                         .map(|opt| opt.kind.is_allow())
                                         .unwrap_or_else(|| {
-                                            matches!(
-                                                option_id.as_str(),
-                                                "allow"
-                                                    | "allow_once"
-                                                    | "allow_always"
-                                                    | "accept"
-                                                    | "acceptForSession"
-                                            ) || option_id.contains("allow")
+                                            crate::permissions::is_allow_permission_option_id(
+                                                &option_id,
+                                            )
                                         });
                                     (is_allow, Some(option_id))
                                 }
@@ -1127,10 +1122,7 @@ impl AgentConnectionRunner {
         } else {
             let (approved, option_id) = match response {
                 AgentPermissionResponse::Selected { option_id, .. } => {
-                    let is_allow = matches!(
-                        option_id.as_str(),
-                        "allow" | "allow_once" | "allow_always" | "accept" | "acceptForSession"
-                    ) || option_id.contains("allow");
+                    let is_allow = crate::permissions::is_allow_permission_option_id(&option_id);
                     (is_allow, Some(option_id))
                 }
                 AgentPermissionResponse::Cancelled => (false, None),

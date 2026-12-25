@@ -117,7 +117,10 @@ fn format_command_prefix(tokens: &[&str]) -> String {
         .join(" ")
 }
 
-pub(crate) fn command_approval_options(params: &Value) -> Vec<AgentPermissionOption> {
+fn codex_decision_options(
+    params: &Value,
+    allow_execpolicy_amendment: bool,
+) -> Vec<AgentPermissionOption> {
     let Some(decisions) = params.get("availableDecisions").and_then(Value::as_array) else {
         return codex_approval_options();
     };
@@ -137,6 +140,9 @@ pub(crate) fn command_approval_options(params: &Value) -> Vec<AgentPermissionOpt
                 }
                 return defaults.iter().find(|option| option.id == id).cloned();
             }
+            if !allow_execpolicy_amendment {
+                return None;
+            }
             let tokens = execpolicy_amendment_prefix(value)?;
             Some(AgentPermissionOption {
                 id: format!("{CODEX_COMMAND_PREFIX_OPTION_PREFIX}{index}"),
@@ -153,6 +159,14 @@ pub(crate) fn command_approval_options(params: &Value) -> Vec<AgentPermissionOpt
     }
 }
 
+pub(crate) fn command_approval_options(params: &Value) -> Vec<AgentPermissionOption> {
+    codex_decision_options(params, true)
+}
+
+pub(crate) fn file_change_approval_options(params: &Value) -> Vec<AgentPermissionOption> {
+    codex_decision_options(params, false)
+}
+
 pub fn default_codex_models() -> Vec<EngineModelInfo> {
     vec![
         EngineModelInfo {
@@ -160,26 +174,176 @@ pub fn default_codex_models() -> Vec<EngineModelInfo> {
             label: "GPT-5.4".to_string(),
             description: Some("Flagship coding and reasoning model".to_string()),
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "gpt-5.3-codex".to_string(),
             label: "GPT-5.3 Codex".to_string(),
             description: Some("Specialized agentic software engineering".to_string()),
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "gpt-5.4-mini".to_string(),
             label: "GPT-5.4 Mini".to_string(),
             description: Some("Fast low-latency coding model".to_string()),
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "o3".to_string(),
             label: "o3".to_string(),
             description: Some("Deep analytical reasoning".to_string()),
             is_default: false,
+            ..Default::default()
         },
     ]
+}
+
+fn codex_effort_label(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "none" => "None".to_string(),
+        "minimal" => "Minimal".to_string(),
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        "xhigh" => "Extra High".to_string(),
+        "max" => "Max".to_string(),
+        "ultra" => "Ultra".to_string(),
+        "persistent" => "Persistent".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => value.to_string(),
+            }
+        }
+    }
+}
+
+fn parse_codex_supported_efforts(item: &Value) -> Vec<EngineSelectChoice> {
+    let Some(entries) = item
+        .get("supportedReasoningEfforts")
+        .or_else(|| item.get("supported_reasoning_efforts"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<EngineSelectChoice> = Vec::new();
+    for entry in entries {
+        let (id, description) = if let Some(raw) = entry.as_str() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            (trimmed.to_string(), None)
+        } else {
+            let Some(id) = str_any(
+                entry,
+                &["reasoningEffort", "reasoning_effort", "value", "id"],
+            ) else {
+                continue;
+            };
+            let description = str_any(entry, &["description"]);
+            (id, description)
+        };
+        if out.iter().any(|existing| existing.id == id) {
+            continue;
+        }
+        let label = codex_effort_label(&id);
+        out.push(EngineSelectChoice {
+            id,
+            label,
+            description,
+        });
+    }
+    out
+}
+
+fn codex_service_tier_label(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "default" | "standard" => "Standard".to_string(),
+        "fast" => "Fast".to_string(),
+        "ultrafast" | "ultra_fast" | "ultra-fast" => "Ultrafast".to_string(),
+        "priority" => "Priority".to_string(),
+        "flex" => "Flex".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => value.to_string(),
+            }
+        }
+    }
+}
+
+fn parse_codex_service_tiers(item: &Value) -> Vec<EngineSelectChoice> {
+    let mut out: Vec<EngineSelectChoice> = Vec::new();
+    if let Some(modern) = item
+        .get("serviceTiers")
+        .or_else(|| item.get("service_tiers"))
+        .and_then(Value::as_array)
+        && !modern.is_empty()
+    {
+        for entry in modern {
+            let (id, label, description) = if let Some(raw) = entry.as_str() {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                (trimmed.to_string(), codex_service_tier_label(trimmed), None)
+            } else {
+                let Some(id) = str_any(entry, &["id", "value", "tier"]) else {
+                    continue;
+                };
+                let label = str_any(entry, &["name", "label", "displayName"])
+                    .unwrap_or_else(|| codex_service_tier_label(&id));
+                let description = str_any(entry, &["description"]);
+                (id, label, description)
+            };
+            if !out.iter().any(|existing| existing.id == id) {
+                out.push(EngineSelectChoice {
+                    id,
+                    label,
+                    description,
+                });
+            }
+        }
+    } else if let Some(legacy) = item
+        .get("additionalSpeedTiers")
+        .or_else(|| item.get("additional_speed_tiers"))
+        .and_then(Value::as_array)
+        && !legacy.is_empty()
+    {
+        for entry in legacy {
+            let Some(raw) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if !out.iter().any(|existing| existing.id == raw) {
+                out.push(EngineSelectChoice {
+                    id: raw.to_string(),
+                    label: codex_service_tier_label(raw),
+                    description: None,
+                });
+            }
+        }
+    }
+
+    if !out.is_empty() && !out.iter().any(|choice| choice.id.eq_ignore_ascii_case("default")) {
+        out.insert(
+            0,
+            EngineSelectChoice {
+                id: "default".to_string(),
+                label: "Standard".to_string(),
+                description: None,
+            },
+        );
+    }
+    out
+}
+
+pub(crate) fn codex_models_next_cursor(result: &Value) -> Option<String> {
+    str_any(result, &["nextCursor", "next_cursor"])
 }
 
 pub(crate) fn parse_codex_models_response(result: &Value) -> Vec<EngineModelInfo> {
@@ -212,11 +376,20 @@ pub(crate) fn parse_codex_models_response(result: &Value) -> Vec<EngineModelInfo
         }
         let label = str_any(item, &["displayName", "title", "name"]).unwrap_or_else(|| id.clone());
         let description = str_any(item, &["description"]);
+        let supported_efforts = parse_codex_supported_efforts(item);
+        let default_effort = str_any(item, &["defaultReasoningEffort", "default_reasoning_effort"]);
+        let service_tiers = parse_codex_service_tiers(item);
+        let default_service_tier =
+            str_any(item, &["defaultServiceTier", "default_service_tier"]);
         out.push(EngineModelInfo {
             id,
             label,
             description,
             is_default,
+            supported_efforts,
+            default_effort,
+            service_tiers,
+            default_service_tier,
         });
     }
     out
@@ -452,7 +625,7 @@ pub fn parse_codex_server_request(
                 options: if default_tool == "commandExecution" {
                     command_approval_options(params)
                 } else {
-                    codex_approval_options()
+                    file_change_approval_options(params)
                 },
             };
             Some((permission_id, record, event))
@@ -792,6 +965,79 @@ fn parse_codex_usage_event(
         is_turn_summary,
         model: nested_or_str(params, "turn", "model", "model"),
     })
+}
+
+#[cfg(test)]
+mod codex_model_effort_tests {
+    use super::*;
+
+    #[test]
+    fn parse_codex_models_response_extracts_supported_efforts_and_cursor() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "gpt-5.6-sol",
+                    "displayName": "GPT-5.6 Sol",
+                    "isDefault": true,
+                    "defaultReasoningEffort": "high",
+                    "supportedReasoningEfforts": [
+                        { "reasoningEffort": "low", "description": "Fast" },
+                        { "reasoningEffort": "medium" },
+                        { "reasoningEffort": "high" },
+                        { "reasoningEffort": "xhigh" },
+                        { "reasoningEffort": "max", "description": "Deepest standard" },
+                        { "reasoningEffort": "ultra", "description": "Maximum compute" },
+                        { "reasoningEffort": "persistent", "description": "Long-horizon persistence" }
+                    ],
+                    "serviceTiers": [
+                        { "id": "fast", "name": "Fast" },
+                        { "id": "ultrafast", "name": "Ultrafast", "description": "Lowest latency" }
+                    ],
+                    "defaultServiceTier": "fast"
+                }
+            ],
+            "nextCursor": "page-2"
+        });
+        let models = parse_codex_models_response(&payload);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gpt-5.6-sol");
+        assert_eq!(models[0].default_effort.as_deref(), Some("high"));
+        assert_eq!(models[0].default_service_tier.as_deref(), Some("fast"));
+        let pairs: Vec<(&str, &str)> = models[0]
+            .supported_efforts
+            .iter()
+            .map(|c| (c.id.as_str(), c.label.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+                ("xhigh", "Extra High"),
+                ("max", "Max"),
+                ("ultra", "Ultra"),
+                ("persistent", "Persistent"),
+            ]
+        );
+        let tiers: Vec<(&str, &str)> = models[0]
+            .service_tiers
+            .iter()
+            .map(|c| (c.id.as_str(), c.label.as_str()))
+            .collect();
+        assert_eq!(
+            tiers,
+            vec![
+                ("default", "Standard"),
+                ("fast", "Fast"),
+                ("ultrafast", "Ultrafast"),
+            ]
+        );
+        assert_eq!(
+            codex_models_next_cursor(&payload).as_deref(),
+            Some("page-2")
+        );
+    }
 }
 
 

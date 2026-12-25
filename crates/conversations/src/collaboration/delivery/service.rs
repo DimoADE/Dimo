@@ -210,7 +210,50 @@ pub(crate) async fn deliver_text(
     principal: Value,
     delivery: &DeliveryContext,
 ) -> Result<SendReceipt, CollaborationError> {
-    let digest = digest_text(text);
+    let agent_raw = target.agent_id.clone().ok_or_else(|| {
+        CollaborationError::new("conversation_missing_agent", "conversation has no agent")
+    })?;
+    let agent_id = AgentId::parse(&agent_raw).map_err(|error| {
+        CollaborationError::new("conversation_control_failed", error.to_string())
+    })?;
+    deliver_payload(
+        pool,
+        conversation_id,
+        operation_id,
+        ConversationInputPayload {
+            continuation_policy: None,
+            expected_binding_revision: None,
+            agent_id,
+            workspace_id: target.workspace_id,
+            executor_profile_id: None,
+            text: text.to_string(),
+            display_text,
+            images: Vec::new(),
+            mode_override: None,
+            config_overrides: Vec::new(),
+            workflow_refs: Vec::new(),
+            file_refs: Vec::new(),
+            internal_prompt_contributions: Vec::new(),
+            collaboration_origin,
+            provider_instance_id: None,
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
+        },
+        principal,
+        delivery,
+    )
+    .await
+}
+
+pub(crate) async fn deliver_payload(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+    operation_id: Uuid,
+    payload: ConversationInputPayload,
+    principal: Value,
+    delivery: &DeliveryContext,
+) -> Result<SendReceipt, CollaborationError> {
+    let digest = digest_text(&payload.text);
     let principal_key = principal.to_string();
     let conversation_key = conversation_id.to_string();
     let operation_key = operation_id.to_string();
@@ -246,19 +289,16 @@ pub(crate) async fn deliver_text(
         }
         return Err(delivery_in_progress());
     }
-    let agent_raw = target.agent_id.clone().ok_or_else(|| {
-        CollaborationError::new("conversation_missing_agent", "conversation has no agent")
-    })?;
-    let agent_id = AgentId::parse(&agent_raw).map_err(|error| {
-        CollaborationError::new("conversation_control_failed", error.to_string())
-    })?;
     let inputs = match &delivery.publisher {
         Some(publisher) => {
             ConversationInputControl::with_publisher(pool.clone(), publisher.clone())
         }
         None => ConversationInputControl::new(pool.clone()),
     };
-    let is_user_sender = collaboration_origin
+    let steer_text = payload.text.clone();
+    let steer_display_text = payload.display_text.clone();
+    let is_user_sender = payload
+        .collaboration_origin
         .as_ref()
         .is_some_and(|origin| origin.sender_kind == "user")
         || principal.get("kind").and_then(|value| value.as_str())
@@ -267,25 +307,7 @@ pub(crate) async fn deliver_text(
         .submit(SubmitConversationInput {
             conversation_id,
             operation_id,
-            payload: ConversationInputPayload {
-                continuation_policy: None,
-                expected_binding_revision: None,
-                agent_id,
-                workspace_id: target.workspace_id,
-                executor_profile_id: None,
-                text: text.to_string(),
-                display_text: display_text.clone(),
-                images: Vec::new(),
-                mode_override: None,
-                config_overrides: Vec::new(),
-                workflow_refs: Vec::new(),
-                file_refs: Vec::new(),
-                internal_prompt_contributions: Vec::new(),
-                collaboration_origin,
-                provider_instance_id: None,
-                visibility: agents::ConversationInputVisibility::User,
-                internal_event_kind: None,
-            },
+            payload,
             principal: principal.clone(),
         })
         .await
@@ -310,8 +332,8 @@ pub(crate) async fn deliver_text(
                 conversation_id,
                 operation_id: Uuid::new_v5(&operation_id, b"collaboration-insert-steer"),
                 expected_turn_id: active,
-                text: text.to_string(),
-                display_text,
+                text: steer_text,
+                display_text: steer_display_text,
                 principal,
                 promoted_input_id: Some(submitted.id),
                 promoted_input_expected_revision: Some(submitted.revision),

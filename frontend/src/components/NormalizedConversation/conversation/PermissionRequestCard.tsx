@@ -28,14 +28,17 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui/toast';
 import { getErrorMessage } from '@/lib/modals';
 import { cn } from '@/lib/utils';
 import {
-  resolveCommandPrefixOptions,
+  hasAllowAlwaysOption,
+  resolveEngineScopedAllowOptions,
   resolvePermissionAllowOption,
+  type EngineScopedAllowOption,
   type PermissionAllowScope,
 } from './permissionRequestPresentation';
 
@@ -226,7 +229,8 @@ export function PermissionRequestCard({
   const permissionType = permissionTypeFor(detail.kind);
   const PermissionTypeIcon = permissionType.icon;
   const primaryAllow = resolvePermissionAllowOption(options, 'once');
-  const commandPrefixOptions = resolveCommandPrefixOptions(options);
+  const engineScopedOptions = resolveEngineScopedAllowOptions(options);
+  const hasNativeAllowAlways = hasAllowAlwaysOption(options);
   const rejectOption =
     options.find((option) => option.kind === 'reject_once') ??
     options.find((option) => option.kind === 'reject_always');
@@ -235,9 +239,26 @@ export function PermissionRequestCard({
     label: string;
   }> = [
     { scope: 'once', label: t('permissionRequestCard.allowOnce') },
-    { scope: 'session', label: t('permissionRequestCard.allowSession') },
+    {
+      scope: 'session',
+      label: hasNativeAllowAlways
+        ? t('permissionRequestCard.allowSession')
+        : t('permissionRequestCard.allowAllSession'),
+    },
     { scope: 'always', label: t('permissionRequestCard.allowAlways') },
   ];
+  const engineScopedLabel = (scoped: EngineScopedAllowOption): string => {
+    switch (scoped.kind) {
+      case 'command_prefix':
+        return t('permissionRequestCard.allowCommandPrefix');
+      case 'tool_session':
+        return t('permissionRequestCard.allowToolSession');
+      case 'tool_always':
+        return t('permissionRequestCard.allowToolAlways');
+      case 'custom':
+        return scoped.option.label;
+    }
+  };
 
   const primaryTitle =
     detail.heading ?? detail.subtitle ?? t('permissionRequestCard.title');
@@ -512,33 +533,38 @@ export function PermissionRequestCard({
                         );
                         if (
                           scope !== 'once' ||
-                          commandPrefixOptions.length === 0
+                          engineScopedOptions.length === 0
                         ) {
                           return [scopeItem];
                         }
                         return [
                           scopeItem,
-                          ...commandPrefixOptions.map((prefixOption) => (
+                          ...engineScopedOptions.map((scoped) => (
                             <DropdownMenuItem
-                              key={prefixOption.id}
+                              key={scoped.option.id}
                               disabled={isBusy}
                               className="px-2.5 py-2"
-                              onSelect={() => respondWithOption(prefixOption)}
+                              onSelect={() => respondWithOption(scoped.option)}
                             >
-                              <span className="flex min-w-0 flex-col gap-0.5">
-                                <span>
-                                  {t(
-                                    'permissionRequestCard.allowCommandPrefix'
+                              {scoped.option.description ? (
+                                <span className="flex min-w-0 flex-col gap-0.5">
+                                  <span>{engineScopedLabel(scoped)}</span>
+                                  {scoped.kind === 'command_prefix' ? (
+                                    <code className="block break-all font-mono text-[11px] text-muted-foreground">
+                                      {scoped.option.description}
+                                    </code>
+                                  ) : (
+                                    <span className="block break-words text-[11px] text-muted-foreground">
+                                      {scoped.option.description}
+                                    </span>
                                   )}
                                 </span>
-                                {prefixOption.description ? (
-                                  <code className="block break-all font-mono text-[11px] text-muted-foreground">
-                                    {prefixOption.description}
-                                  </code>
-                                ) : null}
-                              </span>
+                              ) : (
+                                engineScopedLabel(scoped)
+                              )}
                             </DropdownMenuItem>
                           )),
+                          <DropdownMenuSeparator key="scoped-host-separator" />,
                         ];
                       })}
                     </DropdownMenuContent>

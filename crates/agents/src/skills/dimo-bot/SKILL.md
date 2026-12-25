@@ -61,6 +61,7 @@ Invoke all Dimo capabilities via the native `dimo` CLI with `--json` (use `@file
 | **Workers** | `dimo worker batch-dispatch` | `--file <spec.json\|->` (`{ "workers": [...] }` or JSON array) |
 | **Workers** | `dimo worker inspect` / `steer` / `respond` / `cancel` | `inspect <id>`; `steer <id> --message <text\|@file>`; `respond <id> --payload <json\|@file>`; `cancel <id> [--reason <text>]` |
 | **Handoffs** | `dimo worker transfer` / `dimo session hand-to-bot` | `worker transfer <run_id> --to-bot <bot_id> [--note <text\|@file>]`; `session hand-to-bot <conv_id> --bot <bot_id> [--title <t>] [--note <text\|@file>]` |
+| **Spaces** | `dimo space list\|read\|post` | Cross-Bot 1v1 DM and cross-GroupSpace messaging (works even for groups this Bot is not a member of): `space list [<id\|name>]`, `space read <id\|name> [--since-seq <n>] [--limit <n>]`, `space post <id\|name> --message <text\|@file> [--to <member>...] [--delay-seconds <n>]` |
 | **Topology** | `dimo env topology` | optional `--include-offline`, `--include-unavailable` |
 | **Connectors** | `dimo bot offer` | `--provider`, `--reason`; optional `--kind` (`mcp_server`\|`im_channel`\|`pulse_source`), `--binding`, `--allow-tool` (repeatable), `--inheritable`, `--account` |
 | **Google Setup** | `dimo bot google-setup <action>` | `<action>`: `status`\|`start`\|`step`\|`need-user`\|`set`\|`check`\|`stop`; optional `--step`, `--status`, `--note`, `--account`, `--accounts`, `--kind`, `--service`, `--project-id`, `--browser-page-id`, `--new-app`, `--error` |

@@ -787,4 +787,348 @@ describe('accountHostConfigs', () => {
     expect(third[0]?.agents).toHaveLength(2);
     expect(saveCloudSpy).not.toHaveBeenCalled();
   });
+
+  it('prunes non-current hosts deleted on the cloud instead of re-uploading them, and never overwrites other cloud hosts with stale local copies', async () => {
+    const staleLocalHostSnapshot: AccountHostConfigSnapshot = {
+      schemaVersion: 1,
+      accountKey: 'xielinge',
+      hostId: 'host:legacy-duplicate-local-host',
+      hostName: 'Local Host',
+      kind: 'local',
+      osType: 'Windows',
+      osArch: 'x86_64',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+      fingerprint: 'v1_legacy_local',
+      dimoSettings: {
+        userConfig: { theme: ThemeMode.DARK },
+        frontendPreferences: {},
+      },
+      agents: [],
+    };
+    const staleCachedMacSnapshot: AccountHostConfigSnapshot = {
+      schemaVersion: 1,
+      accountKey: 'xielinge',
+      hostId: 'host:macbook-air',
+      hostName: 'MacBook Air (stale local)',
+      kind: 'local',
+      osType: 'macOS',
+      osArch: 'aarch64',
+      updatedAt: '2026-11-25T12:00:00.000Z',
+      fingerprint: 'v1_mac_stale',
+      dimoSettings: {
+        userConfig: { theme: ThemeMode.DARK },
+        frontendPreferences: {},
+      },
+      agents: [],
+    };
+    const authoritativeCloudMacSnapshot: AccountHostConfigSnapshot = {
+      ...staleCachedMacSnapshot,
+      hostName: 'MacBook Air',
+      updatedAt: '2026-11-24T12:00:00.000Z',
+      fingerprint: 'v1_mac_cloud',
+      dimoSettings: {
+        userConfig: { theme: ThemeMode.LIGHT },
+        frontendPreferences: {},
+      },
+    };
+
+    window.localStorage.setItem(
+      ACCOUNT_HOST_CONFIGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        accounts: {
+          xielinge: {
+            hosts: {
+              [staleLocalHostSnapshot.hostId]: staleLocalHostSnapshot,
+              [staleCachedMacSnapshot.hostId]: staleCachedMacSnapshot,
+            },
+            deleted: {},
+          },
+        },
+      })
+    );
+
+    vi.spyOn(webServiceApi, 'getStatus').mockResolvedValue({
+      running: true,
+      port: 17891,
+      address: '127.0.0.1:17891',
+      token_configured: true,
+      started_at: '2026-11-24T00:00:00Z',
+      message: null,
+      host_id: 'current-pc-uuid',
+      host_name: 'MY-DESKTOP',
+    });
+    vi.spyOn(configApi, 'getConfig').mockResolvedValue({
+      config: makeConfig(),
+      environment: makeEnvironment({
+        os_type: 'Windows',
+        os_architecture: 'x86_64',
+      }),
+      capabilities: {},
+      executors: {},
+    });
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([
+      makeAgent('CLAUDE_CODE', 'Claude Code', true, 0),
+    ]);
+
+    // Cloud no longer has `host:legacy-duplicate-local-host` (deleted on dimo-ai.com/account/security)
+    vi.spyOn(accountApi, 'listHostConfigs').mockResolvedValue({
+      hosts: [authoritativeCloudMacSnapshot],
+    });
+    const saveCloudSpy = vi
+      .spyOn(accountApi, 'saveHostConfig')
+      .mockResolvedValue({ ok: true });
+
+    const first = await syncAccountHostConfigs(testUser);
+
+    // First-time registration pushes ONLY the current host, never the deleted or remote host
+    expect(saveCloudSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (saveCloudSpy.mock.calls[0]?.[0] as AccountHostConfigSnapshot)?.hostId
+    ).toBe('host:current-pc-uuid');
+
+    // Deleted host is pruned from returned list and persisted localStorage; cloud copy wins for MacBook
+    expect(first.map((item) => item.hostId)).toEqual([
+      'host:current-pc-uuid',
+      'host:macbook-air',
+    ]);
+    expect(first[1]?.hostName).toBe('MacBook Air');
+    expect(first[1]?.dimoSettings.userConfig.theme).toBe(ThemeMode.LIGHT);
+
+    const persistedRaw = window.localStorage.getItem(
+      ACCOUNT_HOST_CONFIGS_STORAGE_KEY
+    );
+    expect(persistedRaw).toBeTruthy();
+    const persisted = JSON.parse(persistedRaw!) as {
+      accounts: Record<string, { hosts: Record<string, unknown> }>;
+    };
+    expect(
+      Object.keys(persisted.accounts.xielinge?.hosts ?? {}).sort()
+    ).toEqual(['host:current-pc-uuid', 'host:macbook-air']);
+
+    // Subsequent sync (e.g. window focus) must not re-upload anything
+    saveCloudSpy.mockClear();
+    const second = await syncAccountHostConfigs(testUser);
+    expect(second.map((item) => item.hostId)).toEqual([
+      'host:current-pc-uuid',
+      'host:macbook-air',
+    ]);
+    expect(saveCloudSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves cached non-current hosts when cloud fetch fails (offline safety) and syncs offline local edits once back online', async () => {
+    const cachedMacSnapshot: AccountHostConfigSnapshot = {
+      schemaVersion: 1,
+      accountKey: 'xielinge',
+      hostId: 'host:mac-studio',
+      hostName: 'Mac Studio',
+      kind: 'local',
+      osType: 'macOS',
+      osArch: 'aarch64',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+      fingerprint: 'v1_mac_studio',
+      dimoSettings: {
+        userConfig: { theme: ThemeMode.LIGHT },
+        frontendPreferences: {},
+      },
+      agents: [],
+    };
+    const initialCloudCurrent: AccountHostConfigSnapshot = {
+      schemaVersion: 1,
+      accountKey: 'xielinge',
+      hostId: 'host:win-laptop',
+      hostName: 'WIN-LAPTOP',
+      kind: 'local',
+      osType: 'Windows',
+      osArch: 'x86_64',
+      updatedAt: '2026-11-20T09:00:00.000Z',
+      fingerprint: 'v1_win_old',
+      dimoSettings: {
+        userConfig: extractPortableUserConfig(
+          makeConfig({ theme: ThemeMode.DARK })
+        ),
+        frontendPreferences: {},
+      },
+      agents: [
+        {
+          agentId: 'CLAUDE_CODE',
+          displayName: 'Claude Code',
+          enabled: true,
+          position: 0,
+          builtIn: true,
+        },
+      ],
+    };
+
+    window.localStorage.setItem(
+      ACCOUNT_HOST_CONFIGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        accounts: {
+          xielinge: {
+            hosts: {
+              [cachedMacSnapshot.hostId]: cachedMacSnapshot,
+              [initialCloudCurrent.hostId]: initialCloudCurrent,
+            },
+            deleted: {},
+          },
+        },
+      })
+    );
+
+    vi.spyOn(webServiceApi, 'getStatus').mockResolvedValue({
+      running: true,
+      port: 17891,
+      address: '127.0.0.1:17891',
+      token_configured: true,
+      started_at: '2026-11-24T00:00:00Z',
+      message: null,
+      host_id: 'win-laptop',
+      host_name: 'WIN-LAPTOP',
+    });
+    vi.spyOn(configApi, 'getConfig').mockResolvedValue({
+      config: makeConfig({ theme: ThemeMode.LIGHT }),
+      environment: makeEnvironment({
+        os_type: 'Windows',
+        os_architecture: 'x86_64',
+      }),
+      capabilities: {},
+      executors: {},
+    });
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([
+      makeAgent('CLAUDE_CODE', 'Claude Code', true, 0),
+    ]);
+
+    const listCloudSpy = vi
+      .spyOn(accountApi, 'listHostConfigs')
+      .mockRejectedValueOnce(new AccountError('network'))
+      .mockResolvedValueOnce({
+        hosts: [initialCloudCurrent, cachedMacSnapshot],
+      });
+    const saveCloudSpy = vi
+      .spyOn(accountApi, 'saveHostConfig')
+      .mockRejectedValueOnce(new AccountError('network'))
+      .mockResolvedValueOnce({ ok: true });
+
+    // Offline sync: keeps cached Mac Studio locally and captures the local theme edit
+    const offlineResult = await syncAccountHostConfigs(testUser);
+    expect(offlineResult.map((item) => item.hostId)).toEqual([
+      'host:win-laptop',
+      'host:mac-studio',
+    ]);
+    expect(saveCloudSpy).toHaveBeenCalledTimes(1);
+
+    // Back online: local cache already matches captured state, yet cloud still has DARK -> pushes LIGHT edit
+    saveCloudSpy.mockClear();
+    const onlineResult = await syncAccountHostConfigs(testUser);
+    expect(listCloudSpy).toHaveBeenCalledTimes(2);
+    expect(onlineResult.map((item) => item.hostId)).toEqual([
+      'host:win-laptop',
+      'host:mac-studio',
+    ]);
+    expect(saveCloudSpy).toHaveBeenCalledTimes(1);
+    const pushed = saveCloudSpy.mock.calls[0]?.[0] as AccountHostConfigSnapshot;
+    expect(pushed.hostId).toBe('host:win-laptop');
+    expect(pushed.dimoSettings.userConfig.theme).toBe(ThemeMode.LIGHT);
+  });
+
+  it('never persists, uploads, or mints a relay lease for synthetic fallback host:local-desktop identity', async () => {
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'vbx_user_token_1');
+    vi.spyOn(webServiceApi, 'getStatus').mockRejectedValue(
+      new Error('sidecar starting up')
+    );
+    vi.spyOn(configApi, 'getConfig').mockResolvedValue({
+      config: makeConfig(),
+      environment: makeEnvironment(),
+      capabilities: {},
+      executors: {},
+    });
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([
+      makeAgent('CLAUDE_CODE', 'Claude Code', true, 0),
+    ]);
+    vi.spyOn(accountApi, 'listHostConfigs').mockResolvedValue({ hosts: [] });
+    const saveCloudSpy = vi
+      .spyOn(accountApi, 'saveHostConfig')
+      .mockResolvedValue({ ok: true });
+    const issueLeaseSpy = vi.spyOn(accountApi, 'issueRelayLease');
+
+    await syncAccountHostConfigs(testUser);
+    expect(saveCloudSpy).not.toHaveBeenCalled();
+    expect(issueLeaseSpy).not.toHaveBeenCalled();
+    expect(await syncCurrentHostRelayLease()).toBe(false);
+    expect(issueLeaseSpy).not.toHaveBeenCalled();
+
+    const persistedRaw = window.localStorage.getItem(
+      ACCOUNT_HOST_CONFIGS_STORAGE_KEY
+    );
+    const persisted = persistedRaw
+      ? (JSON.parse(persistedRaw) as {
+          accounts: Record<string, { hosts: Record<string, unknown> }>;
+        })
+      : null;
+    expect(
+      Object.keys(persisted?.accounts.xielinge?.hosts ?? {})
+    ).not.toContain('host:local-desktop');
+  });
+
+  it('stops automatic relay lease retries after host_revoked and allows explicit manual retry', async () => {
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'vbx_user_token_1');
+    vi.spyOn(webServiceApi, 'getStatus').mockResolvedValue({
+      running: true,
+      port: 17891,
+      address: '127.0.0.1:17891',
+      token_configured: true,
+      started_at: '2026-11-24T00:00:00Z',
+      message: null,
+      host_id: 'revoked-host-01',
+      host_name: 'REVOKED-PC',
+    });
+    vi.spyOn(configApi, 'getConfig').mockResolvedValue({
+      config: makeConfig(),
+      environment: makeEnvironment(),
+      capabilities: {},
+      executors: {},
+    });
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([]);
+    vi.spyOn(accountApi, 'listHostConfigs').mockResolvedValue({ hosts: [] });
+    vi.spyOn(accountApi, 'saveHostConfig').mockResolvedValue({ ok: true });
+    const setLeaseSpy = vi
+      .spyOn(hostTunnelApi, 'setAccountLease')
+      .mockResolvedValue({
+        enabled: false,
+        saved: [],
+        active_id: null,
+        pending: null,
+        relay_state: 'idle',
+        last_error: null,
+      });
+    const issueLeaseSpy = vi
+      .spyOn(accountApi, 'issueRelayLease')
+      .mockRejectedValueOnce(new AccountError('host_revoked'))
+      .mockResolvedValueOnce({
+        leaseToken: 'vbx_rly_v1.recovered.sig',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        relayHost: 'dimo-ai.com',
+        relayPort: 443,
+        tenantOrigin: 'https://dimo-ai.com/t/revoked-host-01',
+        hostId: 'revoked-host-01',
+        leaseVersion: 2,
+      });
+
+    // Initial sync receives host_revoked -> clears stored lease and records terminal failure
+    await syncAccountHostConfigs(testUser);
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(1);
+    expect(setLeaseSpy).toHaveBeenCalledWith(null);
+
+    // Subsequent automatic syncs/renewals must NOT spin in a re-registration loop
+    expect(
+      await syncCurrentHostRelayLease({ force: true, automatic: true })
+    ).toBe(false);
+    await syncAccountHostConfigs(testUser, { forceSaveCurrent: true });
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(1);
+
+    // Explicit manual renewal still works once user re-enables/retries
+    expect(await syncCurrentHostRelayLease()).toBe(true);
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(2);
+  });
 });

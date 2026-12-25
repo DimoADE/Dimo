@@ -59,7 +59,8 @@ pub use delivery::{
     space_turn_streaming_step,
 };
 pub(crate) use delivery::{
-    accept_space_replay, decode_replay, deliver_text, digest_text, finish_immediate, finish_tx,
+    accept_space_replay, decode_replay, deliver_payload, deliver_text, digest_text,
+    finish_immediate, finish_tx,
     has_active_collaboration_rounds, insert_group_created_event, last_completed_delivery_seq,
     load_stored_operation, parse_space_envelope, parse_space_envelope_str,
     record_member_added_event, resolve_turn_trigger_seq_in_space, round_speaking_order_line,

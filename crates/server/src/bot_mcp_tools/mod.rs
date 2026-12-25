@@ -248,6 +248,22 @@ pub type GoogleSetupController = Arc<
         + Sync,
 >;
 
+/// Optional async handler bridging `dimo space list|read|post` (`BrokerMessage::Collaborate`)
+/// directly to Bot v2 Bots (1v1 DM) and GroupSpaces (including cross-group messaging).
+///
+/// Returns `Ok(Some(payload))` when handled against Bot v2, or `Ok(None)` to fall through
+/// to legacy workspace collaboration handling.
+pub type SpaceCollaborationHandler = Arc<
+    dyn Fn(
+            Option<BotMcpCallerClaims>,
+            String,
+            Value,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Option<Value>, BotError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 /// Service bundle delegating all 18 Bot v2 MCP tools to `crates/bots` domain traits
 /// and `PulseEngine`.
 #[derive(Clone)]
@@ -262,6 +278,7 @@ pub struct BotMcpToolsContext {
     pub offer_sink: Option<ConnectorOfferSink>,
     pub offer_persister: Option<ConnectorOfferPersister>,
     pub google_setup_controller: Option<GoogleSetupController>,
+    pub space_collaboration_handler: Option<SpaceCollaborationHandler>,
     pub relay_tokens: Option<Arc<crate::bot_mcp_relay::BotRelayTokenRegistry>>,
 }
 
@@ -284,6 +301,7 @@ impl BotMcpToolsContext {
             offer_sink: None,
             offer_persister: None,
             google_setup_controller: None,
+            space_collaboration_handler: None,
             relay_tokens: None,
         }
     }
@@ -310,6 +328,14 @@ impl BotMcpToolsContext {
 
     pub fn with_google_setup_controller(mut self, controller: GoogleSetupController) -> Self {
         self.google_setup_controller = Some(controller);
+        self
+    }
+
+    pub fn with_space_collaboration_handler(
+        mut self,
+        handler: SpaceCollaborationHandler,
+    ) -> Self {
+        self.space_collaboration_handler = Some(handler);
         self
     }
 

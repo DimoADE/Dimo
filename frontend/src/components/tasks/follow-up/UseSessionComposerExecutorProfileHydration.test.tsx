@@ -23,6 +23,7 @@ function renderProfileHook(initialProps: {
   defaultExecutorProfile: ExecutorProfileId | null;
   initialSelectedExecutorProfile: ExecutorProfileId | null;
   isScratchLoading: boolean;
+  isDraftHydrated?: boolean;
   isSessionExecutorLoading?: boolean;
   resolvedSessionExecutor?: AgentKind | null;
   localMessage: string;
@@ -50,6 +51,7 @@ function renderProfileHook(initialProps: {
         effectiveExecutorProfile,
         executorProfileRef,
         isScratchLoading: props.isScratchLoading,
+        isDraftHydrated: props.isDraftHydrated,
         isSessionExecutorLoading: props.isSessionExecutorLoading,
         resolvedSessionExecutor: props.resolvedSessionExecutor,
         localMessage: props.localMessage,
@@ -296,5 +298,36 @@ describe('useSessionComposerExecutorProfileHydration', () => {
       result.current.setSelectedExecutorProfile(defaultProfile);
     });
     expect(result.current.selectedExecutorProfile).toEqual(defaultProfile);
+  });
+
+  it('does not overwrite a saved draft with an empty message before draft hydration completes', () => {
+    const saveToScratch = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = renderProfileHook({
+      scratchId: 'session-a',
+      scratchExecutorProfile: defaultProfile,
+      defaultExecutorProfile: defaultProfile,
+      initialSelectedExecutorProfile: null,
+      isScratchLoading: false,
+      isDraftHydrated: false,
+      localMessage: '',
+      saveToScratch,
+    });
+
+    // Scratch stream became ready before draft hydration updated localMessage:
+    // autosave must NOT write empty localMessage back to scratch.
+    expect(saveToScratch).not.toHaveBeenCalled();
+
+    // Draft hydrates with the saved text; still no redundant write for the same profile.
+    rerender({
+      scratchId: 'session-a',
+      scratchExecutorProfile: defaultProfile,
+      defaultExecutorProfile: defaultProfile,
+      initialSelectedExecutorProfile: null,
+      isScratchLoading: false,
+      isDraftHydrated: true,
+      localMessage: 'project A saved draft',
+      saveToScratch,
+    });
+    expect(saveToScratch).not.toHaveBeenCalled();
   });
 });

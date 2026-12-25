@@ -205,7 +205,7 @@ async fn create_from_role_snapshots_persona() {
     assert_eq!(stored_prompt, "只评论 diff，不改文件");
     assert_eq!(
         prefix_persona_prompt(&stored_prompt, "请评审当前 diff"),
-        "人设\n只评论 diff，不改文件\n\n请评审当前 diff"
+        "Persona\n只评论 diff，不改文件\n\n请评审当前 diff"
     );
 }
 
@@ -1097,7 +1097,7 @@ async fn member_memory_crosses_groups_but_private_chat_never_reaches_a_group() {
         .await
         .unwrap()
         .unwrap();
-    assert!(context.contains("[成员记忆]"));
+    assert!(context.contains("[Member Memory]"));
     assert!(
         context.contains("把登录接口的分页 bug 修好了。还补了两条回归测试。"),
         "{context}"
@@ -1619,14 +1619,20 @@ async fn direct_chat_identity_context_and_defensive_list_messages() {
     assert_eq!(avatar.as_deref(), Some("bot-1"));
     assert_eq!(color.as_deref(), Some("#ff5500"));
 
-    // Direct chat context injects [协作空间私聊身份] and uses implicit speak
+    // Direct chat context injects [Space Direct Chat Identity] and uses implicit speak
     let dm_context = persona_prompt_text(&pool, dm_conv).await.unwrap().unwrap();
-    assert!(dm_context.contains("[协作空间私聊身份]"), "{dm_context}");
+    assert!(
+        dm_context.contains("[Space Direct Chat Identity]"),
+        "{dm_context}"
+    );
     assert!(dm_context.contains("私聊助手"), "{dm_context}");
-    assert!(dm_context.contains("一对一私聊"), "{dm_context}");
+    assert!(dm_context.contains("1-on-1 direct chat"), "{dm_context}");
     assert!(dm_context.contains("post_space_message"), "{dm_context}");
     assert!(dm_context.contains("ask_user_question"), "{dm_context}");
-    assert!(!dm_context.contains("以 `@User ` 开头"), "{dm_context}");
+    assert!(
+        !dm_context.contains("start content with `@User `"),
+        "{dm_context}"
+    );
     assert!(
         dm_context.contains(&identity::direct_thread_id(&identity_mid)),
         "{dm_context}"
@@ -1635,13 +1641,16 @@ async fn direct_chat_identity_context_and_defensive_list_messages() {
     assert!(dm_context.contains("~/.dimo/spaces/"), "{dm_context}");
     assert!(!dm_context.contains("TeamSpaces"), "{dm_context}");
     assert!(
-        !dm_context.contains("所属协作空间：未定空间"),
+        !dm_context.contains("Collaboration Space: Unassigned Space"),
         "{dm_context}"
     );
-    assert!(!dm_context.contains("[协作空间成员身份]"), "{dm_context}");
+    assert!(
+        !dm_context.contains("[Space Member Identity]"),
+        "{dm_context}"
+    );
 
     let prefixed = prefix_persona_prompt(&dm_context, "你好");
-    assert!(!prefixed.starts_with("人设\n[协作空间私聊身份]"));
+    assert!(!prefixed.starts_with("Persona\n[Space Direct Chat Identity]"));
 
     // Defensive check: calling list_space_messages on unassigned or direct returns friendly error
     let unassigned = unassigned_space_id(workspace);
@@ -1651,13 +1660,17 @@ async fn direct_chat_identity_context_and_defensive_list_messages() {
             .await
             .unwrap_err();
         assert_eq!(err.code, "invalid_space_for_direct_chat");
-        assert!(err.message.contains("一对一私聊"), "{}", err.message);
+        assert!(err.message.contains("1-on-1 direct chat"), "{}", err.message);
         assert!(
-            err.message.contains("read_space_messages") || err.message.contains("普通文本"),
+            err.message.contains("read_space_messages") || err.message.contains("plain text"),
             "{}",
             err.message
         );
-        assert!(!err.message.contains("以 `@User ` 开头"), "{}", err.message);
+        assert!(
+            !err.message.contains("start content with `@User `"),
+            "{}",
+            err.message
+        );
     }
 
     // User adds a note to the direct assistant's collection (direct:<member_id>)
@@ -1980,14 +1993,15 @@ async fn ordinary_session_creates_space_and_adds_member_without_self_contaminati
         "ordinary orchestrator session must not have thread member binding"
     );
 
-    // 2. persona_prompt_text_for_turn on orchestrator must NOT contain [协作空间成员身份]
+    // 2. persona_prompt_text_for_turn on orchestrator must NOT contain [Space Member Identity]
     let prompt = persona_prompt_text_for_turn(&pool, orchestrator, Some("你好"))
         .await
         .unwrap();
     assert!(
-        prompt
-            .as_deref()
-            .is_none_or(|p| !p.contains("[协作空间成员身份]") && !p.contains("[协作空间私聊身份]")),
+        prompt.as_deref().is_none_or(|p| !p.contains("[Space Member Identity]")
+            && !p.contains("[Space Direct Chat Identity]")
+            && !p.contains("[协作空间成员身份]")
+            && !p.contains("[协作空间私聊身份]")),
         "ordinary session prompt was contaminated: {prompt:?}"
     );
 
@@ -2487,12 +2501,12 @@ async fn supervisor_lifecycle_and_permission_gating() {
         .await
         .unwrap()
         .unwrap();
-    assert!(master_prompt.contains("主管（总管）"), "{master_prompt}");
+    assert!(master_prompt.contains("**Supervisor**"), "{master_prompt}");
     let worker_prompt = persona_prompt_text(&pool, worker_conv)
         .await
         .unwrap()
         .unwrap();
-    assert!(worker_prompt.contains("普通成员"), "{worker_prompt}");
+    assert!(worker_prompt.contains("regular member"), "{worker_prompt}");
 
     // 4. Non-supervisor bot cannot create or delete bots or delete group spaces
     let create_denied = create_space_member(

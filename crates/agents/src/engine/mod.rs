@@ -211,7 +211,7 @@ pub fn is_placeholder_engine_session_id(raw: &str) -> bool {
 }
 
 /// Model metadata surfaced by native engine `initialize` or `model/list` queries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineModelInfo {
     pub id: String,
@@ -220,6 +220,14 @@ pub struct EngineModelInfo {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_efforts: Vec<EngineSelectChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_tiers: Vec<EngineSelectChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_service_tier: Option<String>,
 }
 
 /// Structured plan/todo entry normalized from Claude `TodoWrite` or Codex `turn/plan/updated`.

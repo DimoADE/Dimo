@@ -101,9 +101,26 @@ pub async fn load(pool: &db::DbPool, home: &Path) -> Result<PiConfigurationView,
     let credential_present = auth
         .get(&default_provider)
         .and_then(Value::as_object)
-        .and_then(|entry| entry.get("key"))
-        .and_then(Value::as_str)
-        .is_some_and(|key| !key.trim().is_empty());
+        .is_some_and(|entry| {
+            ["key", "apiKey", "api_key"].iter().any(|field| {
+                entry
+                    .get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| !key.trim().is_empty())
+            }) || entry
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| !matches!(kind, "api" | "api_key"))
+        })
+        || models
+            .get("providers")
+            .and_then(Value::as_object)
+            .and_then(|providers| providers.get(&default_provider))
+            .and_then(Value::as_object)
+            .and_then(|node| node.get("apiKey").or_else(|| node.get("api_key")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|key| !key.is_empty() && key != "$PI_API_KEY");
     Ok(PiConfigurationView {
         default_provider,
         default_model: settings

@@ -652,6 +652,7 @@ pub(super) const CODEX_REASONING_OPTIONS: &[(&str, &str)] = &[
     ("xhigh", "极高"),
     ("max", "Max"),
     ("ultra", "Ultra"),
+    ("persistent", "Persistent"),
 ];
 pub(super) const CODEX_SUMMARY_OPTIONS: &[(&str, &str)] = &[
     ("auto", "自动"),

@@ -411,9 +411,11 @@ impl BotRuntime {
             &bot,
             None,
             content,
+            None,
             images,
             file_refs,
             principal_source,
+            None,
             false,
             ConversationInputVisibility::User,
             None,
@@ -434,9 +436,11 @@ impl BotRuntime {
             &bot,
             None,
             content,
+            None,
             Vec::new(),
             Vec::new(),
             principal_source,
+            None,
             false,
             ConversationInputVisibility::InternalEvent,
             Some(event_kind.to_string()),
@@ -450,9 +454,11 @@ impl BotRuntime {
         bot: &BotRecord,
         pre_ensured: Option<BotChatEnsureResult>,
         content: &str,
+        display_text: Option<String>,
         images: Vec<String>,
         file_refs: Vec<ConversationFileRef>,
         principal_source: &str,
+        sender_bot: Option<(&str, &str)>,
         skip_skill_sync: bool,
         visibility: ConversationInputVisibility,
         internal_event_kind: Option<String>,
@@ -528,6 +534,17 @@ impl BotRuntime {
         };
         let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
+        let mut principal = json!({
+            "source": principal_source,
+            "botId": bot.id,
+        });
+        if let Some((sender_id, sender_name)) = sender_bot
+            && let Some(obj) = principal.as_object_mut()
+        {
+            obj.insert("senderBotId".to_string(), json!(sender_id));
+            obj.insert("senderBotName".to_string(), json!(sender_name));
+        }
+        let auto_title_source = display_text.as_deref().unwrap_or(trimmed).to_string();
         let submission = with_bot_session_mcp_scope(
             identity,
             port.submit_input(SubmitConversationInput {
@@ -541,7 +558,7 @@ impl BotRuntime {
                     executor_profile_id: None,
                     provider_instance_id: session.provider_instance_id,
                     text: trimmed.to_string(),
-                    display_text: None,
+                    display_text,
                     images,
                     mode_override,
                     config_overrides,
@@ -552,10 +569,7 @@ impl BotRuntime {
                     visibility,
                     internal_event_kind,
                 },
-                principal: json!({
-                    "source": principal_source,
-                    "botId": bot.id,
-                }),
+                principal,
             }),
         )
         .await
@@ -576,7 +590,7 @@ impl BotRuntime {
             let current_name = session.name.as_deref().map(str::trim).unwrap_or("");
             if (current_name.is_empty() || current_name == default_title)
                 && let Some(auto_title) =
-                    format_single_line_preview(trimmed, SESSION_AUTO_TITLE_MAX_CHARS)
+                    format_single_line_preview(&auto_title_source, SESSION_AUTO_TITLE_MAX_CHARS)
             {
                 let _ = Session::update_name(&self.pool, conv_uuid, Some(&auto_title)).await;
             }
@@ -707,9 +721,11 @@ impl BotRuntime {
                 bot,
                 Some(ensured),
                 &prompt,
+                None,
                 Vec::new(),
                 Vec::new(),
                 "bot_v2_bootstrap_greeting",
+                None,
                 true,
                 ConversationInputVisibility::InternalEvent,
                 Some("bootstrap".to_string()),

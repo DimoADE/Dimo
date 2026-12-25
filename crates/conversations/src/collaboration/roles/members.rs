@@ -160,7 +160,7 @@ pub async fn member_space_context_text_for(
     Ok(match (identity_block, memory) {
         (Some(block), Some(memory)) => Some(format!("{block}\n\n{memory}")),
         (Some(block), None) => Some(block),
-        (None, Some(memory)) => Some(format!("[协作空间成员身份]\n{memory}")),
+        (None, Some(memory)) => Some(format!("[Space Member Identity]\n{memory}")),
         (None, None) => None,
     })
 }
@@ -253,9 +253,9 @@ pub(crate) async fn member_identity_context_text(
 
     let is_supervisor = is_caller_workspace_supervisor(pool, conversation_id).await?;
     let supervisor_line = if is_supervisor {
-        "- 协作权限身份：你是当前工作区的 **主管（总管）**。你可以调用 `manage_bot(list_agents/create/update/delete/interrupt)` 查询可用 Agent/模式/模型/思考等级列表并管理全区 Bot（含配置或切换 `agent_id`、`mode_id`、`model`、`thinking_level` / `effort` 与 `persona_prompt`），调用 `manage_group(create/rename/delete/add_bot/remove_bot/set_lead)` 组建和治理群组，并通过 `post_space_message` 跨会话协同（删除 Bot 或解散群组前必须先 `request_approval`）。"
+        "- Collaboration authority: you are the workspace **Supervisor**. You may call `manage_bot(list_agents/create/update/delete/interrupt)` to inspect available agents/modes/models/thinking levels and manage workspace Bots (including configuring or switching `agent_id`, `mode_id`, `model`, `thinking_level`/`effort`, and `persona_prompt`), call `manage_group(create/rename/delete/add_bot/remove_bot/set_lead)` to organize and govern groups, and coordinate across sessions via `post_space_message` (always call `request_approval` before deleting a Bot or dissolving a group)."
     } else {
-        "- 协作权限身份：普通成员（创建/删除 Bot、修改其他 Bot 或变更模型/思考等级/人设配置、创建/解散群组等高危或全局管理操作仅限主管调用；需要时先调 `list_spaces` 查看 `supervisor_nickname` 并联系主管或 Person）。"
+        "- Collaboration authority: regular member (creating/deleting Bots, modifying other Bots or changing model/thinking/persona config, and creating/dissolving groups are supervisor-only; call `list_spaces` to check `supervisor_nickname` and contact the supervisor or Person when needed)."
     };
 
     if group_memberships.is_empty() {
@@ -276,21 +276,21 @@ pub(crate) async fn member_identity_context_text(
                 let team = team_opt.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let sum = summary.trim();
                 match (team, !sum.is_empty()) {
-                    (Some(t), true) => format!("所属团队：{t}；职责简介：{sum}"),
-                    (Some(t), false) => format!("所属团队：{t}"),
+                    (Some(t), true) => format!("Team: {t}; Role summary: {sum}"),
+                    (Some(t), false) => format!("Team: {t}"),
                     (None, true) => sum.to_string(),
-                    (None, false) => "一对一私聊助手".to_string(),
+                    (None, false) => "1-on-1 direct chat assistant".to_string(),
                 }
             }
-            None => "一对一私聊助手".to_string(),
+            None => "1-on-1 direct chat assistant".to_string(),
         };
 
         return Ok(Some(format!(
-            "[协作空间私聊身份]\n\
-             - 你的昵称：{my_nickname} (conversation_id: {conversation_id}, thread_id: {thread_label})\n\
-             - 角色说明：{role_desc}\n\
+            "[Space Direct Chat Identity]\n\
+             - Your nickname: {my_nickname} (conversation_id: {conversation_id}, thread_id: {thread_label})\n\
+             - Role description: {role_desc}\n\
              {supervisor_line}\n\
-             - 会话模式说明：当前处于一对一私聊（space_id: \"{thread_label}\"）。最终普通文本会自动发给 Person；不要为本条主回复调用 `post_space_message`。向 Person 提问用 `ask_user_question`（阻塞，问题出现在这条私聊里）。私聊历史已在当前会话中，不必调用 `read_space_messages`。共享文件用文件工具读写 `~/.dimo/spaces/{thread_label}/collection/`。可使用 `memory_search` / `memory_write` 检索或记录跨会话记忆。"
+             - Session mode: this is a 1-on-1 direct chat (space_id: \"{thread_label}\"). Your final plain text is sent directly to Person; do not call `post_space_message` for your primary reply. Use `ask_user_question` (blocking, rendered in this DM) to ask Person questions. Direct chat history is already in this session, so do not call `read_space_messages`. Read/write shared files in `~/.dimo/spaces/{thread_label}/collection/` with file tools. Use `memory_search` / `memory_write` for cross-session memory."
         )));
     }
 
@@ -322,22 +322,22 @@ pub(crate) async fn member_identity_context_text(
     for (space_id, my_nickname) in group_memberships {
         let space_name = space_names.remove(&space_id).unwrap_or_else(|| {
             if parse_unassigned_space_id(&space_id).is_some() {
-                "未定空间".to_string()
+                "Unassigned Space".to_string()
             } else {
                 space_id.clone()
             }
         });
         sections.push(format!(
-            "- 所属协作空间：{space_name} (space_id: {space_id})\n  你的成员昵称：{my_nickname} (conversation_id: {conversation_id})\n  需要成员名单时调用 `list_spaces`（`space_id`）；需要更早历史时调用 `read_space_messages`（`space_id`、`since_seq`、`limit`）"
+            "- Collaboration Space: {space_name} (space_id: {space_id})\n  Your member nickname: {my_nickname} (conversation_id: {conversation_id})\n  Call `list_spaces` (`space_id`) for the member roster; call `read_space_messages` (`space_id`, `since_seq`, `limit`) for earlier history"
         ));
     }
 
     let rules = format_collaboration_space_rules(None);
     Ok(Some(format!(
-        "[协作空间成员身份]\n\
+        "[Space Member Identity]\n\
          {}\n\
          {supervisor_line}\n\
-         - 多智能体协同 MCP 工具：{COLLABORATION_MCP_TOOLS_SUMMARY}\n\
+         - Multi-agent collaboration MCP tools: {COLLABORATION_MCP_TOOLS_SUMMARY}\n\
          {rules}",
         sections.join("\n")
     )))
@@ -593,7 +593,7 @@ pub async fn list_space_members_detailed(
         "user_recipient": {
             "nickname": "User",
             "aliases": ["@User", "@Person", "@你", "@用户"],
-            "usage": "当前 Space 对 Person 直接写正文。跨 Space 时在 post_space_message 的 to 中传入 \"User\" 或 \"Person\"。只有点名其他 Bot 时才以 @昵称 开头"
+            "usage": "In the current Space, write plain text directly to Person. When posting across Spaces via post_space_message, pass \"User\" or \"Person\" in `to`. Only start with @Nickname when addressing another Bot."
         }
     }))
 }
@@ -671,7 +671,7 @@ pub async fn list_spaces_for_caller(
                     "user_recipient": {
                         "nickname": "User",
                         "aliases": ["@User", "@Person", "@你", "@用户"],
-                        "usage": "当前 Space 对 Person 直接写正文。跨 Space 时在 post_space_message 的 to 中传入 \"User\" 或 \"Person\"。只有点名其他 Bot 时才以 @昵称 开头"
+                        "usage": "In the current Space, write plain text directly to Person. When posting across Spaces via post_space_message, pass \"User\" or \"Person\" in `to`. Only start with @Nickname when addressing another Bot."
                     }
                 }));
             }

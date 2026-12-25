@@ -1197,6 +1197,21 @@ fn session_load_failure_decision_table_matches_d3() {
         ),
         SessionLoadFailureAction::Banner(SessionLoadFailureReason::SessionBusy)
     );
+    // Antigravity must never silently replace a saved thread on an unclassified
+    // or transient restore error (matching Orca's acpReopenTakeover safeguard).
+    let agy = AgentId::parse("antigravity").unwrap();
+    let agy_transient = SessionLoadFailureReason::Other {
+        message: "Internal error: upstream stream interrupted".into(),
+    };
+    assert_eq!(
+        decide_session_load_failure(&agy, &agy_transient, None, true, false),
+        SessionLoadFailureAction::Banner(agy_transient)
+    );
+    let temp_unavailable = r#"Internal error: {"errorName":"ServerUnavailable"}"#;
+    assert_eq!(
+        classify_session_load_failure_fragments(temp_unavailable, "sid"),
+        Some(SessionLoadFailureReason::SessionBusy)
+    );
     // Restoring a known sid maps SilentNew/ToastThenNew to a load-failed
     // banner. session/new is only for conversations that never had a thread.
 }

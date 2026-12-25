@@ -17,6 +17,7 @@ pub struct EnginePromptRequest {
     pub mode: PromptMode,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub service_tier: Option<String>,
     pub permission_mode: Option<String>,
     pub mcp_servers: Option<serde_json::Value>,
     pub additional_directories: Vec<PathBuf>,

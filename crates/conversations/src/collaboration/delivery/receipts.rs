@@ -517,7 +517,7 @@ pub async fn list_space_messages_window(
         return Err(CollaborationError::new(
             "invalid_space_for_direct_chat",
             format!(
-                "当前会话属于一对一私聊（{space_id_trimmed}）。私聊历史已在当前会话中，不必调用 read_space_messages。回复请直接输出普通文本。"
+                "This conversation is a 1-on-1 direct chat ({space_id_trimmed}). Direct chat history is already in this session, so there is no need to call read_space_messages. Output plain text directly to reply."
             ),
         ));
     }

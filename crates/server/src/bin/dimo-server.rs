@@ -185,11 +185,15 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
                 return ExitCode::from(2);
             }
         };
+        let desktop_token_raw = desktop_token.as_str().to_string();
+        let app_version_for_daemon = bootstrap.server.server_version.clone();
         let shutdown_notify = Arc::new(Notify::new());
+        let daemon_detached = Arc::new(std::sync::atomic::AtomicBool::new(false));
         bootstrap.desktop_mode = true;
         bootstrap.desktop_token = Some(desktop_token);
         bootstrap.resources_dir = launch.resources_dir.clone();
         bootstrap.shutdown_notify = Some(Arc::clone(&shutdown_notify));
+        bootstrap.daemon_detached = Some(Arc::clone(&daemon_detached));
 
         let headless = match HeadlessServer::bootstrap(bootstrap).await {
             Ok(headless) => headless,
@@ -199,14 +203,49 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
             }
         };
         spawn_startup_cli_and_skill_provisioning();
-        spawn_desktop_watchdogs(launch.parent_pid, Arc::clone(&shutdown_notify));
+        spawn_desktop_watchdogs(
+            launch.parent_pid,
+            Arc::clone(&shutdown_notify),
+            Arc::clone(&daemon_detached),
+        );
         let signal_shutdown = async move {
             let _ = tokio::signal::ctrl_c().await;
         };
         let ready_data_dir = data_dir.to_string_lossy().into_owned();
+        let daemon_data_dir = data_dir.clone();
+        let daemon_guard: Arc<std::sync::Mutex<Option<server::desktop::daemon::DaemonLockfileGuard>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let daemon_guard_for_ready = Arc::clone(&daemon_guard);
         let result = headless
             .serve_with_ready_info_and_shutdown(
-                |ready| {
+                move |ready| {
+                    let record = server::desktop::daemon::DesktopDaemonRecord {
+                        pid: std::process::id(),
+                        port: ready.listen_addr.port(),
+                        listen_addr: ready.listen_addr.to_string(),
+                        token: desktop_token_raw.clone(),
+                        tls_fingerprint: (!ready.tls_fingerprint.is_empty())
+                            .then(|| ready.tls_fingerprint.clone()),
+                        incarnation: Some(ready.incarnation.clone()),
+                        dual_mode: ready.dual_mode,
+                        app_version: app_version_for_daemon.clone(),
+                        data_dir: ready_data_dir.clone(),
+                        protocol_version: remote_protocol::PROTOCOL_VERSION.to_string(),
+                        started_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    match server::desktop::daemon::DaemonLockfileGuard::arm(
+                        daemon_data_dir.clone(),
+                        &record,
+                    ) {
+                        Ok(guard) => {
+                            if let Ok(mut slot) = daemon_guard_for_ready.lock() {
+                                *slot = Some(guard);
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not write desktop-daemon.json lockfile");
+                        }
+                    }
                     let payload = serde_json::json!({
                         "type": "dimo-server-ready",
                         "listen_addr": ready.listen_addr.to_string(),
@@ -225,6 +264,7 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
                 signal_shutdown,
             )
             .await;
+        drop(daemon_guard);
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -304,13 +344,25 @@ fn trigger_shutdown(shutdown: &Notify) {
     shutdown.notify_one();
 }
 
-fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
+fn spawn_desktop_watchdogs(
+    parent_pid: Option<u32>,
+    shutdown: Arc<Notify>,
+    detached: Arc<std::sync::atomic::AtomicBool>,
+) {
     if let Some(pid) = parent_pid {
         let shutdown_pid = Arc::clone(&shutdown);
+        let detached_pid = Arc::clone(&detached);
         let _ = std::thread::Builder::new()
             .name("dimo-parent-watchdog".into())
             .spawn(move || {
                 wait_for_parent_exit(pid);
+                if detached_pid.load(std::sync::atomic::Ordering::SeqCst) {
+                    tracing::info!(
+                        parent_pid = pid,
+                        "parent process exited while detached; keeping dimo-server alive"
+                    );
+                    return;
+                }
                 tracing::info!(parent_pid = pid, "parent process exited; shutting down");
                 trigger_shutdown(&shutdown_pid);
             });
@@ -328,6 +380,7 @@ fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
     // Also monitor stdin EOF so if Electron spawns with a piped stdin and dies
     // unexpectedly, the server shuts down promptly on every OS.
     let shutdown_stdin = shutdown;
+    let detached_stdin = detached;
     let _ = std::thread::Builder::new()
         .name("dimo-stdin-watchdog".into())
         .spawn(move || {
@@ -337,6 +390,12 @@ fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
             loop {
                 match stdin.read(&mut buf) {
                     Ok(0) => {
+                        if detached_stdin.load(std::sync::atomic::Ordering::SeqCst) {
+                            tracing::info!(
+                                "desktop stdin closed while detached; keeping dimo-server alive"
+                            );
+                            break;
+                        }
                         tracing::info!("desktop stdin closed; shutting down");
                         trigger_shutdown(&shutdown_stdin);
                         break;
@@ -344,6 +403,12 @@ fn spawn_desktop_watchdogs(parent_pid: Option<u32>, shutdown: Arc<Notify>) {
                     Ok(_) => continue,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        if detached_stdin.load(std::sync::atomic::Ordering::SeqCst) {
+                            tracing::info!(
+                                "desktop stdin pipe broken while detached; keeping dimo-server alive"
+                            );
+                            break;
+                        }
                         tracing::info!("desktop stdin pipe broken; shutting down");
                         trigger_shutdown(&shutdown_stdin);
                         break;

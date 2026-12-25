@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConversationError, TimelineRow } from 'shared/types';
+import { toast } from '@/components/ui/toast';
 import { conversationApi } from '@/features/conversation/conversationApi';
 import { conversationRateLimitChannel } from '@/features/conversation/events';
 import { backendListen } from '@/lib/backendTransport';
-import { formatAgentDisplayLabel } from '@/lib/providerInstancesApi';
+import {
+  formatAgentDisplayLabel,
+  PROVIDER_INSTANCES_CHANGED_EVENT,
+} from '@/lib/providerInstancesApi';
+import { SESSION_AGENT_SWITCHED_EVENT } from '@/lib/sessionQueryCache';
 import type { RateLimitIndicatorState } from './RateLimitRecoveryBanner';
 
 function toIsoTimestamp(value: unknown): string | null {
@@ -180,6 +185,12 @@ export function parseRateLimitLifecycleEvent(
   fallbackEngine: string
 ):
   | { type: 'updated' | 'limited'; state: RateLimitIndicatorState }
+  | {
+      type: 'failover';
+      agentId: string;
+      toInstanceId: string;
+      toInstanceName: string;
+    }
   | { type: 'cleared' }
   | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -199,6 +210,32 @@ export function parseRateLimitLifecycleEvent(
   }
 
   const kind = typeof rec.kind === 'string' ? rec.kind : null;
+  if (kind === 'account_failover') {
+    const toInstanceId =
+      typeof rec.toInstanceId === 'string'
+        ? rec.toInstanceId
+        : typeof rec.to_instance_id === 'string'
+          ? rec.to_instance_id
+          : 'local';
+    const toInstanceName =
+      typeof rec.toInstanceName === 'string'
+        ? rec.toInstanceName
+        : typeof rec.to_instance_name === 'string'
+          ? rec.to_instance_name
+          : toInstanceId;
+    const agentId =
+      typeof rec.agentId === 'string'
+        ? rec.agentId
+        : typeof rec.agent_id === 'string'
+          ? rec.agent_id
+          : fallbackEngine;
+    return {
+      type: 'failover',
+      agentId,
+      toInstanceId,
+      toInstanceName,
+    };
+  }
   if (kind === 'rate_limit_cancelled' || kind === 'rate_limit_auto_resume') {
     return { type: 'cleared' };
   }
@@ -448,6 +485,33 @@ export function useConversationRateLimitState(params: {
           engineLabel
         );
         if (!parsed) return;
+        if (parsed.type === 'failover') {
+          setOverride({
+            sessionId,
+            status: 'cleared',
+            derivedKey: derivedRef.current?.key ?? null,
+          });
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(SESSION_AGENT_SWITCHED_EVENT, {
+                detail: {
+                  sessionId,
+                  agentId: parsed.agentId,
+                  providerInstanceId: parsed.toInstanceId,
+                },
+              })
+            );
+            window.dispatchEvent(
+              new CustomEvent(PROVIDER_INSTANCES_CHANGED_EVENT, {
+                detail: { agentId: parsed.agentId },
+              })
+            );
+          }
+          toast.info(
+            `已触发限额自动切号，已切换至「${parsed.toInstanceName}」并继续任务`
+          );
+          return;
+        }
         if (parsed.type === 'cleared') {
           setOverride({
             sessionId,

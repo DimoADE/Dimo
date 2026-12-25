@@ -2,7 +2,7 @@ use futures::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use super::*;
-use crate::engine::codex_protocol::command_approval_options;
+use crate::engine::codex_protocol::{command_approval_options, file_change_approval_options};
 
 fn test_start_spec() -> EngineStartSpec {
     EngineStartSpec {
@@ -693,6 +693,58 @@ fn command_approval_options_falls_back_when_available_decisions_empty_or_unknown
 }
 
 #[test]
+fn file_change_approval_respects_available_decisions_and_falls_back_when_absent() {
+    let params = json!({
+        "threadId": "thr-fc",
+        "turnId": "turn-fc",
+        "availableDecisions": ["accept", "cancel"]
+    });
+    let (_, _, event) = parse_codex_server_request(
+        "item/fileChange/requestApproval",
+        &json!("fc-1"),
+        &params,
+    )
+    .expect("fileChange approval");
+    match event {
+        EngineEvent::PermissionRequested { options, .. } => {
+            let ids: Vec<_> = options.iter().map(|o| o.id.as_str()).collect();
+            assert_eq!(ids, ["accept", "cancel"]);
+        }
+        other => panic!("expected PermissionRequested, got {other:?}"),
+    }
+
+    // Execpolicy amendments are command-only and ignored on fileChange.
+    let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["git"]}});
+    let filtered = file_change_approval_options(&json!({
+        "availableDecisions": ["accept", rule, "decline"]
+    }));
+    assert_eq!(
+        filtered.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+        ["accept", "decline"]
+    );
+
+    // Absent or empty availableDecisions falls back to default options.
+    let default_ids: Vec<_> = codex_approval_options()
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(
+        file_change_approval_options(&json!({}))
+            .into_iter()
+            .map(|o| o.id)
+            .collect::<Vec<_>>(),
+        default_ids
+    );
+    assert_eq!(
+        file_change_approval_options(&json!({"availableDecisions": []}))
+            .into_iter()
+            .map(|o| o.id)
+            .collect::<Vec<_>>(),
+        default_ids
+    );
+}
+
+#[test]
 fn mcp_tool_approval_elicitation_becomes_a_permission_card() {
     let params = approval_params(json!(["session", "always"]));
     let (permission_id, _record, event) =
@@ -716,6 +768,16 @@ fn mcp_tool_approval_elicitation_becomes_a_permission_card() {
                 ids,
                 ["accept", "acceptForSession", "acceptAlways", "decline"]
             );
+            // MCP per-tool persist options stay AllowOnce so selecting them
+            // does not trigger host-wide connection auto-approve.
+            for id in ["accept", "acceptForSession", "acceptAlways"] {
+                let opt = options.iter().find(|o| o.id == id).expect(id);
+                assert_eq!(opt.kind, crate::permissions::AgentPermissionOptionKind::AllowOnce);
+                assert!(
+                    !crate::permissions::AgentPermissionResponse::selected(id)
+                        .should_persist_auto_approve(&options)
+                );
+            }
         }
         other => panic!("expected PermissionRequested, got {other:?}"),
     }

@@ -887,7 +887,7 @@ pub(super) fn provider_api_key_present(document: &Value) -> bool {
 }
 
 pub(super) fn json_inline_provider_api_key_present(document: &Value) -> bool {
-    document
+    let opencode_style = document
         .get("provider")
         .and_then(Value::as_object)
         .is_some_and(|providers| {
@@ -900,6 +900,25 @@ pub(super) fn json_inline_provider_api_key_present(document: &Value) -> bool {
                         .get(*key)
                         .and_then(Value::as_str)
                         .is_some_and(|value| !value.trim().is_empty())
+                })
+            })
+        });
+    if opencode_style {
+        return true;
+    }
+    // Pi `models.json` stores custom providers under `providers.<id>.apiKey`.
+    // Ignore the legacy unresolved `$PI_API_KEY` placeholder written by older Dimo versions.
+    document
+        .get("providers")
+        .and_then(Value::as_object)
+        .is_some_and(|providers| {
+            providers.values().any(|definition| {
+                ["apiKey", "api_key"].iter().any(|key| {
+                    definition
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|value| !value.is_empty() && value != "$PI_API_KEY")
                 })
             })
         })

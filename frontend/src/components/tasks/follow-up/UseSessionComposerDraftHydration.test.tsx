@@ -285,4 +285,86 @@ describe('useSessionComposerDraftHydration', () => {
     expect(revokeSpy).not.toHaveBeenCalledWith('blob:keep-me');
     revokeSpy.mockRestore();
   });
+
+  it('clears the previous target draft and hydrates the returned target across A -> B -> A switches', () => {
+    const draftA: DraftFollowUpData = {
+      ...draftData,
+      message: 'project A draft',
+      images: [],
+    };
+    const draftB: DraftFollowUpData = {
+      ...draftData,
+      message: 'project B draft',
+      images: [],
+    };
+    const { result, rerender } = renderHook(
+      (props: {
+        scratchId: string;
+        isScratchLoading: boolean;
+        scratchData: DraftFollowUpData | undefined;
+      }) => {
+        const [message, setMessage] = useState('');
+        const [images, setImages] = useState<SessionComposerImageAttachment[]>(
+          []
+        );
+        const { isDraftHydrated } = useSessionComposerDraftHydration({
+          scratchId: props.scratchId,
+          isScratchLoading: props.isScratchLoading,
+          scratchData: props.scratchData,
+          localMessage: message,
+          hasLocalImages: images.length > 0,
+          setLocalMessage: setMessage,
+          setAttachedImages: setImages,
+          cancelDebouncedSave: vi.fn(),
+          deleteScratch: vi.fn(),
+        });
+        return { message, isDraftHydrated };
+      },
+      {
+        initialProps: {
+          scratchId: 'session-a',
+          isScratchLoading: false,
+          scratchData: draftA as DraftFollowUpData | undefined,
+        },
+      }
+    );
+
+    expect(result.current.message).toBe('project A draft');
+    expect(result.current.isDraftHydrated).toBe(true);
+
+    // Switch to project B while scratch B is loading: must clear A's text and mark not hydrated.
+    rerender({
+      scratchId: 'session-b',
+      isScratchLoading: true,
+      scratchData: undefined,
+    });
+    expect(result.current.message).toBe('');
+    expect(result.current.isDraftHydrated).toBe(false);
+
+    // Scratch B loads.
+    rerender({
+      scratchId: 'session-b',
+      isScratchLoading: false,
+      scratchData: draftB,
+    });
+    expect(result.current.message).toBe('project B draft');
+    expect(result.current.isDraftHydrated).toBe(true);
+
+    // Switch back to project A: scratch A loads and restores project A's draft.
+    rerender({
+      scratchId: 'session-a',
+      isScratchLoading: true,
+      scratchData: undefined,
+    });
+    expect(result.current.message).toBe('');
+    expect(result.current.isDraftHydrated).toBe(false);
+
+    rerender({
+      scratchId: 'session-a',
+      isScratchLoading: false,
+      scratchData: draftA,
+    });
+    expect(result.current.message).toBe('project A draft');
+    expect(result.current.isDraftHydrated).toBe(true);
+  });
 });

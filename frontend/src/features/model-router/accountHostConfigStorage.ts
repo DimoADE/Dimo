@@ -14,12 +14,15 @@ export const AUTO_SYNC_DEBOUNCE_MS = 800;
 /** Leases last 30 days; renewing on a timer keeps the relay up without relying on window focus. */
 export const RELAY_LEASE_RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const RELAY_LEASE_MIN_REMAINING_SECONDS = 900;
+/** Minimum interval between automatic lease renewals triggered by `host-tunnel-lease-rejected`. */
+export const RELAY_LEASE_REJECTED_COOLDOWN_MS = 60 * 1000;
 /** Lease errors that mean the account or host can no longer use the relay; others are transient. */
 export const RELAY_LEASE_TERMINAL_ERRORS = new Set([
   'signed_out',
   'account_disabled',
   'host_id_conflict',
   'invalid_host_id',
+  'host_revoked',
 ]);
 
 type NonPortableUserConfigKey =

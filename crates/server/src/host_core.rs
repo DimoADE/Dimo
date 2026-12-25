@@ -291,6 +291,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
                             &conv_ctx,
                             session_id,
                             continuation_prompt,
+                            None,
                         )
                         .await;
                     });
@@ -301,7 +302,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         spawn_rate_limit_observer(
             &handle,
-            &conversations.agent_runtime,
+            &conversations,
             pool.clone(),
             rate_limit_recovery.clone(),
             events.clone(),
@@ -395,6 +396,7 @@ async fn dispatch_rate_limit_auto_resume(
     conv_ctx: &ConversationContext,
     conversation_id: uuid::Uuid,
     continuation_prompt: String,
+    override_provider_instance_id: Option<Option<String>>,
 ) {
     let Ok(Some(conversation)) =
         db::models::conversation::ConversationRecord::find_by_id(pool, conversation_id).await
@@ -429,6 +431,8 @@ async fn dispatch_rate_limit_auto_resume(
     let Ok(agent_id) = agents::AgentId::parse(&raw_agent) else {
         return;
     };
+    let effective_provider_instance_id = override_provider_instance_id
+        .unwrap_or_else(|| session.provider_instance_id.clone());
     let _ = conversations::ConversationSessionService::new(conv_ctx.clone())
         .start_turn(conversations::ConversationStartTurnInput {
             continuation_policy: None,
@@ -448,7 +452,7 @@ async fn dispatch_rate_limit_auto_resume(
             queued_input_claim: None,
             operation_id: Some(uuid::Uuid::new_v4()),
             collaboration_origin: None,
-            provider_instance_id: None,
+            provider_instance_id: effective_provider_instance_id,
             visibility: agents::ConversationInputVisibility::User,
             internal_event_kind: None,
         })
@@ -489,13 +493,14 @@ async fn resolve_rate_limit_engine_id(
 /// `conversation-rate-limit:{conversation_id}`.
 fn spawn_rate_limit_observer(
     handle: &tokio::runtime::Handle,
-    agent_runtime: &Arc<agents::AgentRuntime>,
+    conversations: &ConversationContext,
     pool: SqlitePool,
     rate_limit_recovery: Arc<agents::rate_limit_recovery::UsageLimitRecovery>,
     events: Arc<HostEventBus>,
 ) {
-    let mut rx = agent_runtime.subscribe_events();
-    let weak_runtime = Arc::downgrade(agent_runtime);
+    let mut rx = conversations.agent_runtime.subscribe_events();
+    let weak_runtime = Arc::downgrade(&conversations.agent_runtime);
+    let conv_ctx = conversations.clone();
     handle.spawn(async move {
         loop {
             let envelope = match rx.recv().await {
@@ -518,18 +523,42 @@ fn spawn_rate_limit_observer(
                 continue;
             };
             let conversation_id = session_id.0;
-            let engine_id = match decision {
-                crate::host::rewind_and_recovery::RateLimitPatchDecision::RateLimited => {
-                    resolve_rate_limit_engine_id(
-                        weak_runtime.upgrade().as_deref(),
-                        &pool,
-                        envelope.connection_id,
+            let engine_id = resolve_rate_limit_engine_id(
+                weak_runtime.upgrade().as_deref(),
+                &pool,
+                envelope.connection_id,
+                conversation_id,
+            )
+            .await;
+            if let Some(failover) =
+                crate::rate_limit_failover::attempt_rate_limit_account_failover(
+                    &pool,
+                    &rate_limit_recovery,
+                    &events,
+                    conversation_id,
+                    &engine_id,
+                    patch,
+                )
+                .await
+            {
+                let next_instance = db::models::session::normalize_provider_instance_id(Some(
+                    &failover.to_instance_id,
+                ));
+                let resume_pool = pool.clone();
+                let resume_ctx = conv_ctx.clone();
+                tokio::spawn(async move {
+                    dispatch_rate_limit_auto_resume(
+                        &resume_pool,
+                        &resume_ctx,
                         conversation_id,
+                        failover.continuation_prompt,
+                        Some(next_instance),
                     )
-                    .await
-                }
-                crate::host::rewind_and_recovery::RateLimitPatchDecision::Cleared => String::new(),
-            };
+                    .await;
+                });
+                continue;
+            }
+            let _ = decision;
             crate::host::rewind_and_recovery::process_rate_limit_patch(
                 &rate_limit_recovery,
                 &events,

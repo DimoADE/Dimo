@@ -396,9 +396,9 @@ pub(crate) fn codex_initial_agent_mode_from_toml(raw_toml: &str) -> Option<Strin
     )
 }
 
-/// Point `pi` at the same native files Dimo projected, and export the bound
-/// provider key as `PI_API_KEY` so `models.json` `$PI_API_KEY` and ACP
-/// `get_available_models` see a configured provider.
+/// Point `pi` at the same native files Dimo projected, and export the active
+/// provider's API key as `PI_API_KEY` for legacy `$PI_API_KEY` configs and ACP
+/// launch compatibility without mutating `~/.pi/agent/auth.json`.
 pub fn apply_pi_native_launch_env(home: &Path, env: &mut HashMap<String, String>) {
     let agent_dir = pi_agent_dir(home, env);
     if env
@@ -579,15 +579,27 @@ pub(super) fn read_pi_default_provider_key(agent_dir: &Path) -> Option<String> {
             return Some(inline);
         }
     }
-    auth.as_object().and_then(|entries| {
-        entries.iter().find_map(|(id, entry)| {
-            let key = pi_auth_entry_key(entry);
-            (!key.is_empty()).then_some(key).or_else(|| {
-                let inline = pi_inline_literal_api_key(&models, id);
-                (!inline.is_empty()).then_some(inline)
+    auth.as_object()
+        .and_then(|entries| {
+            entries.iter().find_map(|(id, entry)| {
+                let key = pi_auth_entry_key(entry);
+                (!key.is_empty()).then_some(key).or_else(|| {
+                    let inline = pi_inline_literal_api_key(&models, id);
+                    (!inline.is_empty()).then_some(inline)
+                })
             })
         })
-    })
+        .or_else(|| {
+            models
+                .get("providers")
+                .and_then(Value::as_object)
+                .and_then(|providers| {
+                    providers.keys().find_map(|id| {
+                        let inline = pi_inline_literal_api_key(&models, id);
+                        (!inline.is_empty()).then_some(inline)
+                    })
+                })
+        })
 }
 
 pub(super) fn pi_stored_api_key(auth: &Value, provider: &str) -> String {

@@ -375,6 +375,7 @@ pub fn parse_muse_models_response(result: &Value) -> Vec<EngineModelInfo> {
             label,
             description,
             is_default,
+            ..Default::default()
         });
     }
     out

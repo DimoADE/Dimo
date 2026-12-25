@@ -1,11 +1,53 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo } from 'react';
 import type { Workspace, WorkspaceWithStatus } from 'shared/types';
+import { useBackendTransport } from '@/lib/transport/BackendTransportProvider';
+import type { BackendTransport } from '@/lib/transport/backendTransport';
+import {
+  fallbackDesktopTransport,
+  getBackendTransport,
+} from '@/lib/transport/transportRegistry';
 import { usePatchStream } from './useHostPatchStream';
 import { dateTimestamp } from '@/utils/date';
 
 type ProjectWorkspacesState = {
   workspaces: Record<string, WorkspaceWithStatus>;
 };
+
+const MAX_CACHED_PROJECT_WORKSPACES = 50;
+const cachedProjectWorkspacesByTransport = new WeakMap<
+  BackendTransport,
+  Map<string, ProjectWorkspacesState>
+>();
+
+function readCachedProjectWorkspaces(
+  transport: BackendTransport,
+  projectId: string
+): ProjectWorkspacesState | undefined {
+  if (!projectId) return undefined;
+  return cachedProjectWorkspacesByTransport.get(transport)?.get(projectId);
+}
+
+function writeCachedProjectWorkspaces(
+  transport: BackendTransport,
+  projectId: string,
+  state: ProjectWorkspacesState
+): void {
+  if (!projectId) return;
+  let cache = cachedProjectWorkspacesByTransport.get(transport);
+  if (!cache) {
+    cache = new Map();
+    cachedProjectWorkspacesByTransport.set(transport, cache);
+  }
+  if (cache.has(projectId)) {
+    cache.delete(projectId);
+  }
+  cache.set(projectId, state);
+  while (cache.size > MAX_CACHED_PROJECT_WORKSPACES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
 
 export interface UseProjectWorkspacesStreamResult {
   workspaces: Workspace[];
@@ -19,6 +61,12 @@ export interface UseProjectWorkspacesStreamResult {
 export function useProjectWorkspacesStream(
   projectId: string
 ): UseProjectWorkspacesStreamResult {
+  const contextTransport = useBackendTransport();
+  const activeTransport =
+    contextTransport !== fallbackDesktopTransport
+      ? contextTransport
+      : getBackendTransport();
+
   const subscribeArgs = useMemo(() => ({ projectId }), [projectId]);
   const initialData = useCallback(
     (): ProjectWorkspacesState => ({ workspaces: {} }),
@@ -35,13 +83,25 @@ export function useProjectWorkspacesStream(
       shared: true,
     });
 
+  useLayoutEffect(() => {
+    if (projectId && isInitialized && data !== undefined) {
+      writeCachedProjectWorkspaces(activeTransport, projectId, data);
+    }
+  }, [activeTransport, data, isInitialized, projectId]);
+
+  const cachedData =
+    projectId && !isInitialized
+      ? readCachedProjectWorkspaces(activeTransport, projectId)
+      : undefined;
+  const effectiveData = isInitialized ? data : (data ?? cachedData);
+
   const workspacesWithStatus = useMemo(
     () =>
-      Object.values(data?.workspaces ?? {}).sort(
+      Object.values(effectiveData?.workspaces ?? {}).sort(
         (left, right) =>
           dateTimestamp(right.updated_at) - dateTimestamp(left.updated_at)
       ),
-    [data?.workspaces]
+    [effectiveData?.workspaces]
   );
 
   const workspaces = useMemo(
@@ -66,7 +126,7 @@ export function useProjectWorkspacesStream(
     workspaces,
     workspacesWithStatus,
     workspacesById,
-    isLoading: !isInitialized && !error,
+    isLoading: !isInitialized && !error && cachedData === undefined,
     isConnected,
     error,
   };

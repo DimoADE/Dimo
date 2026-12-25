@@ -108,6 +108,7 @@ pub fn build_native_controls_snapshot(
             },
         );
     }
+    let mut current_model_id: Option<String> = None;
     if !model_choices.is_empty() {
         let current_model = default_model_env
             .as_deref()
@@ -122,6 +123,7 @@ pub fn build_native_controls_snapshot(
             })
             .or_else(|| model_choices[0].value.as_str().map(str::to_string))
             .unwrap_or_default();
+        current_model_id = Some(current_model.clone());
         config_options.push(AgentSessionConfigOption {
             key: "model".to_string(),
             label: "Model".to_string(),
@@ -134,28 +136,130 @@ pub fn build_native_controls_snapshot(
     }
 
     if let Some(effort_spec) = engine_caps.effort.as_ref() {
-        let effort_choices = effort_spec
-            .choices
+        let to_config_choices = |choices: &[crate::engine::EngineSelectChoice]| {
+            choices
+                .iter()
+                .map(|choice| AgentSessionConfigChoice {
+                    value: Value::String(choice.id.clone()),
+                    label: choice.label.clone(),
+                    description: choice
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                        .map(str::to_string),
+                })
+                .collect::<Vec<_>>()
+        };
+        let fallback_choices = to_config_choices(&effort_spec.choices);
+        let has_per_model_efforts = effective_models
             .iter()
-            .map(|choice| AgentSessionConfigChoice {
-                value: Value::String(choice.id.clone()),
-                label: choice.label.clone(),
-                description: choice
-                    .description
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|d| !d.is_empty())
-                    .map(str::to_string),
+            .any(|m| !m.supported_efforts.is_empty());
+        let dependency = if has_per_model_efforts {
+            let mut by_model = std::collections::BTreeMap::new();
+            for model in &effective_models {
+                let choices = if model.supported_efforts.is_empty() {
+                    fallback_choices.clone()
+                } else {
+                    to_config_choices(&model.supported_efforts)
+                };
+                by_model.insert(model.id.clone(), choices);
+            }
+            if let Some(ref cur) = current_model_id
+                && !by_model.contains_key(cur)
+            {
+                by_model.insert(cur.clone(), fallback_choices.clone());
+            }
+            Some(crate::events::AgentSessionConfigDependency {
+                parent_key: "model".to_string(),
+                choices_by_parent_value: by_model,
             })
-            .collect();
+        } else {
+            None
+        };
+        let active_model = current_model_id
+            .as_deref()
+            .and_then(|id| effective_models.iter().find(|m| m.id == id));
+        let effort_choices = active_model
+            .filter(|m| !m.supported_efforts.is_empty())
+            .map(|m| to_config_choices(&m.supported_efforts))
+            .unwrap_or(fallback_choices);
+        let default_value = active_model
+            .and_then(|m| m.default_effort.clone())
+            .filter(|eff| effort_choices.iter().any(|c| c.value.as_str() == Some(eff)))
+            .or_else(|| {
+                effort_choices
+                    .iter()
+                    .any(|c| c.value.as_str() == Some(effort_spec.default_value.as_str()))
+                    .then(|| effort_spec.default_value.clone())
+            })
+            .or_else(|| {
+                effort_choices
+                    .first()
+                    .and_then(|c| c.value.as_str().map(str::to_string))
+            })
+            .unwrap_or_else(|| effort_spec.default_value.clone());
         config_options.push(AgentSessionConfigOption {
             key: "effort".to_string(),
             label: "推理强度".to_string(),
             description: None,
             category: Some("thought_level".to_string()),
-            value: Some(Value::String(effort_spec.default_value.clone())),
+            value: Some(Value::String(default_value)),
             choices: effort_choices,
-            dependency: None,
+            dependency,
+        });
+    }
+
+    let has_service_tiers = effective_models.iter().any(|m| !m.service_tiers.is_empty());
+    if has_service_tiers {
+        let to_tier_choices = |choices: &[crate::engine::EngineSelectChoice]| {
+            choices
+                .iter()
+                .map(|choice| AgentSessionConfigChoice {
+                    value: Value::String(choice.id.clone()),
+                    label: choice.label.clone(),
+                    description: choice
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                        .map(str::to_string),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut by_model = std::collections::BTreeMap::new();
+        for model in &effective_models {
+            if !model.service_tiers.is_empty() {
+                by_model.insert(model.id.clone(), to_tier_choices(&model.service_tiers));
+            }
+        }
+        let active_model = current_model_id
+            .as_deref()
+            .and_then(|id| effective_models.iter().find(|m| m.id == id));
+        let active_choices = active_model
+            .filter(|m| !m.service_tiers.is_empty())
+            .map(|m| to_tier_choices(&m.service_tiers))
+            .unwrap_or_default();
+        let default_tier = active_model
+            .and_then(|m| m.default_service_tier.clone())
+            .filter(|tier| active_choices.iter().any(|c| c.value.as_str() == Some(tier)))
+            .or_else(|| {
+                active_choices
+                    .first()
+                    .and_then(|c| c.value.as_str().map(str::to_string))
+            })
+            .unwrap_or_else(|| "default".to_string());
+        config_options.push(AgentSessionConfigOption {
+            key: "service_tier".to_string(),
+            label: "速度".to_string(),
+            description: None,
+            category: Some("service_tier".to_string()),
+            value: Some(Value::String(default_tier)),
+            choices: active_choices,
+            dependency: Some(crate::events::AgentSessionConfigDependency {
+                parent_key: "model".to_string(),
+                choices_by_parent_value: by_model,
+            }),
         });
     }
 
@@ -271,7 +375,116 @@ mod tests {
                     .any(|o| o.key == "effort" && !o.choices.is_empty()),
                 "expected effort choices for {agent_id}"
             );
+            if agent_id == "codex" {
+                let effort = snapshot
+                    .config_options
+                    .iter()
+                    .find(|o| o.key == "effort")
+                    .expect("codex effort option");
+                let ids: Vec<&str> = effort
+                    .choices
+                    .iter()
+                    .filter_map(|c| c.value.as_str())
+                    .collect();
+                assert!(
+                    ids.contains(&"max") && ids.contains(&"ultra"),
+                    "codex baseline effort must include max and ultra, got {ids:?}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn native_controls_snapshot_emits_per_model_effort_dependency_when_models_advertise_efforts() {
+        let driver = EngineRegistry::bundled()
+            .resolve_driver_for_agent("codex", EngineRuntimePreference::NativeFirst, None)
+            .expect("codex driver");
+        let models = vec![
+            crate::engine::EngineModelInfo {
+                id: "gpt-5.6-sol".to_string(),
+                label: "GPT-5.6 Sol".to_string(),
+                description: None,
+                is_default: true,
+                supported_efforts: vec![
+                    crate::engine::EngineSelectChoice {
+                        id: "high".to_string(),
+                        label: "High".to_string(),
+                        description: None,
+                    },
+                    crate::engine::EngineSelectChoice {
+                        id: "max".to_string(),
+                        label: "Max".to_string(),
+                        description: None,
+                    },
+                    crate::engine::EngineSelectChoice {
+                        id: "ultra".to_string(),
+                        label: "Ultra".to_string(),
+                        description: None,
+                    },
+                ],
+                default_effort: Some("high".to_string()),
+                service_tiers: vec![
+                    crate::engine::EngineSelectChoice {
+                        id: "default".to_string(),
+                        label: "Standard".to_string(),
+                        description: None,
+                    },
+                    crate::engine::EngineSelectChoice {
+                        id: "fast".to_string(),
+                        label: "Fast".to_string(),
+                        description: None,
+                    },
+                ],
+                default_service_tier: Some("default".to_string()),
+            },
+            crate::engine::EngineModelInfo {
+                id: "gpt-5.4".to_string(),
+                label: "GPT-5.4".to_string(),
+                description: None,
+                is_default: false,
+                supported_efforts: vec![
+                    crate::engine::EngineSelectChoice {
+                        id: "medium".to_string(),
+                        label: "Medium".to_string(),
+                        description: None,
+                    },
+                    crate::engine::EngineSelectChoice {
+                        id: "xhigh".to_string(),
+                        label: "Extra High".to_string(),
+                        description: None,
+                    },
+                ],
+                default_effort: Some("medium".to_string()),
+                service_tiers: Vec::new(),
+                default_service_tier: None,
+            },
+        ];
+
+        let env = HashMap::from([("DIMO_DEFAULT_MODEL".to_string(), "gpt-5.6-sol".to_string())]);
+        let snapshot = build_native_controls_snapshot(driver.as_ref(), &models, &env, false);
+        let effort = snapshot
+            .config_options
+            .iter()
+            .find(|o| o.key == "effort")
+            .expect("effort option");
+        let top_ids: Vec<&str> = effort
+            .choices
+            .iter()
+            .filter_map(|c| c.value.as_str())
+            .collect();
+        assert_eq!(top_ids, vec!["high", "max", "ultra"]);
+        let dep = effort.dependency.as_ref().expect("model -> effort dependency");
+        assert_eq!(dep.parent_key, "model");
+        let sol_ids: Vec<&str> = dep.choices_by_parent_value["gpt-5.6-sol"]
+            .iter()
+            .filter_map(|c| c.value.as_str())
+            .collect();
+        let gpt54_ids: Vec<&str> = dep.choices_by_parent_value["gpt-5.4"]
+            .iter()
+            .filter_map(|c| c.value.as_str())
+            .collect();
+        assert_eq!(sol_ids, vec!["high", "max", "ultra"]);
+        assert_eq!(gpt54_ids, vec!["medium", "xhigh"]);
     }
 
     #[test]

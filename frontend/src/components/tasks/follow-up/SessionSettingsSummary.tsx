@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/popover';
 import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import type { AgentInstanceOption } from '@/lib/providerInstancesApi';
+import { SessionInstanceChoices } from './SessionInstanceChoices';
 import { cn } from '@/lib/utils';
 import { orderChoicesByEffort } from '@/components/tasks/effort-slider/EffortSlider';
 import { AgentRail, type AgentRailProps } from './AgentRail';
@@ -78,6 +79,8 @@ export type SessionProviderInstanceConfig = {
   selectedInstanceId: string;
   disabled?: boolean;
   onSelectInstance: (instanceId: string) => void;
+  autoFailoverEnabled?: boolean;
+  onToggleAutoFailover?: (enabled: boolean) => void;
 };
 
 function normalizedOption(option: AgentSessionConfigOption) {
@@ -108,7 +111,11 @@ function isEffortOption(option: AgentSessionConfigOption) {
 }
 
 function isFastOption(option: AgentSessionConfigOption) {
-  return normalizedOption(option).includes('fast');
+  return (
+    option.category === 'service_tier' ||
+    option.key === 'service_tier' ||
+    normalizedOption(option).includes('fast')
+  );
 }
 
 function isUnrestrictedMode(mode: { id: string; label?: string | null }) {
@@ -153,6 +160,7 @@ function effortLabel(value: string, fallback: string): string {
     .toLowerCase()
     .replace(/[^a-z]/g, '');
 
+  if (/persistent/.test(normalized)) return 'Persistent';
   if (/(ultrathink|ultra)/.test(normalized)) return 'Ultra';
   if (/(maximum|max)/.test(normalized)) return 'Max';
   if (/(xhigh|extrahigh|veryhigh)/.test(normalized))
@@ -586,44 +594,17 @@ export function SessionSettingsSummary({
     if (!showInstanceRow || !providerInstanceConfig || !activeInstanceOption) {
       return null;
     }
-    return providerInstanceConfig.options.map((option) => {
-      const active = option.instanceId === activeInstanceOption.instanceId;
-      return (
-        <button
-          key={option.instanceId}
-          type="button"
-          role="menuitem"
-          data-testid={`session-settings-instance-option-${option.instanceId}`}
-          disabled={disabled || providerInstanceConfig.disabled}
-          onClick={() => {
-            providerInstanceConfig.onSelectInstance(option.instanceId);
-            closeActiveFlyout();
-          }}
-          className={cn(OPTION_ROW_CLASS, active && 'bg-accent/55')}
-        >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span
-              className={cn(
-                'truncate text-[13px] text-foreground',
-                active && 'font-medium'
-              )}
-            >
-              {option.displayName}
-            </span>
-            {option.isDefault ? (
-              <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                {t('settings:providerInstances.defaultBadge', {
-                  defaultValue: '默认',
-                })}
-              </span>
-            ) : null}
-          </span>
-          {active ? (
-            <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
-          ) : null}
-        </button>
-      );
-    });
+    return (
+      <SessionInstanceChoices
+        options={providerInstanceConfig.options}
+        activeInstanceId={activeInstanceOption.instanceId}
+        disabled={disabled || providerInstanceConfig.disabled}
+        autoFailoverEnabled={providerInstanceConfig.autoFailoverEnabled}
+        onSelectInstance={providerInstanceConfig.onSelectInstance}
+        onToggleAutoFailover={providerInstanceConfig.onToggleAutoFailover}
+        onAfterSelect={closeActiveFlyout}
+      />
+    );
   };
 
   const renderOptionChoices = (targetRow: ConfigRow): ReactNode => {

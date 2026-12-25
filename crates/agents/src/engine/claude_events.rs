@@ -78,36 +78,42 @@ pub fn default_claude_models() -> Vec<EngineModelInfo> {
             label: "Claude Sonnet 4.6".to_string(),
             description: Some("Balanced coding and reasoning".to_string()),
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "claude-opus-4-7".to_string(),
             label: "Claude Opus 4.7".to_string(),
             description: Some("Deepest architecture and analysis".to_string()),
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "claude-haiku-4-5".to_string(),
             label: "Claude Haiku 4.5".to_string(),
             description: Some("Fast lightweight execution".to_string()),
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "sonnet".to_string(),
             label: "Sonnet (Latest Alias)".to_string(),
             description: None,
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "opus".to_string(),
             label: "Opus (Latest Alias)".to_string(),
             description: None,
             is_default: false,
+            ..Default::default()
         },
         EngineModelInfo {
             id: "haiku".to_string(),
             label: "Haiku (Latest Alias)".to_string(),
             description: None,
             is_default: false,
+            ..Default::default()
         },
     ]
 }
@@ -157,6 +163,7 @@ pub(super) fn parse_sidecar_models(raw: Option<&Value>) -> Vec<EngineModelInfo> 
             label,
             description,
             is_default,
+            ..Default::default()
         });
     }
     out
@@ -1077,6 +1084,7 @@ pub(super) fn apply_claude_env_to_models(
             label,
             description,
             is_default: false,
+            ..Default::default()
         });
     }
 

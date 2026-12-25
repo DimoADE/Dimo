@@ -10,6 +10,7 @@ import {
 import { useEditorSettingsStore } from '@/stores/useEditorSettingsStore';
 
 import { requestPreviewTabRefresh } from '@/utils/previewTabRefresh';
+import { WebTransportError } from '@/lib/transport/webTransportSupport';
 
 import DockviewPreviewPanel from './DockviewPreviewPanel';
 import {
@@ -810,5 +811,85 @@ describe('DockviewPreviewPanel', () => {
       await screen.findByText('File not found: /workspace/missing.md')
     ).toBeVisible();
     expect(api.searchFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not trigger fallback workspace search on transport or 500 errors for text files', async () => {
+    projectContextMock.projectId = 'project-1';
+    fileContent.data = undefined;
+    fileContent.error = new WebTransportError(
+      'Dimo Server returned HTTP 500',
+      'internal',
+      true,
+      'op-500',
+      500
+    );
+    // Keep searchFiles unresolved if erroneously called, mirroring a stalled backend.
+    api.searchFiles.mockImplementation(() => new Promise(() => undefined));
+
+    render(<DockviewPreviewPanel {...panelProps('docs/broken.md')} />);
+
+    expect(
+      await screen.findByText('Dimo Server returned HTTP 500')
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('status', { name: 'Opening docs/broken.md' })
+    ).not.toBeInTheDocument();
+    expect(api.searchFiles).not.toHaveBeenCalled();
+  });
+
+  it('does not trigger fallback workspace search on network errors for binary assets', async () => {
+    projectContextMock.projectId = 'project-1';
+    binaryAsset.assetUrl = null;
+    binaryAsset.error = new WebTransportError(
+      'Network connection reset',
+      'network_error',
+      true
+    );
+    api.searchFiles.mockImplementation(() => new Promise(() => undefined));
+
+    render(<DockviewPreviewPanel {...panelProps('assets/shot.png')} />);
+
+    expect(await screen.findByText('Network connection reset')).toBeVisible();
+    expect(
+      screen.queryByRole('status', { name: 'Opening assets/shot.png' })
+    ).not.toBeInTheDocument();
+    expect(api.searchFiles).not.toHaveBeenCalled();
+  });
+
+  it('still runs fallback workspace search for structured 404 not_found errors', async () => {
+    projectContextMock.projectId = 'project-1';
+    fileContent.byPath = {
+      '/workspace/notes/target.md': {
+        data: undefined,
+        isLoading: false,
+        error: new WebTransportError(
+          'File not found: /workspace/notes/target.md',
+          'not_found',
+          false,
+          'op-404',
+          404
+        ),
+      },
+      '/workspace/archive/notes/target.md': {
+        data: '# Found via 404 fallback',
+        isLoading: false,
+        error: null,
+      },
+    };
+    api.searchFiles.mockResolvedValue([
+      {
+        path: 'archive/notes/target.md',
+        is_file: true,
+        match_type: 'FileName',
+        score: BigInt(10),
+      },
+    ]);
+
+    render(<DockviewPreviewPanel {...panelProps('notes/target.md')} />);
+
+    const editor = await screen.findByTestId('astryx-rich-text-editor');
+    expect(editor).toHaveAttribute('data-value', '# Found via 404 fallback');
+    expect(api.searchFiles).toHaveBeenCalledTimes(1);
+    expect(api.searchFiles).toHaveBeenCalledWith('project-1', 'target.md');
   });
 });

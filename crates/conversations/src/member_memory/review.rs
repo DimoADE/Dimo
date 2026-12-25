@@ -1029,6 +1029,12 @@ pub(super) fn extract_last_user_delivery_body(raw_prompt: &str) -> &str {
             .unwrap_or("")
             .trim_start_matches(['\r', '\n']);
         let body = rest
+            .split("\n\n[Additional group messages in this round]")
+            .next()
+            .unwrap_or(rest)
+            .split("\n\n[New group messages since your last reply]")
+            .next()
+            .unwrap_or(rest)
             .split("\n\n[本轮新增群内消息]")
             .next()
             .unwrap_or(rest)
@@ -1040,8 +1046,16 @@ pub(super) fn extract_last_user_delivery_body(raw_prompt: &str) -> &str {
     let mut byte_offset = 0;
     for block in trimmed.split("\n\n") {
         let b = block.trim();
-        if b.starts_with("[上次发言后的群内新消息]")
+        if b.starts_with("[New group messages since your last reply]")
+            || b.starts_with("[Additional group messages in this round]")
+            || b.starts_with("[Space Identity & Collaboration Rules]")
+            || b.starts_with("[Space Member Identity]")
+            || b.starts_with("[Space Direct Chat Identity]")
+            || b.starts_with("[Space Opening]")
+            || b.starts_with("Persona\n")
+            || b.starts_with("[上次发言后的群内新消息]")
             || b.starts_with("[本轮新增群内消息]")
+            || b.starts_with("[Member Memory]")
             || b.starts_with("[成员记忆]")
             || b.starts_with("[Space 身份与协作规则]")
             || b.starts_with("人设\n")
@@ -1052,6 +1066,12 @@ pub(super) fn extract_last_user_delivery_body(raw_prompt: &str) -> &str {
         }
         let rest = trimmed.get(byte_offset..).unwrap_or(b);
         return rest
+            .split("\n\n[Additional group messages in this round]")
+            .next()
+            .unwrap_or(rest)
+            .split("\n\n[New group messages since your last reply]")
+            .next()
+            .unwrap_or(rest)
             .split("\n\n[本轮新增群内消息]")
             .next()
             .unwrap_or(rest)

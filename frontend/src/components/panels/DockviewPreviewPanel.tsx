@@ -48,6 +48,7 @@ import {
   getFilePreviewForm,
   getFilePreviewKind,
   isBinaryContentError,
+  isFileNotFoundError,
   MAX_VIDEO_PREVIEW_BYTES,
 } from '@/utils/filePreviewKind';
 import { isMac } from '@/utils/platform';
@@ -405,10 +406,12 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
   }, [binaryAssetError]);
 
   const hasRecoverableLoadError =
-    (shouldFetchFileContent && Boolean(contentError) && !hasBinaryReadError) ||
+    (shouldFetchFileContent &&
+      !hasBinaryReadError &&
+      isFileNotFoundError(contentError)) ||
     (shouldFetchBinaryAsset &&
-      Boolean(binaryAssetError) &&
-      !isBinaryAssetTooLarge);
+      !isBinaryAssetTooLarge &&
+      isFileNotFoundError(binaryAssetError));
   const shouldAttemptFallback = Boolean(
     hasRecoverableLoadError &&
       initialResolvedFilePath &&

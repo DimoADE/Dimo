@@ -15,8 +15,8 @@ use axum::{
     routing::{get, post},
 };
 use delegation::{
-    AgentDelegationDefaults, DelegationListener, SecretVault, TokenEntry, TokenPermissions,
-    TokenRegistry,
+    AgentDelegationDefaults, DelegationListener, SecretVault, TokenEntry, TokenFeature,
+    TokenPermissions, TokenRegistry,
     mode_limit::OrchestrationModeLimit,
     orchestration::{McpInvocationContext, OrchestrationService, orchestration_tool_schemas},
 };
@@ -555,8 +555,8 @@ pub fn bot_coordinator_token_permissions() -> TokenPermissions {
         session_info: true,
         session_control: false,
         workspace_write: false,
-        collaboration: false,
-        space_session: false,
+        collaboration: true,
+        space_session: true,
     }
 }
 
@@ -672,6 +672,28 @@ async fn companion(
         {
             return Err(StatusCode::FORBIDDEN);
         }
+        if let BrokerMessage::Collaborate(ref req) = message
+            && is_bot_v2_space_tool(&req.name)
+            && state
+                .tokens
+                .authorize(bearer, TokenFeature::Collaboration)
+                .is_some()
+        {
+            let bot_claims = state
+                .bot_sessions
+                .lookup_token(bearer)
+                .or_else(|| state.bot_sessions.lookup_conversation(entry.parent_conversation_id));
+            if let Some(resp) = try_handle_bot_v2_space_collaborate(
+                &state,
+                bot_claims,
+                &req.name,
+                req.arguments.clone(),
+            )
+            .await
+            {
+                return Ok(Json(resp));
+            }
+        }
         rewrite_token(&mut message, bearer, &entry.parent_connection_id);
         let response = state.listener.handle_message(message).await;
         return Ok(Json(response));
@@ -695,6 +717,21 @@ async fn companion(
             .is_some()
     {
         return Err(StatusCode::FORBIDDEN);
+    }
+
+    if product != "bot-worker"
+        && product != "session"
+        && let BrokerMessage::Collaborate(ref req) = message
+        && is_bot_v2_space_tool(&req.name)
+        && let Some(resp) = try_handle_bot_v2_space_collaborate(
+            &state,
+            None,
+            &req.name,
+            req.arguments.clone(),
+        )
+        .await
+    {
+        return Ok(Json(resp));
     }
 
     if let Some(conversation_id) = conversation_id
@@ -781,6 +818,43 @@ fn unbound_conversation_response() -> delegation_proto::BrokerResponse {
     delegation_proto::BrokerResponse::Error {
         code: "missing_conversation".to_string(),
         message: "host conversation context is missing".to_string(),
+    }
+}
+
+fn is_bot_v2_space_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_spaces"
+            | "read_space_messages"
+            | "list_space_messages"
+            | "post_space_message"
+            | "post_to_space"
+    )
+}
+
+async fn try_handle_bot_v2_space_collaborate(
+    state: &GatewayState,
+    claims: Option<BotMcpCallerClaims>,
+    tool_name: &str,
+    arguments: Value,
+) -> Option<delegation_proto::BrokerResponse> {
+    let ctx = state.bot_tools.context().await?;
+    let handler = ctx.space_collaboration_handler.as_ref()?;
+    match handler(claims, tool_name.to_string(), arguments).await {
+        Ok(Some(payload)) => Some(delegation_proto::BrokerResponse::Payload(payload)),
+        Ok(None) => None,
+        Err(err) => {
+            let (error_code, message) = match err {
+                bots::BotError::NotFound(msg) => ("not_found", msg),
+                bots::BotError::InvalidInput(msg) => ("invalid_input", msg),
+                bots::BotError::GuardRejected { guard: _, reason } => ("forbidden", reason),
+                other => ("space_collaboration_error", other.to_string()),
+            };
+            Some(delegation_proto::BrokerResponse::Payload(json!({
+                "error_code": error_code,
+                "message": message,
+            })))
+        }
     }
 }
 

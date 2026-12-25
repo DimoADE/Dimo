@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 use ts_rs::TS;
 
 pub const ASYNC_TASK_STOP_METHOD: &str = "_session/async_task/stop";
+pub const ANTIGRAVITY_CHILD_UPDATE_METHOD: &str = "antigravity/session/child_update";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -240,6 +241,86 @@ pub fn parse_grok_workflow_updated(params: &Value) -> Option<(Option<String>, As
     ))
 }
 
+/// Parse Antigravity's `antigravity/session/child_update` extension notification
+/// into an `AsyncTaskDelta` keyed by `childSessionId`, returning the parent
+/// `rootSessionId` alongside the delta so subagent lifecycles protect the parent
+/// connection from idle timeouts and surface in the async-task dock.
+pub fn parse_antigravity_child_update(params: &Value) -> Option<(Option<String>, AsyncTaskDelta)> {
+    let obj = params.as_object()?;
+    let root_session_id = non_empty_str(obj, "rootSessionId")
+        .or_else(|| non_empty_str(obj, "root_session_id"))
+        .or_else(|| non_empty_str(obj, "sessionId"))
+        .or_else(|| non_empty_str(obj, "session_id"));
+    let child_id = non_empty_str(obj, "childSessionId")
+        .or_else(|| non_empty_str(obj, "child_session_id"))?;
+    let label = non_empty_str(obj, "label");
+    let kind = non_empty_str(obj, "type")?;
+    match kind.as_str() {
+        "status" => {
+            let raw_state = non_empty_str(obj, "state")?;
+            let state = match raw_state.as_str() {
+                "working" | "running" | "in_progress" => "running",
+                "idle" | "waiting" => "paused",
+                "completed" | "done" => "completed",
+                "failed" | "error" => "failed",
+                "stopped" | "cancelled" | "canceled" => "stopped",
+                other => other,
+            }
+            .to_string();
+            let usage = obj.get("tokens").and_then(Value::as_u64).and_then(|tokens| {
+                (tokens > 0).then_some(AsyncTaskUsage {
+                    total_tokens: Some(tokens),
+                    tool_uses: None,
+                    duration_ms: None,
+                })
+            });
+            Some((
+                root_session_id,
+                AsyncTaskDelta {
+                    id: child_id,
+                    spawned: true,
+                    task_type: Some("subagent".to_string()),
+                    name: label,
+                    state: Some(state),
+                    can_stop: Some(false),
+                    phase: None,
+                    current_agent: None,
+                    last_tool_name: None,
+                    output_file_path: None,
+                    tool_call_id: None,
+                    usage,
+                },
+            ))
+        }
+        "update" => {
+            let update_obj = obj.get("update").and_then(Value::as_object);
+            let last_tool_name = update_obj.and_then(|u| {
+                non_empty_str(u, "title")
+                    .or_else(|| non_empty_str(u, "toolName"))
+                    .or_else(|| non_empty_str(u, "kind"))
+            });
+            Some((
+                root_session_id,
+                AsyncTaskDelta {
+                    id: child_id,
+                    spawned: false,
+                    task_type: Some("subagent".to_string()),
+                    name: label,
+                    state: None,
+                    can_stop: None,
+                    phase: None,
+                    current_agent: None,
+                    last_tool_name,
+                    output_file_path: None,
+                    tool_call_id: None,
+                    usage: None,
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -338,5 +419,47 @@ mod tests {
         assert_eq!(delta.can_stop, Some(false));
         assert_eq!(delta.task_type.as_deref(), Some("workflow"));
         assert_eq!(delta.state.as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn antigravity_child_update_maps_working_idle_and_completed_states() {
+        let (root_sid, working) = parse_antigravity_child_update(&json!({
+            "type": "status",
+            "rootSessionId": "root-agy-1",
+            "childSessionId": "child-agy-1",
+            "label": "Codebase Researcher",
+            "state": "working",
+            "tokens": 4200
+        }))
+        .expect("working status");
+        assert_eq!(root_sid.as_deref(), Some("root-agy-1"));
+        assert!(working.spawned);
+        assert_eq!(working.id, "child-agy-1");
+        assert_eq!(working.task_type.as_deref(), Some("subagent"));
+        assert_eq!(working.name.as_deref(), Some("Codebase Researcher"));
+        assert_eq!(working.state.as_deref(), Some("running"));
+        assert_eq!(working.usage.as_ref().and_then(|u| u.total_tokens), Some(4200));
+
+        let (_, idle) = parse_antigravity_child_update(&json!({
+            "type": "status",
+            "rootSessionId": "root-agy-1",
+            "childSessionId": "child-agy-1",
+            "state": "idle"
+        }))
+        .expect("idle status");
+        assert_eq!(idle.state.as_deref(), Some("paused"));
+        assert!(!async_task_state_is_terminal(idle.state.as_deref().unwrap()));
+
+        let (_, completed) = parse_antigravity_child_update(&json!({
+            "type": "status",
+            "rootSessionId": "root-agy-1",
+            "childSessionId": "child-agy-1",
+            "state": "completed"
+        }))
+        .expect("completed status");
+        assert_eq!(completed.state.as_deref(), Some("completed"));
+        assert!(async_task_state_is_terminal(
+            completed.state.as_deref().unwrap()
+        ));
     }
 }

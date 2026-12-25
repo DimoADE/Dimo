@@ -248,6 +248,135 @@ describe('WorkspaceSidebar', () => {
     mocks.triggerLayoutChange();
     expect(onLayoutChange).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps mounted panels without calling fromJSON when switching projects with structurally equal sidebar layouts', () => {
+    const onLayoutChange = vi.fn();
+    const sharedLayout = {
+      grid: {
+        root: {
+          type: 'leaf',
+          data: { id: 'group-sidebar', views: ['file-tree'], activeView: 'file-tree' },
+        },
+        width: 240,
+        height: 600,
+        orientation: 'HORIZONTAL',
+      },
+      panels: { 'file-tree': { id: 'file-tree' } },
+    } as unknown as SerializedDockview;
+
+    const { rerender } = render(
+      <WorkspaceSidebar
+        projectKey="project-a"
+        side="left"
+        width={280}
+        visible={true}
+        mode="workspace"
+        isEditorAreaVisible={true}
+        initialLayout={sharedLayout}
+        onToggleEditorArea={vi.fn()}
+        onReady={vi.fn()}
+        onDispose={vi.fn()}
+        onLayoutChange={onLayoutChange}
+      />
+    );
+
+    const api = mocks.getMockApi()!;
+    vi.mocked(api.fromJSON).mockClear();
+    onLayoutChange.mockClear();
+
+    rerender(
+      <WorkspaceSidebar
+        projectKey="project-b"
+        side="left"
+        width={280}
+        visible={true}
+        mode="workspace"
+        isEditorAreaVisible={true}
+        initialLayout={sharedLayout}
+        onToggleEditorArea={vi.fn()}
+        onReady={vi.fn()}
+        onDispose={vi.fn()}
+        onLayoutChange={onLayoutChange}
+      />
+    );
+
+    expect(api.fromJSON).not.toHaveBeenCalled();
+    expect(onLayoutChange).not.toHaveBeenCalled();
+  });
+
+  it('applies a different sidebar layout synchronously on project switch without triggering persistence', () => {
+    const onLayoutChange = vi.fn();
+    const layoutA = {
+      grid: {
+        root: {
+          type: 'leaf',
+          data: { id: 'group-sidebar', views: ['file-tree'], activeView: 'file-tree' },
+        },
+        width: 240,
+        height: 600,
+        orientation: 'HORIZONTAL',
+      },
+      panels: { 'file-tree': { id: 'file-tree' } },
+    } as unknown as SerializedDockview;
+    const layoutB = {
+      grid: {
+        root: {
+          type: 'leaf',
+          data: { id: 'group-sidebar', views: ['bots', 'session-list'], activeView: 'bots' },
+        },
+        width: 240,
+        height: 600,
+        orientation: 'HORIZONTAL',
+      },
+      panels: {
+        bots: { id: 'bots' },
+        'session-list': { id: 'session-list' },
+      },
+    } as unknown as SerializedDockview;
+
+    const { rerender } = render(
+      <WorkspaceSidebar
+        projectKey="project-a"
+        side="left"
+        width={280}
+        visible={true}
+        mode="workspace"
+        isEditorAreaVisible={true}
+        initialLayout={layoutA}
+        onToggleEditorArea={vi.fn()}
+        onReady={vi.fn()}
+        onDispose={vi.fn()}
+        onLayoutChange={onLayoutChange}
+      />
+    );
+
+    const api = mocks.getMockApi()!;
+    vi.mocked(api.fromJSON).mockImplementation(() => {
+      mocks.triggerLayoutChange();
+    });
+    vi.mocked(api.fromJSON).mockClear();
+    onLayoutChange.mockClear();
+
+    rerender(
+      <WorkspaceSidebar
+        projectKey="project-b"
+        side="left"
+        width={280}
+        visible={true}
+        mode="workspace"
+        isEditorAreaVisible={true}
+        initialLayout={layoutB}
+        onToggleEditorArea={vi.fn()}
+        onReady={vi.fn()}
+        onDispose={vi.fn()}
+        onLayoutChange={onLayoutChange}
+      />
+    );
+
+    expect(api.fromJSON).toHaveBeenCalledTimes(1);
+    expect(api.fromJSON).toHaveBeenCalledWith(layoutB);
+    expect(onLayoutChange).not.toHaveBeenCalled();
+  });
 });
 
 describe('WorkspaceSidebarSash', () => {

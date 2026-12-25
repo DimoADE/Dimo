@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Bot, Cpu, Plus } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
+import { InlineMarkdownPreview } from '@/features/collaboration/InlineMarkdownPreview';
 import {
   MemberBotAvatar,
   getBotNameColor,
@@ -159,7 +160,7 @@ export function BotSidebarList({
                       </span>
                       {lastMessagePreview ? (
                         <span className="collaboration-member-subtitle collaboration-member-last-message">
-                          {lastMessagePreview}
+                          <InlineMarkdownPreview text={lastMessagePreview} />
                         </span>
                       ) : null}
                     </span>

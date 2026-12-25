@@ -83,8 +83,24 @@ struct ProviderInstanceWireView {
     auth_mode: Value,
     is_default: bool,
     has_active_sessions: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_limited_until: Option<String>,
     created_at: String,
     updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAutoFailoverArgs {
+    #[serde(alias = "auto_failover_enabled", alias = "enabled")]
+    enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderInstancesFailoverStatusView {
+    auto_failover_enabled: bool,
+    cooldowns: Vec<agents::rate_limit_recovery::AccountCooldown>,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,6 +161,7 @@ fn slugify_instance_id(display_name: &str) -> String {
 fn to_wire_view(
     record: ProviderInstanceRecord,
     has_active_sessions: bool,
+    rate_limited_until: Option<String>,
 ) -> ProviderInstanceWireView {
     let auth_mode = serde_json::from_str::<Value>(&record.auth_mode)
         .unwrap_or_else(|_| json!({ "mode": "OfficialOAuth" }));
@@ -156,6 +173,7 @@ fn to_wire_view(
         auth_mode,
         is_default: record.is_default,
         has_active_sessions,
+        rate_limited_until,
         created_at: record.created_at,
         updated_at: record.updated_at,
     }
@@ -297,9 +315,37 @@ pub(crate) async fn list(
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
         let active = agent_has_active_sessions(domains, &row.agent_id).await;
-        views.push(to_wire_view(row, active));
+        let rate_limited_until = domains
+            .rate_limit_recovery
+            .account_rate_limited_until(&row.agent_id, Some(&row.instance_id))
+            .map(|dt| dt.to_rfc3339());
+        views.push(to_wire_view(row, active, rate_limited_until));
     }
     serialize(views)
+}
+
+pub(crate) async fn failover_status(
+    domains: &ServerApplicationDomains,
+    _args: Value,
+) -> Result<Value, ApplicationError> {
+    serialize(ProviderInstancesFailoverStatusView {
+        auto_failover_enabled: domains.rate_limit_recovery.is_auto_failover_enabled(),
+        cooldowns: domains.rate_limit_recovery.list_account_cooldowns(),
+    })
+}
+
+pub(crate) async fn set_auto_failover(
+    domains: &ServerApplicationDomains,
+    args: Value,
+) -> Result<Value, ApplicationError> {
+    let input: SetAutoFailoverArgs = parse(unwrap_request(args))?;
+    domains
+        .rate_limit_recovery
+        .set_auto_failover_enabled(input.enabled);
+    serialize(ProviderInstancesFailoverStatusView {
+        auto_failover_enabled: domains.rate_limit_recovery.is_auto_failover_enabled(),
+        cooldowns: domains.rate_limit_recovery.list_account_cooldowns(),
+    })
 }
 
 pub(crate) async fn create(
@@ -365,7 +411,7 @@ pub(crate) async fn create(
     )
     .await;
     let active = agent_has_active_sessions(domains, &created.agent_id).await;
-    serialize(to_wire_view(created, active))
+    serialize(to_wire_view(created, active, None))
 }
 
 pub(crate) async fn update(
@@ -421,7 +467,11 @@ pub(crate) async fn update(
         mark_provider_agent_sessions_stale(domains, &updated.agent_id).await;
     }
     let active = agent_has_active_sessions(domains, &updated.agent_id).await;
-    serialize(to_wire_view(updated, active))
+    let rate_limited_until = domains
+        .rate_limit_recovery
+        .account_rate_limited_until(&updated.agent_id, Some(&updated.instance_id))
+        .map(|dt| dt.to_rfc3339());
+    serialize(to_wire_view(updated, active, rate_limited_until))
 }
 
 pub(crate) async fn set_default(

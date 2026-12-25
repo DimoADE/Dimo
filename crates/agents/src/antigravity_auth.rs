@@ -88,6 +88,7 @@ fn credential_env_for_method(method: &str) -> &'static [&'static str] {
 
 /// Clear inherited credential vars the chosen method does not consume.
 pub fn apply_antigravity_env_policy(env: &mut HashMap<String, String>) {
+    crate::antigravity_recovery::disable_antigravity_auto_update_env(env);
     let Some(method) = env.get(AUTH_METHOD_ENV).cloned() else {
         return;
     };

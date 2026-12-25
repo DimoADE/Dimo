@@ -32,6 +32,10 @@ import {
 } from '@/lib/transport';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
+import {
+  DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+  DEFAULT_MASTER_BOT_PERSONA_PROMPT_EN,
+} from './spaceModel';
 import WorkspaceBotsDockPanel from './WorkspaceBotsDockPanel';
 import WorkspaceCollaborationStagePanel, {
   botCollaborationPanelId,
@@ -710,6 +714,8 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
           request: expect.objectContaining({
             name: 'Master',
             slug: 'master',
+            soulMarkdown: DEFAULT_MASTER_BOT_PERSONA_PROMPT_EN,
+            preferredLanguage: 'en',
           }),
         })
       );
@@ -722,6 +728,63 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     expect(window.localStorage.getItem('dimo.botV2.masterBootstrapped')).toBe(
       '1'
     );
+  });
+
+  it('auto-creates the default Master Bot with Chinese persona and preferredLanguage when UI language is zh-CN', async () => {
+    await i18n.changeLanguage('zh-CN');
+    window.localStorage.removeItem('dimo.botV2.masterBootstrapped');
+    const createdMaster: BotRecord = {
+      id: 'bot-master-zh',
+      slug: 'master',
+      name: 'Master',
+      homePath: '~/.dimo/bots/master',
+      defaultAgentId: 'claude_code',
+      defaultModel: null,
+      status: 'active',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    const botStore: BotRecord[] = [MOCK_BOT];
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'bot_v2.list') return [...botStore];
+        if (command === 'bot_v2.create') {
+          botStore.push(createdMaster);
+          return createdMaster;
+        }
+        if (command === 'group_v2.list') return [];
+        if (command === 'bot_v2.items_list') return [];
+        if (command === 'bot_v2.migration_status') {
+          return {
+            needsConnectorInheritanceSelection: false,
+            migratedBotCount: 0,
+            migratedAccountCount: 0,
+          };
+        }
+        return args ? [] : [];
+      }
+    );
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: call as BackendTransport['call'],
+      listen: vi.fn(async () => () => {}),
+    };
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.create',
+        expect.objectContaining({
+          request: expect.objectContaining({
+            name: 'Master',
+            slug: 'master',
+            soulMarkdown: DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+            preferredLanguage: 'zh-CN',
+          }),
+        })
+      );
+    });
   });
 
   it('starts a new conversation from the Bot context menu and persists supervisor flag to backend', async () => {
@@ -810,6 +873,57 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     ).toBeNull();
     expect(silentRow).not.toHaveTextContent('claude-sonnet-4-5');
     expect(silentRow).not.toHaveTextContent('Claude Code');
+  });
+
+  it('renders Markdown formatting in Bot and Group latest message previews', async () => {
+    const researchBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-md-research',
+      slug: 'research-bot',
+      name: '调研专家',
+      lastMessagePreview: '### 核心结论 Anthropic 在 **2026 …',
+      lastMessageAt: '2026-12-02T01:00:00Z',
+    };
+    const releaseBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-md-release',
+      slug: 'release-bot',
+      name: '发布管家',
+      lastMessagePreview: '**有的，已经修复**，就在今天',
+      lastMessageAt: '2026-12-01T01:00:00Z',
+    };
+    const mdGroup: GroupSpaceV2Record = {
+      ...MOCK_GROUP,
+      id: 'grp-md-preview',
+      name: '研发群',
+      lastMessagePreview: '调研专家: ### 结论 **已确认**',
+      lastMessageAt: '2026-12-01T02:00:00Z',
+    };
+
+    const { transport } = createTransport([researchBot, releaseBot], [mdGroup]);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const researchPreview = await screen.findByTestId(
+      `dock-bot-last-message-${researchBot.id}`
+    );
+    expect(researchPreview).toHaveTextContent('核心结论 Anthropic 在 2026 …');
+    expect(researchPreview.textContent).not.toContain('###');
+    expect(researchPreview.textContent).not.toContain('**');
+    expect(researchPreview.querySelector('strong')?.textContent).toBe('2026 …');
+
+    const releasePreview = await screen.findByTestId(
+      `dock-bot-last-message-${releaseBot.id}`
+    );
+    expect(releasePreview).toHaveTextContent('有的，已经修复，就在今天');
+    expect(releasePreview.querySelector('strong')?.textContent).toBe(
+      '有的，已经修复'
+    );
+
+    const groupPreview = await screen.findByTestId(
+      `dock-group-last-message-${mdGroup.id}`
+    );
+    expect(groupPreview).toHaveTextContent('调研专家: 结论 已确认');
+    expect(groupPreview.querySelector('strong')?.textContent).toBe('已确认');
   });
 
   it('closes the collaboration stage dockview tab when deleting the last bot and skips redundant sidebar queries', async () => {

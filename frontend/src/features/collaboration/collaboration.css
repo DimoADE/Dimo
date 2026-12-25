@@ -2410,6 +2410,29 @@ body.is-dragging-collaboration-member * {
   );
 }
 
+.inline-markdown-preview-strong {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.inline-markdown-preview-em {
+  font-style: italic;
+}
+
+.inline-markdown-preview-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.92em;
+  padding: 0 0.25em;
+  border-radius: 3px;
+  background: var(--md-inline-code-bg, var(--surface-control));
+  color: var(--text-strong);
+}
+
+.inline-markdown-preview-del {
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+
 .collaboration-team-pill {
   flex: 0 0 auto;
   padding: 0.0625rem 0.375rem;

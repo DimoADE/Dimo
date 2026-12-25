@@ -584,6 +584,11 @@ pub(crate) fn codex_capabilities(engine_id: &str) -> EngineCapabilities {
         effort: Some(EngineEffortSpec {
             choices: vec![
                 EngineSelectChoice {
+                    id: "minimal".to_string(),
+                    label: "Minimal".to_string(),
+                    description: None,
+                },
+                EngineSelectChoice {
                     id: "low".to_string(),
                     label: "Low".to_string(),
                     description: None,
@@ -601,6 +606,21 @@ pub(crate) fn codex_capabilities(engine_id: &str) -> EngineCapabilities {
                 EngineSelectChoice {
                     id: "xhigh".to_string(),
                     label: "Extra High".to_string(),
+                    description: None,
+                },
+                EngineSelectChoice {
+                    id: "max".to_string(),
+                    label: "Max".to_string(),
+                    description: None,
+                },
+                EngineSelectChoice {
+                    id: "ultra".to_string(),
+                    label: "Ultra".to_string(),
+                    description: None,
+                },
+                EngineSelectChoice {
+                    id: "persistent".to_string(),
+                    label: "Persistent".to_string(),
                     description: None,
                 },
             ],

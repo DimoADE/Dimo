@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod browser_bridge;
 pub mod crash_reports;
+pub mod daemon;
 pub mod error;
 pub mod host_client;
 pub mod host_tunnel;
@@ -94,6 +95,7 @@ pub struct DesktopRuntimeState {
     pub browser_bridge: Arc<browser_bridge::ElectronBrowserBridge>,
     pub plugin_dev: SharedPluginDevConnection,
     pub events: Arc<crate::HostEventBus>,
+    pub daemon: daemon::DesktopDaemonState,
 }
 
 /// Release SQLite page cache and process working set after heavy startup tasks finish.

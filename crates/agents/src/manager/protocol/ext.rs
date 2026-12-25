@@ -58,6 +58,8 @@ impl AcpClientBridge {
         let bound_session_id = match params
             .get("sessionId")
             .or_else(|| params.get("session_id"))
+            .or_else(|| params.get("rootSessionId"))
+            .or_else(|| params.get("root_session_id"))
             .and_then(|value| value.as_str())
         {
             Some(acp_session_id) => self.agent_session_for_acp(acp_session_id.to_string()).await,
@@ -208,6 +210,15 @@ impl AcpClientBridge {
                 return Ok(());
             }
             _ => {}
+        }
+        if self.apply.agent_kind() == Some(AgentKind::Antigravity)
+            && ext.method.as_ref() == crate::async_tasks::ANTIGRAVITY_CHILD_UPDATE_METHOD
+            && let Some((_root_session_id, delta)) =
+                crate::async_tasks::parse_antigravity_child_update(&params)
+        {
+            self.apply.note_turn_probe_progress(session_id);
+            self.apply.apply_async_task_delta(session_id, delta).await;
+            return Ok(());
         }
         if self.apply.agent_kind() == Some(AgentKind::Grok)
             && matches!(

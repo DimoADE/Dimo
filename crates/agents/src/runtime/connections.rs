@@ -119,6 +119,10 @@ impl AgentRuntime {
             .is_some_and(|connection| connection.config_stale)
     }
 
+    pub async fn active_work_summary(&self) -> crate::ActiveWorkSummary {
+        self.connection_manager.active_work_summary().await
+    }
+
     pub async fn has_active_sessions_for_agent(&self, agent_id: &AgentId) -> bool {
         let state = self.state.read().await;
         state.sessions.values().any(|session| {

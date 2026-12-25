@@ -131,22 +131,39 @@ export function useComposerProviderInstances({
     [instanceOptions.allInstances]
   );
 
+  const {
+    autoFailoverEnabled,
+    hasMultipleInstances,
+    options: providerInstanceOptions,
+    setAutoFailover,
+    supportsAutoFailover,
+  } = instanceOptions;
+
   const providerInstanceConfig = useMemo<SessionProviderInstanceConfig | null>(
     () =>
-      instanceOptions.hasMultipleInstances && onSelectInstance
+      hasMultipleInstances && onSelectInstance
         ? {
-            options: instanceOptions.options,
+            options: providerInstanceOptions,
             selectedInstanceId,
             disabled,
             onSelectInstance,
+            autoFailoverEnabled,
+            onToggleAutoFailover: supportsAutoFailover
+              ? (enabled) => {
+                  void setAutoFailover(enabled);
+                }
+              : undefined,
           }
         : null,
     [
+      autoFailoverEnabled,
       disabled,
-      instanceOptions.hasMultipleInstances,
-      instanceOptions.options,
+      hasMultipleInstances,
       onSelectInstance,
+      providerInstanceOptions,
       selectedInstanceId,
+      setAutoFailover,
+      supportsAutoFailover,
     ]
   );
 

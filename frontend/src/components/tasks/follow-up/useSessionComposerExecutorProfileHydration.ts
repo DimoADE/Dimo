@@ -23,6 +23,7 @@ export function useSessionComposerExecutorProfileHydration({
   effectiveExecutorProfile,
   executorProfileRef,
   isScratchLoading,
+  isDraftHydrated = true,
   isSessionExecutorLoading = false,
   resolvedSessionExecutor,
   localMessage,
@@ -38,6 +39,7 @@ export function useSessionComposerExecutorProfileHydration({
   effectiveExecutorProfile: ExecutorProfileId | null;
   executorProfileRef: RefObject<ExecutorProfileId | null>;
   isScratchLoading: boolean;
+  isDraftHydrated?: boolean;
   isSessionExecutorLoading?: boolean;
   resolvedSessionExecutor?: AgentKind | null;
   localMessage: string;
@@ -168,7 +170,8 @@ export function useSessionComposerExecutorProfileHydration({
     const decision = getExecutorProfileAutosaveDecision({
       previousProfileKey: previousExecutorProfileKeyRef.current,
       executorProfile: effectiveExecutorProfile,
-      isScratchLoading: isScratchLoading || isSessionExecutorLoading,
+      isScratchLoading:
+        isScratchLoading || isSessionExecutorLoading || !isDraftHydrated,
     });
     previousExecutorProfileKeyRef.current = decision.previousProfileKey;
     if (decision.shouldSaveDraft) {
@@ -176,6 +179,7 @@ export function useSessionComposerExecutorProfileHydration({
     }
   }, [
     effectiveExecutorProfile,
+    isDraftHydrated,
     isScratchLoading,
     isSessionExecutorLoading,
     localMessage,

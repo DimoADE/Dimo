@@ -7,7 +7,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -19,7 +22,33 @@ use tokio::{sync::broadcast, task::AbortHandle};
 use uuid::Uuid;
 
 pub const DEFAULT_CONTINUATION_PROMPT: &str = "Continue where you left off.";
+pub const LOCAL_ACCOUNT_INSTANCE_ID: &str = "local";
 const EVENT_CHANNEL_CAPACITY: usize = 128;
+
+/// Cooldown window tracked for a specific provider account/instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCooldown {
+    pub agent_id: String,
+    pub instance_id: String,
+    pub reset_at: DateTime<Utc>,
+}
+
+pub fn canonical_cooldown_agent_id(raw: &str) -> String {
+    let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+    match normalized.as_str() {
+        "claude" | "claude_code" | "claudecode" | "claude_native" => "claude_code".to_string(),
+        "codex" | "codex_cli" | "openai_codex" | "codex_native" => "codex".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn canonical_cooldown_instance_id(raw: Option<&str>) -> String {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) if !value.eq_ignore_ascii_case(LOCAL_ACCOUNT_INSTANCE_ID) => value.to_string(),
+        _ => LOCAL_ACCOUNT_INSTANCE_ID.to_string(),
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RateLimitRecoveryError {
@@ -70,11 +99,14 @@ struct SessionWaitEntry {
 }
 
 type ResumeCallback = Arc<dyn Fn(Uuid, String) + Send + Sync>;
+type AccountCooldownMap = HashMap<(String, String), DateTime<Utc>>;
 
-/// Per-session rate-limit countdown coordinator.
+/// Per-session rate-limit countdown & multi-account failover coordinator.
 #[derive(Clone)]
 pub struct UsageLimitRecovery {
     sessions: Arc<RwLock<HashMap<Uuid, SessionWaitEntry>>>,
+    account_cooldowns: Arc<RwLock<AccountCooldownMap>>,
+    auto_failover_enabled: Arc<AtomicBool>,
     event_tx: broadcast::Sender<RateLimitRecoveryEvent>,
     resume_callback: Option<ResumeCallback>,
 }
@@ -99,6 +131,8 @@ impl UsageLimitRecovery {
         let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            account_cooldowns: Arc::new(RwLock::new(HashMap::new())),
+            auto_failover_enabled: Arc::new(AtomicBool::new(true)),
             event_tx,
             resume_callback: None,
         }
@@ -111,9 +145,117 @@ impl UsageLimitRecovery {
         let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            account_cooldowns: Arc::new(RwLock::new(HashMap::new())),
+            auto_failover_enabled: Arc::new(AtomicBool::new(true)),
             event_tx,
             resume_callback: Some(Arc::new(callback)),
         }
+    }
+
+    pub fn is_auto_failover_enabled(&self) -> bool {
+        self.auto_failover_enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_auto_failover_enabled(&self, enabled: bool) {
+        self.auto_failover_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn mark_account_rate_limited(
+        &self,
+        agent_id: &str,
+        instance_id: Option<&str>,
+        reset_at: DateTime<Utc>,
+    ) {
+        if reset_at <= Utc::now() {
+            return;
+        }
+        let key = (
+            canonical_cooldown_agent_id(agent_id),
+            canonical_cooldown_instance_id(instance_id),
+        );
+        if let Ok(mut map) = self.account_cooldowns.write() {
+            map.insert(key, reset_at);
+        }
+    }
+
+    pub fn clear_account_rate_limit(&self, agent_id: &str, instance_id: Option<&str>) {
+        let key = (
+            canonical_cooldown_agent_id(agent_id),
+            canonical_cooldown_instance_id(instance_id),
+        );
+        if let Ok(mut map) = self.account_cooldowns.write() {
+            map.remove(&key);
+        }
+    }
+
+    pub fn account_rate_limited_until(
+        &self,
+        agent_id: &str,
+        instance_id: Option<&str>,
+    ) -> Option<DateTime<Utc>> {
+        let key = (
+            canonical_cooldown_agent_id(agent_id),
+            canonical_cooldown_instance_id(instance_id),
+        );
+        let now = Utc::now();
+        if let Ok(mut map) = self.account_cooldowns.write()
+            && let Some(&reset_at) = map.get(&key)
+        {
+            if reset_at > now {
+                return Some(reset_at);
+            }
+            map.remove(&key);
+        }
+        None
+    }
+
+    pub fn list_account_cooldowns(&self) -> Vec<AccountCooldown> {
+        let now = Utc::now();
+        let Ok(mut map) = self.account_cooldowns.write() else {
+            return Vec::new();
+        };
+        map.retain(|_, reset_at| *reset_at > now);
+        let mut out: Vec<AccountCooldown> = map
+            .iter()
+            .map(|((agent_id, instance_id), reset_at)| AccountCooldown {
+                agent_id: agent_id.clone(),
+                instance_id: instance_id.clone(),
+                reset_at: *reset_at,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.agent_id
+                .cmp(&b.agent_id)
+                .then_with(|| a.instance_id.cmp(&b.instance_id))
+        });
+        out
+    }
+
+    /// Picks the next available account instance for `agent_id` that differs from
+    /// `current_instance_id` and is not currently in cooldown.
+    pub fn select_failover_instance(
+        &self,
+        agent_id: &str,
+        current_instance_id: Option<&str>,
+        candidates: &[String],
+    ) -> Option<String> {
+        let canonical_agent = canonical_cooldown_agent_id(agent_id);
+        let current = canonical_cooldown_instance_id(current_instance_id);
+        let now = Utc::now();
+        let mut map = self.account_cooldowns.write().ok()?;
+        map.retain(|_, reset_at| *reset_at > now);
+
+        for candidate in candidates {
+            let normalized = canonical_cooldown_instance_id(Some(candidate));
+            if normalized == current {
+                continue;
+            }
+            let key = (canonical_agent.clone(), normalized.clone());
+            if !map.contains_key(&key) {
+                return Some(normalized);
+            }
+        }
+        None
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RateLimitRecoveryEvent> {
@@ -503,5 +645,52 @@ mod tests {
             }
         }
         assert!(saw_cancelled);
+    }
+
+    #[test]
+    fn account_cooldowns_select_healthy_failover_and_skip_exhausted_accounts() {
+        let recovery = UsageLimitRecovery::new();
+        assert!(recovery.is_auto_failover_enabled());
+
+        let future = Utc::now() + chrono::Duration::minutes(30);
+        let past = Utc::now() - chrono::Duration::seconds(5);
+        recovery.mark_account_rate_limited("codex-native", None, future);
+        recovery.mark_account_rate_limited("codex", Some("work-b"), past);
+
+        assert!(recovery.account_rate_limited_until("codex", Some("local")).is_some());
+        assert!(recovery.account_rate_limited_until("codex", Some("work-b")).is_none());
+
+        let candidates = vec![
+            "local".to_string(),
+            "work-a".to_string(),
+            "work-b".to_string(),
+        ];
+        // From local (cooling down) -> picks work-a
+        assert_eq!(
+            recovery.select_failover_instance("codex", None, &candidates).as_deref(),
+            Some("work-a")
+        );
+        // Mark work-a cooling down -> picks work-b
+        recovery.mark_account_rate_limited("codex", Some("work-a"), future);
+        assert_eq!(
+            recovery
+                .select_failover_instance("codex", Some("work-a"), &candidates)
+                .as_deref(),
+            Some("work-b")
+        );
+        // Mark work-b cooling down too -> no healthy failover remains
+        recovery.mark_account_rate_limited("codex", Some("work-b"), future);
+        assert_eq!(
+            recovery.select_failover_instance("codex", Some("work-b"), &candidates),
+            None
+        );
+
+        recovery.clear_account_rate_limit("codex", None);
+        assert_eq!(
+            recovery
+                .select_failover_instance("codex", Some("work-b"), &candidates)
+                .as_deref(),
+            Some("local")
+        );
     }
 }

@@ -15,6 +15,7 @@ const navigateMock = vi.fn();
 
 let mockedSessions: KanbanProjectSessionRecord[] = [];
 let mockedActiveSessionId: string | undefined;
+let mockedSessionsResolved: boolean | undefined;
 
 vi.mock('@/contexts/ProjectContext', () => {
   const value = () => ({ projectId: 'project-1', project: null });
@@ -62,6 +63,7 @@ vi.mock('@/hooks/useKanbanProjectSessions', () => ({
   useKanbanProjectSessions: () => ({
     sessions: mockedSessions,
     isLoading: false,
+    sessionsResolved: mockedSessionsResolved,
   }),
 }));
 
@@ -138,6 +140,7 @@ describe('WorkspaceSessionListPanel', () => {
     navigateMock.mockReset();
     mockedSessions = [];
     mockedActiveSessionId = undefined;
+    mockedSessionsResolved = undefined;
   });
 
   it('marks an already-active in-review session viewed when clicked in the list, without marking running sessions', async () => {
@@ -219,5 +222,31 @@ describe('WorkspaceSessionListPanel', () => {
       ])?.[0]?.status
     ).toBe('done');
     markViewedSpy.mockRestore();
+  });
+
+  it('shows loading state instead of empty list while a newly selected project has not resolved workspaces yet', () => {
+    mockedSessions = [];
+    mockedSessionsResolved = false;
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <WorkspaceSessionListPanel
+            {...({
+              api: {},
+              containerApi: {},
+              params: {},
+            } as unknown as IDockviewPanelProps)}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('正在加载会话…')).toBeInTheDocument();
+    expect(screen.queryByText('暂无会话')).not.toBeInTheDocument();
   });
 });

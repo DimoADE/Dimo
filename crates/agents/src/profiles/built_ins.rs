@@ -557,7 +557,10 @@ pub(super) fn pi_profile() -> BuiltInProfile {
         runtime_executable_env: None,
         native_config: PI_CONFIG,
         settings_features: PI_SETTINGS,
-        authentication_precedence: AuthenticationPrecedence::SingleSource,
+        // Pi supports multiple providers simultaneously (e.g., OAuth entries for
+        // `anthropic` / `openai-codex` alongside API-key entries or inline keys in
+        // `models.json`) and resolves credentials deterministically per provider.
+        authentication_precedence: AuthenticationPrecedence::AccountThenApiKey,
         authentication_required_by_default: true,
         account_evidence: Some(AccountEvidence {
             home_relative_directory: ".pi/agent",

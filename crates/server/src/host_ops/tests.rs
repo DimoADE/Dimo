@@ -5,8 +5,8 @@ use uuid::Uuid;
 use super::{
     PathArgs, PayloadArgs,
     files::{
-        copy_dir, existing_local_file_at, existing_local_path_at, path_is_host_image_cache_file,
-        read_file_truncated_at_path,
+        copy_dir, existing_local_file_at, existing_local_path_at, normalize_local_path_input,
+        path_is_host_image_cache_file, read_file_truncated_at_path,
     },
     projects::{HostCreateProject, HostRepoTemplates, write_repo_templates},
     repos::RepoBranchArgs,
@@ -394,6 +394,97 @@ async fn existing_local_file_supports_chinese_percent_encoded_file_urls_and_lite
         external_dir.to_string_lossy().replace('\\', "/")
     );
     assert!(existing_local_file_at(&encoded_traversal).await.is_err());
+}
+
+#[test]
+fn normalize_local_path_input_handles_multibyte_utf8_across_byte_offset_seven() {
+    // Byte offset 7 lands inside the second 3-byte Chinese character '试' (bytes 6..9).
+    let win_backslash = "Z:\\测试\\a.md";
+    let win_forward = "Z:/测试/a.md";
+    let unix_offset = "/a/测试/a.md";
+    assert!(!win_backslash.is_char_boundary(7));
+    assert!(!win_forward.is_char_boundary(7));
+    assert!(!unix_offset.is_char_boundary(7));
+
+    // Byte offset 7 lands on a char boundary.
+    let unix_boundary = "/测试/a.md";
+    let win_boundary = "Z:\\测\\a.md";
+    assert!(unix_boundary.is_char_boundary(7));
+    assert!(win_boundary.is_char_boundary(7));
+
+    // Non-ASCII relative path with byte offset 7 inside a char must return Err, never panic.
+    let rel_multibyte = "测试中/a.md";
+    assert!(!rel_multibyte.is_char_boundary(7));
+    assert!(normalize_local_path_input(rel_multibyte).is_err());
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            normalize_local_path_input(win_backslash).expect("Z:\\测试\\a.md"),
+            std::path::PathBuf::from(win_backslash)
+        );
+        assert_eq!(
+            normalize_local_path_input(win_forward).expect("Z:/测试/a.md"),
+            std::path::PathBuf::from(win_forward)
+        );
+        assert_eq!(
+            normalize_local_path_input(win_boundary).expect("Z:\\测\\a.md"),
+            std::path::PathBuf::from(win_boundary)
+        );
+        // Rooted-without-drive POSIX paths are rejected as non-absolute on Windows, without panicking.
+        assert!(normalize_local_path_input(unix_offset).is_err());
+        assert!(normalize_local_path_input(unix_boundary).is_err());
+        assert_eq!(
+            normalize_local_path_input("file:///Z:/测试/a.md").expect("file:///Z:/测试/a.md"),
+            std::path::PathBuf::from("Z:\\测试\\a.md")
+        );
+        assert_eq!(
+            normalize_local_path_input("FiLe:///Z:/测试/a.md").expect("FiLe:///Z:/测试/a.md"),
+            std::path::PathBuf::from("Z:\\测试\\a.md")
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        assert_eq!(
+            normalize_local_path_input(unix_offset).expect("/a/测试/a.md"),
+            std::path::PathBuf::from(unix_offset)
+        );
+        assert_eq!(
+            normalize_local_path_input(unix_boundary).expect("/测试/a.md"),
+            std::path::PathBuf::from(unix_boundary)
+        );
+        // Windows drive paths are not absolute on Unix, so they must return Err without panicking.
+        assert!(normalize_local_path_input(win_backslash).is_err());
+        assert!(normalize_local_path_input(win_forward).is_err());
+        assert!(normalize_local_path_input(win_boundary).is_err());
+        assert_eq!(
+            normalize_local_path_input("file:///Z:/测试/a.md").expect("file:///Z:/测试/a.md"),
+            std::path::PathBuf::from("/Z:/测试/a.md")
+        );
+        assert_eq!(
+            normalize_local_path_input("FiLe:///Z:/测试/a.md").expect("FiLe:///Z:/测试/a.md"),
+            std::path::PathBuf::from("/Z:/测试/a.md")
+        );
+    }
+}
+
+#[tokio::test]
+async fn existing_local_path_at_does_not_panic_when_byte_offset_seven_is_multibyte_utf8() {
+    let err = existing_local_path_at("Z:\\测试\\a.md")
+        .await
+        .expect_err("non-existent path must return Err instead of panicking");
+    #[cfg(windows)]
+    assert!(
+        err.to_string().contains("File not found:")
+            || err.to_string().contains("Unable to access path"),
+        "unexpected error for Z:\\测试\\a.md: {err}"
+    );
+    #[cfg(not(windows))]
+    assert!(
+        err.to_string().contains("only absolute paths are accepted"),
+        "unexpected error for Z:\\测试\\a.md on non-Windows: {err}"
+    );
 }
 
 #[test]

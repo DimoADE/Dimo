@@ -11,6 +11,7 @@ mod air_contract;
 mod antigravity_auth;
 mod antigravity_login;
 mod antigravity_plan;
+pub mod antigravity_recovery;
 pub mod async_tasks;
 mod auth_mode;
 pub mod auth_status;
@@ -293,7 +294,7 @@ pub use management_state::{
     installation_is_complete, reduce_management_snapshot,
 };
 pub use manager::{
-    AgentConnectionCommand, AgentConnectionLaunch, AgentConnectionManager,
+    ActiveWorkSummary, AgentConnectionCommand, AgentConnectionLaunch, AgentConnectionManager,
     AgentConnectionManagerEvent, IdleSweepOptions, ManagedAgentConnectionSnapshot,
     normalize_agent_controls_snapshot,
 };

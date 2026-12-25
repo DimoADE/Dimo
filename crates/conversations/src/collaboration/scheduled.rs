@@ -204,18 +204,28 @@ pub async fn promote_due_delayed_inputs_with(
     delivery: &DeliveryContext,
 ) -> Result<u32, CollaborationError> {
     let read_pool = delivery.reader_or(pool);
-    let due = sqlx::query_as::<_, DueDelay>(
-        r#"SELECT id, conversation_id, operation_id, payload_json, principal_json
+    let now = Utc::now();
+    // Over-fetch by 1 second in SQL to cover both second- and millisecond-precision
+    // RFC3339 timestamps (`.` sorts before `Z`), then filter exact due time in Rust.
+    let upper_bound = stamp(now + Duration::seconds(1));
+    let candidates = sqlx::query_as::<_, DueDelay>(
+        r#"SELECT id, conversation_id, operation_id, payload_json, principal_json, deliver_at
            FROM conversation_delayed_inputs
            WHERE status = 'scheduled' AND deliver_at <= ?
            ORDER BY deliver_at, id"#,
     )
-    .bind(now_stamp())
+    .bind(upper_bound)
     .fetch_all(read_pool)
     .await
     .map_err(db)?;
     let mut promoted = 0;
-    for row in due {
+    for row in candidates {
+        let is_due = DateTime::parse_from_rfc3339(&row.deliver_at)
+            .map(|dt| dt.with_timezone(&Utc) <= now)
+            .unwrap_or(true);
+        if !is_due {
+            continue;
+        }
         if promote_one(pool, &row, delivery).await? {
             promoted += 1;
         }
@@ -251,6 +261,7 @@ pub(crate) struct DueDelay {
     pub(crate) operation_id: String,
     pub(crate) payload_json: String,
     pub(crate) principal_json: String,
+    pub(crate) deliver_at: String,
 }
 
 pub(crate) async fn promote_one(
@@ -355,39 +366,63 @@ pub(crate) async fn promote_one(
         mark_delay_cancelled(pool, &row.id).await?;
         return Ok(false);
     };
-    if head.deleted_at.is_some() || matches!(head.status.as_str(), "done" | "archived") {
+    let is_companion = principal.get("kind").and_then(Value::as_str) == Some("companion");
+    if head.deleted_at.is_some()
+        || head.status == "archived"
+        || (is_companion && head.status == "done")
+    {
         mark_delay_cancelled(pool, &row.id).await?;
         return Ok(false);
     }
-    let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or_else(|_| json!({}));
-    let text = payload
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let display_text = payload
-        .get("display_text")
-        .or_else(|| payload.get("displayText"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let origin = payload
-        .get("collaboration_origin")
-        .or_else(|| payload.get("collaborationOrigin"))
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok());
-    let receipt = match deliver_text(
-        pool,
-        conversation_id,
-        operation_id,
-        &text,
-        display_text,
-        origin,
-        &head,
-        principal.clone(),
-        delivery,
-    )
-    .await
+    // Derive a deterministic promotion operation ID so rows created by converting a
+    // queued input never collide with the cancellation event's idempotency key.
+    let promote_operation_id = Uuid::new_v5(&operation_id, b"delayed-input-promote");
+    let receipt = match if let Ok(mut full_payload) =
+        serde_json::from_str::<agents::ConversationInputPayload>(&row.payload_json)
     {
+        if full_payload.workspace_id.is_nil() {
+            full_payload.workspace_id = head.workspace_id;
+        }
+        full_payload.expected_binding_revision = None;
+        deliver_payload(
+            pool,
+            conversation_id,
+            promote_operation_id,
+            full_payload,
+            principal.clone(),
+            delivery,
+        )
+        .await
+    } else {
+        let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or_else(|_| json!({}));
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let display_text = payload
+            .get("display_text")
+            .or_else(|| payload.get("displayText"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let origin = payload
+            .get("collaboration_origin")
+            .or_else(|| payload.get("collaborationOrigin"))
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok());
+        deliver_text(
+            pool,
+            conversation_id,
+            promote_operation_id,
+            &text,
+            display_text,
+            origin,
+            &head,
+            principal.clone(),
+            delivery,
+        )
+        .await
+    } {
         Ok(receipt) => receipt,
         Err(error) if error.code == "limit_exceeded" => return Ok(false),
         Err(error) => {
@@ -463,7 +498,7 @@ pub async fn post_to_space_delayed_with(
     if parse_unassigned_space_id(input.space_id.trim()).is_some() {
         return Err(CollaborationError::new(
             "invalid_space_for_direct_chat",
-            "当前会话属于一对一私聊会话，无需调用 post_space_message 等群空间消息工具；请直接输出回复文本与用户交流。",
+            "This conversation is a 1-on-1 direct chat; do not call group space tools like post_space_message. Output plain reply text directly to talk to the user.",
         ));
     }
     let seconds = delay_seconds.unwrap_or(0);

@@ -49,6 +49,7 @@ const EFFORT_RANKS: Record<string, number> = {
   maximum: 6,
   ultra: 7,
   ultrathink: 7,
+  persistent: 8,
 };
 
 function effortRank(choice: EffortSliderChoice): number | null {

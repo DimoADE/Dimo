@@ -462,8 +462,10 @@ Function DimoDetectExisting
     StrCpy $DimoExistingUninstall $R0
     ReadRegStr $DimoExistingVersion HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
     ReadRegStr $DimoExistingDir HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
-    ${If} $DimoExistingDir == ""
+    !insertmacro DimoValidateInstallPath $DimoExistingDir $DimoT0
+    ${If} $DimoT0 != "ok"
       StrCpy $DimoExistingDir "$INSTDIR"
+      !insertmacro DimoValidateInstallPath $DimoExistingDir $DimoT0
     ${EndIf}
     Return
   ${EndIf}
@@ -476,8 +478,10 @@ Function DimoDetectExisting
       StrCpy $DimoExistingUninstall $R0
       ReadRegStr $DimoExistingVersion HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dimo" "DisplayVersion"
       ReadRegStr $DimoExistingDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dimo" "InstallLocation"
-      ${If} $DimoExistingDir == ""
+      !insertmacro DimoValidateInstallPath $DimoExistingDir $DimoT0
+      ${If} $DimoT0 != "ok"
         StrCpy $DimoExistingDir "$INSTDIR"
+        !insertmacro DimoValidateInstallPath $DimoExistingDir $DimoT0
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -684,7 +688,9 @@ Function DimoUpdateLocation
   ${If} $DimoT4 < 1
     StrCpy $DimoT4 1
   ${EndIf}
-  ${GetRoot} "$DimoT3" $DimoT5
+  StrCpy $DimoT5 $DimoT3
+  !insertmacro DimoSanitizeInstallPath $DimoT5
+  ${GetRoot} "$DimoT5" $DimoT5
   StrCpy $DimoT6 "—"
   ${If} $DimoT5 != ""
     ClearErrors
@@ -708,7 +714,11 @@ FunctionEnd
 
 Function DimoOnBack
   Pop $DimoT0
-  StrCpy $DimoPhase "welcome"
+  ${If} $DimoHasExisting = 1
+    StrCpy $DimoPhase "existing"
+  ${Else}
+    StrCpy $DimoPhase "welcome"
+  ${EndIf}
   Call DimoApplyPhase
 FunctionEnd
 
@@ -760,63 +770,22 @@ Function DimoPageMainLeave
     ${Else}
       StrCpy $DimoT0 $INSTDIR
     ${EndIf}
-    ; Reject empty, relative, UNC, and drive-root paths before and after canonicalization.
-    StrCpy $DimoT2 $DimoT0 2 1
-    ${If} $DimoT2 == ":/"
-      StrCpy $DimoT2 ":\"
-    ${EndIf}
-    ${GetRoot} "$DimoT0" $DimoT3
-    StrLen $DimoT4 $DimoT3
-    ${If} $DimoT0 == ""
-    ${OrIf} $DimoT4 != 2
-    ${OrIf} $DimoT2 != ":\"
+    !insertmacro DimoValidateInstallPath $DimoT0 $DimoT1
+    ${If} $DimoT1 != "ok"
       MessageBox MB_OK|MB_ICONEXCLAMATION "$(DIMO_PATH_INVALID)"
-      Abort
-    ${EndIf}
-    ; NSIS's built-in GetFullPathName clears the output when the target path does not
-    ; exist on disk yet; call Win32 GetFullPathNameW directly so fresh installs work.
-    Push $DimoT0
-    System::Call 'kernel32::GetFullPathNameW(w s, i ${NSIS_MAX_STRLEN}, w .s, p 0) i .s'
-    Pop $DimoT4
-    Pop $DimoT1
-    ${If} $DimoT4 <= 0
-    ${OrIf} $DimoT4 >= ${NSIS_MAX_STRLEN}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(DIMO_PATH_INVALID)"
-      Abort
-    ${EndIf}
-    ${Do}
-      StrCpy $DimoT2 $DimoT1 "" -1
-      ${If} $DimoT2 != "\"
-        ${Break}
+      ${If} $DimoPhase != "location"
+        StrCpy $DimoPhase "location"
+        Call DimoApplyPhase
       ${EndIf}
-      StrCpy $DimoT1 $DimoT1 -1
-    ${LoopWhile} $DimoT1 != ""
-    StrCpy $DimoT2 $DimoT1 2 1
-    ${GetRoot} "$DimoT1" $DimoT3
-    StrLen $DimoT4 $DimoT3
-    StrLen $DimoT5 $DimoT1
-    StrCpy $DimoT6 0
-    ${If} $DimoT4 == 2
-      Push "$DimoT3\"
-      System::Call 'kernel32::GetDriveTypeW(w s) i .s'
-      Pop $DimoT6
-    ${EndIf}
-    ${If} $DimoT4 != 2
-    ${OrIf} $DimoT2 != ":\"
-    ${OrIf} $DimoT5 <= 3
-    ${OrIf} $DimoT1 == $DimoT3
-    ${OrIf} $DimoT6 <= 1
-    ${OrIf} $DimoT6 == 5
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(DIMO_PATH_INVALID)"
       Abort
     ${EndIf}
     ; Reject existing non-empty directories without a Dimo install marker so RMDir /r cannot wipe user folders.
-    ${If} ${FileExists} "$DimoT1\*.*"
-      ${IfNot} ${FileExists} "$DimoT1\${APP_EXECUTABLE_FILENAME}"
-      ${AndIfNot} ${FileExists} "$DimoT1\${UNINSTALL_FILENAME}"
+    ${If} ${FileExists} "$DimoT0\*.*"
+      ${IfNot} ${FileExists} "$DimoT0\${APP_EXECUTABLE_FILENAME}"
+      ${AndIfNot} ${FileExists} "$DimoT0\${UNINSTALL_FILENAME}"
         StrCpy $DimoT4 0
         ClearErrors
-        FindFirst $DimoT5 $DimoT6 "$DimoT1\*"
+        FindFirst $DimoT5 $DimoT6 "$DimoT0\*"
         ${IfNot} ${Errors}
           ${DoWhile} $DimoT6 != ""
             ${If} $DimoT6 != "."
@@ -834,14 +803,15 @@ Function DimoPageMainLeave
         ${EndIf}
         ${If} $DimoT4 != 0
           MessageBox MB_OK|MB_ICONEXCLAMATION "$(DIMO_PATH_NOT_EMPTY)"
+          ${If} $DimoPhase != "location"
+            StrCpy $DimoPhase "location"
+            Call DimoApplyPhase
+          ${EndIf}
           Abort
         ${EndIf}
       ${EndIf}
-    ${ElseIf} ${FileExists} "$DimoT1"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(DIMO_PATH_INVALID)"
-      Abort
     ${EndIf}
-    StrCpy $INSTDIR $DimoT1
+    StrCpy $INSTDIR $DimoT0
   ${EndIf}
   !insertmacro DimoLog "action=$DimoAction instdir=$INSTDIR"
 FunctionEnd

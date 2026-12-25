@@ -552,6 +552,11 @@ pub(in crate::manager) fn is_session_busy_error_message(message: &str) -> bool {
     lower.contains("already has an active writer")
         || lower.contains("thread-store conflict")
         || lower.contains("thread-writer-locks")
+        || lower.contains("session_busy")
+        || lower.contains("when the session is idle")
+        || lower.contains("serverunavailable")
+        || lower.contains("catalognotready")
+        || lower.contains("serviceunavailableerror")
         || is_session_contention_error(message)
 }
 
@@ -684,6 +689,12 @@ pub(in crate::manager) fn decide_session_load_failure(
         return SessionLoadFailureAction::Banner(reason.clone());
     }
     if attempted_load && classified.is_none() && !method_not_found && !recovers_locally {
+        // Antigravity persists threads across restarts; never silently replace a
+        // saved thread on an unclassified/transient restore error (matching Orca's
+        // `acpReopenTakeover` safeguard). Keep the saved binding so reconnect retries.
+        if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
+            return SessionLoadFailureAction::Banner(a_level.clone());
+        }
         return SessionLoadFailureAction::ToastThenNew;
     }
     SessionLoadFailureAction::SilentNew

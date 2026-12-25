@@ -184,6 +184,7 @@ function startPatchStreamConnection<T extends object>(
       stagingBase = null;
       currentData = next;
       sink.setData(next);
+      markInitialized();
     } catch (err) {
       console.error('Failed to process patch stream message:', err);
       sink.setError('Failed to process stream update');
@@ -210,8 +211,10 @@ function startPatchStreamConnection<T extends object>(
         const patches: Operation[] = msg.JsonPatch;
         const dedupe = config.getDeduplicatePatches();
         const filtered = dedupe ? dedupe(patches) : patches;
-        markInitialized();
-        if (!filtered.length || (!currentData && !stagingBase)) return;
+        if (!filtered.length || (!currentData && !stagingBase)) {
+          markInitialized();
+          return;
+        }
         pendingOps.push(...filtered);
         if (!flushScheduled) {
           flushScheduled = true;

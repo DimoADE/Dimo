@@ -565,7 +565,12 @@ impl AgentConnectionRunner {
         cmd_rx: &mut mpsc::Receiver<AgentConnectionCommand>,
         timeouts: NativePromptTimeouts,
     ) -> bool {
-        let (requested_model, requested_effort, requested_permission_mode) = self
+        let (
+            requested_model,
+            requested_effort,
+            requested_service_tier,
+            requested_permission_mode,
+        ) = self
             .resolve_native_turn_controls(&*driver, session_id, mode_override, config_overrides)
             .await;
 
@@ -614,6 +619,7 @@ impl AgentConnectionRunner {
                     mode,
                     model: requested_model.clone(),
                     effort: requested_effort,
+                    service_tier: requested_service_tier,
                     permission_mode: requested_permission_mode,
                     mcp_servers: Some(mcp_servers),
                     additional_directories: self.current_additional_directories().await,
@@ -701,13 +707,7 @@ impl AgentConnectionRunner {
                     }
                 } => {
                     self.cancel_pending_interactions(session_id).await;
-                    self.emit(
-                        Some(session_id),
-                        Some(prompt_id),
-                        AgentEvent::SessionInvalidated {
-                            reason: "cancel_unacknowledged".into(),
-                        },
-                    );
+                    self.session_map.write().await.remove(&session_id);
                     self.emit(
                         Some(session_id),
                         Some(prompt_id),
@@ -735,7 +735,8 @@ impl AgentConnectionRunner {
                     let interactive_blocked = prompt_idle_watchdog_blocked(
                         self.has_pending_permission_for(session_id).await,
                         self.has_pending_elicitation_for(session_id).await,
-                        self.has_running_terminal_for(session_id).await,
+                        self.has_running_terminal_for(session_id).await
+                            || self.has_running_async_tasks_for(session_id).await,
                     );
                     let has_running_tools = !turn_state.running_tool_calls.is_empty();
                     let elapsed = self
@@ -788,13 +789,9 @@ impl AgentConnectionRunner {
                             } else {
                                 "idle_timeout"
                             };
-                            self.emit(
-                                Some(session_id),
-                                Some(prompt_id),
-                                AgentEvent::SessionInvalidated {
-                                    reason: reason.into(),
-                                },
-                            );
+                            // Retire the live connection without wiping the persisted
+                            // thread identity so reconnect resumes the same thread.
+                            self.session_map.write().await.remove(&session_id);
                             let message = if is_tool_silence {
                                 format!(
                                     "Running tool produced no native engine activity for {}s. The request ended because the configured tool silence timeout elapsed.",

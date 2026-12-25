@@ -83,7 +83,7 @@ import { useDockContactGroups } from './useDockContactGroups';
 import { DEFAULT_MASTER_BOT_AVATAR } from '@/features/collaboration/MemberBotAvatar';
 import {
   DEFAULT_MASTER_BOT_NAME,
-  DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+  getDefaultMasterBotPersonaPrompt,
 } from '@/features/collaboration/spaceModel';
 import '@/features/collaboration/collaboration.css';
 import {
@@ -100,6 +100,7 @@ import {
 import { dismissCreateSessionOverlays } from '@/lib/requestCreateSession';
 import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { useBackendTransport } from '@/lib/transport';
+import { getUiLanguage } from '@/lib/uiLanguage';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 
 import {
@@ -115,7 +116,7 @@ import { WorkspaceBotsDockView } from './WorkspaceBotsDockView';
 let masterBootstrapInFlight: Promise<void> | null = null;
 
 export default function WorkspaceBotsDockPanel() {
-  const { t } = useTranslation('bots');
+  const { t, i18n } = useTranslation('bots');
   const transport = useBackendTransport();
   const panelActions = useOptionalPanelActionsContext();
   const botApi = useBotV2Api();
@@ -254,6 +255,8 @@ export default function WorkspaceBotsDockPanel() {
     const rawExecutor = userSystem?.config?.executor_profile?.executor ?? '';
     const defaultAgentId =
       (rawExecutor ? canonicalSessionAgentId(rawExecutor) : '') || null;
+    const preferredLanguage =
+      i18n.resolvedLanguage ?? i18n.language ?? getUiLanguage();
 
     masterBootstrapInFlight = (async () => {
       try {
@@ -264,8 +267,9 @@ export default function WorkspaceBotsDockPanel() {
           defaultModel: null,
           avatarJson: serializeBotAvatarJson(DEFAULT_MASTER_BOT_AVATAR),
           isSupervisor: true,
-          soulMarkdown: DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+          soulMarkdown: getDefaultMasterBotPersonaPrompt(preferredLanguage),
           memoryMarkdown: null,
+          preferredLanguage,
         });
         if (created?.id) {
           markDefaultMasterBootstrapped();
@@ -283,6 +287,8 @@ export default function WorkspaceBotsDockPanel() {
   }, [
     bots,
     createBotAsync,
+    i18n.language,
+    i18n.resolvedLanguage,
     isBotsSuccess,
     loadingBots,
     updateBotMutate,

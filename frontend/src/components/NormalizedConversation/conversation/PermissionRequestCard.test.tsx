@@ -214,6 +214,110 @@ describe('PermissionRequestCard', () => {
     });
   });
 
+  it('exposes Codex MCP tool scopes (accept, acceptForSession, acceptAlways) distinct from host-wide allow-all', async () => {
+    const user = userEvent.setup();
+    const mcpRequest = fileEditRequest({
+      title: 'dimo/list_spaces',
+      options: [
+        { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+        {
+          id: 'acceptForSession',
+          label: 'Allow for session',
+          kind: 'allow_once',
+        },
+        {
+          id: 'acceptAlways',
+          label: "Allow and don't ask again",
+          kind: 'allow_once',
+        },
+        { id: 'decline', label: 'Decline', kind: 'reject_once' },
+      ],
+    });
+
+    const cases: Array<{
+      menuLabel: string;
+      expected: Record<string, unknown>;
+    }> = [
+      {
+        menuLabel: '允许一次',
+        expected: { kind: 'selected', option_id: 'accept' },
+      },
+      {
+        menuLabel: '本次会话中允许此工具',
+        expected: { kind: 'selected', option_id: 'acceptForSession' },
+      },
+      {
+        menuLabel: '始终允许此工具',
+        expected: { kind: 'selected', option_id: 'acceptAlways' },
+      },
+      {
+        menuLabel: '本次会话中允许全部',
+        expected: { kind: 'selected', option_id: 'accept', persist: true },
+      },
+      {
+        menuLabel: '总是允许全部',
+        expected: {
+          kind: 'selected',
+          option_id: 'accept',
+          persist: true,
+          persist_for_agent: true,
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const onRespond = vi.fn();
+      const { unmount } = render(
+        <PermissionRequestCard request={mcpRequest} onRespond={onRespond} />
+      );
+      await user.click(screen.getByRole('button', { name: '展开允许选项' }));
+      await user.click(
+        screen.getByRole('menuitem', { name: testCase.menuLabel })
+      );
+      expect(onRespond).toHaveBeenCalledWith('perm-1', testCase.expected);
+      unmount();
+    }
+  });
+
+  it('labels session auto-approve honestly as host-wide allow-all when commandExecution omits acceptForSession', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    render(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          options: [
+            { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+            {
+              id: 'allow-prefix-1',
+              label: 'Remember command prefix',
+              description: 'git status',
+              kind: 'allow_once',
+            },
+            { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
+          ],
+        })}
+        onRespond={onRespond}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '展开允许选项' }));
+    expect(
+      screen.queryByRole('menuitem', { name: '本次会话中允许' })
+    ).toBeNull();
+    expect(
+      screen.queryByRole('menuitem', { name: '本次会话中允许此工具' })
+    ).toBeNull();
+
+    await user.click(
+      screen.getByRole('menuitem', { name: '本次会话中允许全部' })
+    );
+    expect(onRespond).toHaveBeenCalledWith('perm-1', {
+      kind: 'selected',
+      option_id: 'accept',
+      persist: true,
+    });
+  });
+
   it('uses the agent-provided reject option for the reject action', () => {
     const onRespond = vi.fn();
     render(

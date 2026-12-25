@@ -219,6 +219,65 @@ fn pi_launch_keeps_an_explicit_config_dir_and_does_not_clobber_an_existing_key()
 }
 
 #[test]
+fn pi_launch_exports_inline_models_api_key_without_auth_json_and_ignores_placeholder() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let agent_dir = home.join(".pi/agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        br#"{"defaultProvider":"private-gateway","defaultModel":"private-model"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        agent_dir.join("models.json"),
+        br#"{"providers":{"private-gateway":{"baseUrl":"https://private.example/v1","api":"openai-responses","apiKey":"sk-inline-model"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        agent_dir.join("auth.json"),
+        br#"{"anthropic":{"type":"oauth","refresh":"rt","access":"at"}}"#,
+    )
+    .unwrap();
+
+    let mut env = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+    apply_built_in_launch_policy(&AgentId::parse("pi").unwrap(), &mut env, &mut Vec::new());
+    assert_eq!(
+        env.get("PI_API_KEY").map(String::as_str),
+        Some("sk-inline-model")
+    );
+
+    // Without defaultProvider, fallback still discovers an inline literal key in models.json.
+    std::fs::remove_file(agent_dir.join("settings.json")).unwrap();
+    let mut env_no_default =
+        HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+    apply_built_in_launch_policy(
+        &AgentId::parse("pi").unwrap(),
+        &mut env_no_default,
+        &mut Vec::new(),
+    );
+    assert_eq!(
+        env_no_default.get("PI_API_KEY").map(String::as_str),
+        Some("sk-inline-model")
+    );
+
+    // Placeholder `$PI_API_KEY` is never exported as a literal secret.
+    std::fs::write(
+        agent_dir.join("models.json"),
+        br#"{"providers":{"private-gateway":{"baseUrl":"https://private.example/v1","api":"openai-responses","apiKey":"$PI_API_KEY"}}}"#,
+    )
+    .unwrap();
+    let mut env_placeholder =
+        HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+    apply_built_in_launch_policy(
+        &AgentId::parse("pi").unwrap(),
+        &mut env_placeholder,
+        &mut Vec::new(),
+    );
+    assert!(env_placeholder.get("PI_API_KEY").is_none());
+}
+
+#[test]
 fn pi_spawn_prefers_a_sibling_exe_over_a_cmd_shim() {
     let temp = tempfile::tempdir().unwrap();
     let cmd = temp.path().join("pi.cmd");

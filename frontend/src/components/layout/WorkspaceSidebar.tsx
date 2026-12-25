@@ -1,4 +1,10 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from 'react';
 import {
   DockviewReact,
   type DockviewApi,
@@ -39,8 +45,61 @@ type SerializedSidebarGridNode =
   | {
       type: 'leaf';
       size?: number;
-      data?: { id?: string };
+      visible?: boolean;
+      data?: {
+        id?: string;
+        views?: string[];
+        activeView?: string;
+      };
     };
+
+function serializedSidebarNodesStructurallyEqual(
+  left: SerializedSidebarGridNode | undefined,
+  right: SerializedSidebarGridNode | undefined
+): boolean {
+  if (!left || !right || left.type !== right.type) return false;
+  if (left.type === 'leaf' && right.type === 'leaf') {
+    const leftViews = left.data?.views ?? [];
+    const rightViews = right.data?.views ?? [];
+    if (leftViews.length !== rightViews.length) return false;
+    for (let i = 0; i < leftViews.length; i += 1) {
+      if (leftViews[i] !== rightViews[i]) return false;
+    }
+    const leftActive = left.data?.activeView ?? leftViews[0];
+    const rightActive = right.data?.activeView ?? rightViews[0];
+    if (leftActive !== rightActive) return false;
+    return (left.visible !== false) === (right.visible !== false);
+  }
+  if (left.type === 'branch' && right.type === 'branch') {
+    const leftChildren = left.data ?? [];
+    const rightChildren = right.data ?? [];
+    if (leftChildren.length !== rightChildren.length) return false;
+    for (let i = 0; i < leftChildren.length; i += 1) {
+      if (
+        !serializedSidebarNodesStructurallyEqual(
+          leftChildren[i],
+          rightChildren[i]
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+export function sidebarLayoutsStructurallyEqual(
+  left: SerializedDockview | null | undefined,
+  right: SerializedDockview | null | undefined
+): boolean {
+  if (!left?.grid?.root || !right?.grid?.root) return false;
+  if (left.grid.orientation !== right.grid.orientation) return false;
+  return serializedSidebarNodesStructurallyEqual(
+    left.grid.root as unknown as SerializedSidebarGridNode,
+    right.grid.root as unknown as SerializedSidebarGridNode
+  );
+}
 
 export interface SidebarGridSnapshot {
   root: SerializedSidebarGridNode;
@@ -417,6 +476,7 @@ export function migrateStageShellPanelsToSidebar(
 }
 
 interface WorkspaceSidebarProps {
+  projectKey?: string;
   side: WorkspaceSidebarSide;
   width: number;
   visible: boolean;
@@ -433,7 +493,19 @@ interface WorkspaceSidebarProps {
   onResizeEnd?: (width: number) => void;
 }
 
+function markSidebarGroup(group: DockviewApi['groups'][number]) {
+  setDockviewGroupRole(group, 'left');
+  group.header.hidden = true;
+  group.element?.setAttribute('data-left-dock', 'true');
+  group.element?.classList.add('dv-header-hidden');
+  group.api.setConstraints({
+    minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
+    minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
+  });
+}
+
 export function WorkspaceSidebar({
+  projectKey,
   side,
   width,
   visible,
@@ -455,6 +527,12 @@ export function WorkspaceSidebar({
   sideRef.current = side;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const projectKeyRef = useRef(projectKey);
+  projectKeyRef.current = projectKey;
+  const initialLayoutRef = useRef(initialLayout);
+  initialLayoutRef.current = initialLayout;
+  const isPanelVisibleRef = useRef(isPanelVisible);
+  isPanelVisibleRef.current = isPanelVisible;
   const onLayoutChangeRef = useRef(onLayoutChange);
   onLayoutChangeRef.current = onLayoutChange;
   const onResizeStartRef = useRef(onResizeStart);
@@ -466,6 +544,31 @@ export function WorkspaceSidebar({
   const sidebarApiRef = useRef<DockviewApi | null>(null);
   const layoutDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const dockviewRootRef = useRef<HTMLDivElement | null>(null);
+  const isApplyingProjectLayoutRef = useRef(false);
+  const lastAppliedProjectKeyRef = useRef<string | undefined>(projectKey);
+
+  const addDefaultFileTreePanel = useCallback(
+    (api: DockviewApi) => {
+      const group = api.addGroup({
+        id: 'group-sidebar',
+        direction: 'right',
+        hideHeader: true,
+        constraints: {
+          minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
+          minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
+        },
+      });
+      markSidebarGroup(group);
+      api.addPanel({
+        id: 'file-tree',
+        component: 'file-tree',
+        title: t('panelRegistry.fileTree', { defaultValue: 'Files' }),
+        renderer: 'onlyWhenVisible',
+        position: { referenceGroup: group.id, direction: 'within' },
+      });
+    },
+    [t]
+  );
 
   useEffect(() => {
     const root = dockviewRootRef.current;
@@ -505,44 +608,92 @@ export function WorkspaceSidebar({
     [onDispose]
   );
 
+  useLayoutEffect(() => {
+    if (lastAppliedProjectKeyRef.current === projectKey) return;
+    lastAppliedProjectKeyRef.current = projectKey;
+
+    const api = sidebarApiRef.current;
+    if (!api) return;
+
+    if (initialLayout) {
+      let currentSerialized: SerializedDockview | null = null;
+      try {
+        currentSerialized = api.toJSON();
+      } catch {
+        currentSerialized = null;
+      }
+      if (sidebarLayoutsStructurallyEqual(currentSerialized, initialLayout)) {
+        api.groups.forEach(markSidebarGroup);
+        applyLeftGroupHeaderHiding(api);
+        return;
+      }
+      isApplyingProjectLayoutRef.current = true;
+      try {
+        api.fromJSON(initialLayout);
+      } catch {
+        // Fall back to default layout below if restoration fails.
+      } finally {
+        if (api.panels.length === 0 && isPanelVisible) {
+          addDefaultFileTreePanel(api);
+        } else {
+          api.groups.forEach(markSidebarGroup);
+        }
+        applyLeftGroupHeaderHiding(api);
+        isApplyingProjectLayoutRef.current = false;
+      }
+      return;
+    }
+
+    const isAlreadyDefaultFileTree =
+      api.groups.length === 1 &&
+      api.panels.length === 1 &&
+      api.panels[0]?.id === 'file-tree';
+    if (isAlreadyDefaultFileTree) {
+      api.groups.forEach(markSidebarGroup);
+      applyLeftGroupHeaderHiding(api);
+      return;
+    }
+
+    isApplyingProjectLayoutRef.current = true;
+    try {
+      for (const panel of [...api.panels]) {
+        try {
+          api.removePanel(panel);
+        } catch {
+          // Ignore removal failures if already detached.
+        }
+      }
+      for (const group of [...api.groups]) {
+        try {
+          api.removeGroup(group);
+        } catch {
+          // Ignore group removal failures.
+        }
+      }
+      addDefaultFileTreePanel(api);
+      applyLeftGroupHeaderHiding(api);
+    } finally {
+      isApplyingProjectLayoutRef.current = false;
+    }
+  }, [addDefaultFileTreePanel, initialLayout, isPanelVisible, projectKey]);
+
   const handleReady = (event: DockviewReadyEvent) => {
     const api = event.api;
     sidebarApiRef.current = api;
-    const markSidebarGroup = (group: (typeof api.groups)[number]) => {
-      setDockviewGroupRole(group, 'left');
-      group.header.hidden = true;
-      group.element?.setAttribute('data-left-dock', 'true');
-      group.element?.classList.add('dv-header-hidden');
-      group.api.setConstraints({
-        minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
-        minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
-      });
-    };
-    if (initialLayout) {
+    lastAppliedProjectKeyRef.current = projectKeyRef.current;
+    const layoutToRestore = initialLayoutRef.current;
+    if (layoutToRestore) {
       try {
-        api.fromJSON(initialLayout);
+        api.fromJSON(layoutToRestore);
       } catch {
         // Fall back to the default file-tree panel.
       }
     }
-    if (api.panels.length === 0 && (initialLayout === null || isPanelVisible)) {
-      const group = api.addGroup({
-        id: 'group-sidebar',
-        direction: 'right',
-        hideHeader: true,
-        constraints: {
-          minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
-          minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
-        },
-      });
-      markSidebarGroup(group);
-      api.addPanel({
-        id: 'file-tree',
-        component: 'file-tree',
-        title: t('panelRegistry.fileTree', { defaultValue: 'Files' }),
-        renderer: 'onlyWhenVisible',
-        position: { referenceGroup: group.id, direction: 'within' },
-      });
+    if (
+      api.panels.length === 0 &&
+      (layoutToRestore === null || isPanelVisibleRef.current)
+    ) {
+      addDefaultFileTreePanel(api);
     } else {
       api.groups.forEach(markSidebarGroup);
     }
@@ -564,6 +715,7 @@ export function WorkspaceSidebar({
       applyLeftGroupHeaderHiding(api);
       if (modeRef.current !== 'workspace') return;
       if (suppressLayoutPersistRef?.current) return;
+      if (isApplyingProjectLayoutRef.current) return;
       onLayoutChangeRef.current(api.toJSON());
     });
     layoutDisposableRef.current = {

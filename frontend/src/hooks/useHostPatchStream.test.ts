@@ -810,4 +810,196 @@ describe('usePatchStream', () => {
       unmountTransport();
     }
   });
+
+  it('caches last known project workspaces per transport across project switches', async () => {
+    const { useProjectWorkspacesStream } = await import(
+      './useProjectWorkspacesStream'
+    );
+    const subscribe = vi.fn((req: { args?: { projectId?: string } }) => {
+      const projectId = req.args?.projectId ?? '';
+      return {
+        [Symbol.asyncIterator]: () => {
+          let step = 0;
+          return {
+            next: () => {
+              if (step === 0) {
+                step = 1;
+                if (projectId === 'proj-a') {
+                  return Promise.resolve({
+                    done: false,
+                    value: {
+                      kind: 'patch',
+                      payload: {
+                        JsonPatch: [
+                          {
+                            op: 'add',
+                            path: '/workspaces/ws-a',
+                            value: {
+                              id: 'ws-a',
+                              project_id: 'proj-a',
+                              name: 'Alpha',
+                              branch: 'main',
+                              updated_at: '2026-12-20T00:00:00Z',
+                              is_running: false,
+                              is_errored: false,
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  });
+                }
+                // Simulate a slow stream on project switch back to proj-a or proj-b
+                return new Promise<IteratorResult<unknown>>(() => {});
+              }
+              return new Promise<IteratorResult<unknown>>(() => {});
+            },
+            return: () => Promise.resolve({ done: true, value: undefined }),
+          };
+        },
+      };
+    });
+
+    const transport: BackendTransport = {
+      environment: 'web',
+      call: vi.fn(),
+      subscribe: subscribe as unknown as BackendTransport['subscribe'],
+    };
+    const unmountTransport = mountBackendTransport(transport);
+    try {
+      const { result, rerender, unmount } = renderHook(
+        ({ projectId }: { projectId: string }) =>
+          useProjectWorkspacesStream(projectId),
+        { initialProps: { projectId: 'proj-a' } }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(result.current.workspaces.map((ws) => ws.id)).toEqual(['ws-a']);
+      expect(result.current.isLoading).toBe(false);
+
+      // Switch to proj-b (unsubscribes proj-a and starts a slow stream for proj-b).
+      rerender({ projectId: 'proj-b' });
+      expect(result.current.workspaces).toEqual([]);
+      expect(result.current.isLoading).toBe(true);
+
+      // Switch back to proj-a: cached workspaces are immediately available before the stream reconnects.
+      subscribe.mockImplementationOnce(() => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => new Promise<IteratorResult<unknown>>(() => {}),
+          return: () => Promise.resolve({ done: true, value: undefined }),
+        }),
+      }));
+      rerender({ projectId: 'proj-a' });
+      expect(result.current.workspaces.map((ws) => ws.id)).toEqual(['ws-a']);
+      expect(result.current.isLoading).toBe(false);
+
+      unmount();
+    } finally {
+      unmountTransport();
+    }
+  });
+
+  it('never exposes isInitialized=true before initial JsonPatch data is applied on a shared scratch stream', async () => {
+    const observedSnapshots: Array<{
+      isInitialized: boolean;
+      scratch: unknown;
+    }> = [];
+    let resolveTail: ((value: IteratorResult<RemoteEvent>) => void) | undefined;
+
+    const transport: BackendTransport = {
+      environment: 'web',
+      call: vi.fn(),
+      subscribe: vi.fn(() => {
+        let step = 0;
+        const iterator: AsyncIterator<RemoteEvent> = {
+          next: async (): Promise<IteratorResult<RemoteEvent>> => {
+            step += 1;
+            if (step === 1) {
+              return {
+                done: false,
+                value: {
+                  sequence: 1n,
+                  kind: 'patch',
+                  payload: {
+                    JsonPatch: [
+                      {
+                        op: 'replace',
+                        path: '/scratch',
+                        value: {
+                          id: 'session-a',
+                          payload: {
+                            type: 'DRAFT_FOLLOW_UP',
+                            data: { message: 'persisted draft' },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              };
+            }
+            return new Promise<IteratorResult<RemoteEvent>>((resolve) => {
+              resolveTail = resolve;
+            });
+          },
+          return: async (): Promise<IteratorResult<RemoteEvent>> => ({
+            done: true,
+            value: undefined,
+          }),
+        };
+        return {
+          [Symbol.asyncIterator]: () => iterator,
+        };
+      }),
+    };
+
+    const unmountTransport = mountBackendTransport(transport);
+    try {
+      const initialData = () => ({ scratch: null as unknown });
+      const { result, unmount } = renderHook(() => {
+        const state = usePatchStream({
+          subscribeCommand: 'subscribe_scratch_stream',
+          subscribeArgs: {
+            scratchId: 'session-a',
+            scratchType: 'DRAFT_FOLLOW_UP',
+          },
+          eventChannel: 'scratch-stream:session-a',
+          initialData,
+          enabled: true,
+          shared: true,
+        });
+        observedSnapshots.push({
+          isInitialized: state.isInitialized,
+          scratch: state.data?.scratch ?? null,
+        });
+        return state;
+      });
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(result.current.isInitialized).toBe(true);
+      expect(result.current.data?.scratch).toMatchObject({
+        id: 'session-a',
+      });
+      // Every render that saw isInitialized=true must already carry the patched scratch.
+      const initializedWithoutScratch = observedSnapshots.filter(
+        (snap) => snap.isInitialized && snap.scratch == null
+      );
+      expect(initializedWithoutScratch).toEqual([]);
+
+      resolveTail?.({ done: true, value: undefined });
+      unmount();
+    } finally {
+      unmountTransport();
+    }
+  });
 });

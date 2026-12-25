@@ -168,6 +168,7 @@ pub fn adapter_turn_error_from_chunk(
     let trimmed = text.text.trim();
     if trimmed.starts_with(ANTIGRAVITY_EXECUTION_ERROR_PREFIX)
         || trimmed.starts_with(ANTIGRAVITY_CONNECTION_LOST_PREFIX)
+        || crate::antigravity_recovery::is_antigravity_provider_failure_chunk(trimmed)
     {
         Some(trimmed.to_string())
     } else {

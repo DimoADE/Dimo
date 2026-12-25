@@ -3,6 +3,7 @@ use crate::stderr_tail::{StderrTail, sanitize_diagnostic};
 
 pub(in crate::manager) mod acp_session;
 pub(in crate::manager) mod acp_spawn;
+pub(in crate::manager) mod antigravity_prompt;
 pub(in crate::manager) mod controls_apply;
 pub(in crate::manager) mod controls_emit;
 pub(in crate::manager) mod env;
@@ -147,6 +148,16 @@ pub(in crate::manager) struct SessionControlState {
     /// (`availableModels[].modelId`). Antigravity 1.4+ keeps variant ids here
     /// after grouping the selector into family + `thinking_level`.
     pub(in crate::manager) session_model_ids: Vec<String>,
+    /// Per-model supported effort choices and optional default effort reported
+    /// by native engines such as Codex `model/list`.
+    pub(in crate::manager) model_efforts:
+        HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)>,
+    /// Per-model supported service/speed tiers (e.g. Standard / Fast / Ultrafast)
+    /// and optional default service tier reported by Codex `model/list`.
+    pub(in crate::manager) model_service_tiers:
+        HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)>,
+    /// Fallback effort spec when a model does not declare per-model efforts.
+    pub(in crate::manager) default_effort_spec: Option<crate::engine::EngineEffortSpec>,
     /// Model context-window sizes discovered from session establishment or usage reports.
     pub(in crate::manager) model_context_windows: HashMap<String, u64>,
     /// Last occupancy pair emitted as `AgentEvent::Usage` for this session.

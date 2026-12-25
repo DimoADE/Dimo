@@ -584,7 +584,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn normalize_local_path_input(raw: &str) -> Result<PathBuf, ApplicationError> {
+pub(super) fn normalize_local_path_input(raw: &str) -> Result<PathBuf, ApplicationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ApplicationError::bad_request(
@@ -592,17 +592,19 @@ fn normalize_local_path_input(raw: &str) -> Result<PathBuf, ApplicationError> {
         ));
     }
 
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
         if let Ok(parsed) = url::Url::parse(trimmed)
             && let Ok(file_path) = parsed.to_file_path()
         {
             return sanitize_absolute_path(file_path);
         }
-        let stripped = trimmed
-            .get(7..)
-            .unwrap_or_default()
+        let after_scheme = trimmed.get(7..).unwrap_or_default();
+        let stripped = after_scheme
             .strip_prefix("localhost")
-            .unwrap_or_else(|| trimmed.get(7..).unwrap_or_default());
+            .unwrap_or(after_scheme);
         let decoded = percent_decode_utf8(stripped).unwrap_or_else(|| stripped.to_string());
         let normalized = strip_leading_slash_before_windows_drive(&decoded);
         return sanitize_absolute(normalized);

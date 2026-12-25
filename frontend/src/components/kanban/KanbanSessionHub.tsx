@@ -1299,7 +1299,10 @@ export function KanbanSessionHub({
       width={sessionListWidth}
       fill={boardStyle === 'canvas' ? true : listFills}
       compactHeader={boardStyle === 'canvas'}
-      isLoading={isLoading}
+      isLoading={
+        isLoading ||
+        (sessionsResolved === false && sidebarData.sessions.length === 0)
+      }
       sessions={sidebarData.sessions}
       archivedSessions={sidebarData.archivedSessions}
       groupedSessions={sidebarData.groupedSessions}

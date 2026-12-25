@@ -42,6 +42,9 @@ pub fn desktop_router(state: DesktopRuntimeState) -> Router {
         .attach_event_bus(state.events.clone());
     Router::new()
         .route("/health", get(desktop_health))
+        .route("/active-work", get(desktop_active_work))
+        .route("/detach", post(desktop_detach))
+        .route("/attach", post(desktop_attach))
         .route("/shutdown", post(desktop_shutdown))
         .route("/window-destroyed", post(window_destroyed))
         .route("/plugin-dev-connection", get(plugin_dev_connection))
@@ -180,6 +183,83 @@ async fn desktop_health() -> Json<Value> {
         "desktop_mode": true,
         "pid": std::process::id(),
         "version": utils::version::runtime_app_version(),
+    }))
+}
+
+async fn desktop_active_work(State(state): State<DesktopRuntimeState>) -> Json<Value> {
+    let summary = state.daemon.active_work().await;
+    Json(json!({
+        "activeTurns": summary.active_turns,
+        "activeAsyncTasks": summary.active_async_tasks,
+        "liveConnections": summary.live_connections,
+        "hasActiveWork": summary.has_active_work(),
+        "detached": state.daemon.is_detached(),
+        "pid": std::process::id(),
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopDetachRequest {
+    #[serde(default)]
+    idle_grace_secs: Option<u64>,
+}
+
+async fn desktop_detach(
+    State(state): State<DesktopRuntimeState>,
+    body: Option<Json<DesktopDetachRequest>>,
+) -> Json<Value> {
+    let grace = body
+        .and_then(|Json(req)| req.idle_grace_secs)
+        .filter(|&secs| secs > 0)
+        .map(std::time::Duration::from_secs)
+        .unwrap_or_else(super::daemon::detached_idle_grace);
+    let summary = state.daemon.active_work().await;
+    state.daemon.enter_detached_mode(grace);
+    tracing::info!(
+        active_turns = summary.active_turns,
+        active_async_tasks = summary.active_async_tasks,
+        grace_secs = grace.as_secs(),
+        "dimo-server entered detached kept-agent daemon mode"
+    );
+    Json(json!({
+        "ok": true,
+        "detached": true,
+        "pid": std::process::id(),
+        "activeTurns": summary.active_turns,
+        "activeAsyncTasks": summary.active_async_tasks,
+        "liveConnections": summary.live_connections,
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopAttachRequest {
+    #[serde(default)]
+    parent_pid: Option<u32>,
+}
+
+async fn desktop_attach(
+    State(state): State<DesktopRuntimeState>,
+    body: Option<Json<DesktopAttachRequest>>,
+) -> Json<Value> {
+    let parent_pid = body.and_then(|Json(req)| req.parent_pid);
+    state.daemon.attach_client(parent_pid);
+    let summary = state.daemon.active_work().await;
+    tracing::info!(
+        ?parent_pid,
+        active_turns = summary.active_turns,
+        active_async_tasks = summary.active_async_tasks,
+        "Electron client reattached to live kept dimo-server daemon"
+    );
+    Json(json!({
+        "ok": true,
+        "detached": false,
+        "pid": std::process::id(),
+        "version": utils::version::runtime_app_version(),
+        "activeTurns": summary.active_turns,
+        "activeAsyncTasks": summary.active_async_tasks,
+        "liveConnections": summary.live_connections,
     }))
 }
 

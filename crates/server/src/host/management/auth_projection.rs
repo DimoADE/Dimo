@@ -111,7 +111,10 @@ pub(super) async fn project_auth_mode_view_at(
     } else {
         auth_mode_credential_env(&agent_id, &mode).unwrap_or(policy.credential_env)
     };
+    let pi_account_present = agent_id.as_str() == "pi"
+        && agents::official_account_present(home, &agent_id, env).await;
     let credential_present = cli_mode.is_some()
+        || pi_account_present
         || credential_present_for_mode(
             &agent_id,
             &mode,
@@ -1067,6 +1070,72 @@ mod tests {
         .unwrap();
         assert_eq!(view.mode, "model_provider");
         assert!(view.credential_present);
+    }
+
+    #[tokio::test]
+    async fn pi_oauth_only_and_mixed_auth_ready_the_default_provider_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let pi_home = home.join(".pi/agent");
+        let store_path = temp.path().join("data/agent-model-providers.json");
+        tokio::fs::create_dir_all(&pi_home).await.unwrap();
+
+        // OAuth-only in auth.json
+        tokio::fs::write(
+            pi_home.join("auth.json"),
+            br#"{"anthropic":{"type":"oauth","refresh":"rt","access":"at"}}"#,
+        )
+        .await
+        .unwrap();
+        let oauth_view = project_auth_mode_view_at(
+            &home,
+            &store_path,
+            AgentId::parse("pi").unwrap(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(oauth_view.mode, "model_provider");
+        assert!(oauth_view.credential_present);
+
+        // Mixed OAuth + API key in auth.json
+        tokio::fs::write(
+            pi_home.join("auth.json"),
+            br#"{"anthropic":{"type":"oauth","refresh":"rt","access":"at"},"openrouter":{"type":"api_key","key":"sk-or"}}"#,
+        )
+        .await
+        .unwrap();
+        let mixed_view = project_auth_mode_view_at(
+            &home,
+            &store_path,
+            AgentId::parse("pi").unwrap(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mixed_view.mode, "model_provider");
+        assert!(mixed_view.credential_present);
+
+        // Inline apiKey in models.json only (empty auth.json)
+        tokio::fs::write(pi_home.join("auth.json"), b"{}")
+            .await
+            .unwrap();
+        tokio::fs::write(
+            pi_home.join("models.json"),
+            br#"{"providers":{"gateway":{"baseUrl":"https://gateway.example/v1","api":"openai-responses","apiKey":"sk-inline"}}}"#,
+        )
+        .await
+        .unwrap();
+        let inline_view = project_auth_mode_view_at(
+            &home,
+            &store_path,
+            AgentId::parse("pi").unwrap(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(inline_view.mode, "model_provider");
+        assert!(inline_view.credential_present);
     }
 
     #[tokio::test]

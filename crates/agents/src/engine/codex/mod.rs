@@ -43,10 +43,10 @@ use crate::{
         NativeEngineKind, PromptMode, TurnEventRouter, TurnRouteFilter,
         codex_protocol::{
             build_codex_turn_policy, build_codex_turn_policy_with_options, codex_accepts_model_id,
-            codex_capabilities, codex_normalize_mode, nested_or_str, normalize_codex_notification,
-            parse_codex_models_response, prepare_codex_launch_env, resolve_codex_auth,
-            resolve_codex_default_mode, resolve_codex_default_model, serialize_codex_input_items,
-            str_any,
+            codex_capabilities, codex_models_next_cursor, codex_normalize_mode, nested_or_str,
+            normalize_codex_notification, parse_codex_models_response, prepare_codex_launch_env,
+            resolve_codex_auth, resolve_codex_default_mode, resolve_codex_default_model,
+            serialize_codex_input_items, str_any,
         },
         descriptor::normalize_agent_token,
         format_bounded_diagnostic, is_placeholder_engine_session_id, map_jsonrpc_stdio_error,
@@ -630,6 +630,7 @@ impl CodexAppServer {
             blocks,
             model,
             effort,
+            None,
             permission_mode,
             working_dir,
             additional_directories,
@@ -648,6 +649,7 @@ impl CodexAppServer {
         blocks: &[ContentBlock],
         model: Option<&str>,
         effort: Option<&str>,
+        service_tier: Option<&str>,
         permission_mode: Option<&str>,
         working_dir: &Path,
         additional_directories: &[PathBuf],
@@ -677,6 +679,12 @@ impl CodexAppServer {
         });
         if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
             params["effort"] = json!(eff);
+        }
+        if let Some(tier) = service_tier
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            params["serviceTier"] = json!(tier);
         }
         if let Some(ap) = approval_policy {
             params["approvalPolicy"] = json!(ap);
@@ -833,20 +841,75 @@ impl CodexAppServer {
         self.list_models_fresh().await
     }
 
-    pub async fn list_models_fresh(&self) -> Vec<EngineModelInfo> {
-        if let Ok(Ok(result)) = timeout(
-            Duration::from_secs(3),
-            self.request("model/list", json!({})),
-        )
-        .await
-        {
-            let parsed = parse_codex_models_response(&result);
-            if !parsed.is_empty() {
-                if let Ok(mut guard) = self.models_cache.write() {
-                    *guard = Some(parsed.clone());
+    async fn fetch_codex_model_pages(
+        &self,
+        total_timeout: Duration,
+    ) -> Result<Vec<EngineModelInfo>, EngineError> {
+        const MODEL_PAGE_LIMIT: usize = 100;
+        const MAX_MODEL_PAGES: usize = 20;
+
+        let deadline = tokio::time::Instant::now() + total_timeout;
+        let mut cursor: Option<String> = None;
+        let mut models: Vec<EngineModelInfo> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for _ in 0..MAX_MODEL_PAGES {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                if !models.is_empty() {
+                    break;
                 }
-                return parsed;
+                return Err(EngineError::Timeout {
+                    method: "model/list".to_string(),
+                    timeout_ms: total_timeout.as_millis() as u64,
+                });
             }
+            let mut params = json!({
+                "limit": MODEL_PAGE_LIMIT,
+                "includeHidden": false,
+            });
+            if let Some(ref next_cursor) = cursor {
+                params["cursor"] = json!(next_cursor);
+            }
+            let result = match timeout(remaining, self.request("model/list", params)).await {
+                Ok(Ok(value)) => value,
+                Ok(Err(err)) => {
+                    if !models.is_empty() {
+                        break;
+                    }
+                    return Err(err);
+                }
+                Err(_) => {
+                    if !models.is_empty() {
+                        break;
+                    }
+                    return Err(EngineError::Timeout {
+                        method: "model/list".to_string(),
+                        timeout_ms: total_timeout.as_millis() as u64,
+                    });
+                }
+            };
+            for model in parse_codex_models_response(&result) {
+                if seen.insert(model.id.clone()) {
+                    models.push(model);
+                }
+            }
+            cursor = codex_models_next_cursor(&result);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(models)
+    }
+
+    pub async fn list_models_fresh(&self) -> Vec<EngineModelInfo> {
+        if let Ok(parsed) = self.fetch_codex_model_pages(Duration::from_secs(3)).await
+            && !parsed.is_empty()
+        {
+            if let Ok(mut guard) = self.models_cache.write() {
+                *guard = Some(parsed.clone());
+            }
+            return parsed;
         }
         if let Ok(guard) = self.models_cache.read()
             && let Some(cached) = guard.as_ref()
@@ -858,14 +921,8 @@ impl CodexAppServer {
     }
 
     pub async fn probe_models_fresh(&self) -> Result<Vec<EngineModelInfo>, EngineError> {
-        match timeout(
-            Duration::from_secs(5),
-            self.request("model/list", json!({})),
-        )
-        .await
-        {
-            Ok(Ok(result)) => {
-                let parsed = parse_codex_models_response(&result);
+        match self.fetch_codex_model_pages(Duration::from_secs(5)).await {
+            Ok(parsed) => {
                 if !parsed.is_empty() {
                     if let Ok(mut guard) = self.models_cache.write() {
                         *guard = Some(parsed.clone());
@@ -875,12 +932,8 @@ impl CodexAppServer {
                     Ok(default_codex_models())
                 }
             }
-            Ok(Err(EngineError::Rpc { code: -32601, .. })) => Ok(default_codex_models()),
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err(EngineError::Timeout {
-                method: "model/list".to_string(),
-                timeout_ms: 5_000,
-            }),
+            Err(EngineError::Rpc { code: -32601, .. }) => Ok(default_codex_models()),
+            Err(err) => Err(err),
         }
     }
 

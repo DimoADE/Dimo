@@ -35,6 +35,14 @@ import {
   type PinnedSidecarTlsTarget,
   type SidecarHttpsProbeResult,
 } from './sidecarHelpers';
+import {
+  buildReattachedSidecarConnection,
+  findAndAttachDaemon,
+  killProcessTreeWindows,
+  requestDesktopShutdownHttp,
+  startAttachedDaemonMonitor,
+  tryDetachBusySidecar,
+} from './sidecarDaemon';
 
 export {
   DEFAULT_TLS_PROBE_TIMEOUT_MS,
@@ -110,6 +118,17 @@ export interface SidecarStartOptions {
   ) => void;
   onRestartFailed?: (error: Error, attempt: number, exhausted: boolean) => void;
   spawnProcess?: typeof spawn;
+  /** Skip attempting to reattach to an existing kept dimo-server daemon. */
+  disableDaemonReattach?: boolean;
+}
+
+export interface SidecarShutdownOptions {
+  /**
+   * When true, checks `/api/v1/desktop/active-work` before shutting down; if
+   * agent turns or background async tasks are still active, detaches cleanly
+   * so `dimo-server` keeps them running until the next Electron launch reattaches.
+   */
+  detachIfBusy?: boolean;
 }
 
 class SidecarOsShutdownExitError extends Error {
@@ -140,48 +159,10 @@ function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
-async function killProcessTreeWindows(
-  pid: number,
-  timeoutMs = TASKKILL_TIMEOUT_MS
-): Promise<void> {
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-
-    let killer: ChildProcess;
-    try {
-      killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch {
-      resolve();
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      try {
-        killer.kill();
-      } catch {
-        // Best-effort cleanup of timed-out taskkill process.
-      }
-      done();
-    }, timeoutMs);
-    timer.unref?.();
-
-    killer.once('error', done);
-    killer.once('exit', done);
-    killer.once('close', done);
-  });
-}
-
 export class SidecarManager {
   private child: ChildProcess | null = null;
+  private attachedDaemonPid: number | null = null;
+  private attachedHealthTimer: ReturnType<typeof setInterval> | null = null;
   private connection: ElectronBackendConnectionInfo | null = null;
   private internalHttpBaseUrl: string | null = null;
   private pinnedTlsTarget: PinnedSidecarTlsTarget | null = null;
@@ -297,7 +278,87 @@ export class SidecarManager {
   }
 
   isRunning(): boolean {
-    return this.child !== null && !hasChildExited(this.child);
+    return (
+      (this.child !== null && !hasChildExited(this.child)) ||
+      this.attachedDaemonPid !== null
+    );
+  }
+
+  private clearAttachedMonitor(): void {
+    if (this.attachedHealthTimer) {
+      clearInterval(this.attachedHealthTimer);
+      this.attachedHealthTimer = null;
+    }
+    this.attachedDaemonPid = null;
+  }
+
+  private async tryReattachExistingDaemon(
+    options: SidecarStartOptions
+  ): Promise<ElectronBackendConnectionInfo | null> {
+    const candidateDataDir =
+      options.dataDir ??
+      resolveEnvDataDir(options.env ?? process.env) ??
+      resolveDefaultDataDir(options.repoRoot);
+    if (!candidateDataDir) {
+      return null;
+    }
+    const found = await findAndAttachDaemon({
+      dataDir: candidateDataDir,
+      appVersion: options.appVersion,
+      port: options.port,
+      parentPid: process.pid,
+    });
+    if (!found) {
+      return null;
+    }
+    const { record } = found;
+    const built = await buildReattachedSidecarConnection({
+      record,
+      dataDir: options.dataDir,
+      tlsProbeTimeoutMs: options.tlsProbeTimeoutMs,
+      probeHttpsWithPin: options.probeHttpsWithPin,
+      onTlsPinUpdated: (target) => this.setPinnedTlsTarget(target),
+    });
+
+    this.clearCapabilitiesCache();
+    this.readyInfo = {
+      type: 'dimo-server-ready',
+      listen_addr: record.listenAddr,
+      port: record.port,
+      pid: record.pid,
+      protocol_version: record.protocolVersion,
+      data_dir: record.dataDir,
+      tlsFingerprint: record.tlsFingerprint ?? undefined,
+      incarnation: built.incarnation,
+      dualMode: record.dualMode,
+    };
+    this.internalHttpBaseUrl = built.internalHttpBaseUrl;
+    this.attachedDaemonPid = record.pid;
+    this.connection = built.connection;
+    this.attachedHealthTimer = startAttachedDaemonMonitor({
+      pid: record.pid,
+      isActive: () => !this.shuttingDown && this.attachedDaemonPid === record.pid,
+      onLost: (lostPid) => {
+        this.clearAttachedMonitor();
+        this.connection = null;
+        this.internalHttpBaseUrl = null;
+        this.setPinnedTlsTarget(null);
+        this.readyInfo = null;
+        this.logger.warn(
+          `[electron:sidecar] reattached dimo-server daemon (pid=${lostPid}) exited unexpectedly; restarting`
+        );
+        void this.manualRestart().catch((err) => {
+          this.logger.error(
+            `[electron:sidecar] failed to restart after daemon exit: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+      },
+    });
+
+    this.logger.info(
+      `[electron:sidecar] reattached to live kept dimo-server daemon (pid=${record.pid}, port=${record.port}, activeTurns=${found.activeTurns}, activeTasks=${found.activeAsyncTasks})`
+    );
+    return this.connection;
   }
 
   async start(
@@ -352,6 +413,8 @@ export class SidecarManager {
       // not re-enter `handleUnexpectedExit`.
       const previousChild = this.child;
       const previousConnection = this.connection;
+      const previousAttachedPid = this.attachedDaemonPid;
+      this.clearAttachedMonitor();
       this.child = null;
       this.connection = null;
       this.internalHttpBaseUrl = null;
@@ -359,13 +422,22 @@ export class SidecarManager {
       this.readyInfo = null;
       if (previousChild && !hasChildExited(previousChild)) {
         await this.stopChildProcess(previousChild, previousConnection);
+      } else if (previousAttachedPid !== null && previousConnection) {
+        await requestDesktopShutdownHttp(
+          this.resolveInternalBaseUrl(previousConnection),
+          previousConnection.token,
+          SHUTDOWN_HTTP_TIMEOUT_MS
+        );
       }
 
       if (this.shuttingDown) {
         throw new Error('dimo-server sidecar is shutting down');
       }
 
-      const conn = await this.spawnAndAwaitReady(opts);
+      const conn = await this.spawnAndAwaitReady({
+        ...opts,
+        disableDaemonReattach: true,
+      });
       if (this.shuttingDown) {
         throw new Error('dimo-server sidecar is shutting down');
       }
@@ -436,6 +508,17 @@ export class SidecarManager {
     this.logger = options.logger ?? console;
     if (this.shuttingDown) {
       throw new Error('dimo-server sidecar is shutting down');
+    }
+
+    const shouldTryReattach =
+      !options.disableDaemonReattach &&
+      !options.spawnProcess &&
+      options.env?.DIMO_DISABLE_DAEMON_REATTACH !== '1';
+    if (shouldTryReattach) {
+      const reattached = await this.tryReattachExistingDaemon(options);
+      if (reattached) {
+        return reattached;
+      }
     }
 
     const binaryPath = resolveSidecarBinaryPath({
@@ -1194,7 +1277,7 @@ export class SidecarManager {
     }
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(options?: SidecarShutdownOptions): Promise<void> {
     if (this.shutdownPromise) {
       return this.shutdownPromise;
     }
@@ -1202,14 +1285,19 @@ export class SidecarManager {
     this.restarting = false;
     this.clearCapabilitiesCache();
     this.cancelPendingRestart();
-    this.shutdownPromise = this.performShutdown();
+    this.shutdownPromise = this.performShutdown(options);
     return this.shutdownPromise;
   }
 
-  private async performShutdown(): Promise<void> {
+  private async performShutdown(
+    options?: SidecarShutdownOptions
+  ): Promise<void> {
     const child = this.child;
     const conn = this.connection;
-    if (!child || hasChildExited(child)) {
+    const attachedPid = this.attachedDaemonPid;
+    this.clearAttachedMonitor();
+
+    if ((!child || hasChildExited(child)) && attachedPid === null) {
       this.child = null;
       this.connection = null;
       this.internalHttpBaseUrl = null;
@@ -1218,7 +1306,34 @@ export class SidecarManager {
       return;
     }
 
-    await this.stopChildProcess(child, conn);
+    if (options?.detachIfBusy && conn) {
+      const detached = await tryDetachBusySidecar({
+        internalBaseUrl: this.resolveInternalBaseUrl(conn),
+        token: conn.token,
+        child,
+        logger: this.logger,
+      });
+      if (detached) {
+        if (this.child === child) {
+          this.child = null;
+        }
+        this.connection = null;
+        this.internalHttpBaseUrl = null;
+        this.setPinnedTlsTarget(null);
+        this.readyInfo = null;
+        return;
+      }
+    }
+
+    if (child && !hasChildExited(child)) {
+      await this.stopChildProcess(child, conn);
+    } else if (attachedPid !== null && conn) {
+      await requestDesktopShutdownHttp(
+        this.resolveInternalBaseUrl(conn),
+        conn.token,
+        SHUTDOWN_HTTP_TIMEOUT_MS
+      );
+    }
 
     if (this.child === child) {
       this.child = null;

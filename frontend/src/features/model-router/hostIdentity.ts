@@ -174,6 +174,23 @@ export async function resolveCurrentHostIdentity(): Promise<CurrentHostIdentity>
 }
 
 /**
+ * Returns `true` when `hostId` is a synthetic placeholder used only because the
+ * real backend host identity could not be queried (e.g. sidecar starting up).
+ * Synthetic IDs must never be persisted to account host storage, pushed to the
+ * cloud, or used to mint relay leases.
+ */
+export function isSyntheticFallbackHostId(
+  hostId: string | null | undefined
+): boolean {
+  const trimmed = typeof hostId === 'string' ? hostId.trim() : '';
+  return (
+    !trimmed ||
+    trimmed === 'host:local-desktop' ||
+    trimmed === 'host:remote-desktop'
+  );
+}
+
+/**
  * Resolve the current client's `hostId` for web-handoff without triggering an
  * uncached `/health` HTTP probe in browser-only environments.
  */
@@ -185,14 +202,10 @@ export async function resolveCurrentHostIdForHandoff(): Promise<string | null> {
   ) {
     const identity = await resolveCurrentHostIdentity().catch(() => null);
     const hostId = identity?.hostId?.trim();
-    if (
-      !hostId ||
-      hostId === 'host:local-desktop' ||
-      hostId === 'host:remote-desktop'
-    ) {
+    if (isSyntheticFallbackHostId(hostId)) {
       return null;
     }
-    return hostId;
+    return hostId!;
   }
 
   const origin =

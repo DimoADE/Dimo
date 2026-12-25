@@ -1539,9 +1539,12 @@ async fn pi_provider_binding_writes_models_auth_and_settings() {
     tokio::fs::write(&agent_dir.join("models.json"), br#"{"keep":true}"#)
         .await
         .unwrap();
-    tokio::fs::write(&agent_dir.join("auth.json"), br#"{}"#)
-        .await
-        .unwrap();
+    tokio::fs::write(
+        &agent_dir.join("auth.json"),
+        br#"{"anthropic":{"type":"oauth","refresh":"native-oauth"}}"#,
+    )
+    .await
+    .unwrap();
     let agent_id = AgentId::parse("pi").unwrap();
     let created = save(
         &store_path,
@@ -1593,12 +1596,21 @@ async fn pi_provider_binding_writes_models_auth_and_settings() {
         models["providers"]["private-gateway"]["api"],
         "openai-responses"
     );
-    assert_eq!(
-        models["providers"]["private-gateway"]["apiKey"],
-        "$PI_API_KEY"
+    assert_eq!(models["providers"]["private-gateway"]["apiKey"], "sk-pi");
+    assert!(
+        auth.get("private-gateway").is_none(),
+        "apply_pi must not write custom provider keys into auth.json"
     );
-    assert_eq!(auth["private-gateway"]["key"], "sk-pi");
+    assert_eq!(auth["anthropic"]["refresh"], "native-oauth");
     assert_eq!(models["keep"], true);
+
+    // Simulate OAuth token refresh while provider is bound; unbind must not clobber auth.json.
+    tokio::fs::write(
+        &agent_dir.join("auth.json"),
+        br#"{"anthropic":{"type":"oauth","refresh":"refreshed-oauth"}}"#,
+    )
+    .await
+    .unwrap();
 
     bind(&store_path, &home, &HashMap::new(), agent_id, None)
         .await
@@ -1609,8 +1621,12 @@ async fn pi_provider_binding_writes_models_auth_and_settings() {
             .unwrap(),
     )
     .unwrap();
+    let auth_after_unbind: Value =
+        serde_json::from_slice(&tokio::fs::read(agent_dir.join("auth.json")).await.unwrap())
+            .unwrap();
     assert_eq!(restored["theme"], "dark");
     assert!(restored.get("defaultProvider").is_none());
+    assert_eq!(auth_after_unbind["anthropic"]["refresh"], "refreshed-oauth");
 }
 
 #[tokio::test]
@@ -1797,13 +1813,187 @@ async fn pi_binding_keeps_unmanaged_node_fields_and_repairs_the_auth_entry() {
     assert_eq!(node["api"], "anthropic-messages");
     assert_eq!(node["name"], "Gateway");
     assert_eq!(node["headers"]["x-tenant"], "a");
-    assert_eq!(node["apiKey"], "sk-inline");
+    assert_eq!(node["apiKey"], "sk-fresh");
 
     let auth: Value =
         serde_json::from_slice(&tokio::fs::read(agent_dir.join("auth.json")).await.unwrap())
             .unwrap();
-    assert_eq!(auth["private-gateway"]["key"], "sk-fresh");
+    assert!(
+        auth.get("private-gateway").is_none(),
+        "stale auth.json api_key slot must be removed so it cannot shadow models.json"
+    );
     assert_eq!(auth["anthropic"]["refresh"], "native");
+}
+
+#[tokio::test]
+async fn pi_apply_never_writes_placeholder_and_cleans_stale_auth_shadow() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join(".pi/agent");
+    tokio::fs::create_dir_all(&agent_dir).await.unwrap();
+    // Stale legacy state: `$PI_API_KEY` placeholder in models.json and stale key in auth.json,
+    // alongside unrelated OAuth & API-key entries that must be preserved.
+    tokio::fs::write(
+        agent_dir.join("models.json"),
+        br#"{"providers":{"private-gateway":{"baseUrl":"https://old.example/v1","api":"openai-responses","apiKey":"$PI_API_KEY"}}}"#,
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        agent_dir.join("auth.json"),
+        br#"{"private-gateway":{"type":"api_key","key":"sk-stale"},"anthropic":{"type":"oauth","refresh":"rt-ant"},"openrouter":{"type":"api_key","key":"sk-or"}}"#,
+    )
+    .await
+    .unwrap();
+
+    // 1. Keyed apply writes the key inline in models.json, removes stale shadowing entry from
+    // auth.json, and leaves unrelated OAuth & API-key entries intact.
+    apply_pi(
+        &agent_dir,
+        &StoredProvider {
+            id: "provider-1".to_string(),
+            name: "Private Gateway".to_string(),
+            agent_id: AgentId::parse("pi").unwrap(),
+            api_url: "https://new.example/v1".to_string(),
+            api_key: "sk-fresh".to_string(),
+            model: r#"{"id":"m1","api":"openai-responses"}"#.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let models: Value = serde_json::from_slice(
+        &tokio::fs::read(agent_dir.join("models.json"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let auth: Value =
+        serde_json::from_slice(&tokio::fs::read(agent_dir.join("auth.json")).await.unwrap())
+            .unwrap();
+    assert_eq!(models["providers"]["private-gateway"]["apiKey"], "sk-fresh");
+    assert_ne!(
+        models["providers"]["private-gateway"]["apiKey"],
+        "$PI_API_KEY"
+    );
+    assert!(auth.get("private-gateway").is_none());
+    assert_eq!(auth["anthropic"]["refresh"], "rt-ant");
+    assert_eq!(auth["openrouter"]["key"], "sk-or");
+
+    // 2. Keyless apply on a brand-new provider never writes `$PI_API_KEY` and never creates auth.json.
+    let fresh_dir = temp.path().join("fresh/.pi/agent");
+    tokio::fs::create_dir_all(&fresh_dir).await.unwrap();
+    apply_pi(
+        &fresh_dir,
+        &StoredProvider {
+            id: "provider-2".to_string(),
+            name: "Local Ollama".to_string(),
+            agent_id: AgentId::parse("pi").unwrap(),
+            api_url: "http://127.0.0.1:11434/v1".to_string(),
+            api_key: String::new(),
+            model: r#"{"id":"qwen3","api":"openai-completions"}"#.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let fresh_models: Value = serde_json::from_slice(
+        &tokio::fs::read(fresh_dir.join("models.json"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(fresh_models["providers"]["local-ollama"].get("apiKey").is_none());
+    assert!(
+        !fresh_dir.join("auth.json").exists(),
+        "apply_pi must not create auth.json when there is no stale entry to clean"
+    );
+
+    // 3. Keyless apply cleans up a legacy `$PI_API_KEY` placeholder in models.json.
+    tokio::fs::write(
+        fresh_dir.join("models.json"),
+        br#"{"providers":{"local-ollama":{"baseUrl":"http://127.0.0.1:11434/v1","api":"openai-completions","apiKey":"$PI_API_KEY"}}}"#,
+    )
+    .await
+    .unwrap();
+    apply_pi(
+        &fresh_dir,
+        &StoredProvider {
+            id: "provider-2".to_string(),
+            name: "Local Ollama".to_string(),
+            agent_id: AgentId::parse("pi").unwrap(),
+            api_url: "http://127.0.0.1:11434/v1".to_string(),
+            api_key: String::new(),
+            model: r#"{"id":"qwen3","api":"openai-completions"}"#.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let cleaned_models: Value = serde_json::from_slice(
+        &tokio::fs::read(fresh_dir.join("models.json"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(cleaned_models["providers"]["local-ollama"].get("apiKey").is_none());
+}
+
+#[tokio::test]
+async fn pi_apply_round_trips_with_read_native_state_and_launch_env() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let agent_dir = home.join(".pi/agent");
+    tokio::fs::create_dir_all(&agent_dir).await.unwrap();
+    tokio::fs::write(
+        agent_dir.join("auth.json"),
+        br#"{"anthropic":{"type":"oauth","refresh":"rt-ant","access":"at-ant"}}"#,
+    )
+    .await
+    .unwrap();
+
+    apply_pi(
+        &agent_dir,
+        &StoredProvider {
+            id: "provider-1".to_string(),
+            name: "Private Gateway".to_string(),
+            agent_id: AgentId::parse("pi").unwrap(),
+            api_url: "https://private.example/v1".to_string(),
+            api_key: "sk-roundtrip".to_string(),
+            model: r#"{"id":"private-model","api":"openai-responses"}"#.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let state = read_native_pi_state(&agent_dir).await.unwrap();
+    assert_eq!(state.active_provider.as_deref(), Some("private-gateway"));
+    let gateway = state
+        .providers
+        .iter()
+        .find(|provider| provider.id == "private-gateway")
+        .expect("gateway in native state");
+    assert_eq!(gateway.api_key, "sk-roundtrip");
+    assert!(gateway.credential_present);
+
+    let drafts = native_pi_drafts(&agent_dir).await.unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].api_key, "sk-roundtrip");
+
+    let mut env = HashMap::new();
+    agents::apply_pi_native_launch_env(&home, &mut env);
+    assert_eq!(
+        env.get("PI_CODING_AGENT_DIR").map(String::as_str),
+        Some(agent_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        env.get("PI_API_KEY").map(String::as_str),
+        Some("sk-roundtrip")
+    );
+
+    // auth.json remains strictly the user's OAuth entry.
+    let auth: Value =
+        serde_json::from_slice(&tokio::fs::read(agent_dir.join("auth.json")).await.unwrap())
+            .unwrap();
+    assert!(auth.get("private-gateway").is_none());
+    assert_eq!(auth["anthropic"]["refresh"], "rt-ant");
 }
 
 #[tokio::test]

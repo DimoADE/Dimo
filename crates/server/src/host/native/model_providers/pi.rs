@@ -279,28 +279,30 @@ pub(super) async fn apply_pi(
     apply_pi_thinking_level(settings.as_object_mut().expect("object"), &provider.model);
     let providers = object_entry(models.as_object_mut().expect("object"), "providers")?;
     let api_key = provider.api_key.trim();
-    let auth = auth.as_object_mut().expect("object");
+    let auth_map = auth.as_object_mut().expect("object");
+    let mut auth_changed = false;
     if api_key.is_empty() {
         // A present-but-empty entry is not "no credential" to pi: it shadows the
         // provider's inline `apiKey`, so leaving one behind silently disables a
-        // provider that pi can otherwise reach. Dimo never writes an empty key,
-        // so this only ever clears one left by an earlier keyless save.
-        if auth.get(&native_id).is_some_and(is_empty_pi_api_key_entry) {
-            auth.remove(&native_id);
+        // provider that pi can otherwise reach. Only clear an empty API-key slot.
+        if auth_map
+            .get(&native_id)
+            .is_some_and(is_empty_pi_api_key_entry)
+        {
+            auth_map.remove(&native_id);
+            auth_changed = true;
         }
-    } else {
-        auth.insert(
-            native_id.clone(),
-            serde_json::json!({
-                "type": "api_key",
-                "key": api_key
-            }),
-        );
+    } else if auth_map.get(&native_id).is_some_and(is_pi_api_key_entry) {
+        // Custom provider credentials live inline in `models.json` rather than
+        // `auth.json`. Since pi checks `auth.json` before `models.json`, remove
+        // any legacy/stale `api_key` entry for `native_id` so it cannot shadow
+        // the inline `apiKey` written below, while never touching OAuth entries.
+        auth_map.remove(&native_id);
+        auth_changed = true;
     }
     // Merge into the existing node rather than replacing it. `models.json`
-    // carries fields Dimo has no UI for and does not own — cc-switch writes the
-    // key inline as `apiKey`, and users hand-tune `name` / `headers` / `compat`.
-    // Replacing the node would drop them on every save.
+    // carries fields Dimo has no UI for and does not own — users and other
+    // tools hand-tune `name` / `headers` / `compat` or inline `apiKey`.
     let node = providers
         .entry(native_id)
         .or_insert_with(|| Value::Object(Map::new()));
@@ -315,22 +317,29 @@ pub(super) async fn apply_pi(
     node.insert("api".to_string(), Value::String(api.to_string()));
     let native_models = pi_projected_models(node.get("models"), provider, &model_id);
     node.insert("models".to_string(), native_models);
-    // Pi treats a models.json provider as unconfigured unless auth.json is
-    // already loaded *or* this field names an environment variable that is
-    // present at process start. Bind writes the secret to auth.json; launch
-    // exports it as PI_API_KEY. Do not replace an inline key another tool owns.
-    let has_api_key = node
+    // Keep custom provider credentials inline in `models.json` so standalone
+    // terminal `pi` works without Dimo-injected `$PI_API_KEY`, and never leave
+    // an unresolved `"$PI_API_KEY"` placeholder behind.
+    if !api_key.is_empty() {
+        node.remove("api_key");
+        node.insert("apiKey".to_string(), Value::String(api_key.to_string()));
+    } else {
+        for key_field in ["apiKey", "api_key"] {
+            if node
+                .get(key_field)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.trim() == "$PI_API_KEY")
+            {
+                node.remove(key_field);
+            }
+        }
+    }
+    let models_has_inline_key = node
         .get("apiKey")
         .or_else(|| node.get("api_key"))
         .and_then(Value::as_str)
         .is_some_and(|value| !value.trim().is_empty());
-    if !has_api_key {
-        node.insert(
-            "apiKey".to_string(),
-            Value::String("$PI_API_KEY".to_string()),
-        );
-    }
-    apply_projection_mutations(&[
+    let mut mutations = vec![
         NativeFileMutation {
             path: settings_path,
             expected: settings_original,
@@ -347,9 +356,11 @@ pub(super) async fn apply_pi(
                 serde_json::to_vec_pretty(&models)
                     .map_err(|error| format!("序列化 Pi models.json 失败：{error}"))?,
             ),
-            sensitive: false,
+            sensitive: models_has_inline_key,
         },
-        NativeFileMutation {
+    ];
+    if auth_changed {
+        mutations.push(NativeFileMutation {
             path: auth_path,
             expected: auth_original,
             replacement: Some(
@@ -357,9 +368,9 @@ pub(super) async fn apply_pi(
                     .map_err(|error| format!("序列化 Pi auth.json 失败：{error}"))?,
             ),
             sensitive: true,
-        },
-    ])
-    .await
+        });
+    }
+    apply_projection_mutations(&mutations).await
 }
 
 pub(super) async fn remove_native_pi_provider(
@@ -375,11 +386,12 @@ pub(super) async fn remove_native_pi_provider(
     let mut auth = parse_json_object_bytes(&auth_path, auth_original.as_deref())?;
     let slug = pi_native_id(provider);
     let ids = [provider.id.as_str(), slug.as_str()];
-    let mut changed = false;
+    let mut models_changed = false;
+    let mut auth_changed = false;
     if let Some(entries) = models.get_mut("providers").and_then(Value::as_object_mut) {
         for id in ids {
             if entries.remove(id).is_some() {
-                changed = true;
+                models_changed = true;
             }
         }
         if entries.is_empty() {
@@ -388,25 +400,28 @@ pub(super) async fn remove_native_pi_provider(
     }
     if let Some(entries) = auth.as_object_mut() {
         for id in ids {
-            if entries.remove(id).is_some() {
-                changed = true;
+            if entries.get(id).is_some_and(is_pi_api_key_entry) && entries.remove(id).is_some() {
+                auth_changed = true;
             }
         }
     }
-    if !changed {
+    if !models_changed && !auth_changed {
         return Ok(());
     }
-    apply_projection_mutations(&[
-        NativeFileMutation {
+    let mut mutations = Vec::new();
+    if models_changed {
+        mutations.push(NativeFileMutation {
             path: models_path,
             expected: models_original,
             replacement: Some(
                 serde_json::to_vec_pretty(&models)
                     .map_err(|error| format!("序列化 Pi models.json 失败：{error}"))?,
             ),
-            sensitive: false,
-        },
-        NativeFileMutation {
+            sensitive: true,
+        });
+    }
+    if auth_changed {
+        mutations.push(NativeFileMutation {
             path: auth_path,
             expected: auth_original,
             replacement: Some(
@@ -414,9 +429,9 @@ pub(super) async fn remove_native_pi_provider(
                     .map_err(|error| format!("序列化 Pi auth.json 失败：{error}"))?,
             ),
             sensitive: true,
-        },
-    ])
-    .await
+        });
+    }
+    apply_projection_mutations(&mutations).await
 }
 
 pub(super) async fn disable_native_pi_provider(
@@ -475,9 +490,12 @@ pub(super) async fn disable_native_pi_provider(
             models.as_object_mut().expect("object").remove("providers");
         }
     }
+    let mut auth_changed = false;
     if let Some(entries) = auth.as_object_mut() {
         for id in &ids {
-            entries.remove(id);
+            if entries.get(id).is_some_and(is_pi_api_key_entry) && entries.remove(id).is_some() {
+                auth_changed = true;
+            }
         }
     }
     if let Some(settings_obj) = settings.as_object_mut()
@@ -498,7 +516,7 @@ pub(super) async fn disable_native_pi_provider(
             }
         }
     }
-    apply_projection_mutations(&[
+    let mut mutations = vec![
         NativeFileMutation {
             path: settings_path,
             expected: settings_original,
@@ -515,9 +533,11 @@ pub(super) async fn disable_native_pi_provider(
                 serde_json::to_vec_pretty(&models)
                     .map_err(|error| format!("序列化 Pi models.json 失败：{error}"))?,
             ),
-            sensitive: false,
+            sensitive: true,
         },
-        NativeFileMutation {
+    ];
+    if auth_changed {
+        mutations.push(NativeFileMutation {
             path: auth_path,
             expected: auth_original,
             replacement: Some(
@@ -525,9 +545,9 @@ pub(super) async fn disable_native_pi_provider(
                     .map_err(|error| format!("序列化 Pi auth.json 失败：{error}"))?,
             ),
             sensitive: true,
-        },
-    ])
-    .await
+        });
+    }
+    apply_projection_mutations(&mutations).await
 }
 
 #[rustfmt::skip]
@@ -568,7 +588,21 @@ pub(super) fn pi_provider_key(auth: &Value, id: &str, provider: Option<&Value>) 
     }
     provider
         .map(|node| json_text(node, &["apiKey", "api_key"]))
+        .filter(|key| key != "$PI_API_KEY")
         .unwrap_or_default()
+}
+
+/// Whether an `auth.json` entry is an API-key entry (as opposed to OAuth or
+/// another auth kind owned by `pi /login`).
+pub(super) fn is_pi_api_key_entry(entry: &Value) -> bool {
+    match entry {
+        Value::Object(object) => object
+            .get("type")
+            .and_then(Value::as_str)
+            .is_none_or(|kind| matches!(kind, "api" | "api_key")),
+        Value::String(_) => true,
+        _ => false,
+    }
 }
 
 /// Whether an `auth.json` entry is a credential slot holding no credential.
@@ -578,17 +612,7 @@ pub(super) fn pi_provider_key(auth: &Value, id: &str, provider: Option<&Value>) 
 /// shadows a usable key. OAuth logins (`pi /login`) and any other shape belong
 /// to pi and are never matched here.
 pub(super) fn is_empty_pi_api_key_entry(entry: &Value) -> bool {
-    match entry {
-        Value::Object(object) => {
-            object
-                .get("type")
-                .and_then(Value::as_str)
-                .is_none_or(|kind| kind == "api_key")
-                && pi_auth_key(entry).is_empty()
-        }
-        Value::String(key) => key.trim().is_empty(),
-        _ => false,
-    }
+    is_pi_api_key_entry(entry) && pi_auth_key(entry).is_empty()
 }
 
 pub(super) fn pi_native_id(provider: &StoredProvider) -> String {

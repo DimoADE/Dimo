@@ -422,6 +422,7 @@ impl NativeEngineDriver for CodexNativeDriver {
                 &request.blocks,
                 effective_model,
                 request.effort.as_deref(),
+                request.service_tier.as_deref(),
                 request.permission_mode.as_deref(),
                 &ctx.spec.working_dir,
                 effective_dirs,

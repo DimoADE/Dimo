@@ -217,10 +217,94 @@ impl AgentConnectionRunner {
             controls.get(&session_id).map(|controls| {
                 let (modes, current_mode) =
                     session_modes_from_config_options(&controls.config_options);
+                let mut config_options =
+                    agent_session_config_options_from_acp(controls.config_options.clone());
+                if !controls.model_efforts.is_empty()
+                    && let Some(effort_opt) = config_options.iter_mut().find(|opt| {
+                        opt.key == "effort" || opt.category.as_deref() == Some("thought_level")
+                    })
+                {
+                    let to_choices = |choices: &[crate::engine::EngineSelectChoice]| {
+                        choices
+                            .iter()
+                            .map(|choice| AgentSessionConfigChoice {
+                                value: serde_json::Value::String(choice.id.clone()),
+                                label: choice.label.clone(),
+                                description: choice
+                                    .description
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|d| !d.is_empty())
+                                    .map(str::to_string),
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let fallback = controls
+                        .default_effort_spec
+                        .as_ref()
+                        .map(|spec| to_choices(&spec.choices))
+                        .unwrap_or_else(|| effort_opt.choices.clone());
+                    let mut by_model = BTreeMap::new();
+                    for model_id in &controls.session_model_ids {
+                        let choices = controls
+                            .model_efforts
+                            .get(model_id)
+                            .filter(|(c, _)| !c.is_empty())
+                            .map(|(c, _)| to_choices(c))
+                            .unwrap_or_else(|| fallback.clone());
+                        by_model.insert(model_id.clone(), choices);
+                    }
+                    for (model_id, (choices, _)) in &controls.model_efforts {
+                        if !choices.is_empty() {
+                            by_model
+                                .entry(model_id.clone())
+                                .or_insert_with(|| to_choices(choices));
+                        }
+                    }
+                    if let Some(ref last_model) = controls.last_model_id {
+                        by_model.entry(last_model.clone()).or_insert(fallback);
+                    }
+                    effort_opt.dependency = Some(crate::events::AgentSessionConfigDependency {
+                        parent_key: "model".to_string(),
+                        choices_by_parent_value: by_model,
+                    });
+                }
+                if !controls.model_service_tiers.is_empty()
+                    && let Some(tier_opt) = config_options.iter_mut().find(|opt| {
+                        opt.key == "service_tier"
+                            || opt.category.as_deref() == Some("service_tier")
+                    })
+                {
+                    let to_choices = |choices: &[crate::engine::EngineSelectChoice]| {
+                        choices
+                            .iter()
+                            .map(|choice| AgentSessionConfigChoice {
+                                value: serde_json::Value::String(choice.id.clone()),
+                                label: choice.label.clone(),
+                                description: choice
+                                    .description
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|d| !d.is_empty())
+                                    .map(str::to_string),
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let mut by_model = BTreeMap::new();
+                    for (model_id, (choices, _)) in &controls.model_service_tiers {
+                        if !choices.is_empty() {
+                            by_model.insert(model_id.clone(), to_choices(choices));
+                        }
+                    }
+                    tier_opt.dependency = Some(crate::events::AgentSessionConfigDependency {
+                        parent_key: "model".to_string(),
+                        choices_by_parent_value: by_model,
+                    });
+                }
                 (
                     modes,
                     current_mode,
-                    agent_session_config_options_from_acp(controls.config_options.clone()),
+                    config_options,
                     controls.available_commands.clone(),
                     controls.goal.clone(),
                     controls.async_tasks.clone(),

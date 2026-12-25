@@ -679,11 +679,24 @@ fn dimo_bot_skill_states_space_protocol_and_core_tools() {
         "SPACE-RULES.md must document collection handoffs, shared BotItems, CLI handoffs, and IM WhoCanAsk"
     );
     assert!(
-        playbook.contains("【已完成】")
-            && playbook.contains("【上下文与约束】")
-            && playbook.contains("【待办与闭环】"),
+        playbook.contains("[Completed]")
+            && playbook.contains("[Context & Constraints]")
+            && playbook.contains("[Next Steps & Closure]"),
         "SPACE-RULES.md must retain concise incremental handoff sections"
     );
+    // Companion skill docs must stay English so non-Chinese users do not inherit Chinese system prompts
+    for (doc_name, body) in [
+        ("dimo-bot/SPACE-RULES.md", playbook),
+        ("dimo-bot/MEMORY.md", memory),
+        ("dimo-browser/SKILL.md", include_str!("dimo-browser/SKILL.md")),
+    ] {
+        assert!(
+            !body
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+            "{doc_name} must remain English-only without hardcoded CJK instructions"
+        );
+    }
     // Guarded 4-tier MEMORY.md invariants
     assert!(
         memory.contains("<data_dir>/bots/<bot_id>/")

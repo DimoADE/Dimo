@@ -965,7 +965,7 @@ pub(crate) async fn working_peers_line(
         .iter()
         .map(|name| format!("@{name} (working)"))
         .collect::<Vec<_>>()
-        .join("、");
+        .join(", ");
     Ok(Some(list))
 }
 
@@ -982,7 +982,7 @@ pub(crate) async fn missed_group_context(
     let lines =
         fetch_missed_group_lines(pool, space_id, conversation_id, from_seq, before_seq).await?;
     Ok(format_missed_group_block(
-        "[上次发言后的群内新消息]",
+        "[New group messages since your last reply]",
         &lines,
     ))
 }
@@ -1109,16 +1109,24 @@ pub(crate) async fn split_missed_group_context(
     match (has_pre, post.is_empty()) {
         (false, true) => Ok((None, None)),
         (true, true) => Ok((
-            format_missed_group_block_with_pinned("[上次发言后的群内新消息]", &pinned, &pre),
+            format_missed_group_block_with_pinned(
+                "[New group messages since your last reply]",
+                &pinned,
+                &pre,
+            ),
             None,
         )),
         (false, false) => Ok((
             None,
-            format_missed_group_block("[上次发言后的群内新消息]", &post),
+            format_missed_group_block("[New group messages since your last reply]", &post),
         )),
         (true, false) => Ok((
-            format_missed_group_block_with_pinned("[上次发言后的群内新消息]", &pinned, &pre),
-            format_missed_group_block("[本轮新增群内消息]", &post),
+            format_missed_group_block_with_pinned(
+                "[New group messages since your last reply]",
+                &pinned,
+                &pre,
+            ),
+            format_missed_group_block("[Additional group messages in this round]", &post),
         )),
     }
 }
@@ -1294,7 +1302,7 @@ async fn fetch_missed_group_lines(
 fn truncate_missed_message(content: &str, max_chars: usize) -> String {
     if content.chars().count() > max_chars {
         content.chars().take(max_chars).collect::<String>()
-            + "…（完整内容请调用 read_space_messages）"
+            + "… (call read_space_messages for full content)"
     } else {
         content.to_string()
     }
@@ -1327,10 +1335,10 @@ fn format_missed_group_block_with_pinned(
             }
         }
         out.push(format!(
-            "[#{}–#{}] 更早 {older} 条来自 {}（已折叠；完整内容请调用 read_space_messages）",
+            "[#{}–#{}] {older} earlier messages from {} (collapsed; call read_space_messages for full content)",
             collapsed[0].0,
             collapsed[older - 1].0,
-            who.join("、")
+            who.join(", ")
         ));
     }
     for (seq, who, content) in &lines[older..] {

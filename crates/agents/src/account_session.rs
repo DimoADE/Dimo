@@ -59,7 +59,10 @@ pub fn resolve_observed_authentication(
 ) -> AgentAuthenticationStatus {
     let observed = authentication_with_bound_provider(native, bound_with_credential);
     if !account_signed_out
-        && matches!(recorded, AgentAuthenticationStatus::NotLoggedIn)
+        && matches!(
+            recorded,
+            AgentAuthenticationStatus::NotLoggedIn | AgentAuthenticationStatus::MultipleUnknown
+        )
         && matches!(observed, AgentAuthenticationStatus::Account)
     {
         return AgentAuthenticationStatus::Account;
@@ -633,6 +636,15 @@ mod tests {
         assert_eq!(
             resolve_observed_authentication(
                 AgentAuthenticationStatus::NotLoggedIn,
+                AgentAuthenticationStatus::Account,
+                false,
+                false,
+            ),
+            AgentAuthenticationStatus::Account
+        );
+        assert_eq!(
+            resolve_observed_authentication(
+                AgentAuthenticationStatus::MultipleUnknown,
                 AgentAuthenticationStatus::Account,
                 false,
                 false,

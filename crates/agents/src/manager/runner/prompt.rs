@@ -10,6 +10,28 @@ pub(super) fn tool_silence_timeout() -> Option<Duration> {
     tool_silence_timeout_from_env(std::env::var(TOOL_SILENCE_TIMEOUT_ENV).ok().as_deref())
 }
 
+pub(super) fn tool_silence_timeout_for_agent(
+    agent_id: &AgentId,
+    env: &HashMap<String, String>,
+) -> Option<Duration> {
+    if let Some(value) = env
+        .get(TOOL_SILENCE_TIMEOUT_ENV)
+        .map(String::as_str)
+        .filter(|v| !v.trim().is_empty())
+    {
+        return positive_timeout_secs(Some(value));
+    }
+    if let Ok(value) = std::env::var(TOOL_SILENCE_TIMEOUT_ENV)
+        && !value.trim().is_empty()
+    {
+        return positive_timeout_secs(Some(&value));
+    }
+    if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
+        return None;
+    }
+    Some(Duration::from_secs(DEFAULT_TOOL_SILENCE_TIMEOUT_SECS))
+}
+
 pub(super) fn tool_silence_timeout_from_env(value: Option<&str>) -> Option<Duration> {
     match value {
         Some(value) if !value.trim().is_empty() => positive_timeout_secs(Some(value)),
@@ -129,7 +151,8 @@ impl AgentConnectionRunner {
         }
         let confirmed_mode = mode_override.clone();
         let confirmed_config = config_overrides.clone();
-        let idle_timeout = prompt_idle_timeout();
+        let idle_timeout =
+            prompt_idle_timeout_for_agent(&self.snapshot.agent_id, &self.snapshot.env);
 
         // Start each turn with a clean streaming accumulator so snapshot dedup
         // scopes to this turn and never accretes text across turns.
@@ -246,13 +269,9 @@ impl AgentConnectionRunner {
                 let seconds = override_timeout.as_secs().max(1);
                 self.record_turn_end(&acp_session_id, session_id, "error", 0, None)
                     .await;
-                self.emit(
-                    Some(session_id),
-                    Some(prompt_id),
-                    AgentEvent::SessionInvalidated {
-                        reason: "session_override_timeout".into(),
-                    },
-                );
+                // Retire the wedged live connection without invalidating the
+                // persisted thread binding so reconnect can resume context.
+                self.session_map.write().await.remove(&session_id);
                 self.fail_active_turn(
                     session_id,
                     prompt_id,
@@ -268,6 +287,12 @@ impl AgentConnectionRunner {
             self.record_turn_end(&acp_session_id, session_id, "error", 0, None)
                 .await;
             let error_msg = error.to_string();
+            if let Some(outcome) = self
+                .maybe_handle_antigravity_recovery_failure(session_id, prompt_id, &error_msg)
+                .await
+            {
+                return Ok(outcome);
+            }
             if is_prompt_session_lost_error_message(&error_msg) {
                 let error_event = format_acp_prompt_error(&error, &self.stderr_tail, 0);
                 self.session_map.write().await.remove(&session_id);
@@ -314,7 +339,8 @@ impl AgentConnectionRunner {
         );
         let prompt_future = conn.send_request(request).block_task();
         tokio::pin!(prompt_future);
-        let tool_silence_ceiling = tool_silence_timeout();
+        let tool_silence_ceiling =
+            tool_silence_timeout_for_agent(&self.snapshot.agent_id, &self.snapshot.env);
         let mut watchdog_tick = tokio::time::interval_at(
             Instant::now() + WATCHDOG_TICK_INTERVAL,
             WATCHDOG_TICK_INTERVAL,
@@ -392,6 +418,16 @@ impl AgentConnectionRunner {
                             let had_turn_failure = turn_failure.is_some();
                             let retire_after_graceful_close = graceful_adapter_close.is_some();
                             if let Some(error) = turn_failure {
+                                if let Some(outcome) = self
+                                    .maybe_handle_antigravity_recovery_failure(
+                                        session_id,
+                                        prompt_id,
+                                        &error.message,
+                                    )
+                                    .await
+                                {
+                                    return Ok(outcome);
+                                }
                                 if error.code.as_deref() == Some("agent_connection_lost") {
                                     self.session_map.write().await.remove(&session_id);
                                     self.session_controls.write().await.remove(&session_id);
@@ -601,6 +637,16 @@ impl AgentConnectionRunner {
                                 &self.stderr_tail,
                                 stderr_mark,
                             );
+                            if let Some(outcome) = self
+                                .maybe_handle_antigravity_recovery_failure(
+                                    session_id,
+                                    prompt_id,
+                                    &error_event.message,
+                                )
+                                .await
+                            {
+                                return Ok(outcome);
+                            }
                             if error_event.code.as_deref() == Some("agent_connection_lost") {
                                 self.session_map.write().await.remove(&session_id);
                                 self.session_controls.write().await.remove(&session_id);
@@ -636,7 +682,8 @@ impl AgentConnectionRunner {
                     let interactive_blocked = prompt_idle_watchdog_blocked(
                         self.has_pending_permission_for(session_id).await,
                         self.has_pending_elicitation_for(session_id).await,
-                        self.has_running_terminal_for(session_id).await,
+                        self.has_running_terminal_for(session_id).await
+                            || self.has_running_async_tasks_for(session_id).await,
                     );
                     let has_running_tools = turn_probe.has_running_tools();
                     let elapsed = self
@@ -689,13 +736,11 @@ impl AgentConnectionRunner {
                             } else {
                                 "idle_timeout"
                             };
-                            self.emit(
-                                Some(session_id),
-                                Some(prompt_id),
-                                AgentEvent::SessionInvalidated {
-                                    reason: reason.into(),
-                                },
-                            );
+                            // Unbind the retired live connection without emitting
+                            // `SessionInvalidated` (which clears `external_session_id`
+                            // and sets `resume_allowed = 0`), so reconnecting resumes
+                            // the saved thread instead of starting a fresh one.
+                            self.session_map.write().await.remove(&session_id);
                             self.record_turn_end(
                                 &acp_session_id,
                                 session_id,
@@ -769,9 +814,7 @@ impl AgentConnectionRunner {
                                         command = cmd_rx.recv() => {
                                             match command {
                                                 Some(AgentConnectionCommand::Disconnect) | None => {
-                                                    self.emit(Some(session_id), Some(prompt_id), AgentEvent::SessionInvalidated {
-                                                        reason: "cancel_interrupted".into(),
-                                                    });
+                                                    self.session_map.write().await.remove(&session_id);
                                                     if let Ok(mut guard) = self.active_turn_probe.lock() {
                                                         *guard = None;
                                                     }
@@ -843,14 +886,10 @@ impl AgentConnectionRunner {
                                 false
                             };
                             if !acknowledged {
-                                self.emit(Some(session_id), Some(prompt_id), AgentEvent::SessionInvalidated {
-                                    reason: "cancel_timeout".into(),
-                                });
                                 // The prompt is still outstanding and the agent may
-                                // keep emitting for it. Unbind the ACP session so a
-                                // later turn re-establishes instead of interleaving
-                                // with an abandoned prompt, and so stray updates
-                                // resolve to no session and are discarded.
+                                // keep emitting for it. Unbind the ACP session and
+                                // retire the live process without wiping the persisted
+                                // thread binding so the next turn resumes cleanly.
                                 self.session_map.write().await.remove(&session_id);
                                 self.emit(
                                     Some(session_id),
@@ -962,6 +1001,18 @@ impl AgentConnectionRunner {
                             let recorded_steer_blocks: Vec<ContentBlock> = display_blocks
                                 .map(|blocks| blocks.into_iter().map(agent_block_to_acp).collect())
                                 .unwrap_or_else(|| steer_blocks.clone());
+                            if crate::native_steering::supports_concurrent_prompt_steering(
+                                &self.snapshot.agent_id,
+                            ) {
+                                self.spawn_concurrent_prompt_steer(
+                                    conn,
+                                    acp_session_id.clone(),
+                                    steer_blocks,
+                                    recorded_steer_blocks,
+                                    result_tx,
+                                );
+                                continue;
+                            }
                             let request = AcpSteerRequest {
                                 session_id: acp_session_id.clone(),
                                 prompt: steer_blocks,
@@ -1248,230 +1299,5 @@ impl AgentConnectionRunner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tool_silence_timeout_parses_default_custom_and_disabled() {
-        assert_eq!(
-            tool_silence_timeout_from_env(None),
-            Some(Duration::from_secs(DEFAULT_TOOL_SILENCE_TIMEOUT_SECS))
-        );
-        assert_eq!(
-            tool_silence_timeout_from_env(Some("  ")),
-            Some(Duration::from_secs(DEFAULT_TOOL_SILENCE_TIMEOUT_SECS))
-        );
-        assert_eq!(
-            tool_silence_timeout_from_env(Some("120")),
-            Some(Duration::from_secs(120))
-        );
-        assert_eq!(tool_silence_timeout_from_env(Some("0")), None);
-    }
-
-    #[test]
-    fn watchdog_fires_on_silent_hung_tool_and_renews_on_active_output() {
-        let idle = Some(Duration::from_secs(600));
-        let tool_ceiling = Some(Duration::from_secs(900));
-
-        // Active tool producing output (elapsed refreshed to 30s) continues even while running.
-        assert_eq!(
-            evaluate_prompt_watchdog(Duration::from_secs(30), true, false, idle, tool_ceiling),
-            WatchdogVerdict::Continue
-        );
-        // Active tool beyond normal idle timeout (700s) but below tool silence ceiling (900s) continues.
-        assert_eq!(
-            evaluate_prompt_watchdog(Duration::from_secs(700), true, false, idle, tool_ceiling),
-            WatchdogVerdict::Continue
-        );
-        // Silent hung tool reaching the tool silence ceiling (900s) MUST time out.
-        assert_eq!(
-            evaluate_prompt_watchdog(Duration::from_secs(900), true, false, idle, tool_ceiling),
-            WatchdogVerdict::TimedOut {
-                timeout: Duration::from_secs(900),
-                is_tool_silence: true,
-            }
-        );
-        // No running tools fires at normal idle timeout (600s).
-        assert_eq!(
-            evaluate_prompt_watchdog(Duration::from_secs(600), false, false, idle, tool_ceiling),
-            WatchdogVerdict::TimedOut {
-                timeout: Duration::from_secs(600),
-                is_tool_silence: false,
-            }
-        );
-        // Interactive waits (permission/elicitation/hosted terminal) remain exempt.
-        assert_eq!(
-            evaluate_prompt_watchdog(Duration::from_secs(3600), true, true, idle, tool_ceiling),
-            WatchdogVerdict::ExemptInteractive
-        );
-    }
-
-    #[tokio::test]
-    async fn await_steer_with_timeout_errors_cleanly_on_hung_agent() {
-        let err = await_steer_with_timeout(
-            Duration::from_millis(25),
-            std::future::pending::<Result<AcpSteerResponse, acp::Error>>(),
-        )
-        .await
-        .expect_err("hung steer request must time out");
-        assert!(
-            err.to_string().contains("timed out"),
-            "unexpected steer error: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn hung_steer_does_not_block_cancel_in_run_prompt() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
-
-        let session_id = AgentSessionId::new();
-        let prompt_id = AgentPromptId::new();
-        let (event_tx, _event_rx) = manager_event_channel();
-        let agent_id = AgentId::parse("codex").expect("agent id");
-        let runner = AgentConnectionRunner::new(
-            ManagedAgentConnectionSnapshot {
-                connection_id: AgentConnectionId::new(),
-                agent_id: agent_id.clone(),
-                launch_lock: SessionLaunchLock {
-                    agent_id,
-                    absolute_acp_program: PathBuf::from("/managed/acp"),
-                    args: Vec::new(),
-                    env: BTreeMap::new(),
-                    runtime_version: String::new(),
-                    acp_version: String::new(),
-                },
-                workspace_id: uuid::Uuid::new_v4(),
-                working_dir: std::env::temp_dir(),
-                additional_directories: Vec::new(),
-                auto_approve_mode: AgentAutoApproveMode::default(),
-                env: HashMap::new(),
-            },
-            event_tx.clone(),
-            None,
-        );
-        runner
-            .session_map
-            .write()
-            .await
-            .insert(session_id, "acp-steer-cancel".to_string());
-        runner.capabilities.write().await.steering = true;
-
-        let (client_to_agent, agent_from_client) = tokio::io::duplex(64 * 1024);
-        let (mut agent_to_client, client_from_agent) = tokio::io::duplex(64 * 1024);
-        let (steer_seen_tx, steer_seen_rx) = oneshot::channel::<()>();
-
-        // Mock agent: holds both `session/prompt` and `_session/steering` forever,
-        // and answers `session/prompt` with Cancelled when `session/cancel` arrives.
-        let agent_task = tokio::spawn(async move {
-            let mut reader = BufReader::new(agent_from_client);
-            let mut prompt_req_id: Option<serde_json::Value> = None;
-            let mut steer_tx = Some(steer_seen_tx);
-            loop {
-                let mut line = String::new();
-                let Ok(n) = reader.read_line(&mut line).await else {
-                    break;
-                };
-                if n == 0 {
-                    break;
-                }
-                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                match msg.get("method").and_then(serde_json::Value::as_str) {
-                    Some("session/prompt") => {
-                        prompt_req_id = msg.get("id").cloned();
-                    }
-                    Some("_session/steering") => {
-                        // Deliberately never answer `_session/steering`.
-                        if let Some(tx) = steer_tx.take() {
-                            let _ = tx.send(());
-                        }
-                    }
-                    Some("session/cancel") => {
-                        if let Some(id) = prompt_req_id.take() {
-                            let reply = serde_json::json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": { "stopReason": "cancelled" }
-                            });
-                            let _ = agent_to_client
-                                .write_all(format!("{reply}\n").as_bytes())
-                                .await;
-                            let _ = agent_to_client.flush().await;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
-
-        let transport =
-            acp::ByteStreams::new(client_to_agent.compat_write(), client_from_agent.compat());
-        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
-        let runner_for_conn = runner.clone();
-        let outcome = acp::Client
-            .builder()
-            .name("Dimo")
-            .connect_with(transport, |conn: ConnectionTo<Agent>| async move {
-                let driver = tokio::spawn(async move {
-                    let (steer_tx, _steer_rx) = oneshot::channel();
-                    cmd_tx
-                        .send(AgentConnectionCommand::Steer {
-                            session_id,
-                            expected_prompt_id: prompt_id,
-                            blocks: vec![AgentContentBlock::Text {
-                                text: "steer while hung".into(),
-                            }],
-                            display_blocks: None,
-                            result_tx: steer_tx,
-                        })
-                        .await
-                        .expect("send Steer");
-                    tokio::time::timeout(Duration::from_secs(2), steer_seen_rx)
-                        .await
-                        .expect("agent should receive steer request")
-                        .expect("steer_seen channel");
-
-                    // Now send Cancel while steer is still hung — Cancel MUST succeed promptly!
-                    let (cancel_tx, cancel_rx) = oneshot::channel();
-                    cmd_tx
-                        .send(AgentConnectionCommand::Cancel {
-                            session_id,
-                            prompt_id,
-                            result_tx: cancel_tx,
-                        })
-                        .await
-                        .expect("send Cancel");
-                    let acked = tokio::time::timeout(Duration::from_secs(2), cancel_rx)
-                        .await
-                        .expect("Cancel must not be blocked by hung steer")
-                        .expect("cancel ack channel");
-                    assert!(acked, "agent acknowledged cancel while steer remained hung");
-                });
-                let res = runner_for_conn
-                    .run_prompt(
-                        &conn,
-                        RunPromptRequest {
-                            acp_session_id: "acp-steer-cancel".to_string(),
-                            session_id,
-                            prompt_id,
-                            blocks: vec![AgentContentBlock::Text {
-                                text: "hello".into(),
-                            }],
-                            display_blocks: None,
-                            mode_override: None,
-                            config_overrides: Vec::new(),
-                        },
-                        &mut cmd_rx,
-                    )
-                    .await;
-                driver.await.expect("driver task");
-                res
-            })
-            .await
-            .expect("ACP client loop");
-        agent_task.abort();
-        assert_eq!(outcome, RunPromptOutcome::Settled);
-    }
-}
+#[path = "prompt_tests.rs"]
+mod tests;

@@ -1037,12 +1037,7 @@ pub(super) async fn capture_projection(
             .await?;
         }
         "pi" => {
-            capture_files(
-                &homes.pi,
-                &["settings.json", "models.json", "auth.json"],
-                &mut backup,
-            )
-            .await?;
+            capture_files(&homes.pi, &["settings.json", "models.json"], &mut backup).await?;
         }
         "omp" => {
             capture_files(&homes.omp, &["models.yml", "config.yml"], &mut backup).await?;
@@ -1101,7 +1096,7 @@ pub(super) fn empty_projection_backup(agent_id: &AgentId) -> ProviderProjectionB
         "hermes" => ["config.yaml"].as_slice(),
         "openclaw" => ["openclaw.json"].as_slice(),
         "cline" => ["globalState.json", "secrets.json"].as_slice(),
-        "pi" => ["settings.json", "models.json", "auth.json"].as_slice(),
+        "pi" => ["settings.json", "models.json"].as_slice(),
         "omp" => ["models.yml", "config.yml"].as_slice(),
         "codebuddy" => [".env"].as_slice(),
         "qoder" | "auggie" | "zcode" => ["settings.json"].as_slice(),
@@ -1164,11 +1159,7 @@ pub(super) async fn restore_projection(
         "pi" => {
             restore_files(
                 &homes.pi,
-                &[
-                    ("settings.json", false),
-                    ("models.json", false),
-                    ("auth.json", true),
-                ],
+                &[("settings.json", false), ("models.json", true)],
                 backup,
             )
             .await

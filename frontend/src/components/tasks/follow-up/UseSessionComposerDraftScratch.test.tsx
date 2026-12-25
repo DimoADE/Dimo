@@ -312,4 +312,85 @@ describe('useSessionComposerDraftScratch', () => {
       expected_revision: 1,
     });
   });
+
+  it('flushes a pending debounced draft on unmount before the 500ms timer fires', () => {
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() =>
+      useSessionComposerDraftScratch(draftArgs)
+    );
+
+    act(() => {
+      result.current.setFollowUpMessage('typed right before project switch');
+    });
+    expect(updateScratchMock).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(updateScratchMock).toHaveBeenCalledTimes(1);
+    expect(updateScratchMock).toHaveBeenCalledWith({
+      payload: {
+        type: 'DRAFT_FOLLOW_UP',
+        data: {
+          message: 'typed right before project switch',
+          images: ['.vibe-images/current.png'],
+          executor_config: profile,
+          queued: false,
+          config_overrides: {},
+        },
+      },
+      expected_revision: 0,
+    });
+  });
+
+  it('flushes a pending debounced draft to the previous scratch id when switching targets', () => {
+    vi.useFakeTimers();
+    const updateA = vi.fn().mockResolvedValue({
+      kind: 'saved',
+      scratch: draftScratch(2, 'project A draft'),
+    });
+    const updateB = vi.fn().mockResolvedValue({
+      kind: 'saved',
+      scratch: draftScratch(1, ''),
+    });
+    useScratchMock.mockImplementation((_type: ScratchType, id: string) => ({
+      scratch: null,
+      updateScratch: id === 'session-a' ? updateA : updateB,
+      deleteScratch: deleteScratchMock,
+      isLoading: false,
+      isConnected: true,
+      error: null,
+    }));
+
+    const { result, rerender } = renderHook(
+      ({ scratchId }: { scratchId: string }) =>
+        useSessionComposerDraftScratch({
+          ...draftArgs,
+          scratchId,
+        }),
+      { initialProps: { scratchId: 'session-a' } }
+    );
+
+    act(() => {
+      result.current.setFollowUpMessage('project A draft');
+    });
+    expect(updateA).not.toHaveBeenCalled();
+
+    rerender({ scratchId: 'session-b' });
+
+    expect(updateA).toHaveBeenCalledTimes(1);
+    expect(updateA).toHaveBeenCalledWith({
+      payload: {
+        type: 'DRAFT_FOLLOW_UP',
+        data: {
+          message: 'project A draft',
+          images: ['.vibe-images/current.png'],
+          executor_config: profile,
+          queued: false,
+          config_overrides: {},
+        },
+      },
+      expected_revision: 0,
+    });
+    expect(updateB).not.toHaveBeenCalled();
+  });
 });

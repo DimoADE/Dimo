@@ -158,7 +158,12 @@ export function useSessionComposerCommands({
   const allSlashCommands = useMemo(
     () =>
       mergeComposerSlashCommands({
-        catalogCommands: [],
+        catalogCommands: [
+          {
+            name: 'mcp',
+            description: '管理当前会话的 MCP 服务器状态、开关与重连',
+          },
+        ],
         runtimeCommands: agentAvailableCommandsToSlashCommands(
           availableCommands ?? []
         ),

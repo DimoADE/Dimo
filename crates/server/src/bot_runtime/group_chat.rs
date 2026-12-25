@@ -88,6 +88,19 @@ impl BotRuntime {
         images: Vec<String>,
         file_refs: Vec<ConversationFileRef>,
     ) -> BotResult<GroupChatSendResult> {
+        self.send_group_chat_message_inner(group_id, content, sender_name, None, images, file_refs)
+            .await
+    }
+
+    pub(super) async fn send_group_chat_message_inner(
+        &self,
+        group_id: &str,
+        content: &str,
+        sender_name: Option<&str>,
+        sender_bot_id: Option<&str>,
+        images: Vec<String>,
+        file_refs: Vec<ConversationFileRef>,
+    ) -> BotResult<GroupChatSendResult> {
         let trimmed = content.trim();
         if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
             return Err(BotError::InvalidInput(
@@ -103,19 +116,42 @@ impl BotRuntime {
                 detail.group.status.as_str()
             )));
         }
-        let roster: Vec<_> = self
+        let all_active_roster: Vec<_> = self
             .groups
             .load_group_roster(group_id)
             .await?
             .into_iter()
             .filter(|member| member.active)
             .collect();
-        if roster.is_empty() {
+        if all_active_roster.is_empty() {
             return Err(BotError::InvalidInput(format!(
                 "group `{}` has no active member bots",
                 detail.group.id
             )));
         }
+        // When a member Bot posts into its own group via cross-space CLI without explicitly
+        // mentioning itself, exclude the sender from the scheduling roster if other active
+        // members exist so the Bot doesn't wake itself up in a loop.
+        let roster = if let Some(sender_id) = sender_bot_id
+            && all_active_roster.len() > 1
+            && let Some(sender_member) = all_active_roster
+                .iter()
+                .find(|m| m.seat.bot_id() == sender_id)
+        {
+            let explicitly_mentioned_self =
+                space_collab::contains_bot_mention(trimmed, &sender_member.name)
+                    || space_collab::contains_bot_mention(trimmed, sender_id);
+            if explicitly_mentioned_self {
+                all_active_roster
+            } else {
+                all_active_roster
+                    .into_iter()
+                    .filter(|m| m.seat.bot_id() != sender_id)
+                    .collect()
+            }
+        } else {
+            all_active_roster
+        };
 
         let initial_cursor = self.load_group_round_robin_cursor(&detail.group.id).await;
         let mut scheduler = GroupRoundScheduler::new(

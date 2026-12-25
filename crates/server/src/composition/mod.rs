@@ -68,6 +68,7 @@ pub struct ServerBootstrapConfig {
     pub desktop_token: Option<ServerToken>,
     pub resources_dir: Option<PathBuf>,
     pub shutdown_notify: Option<Arc<Notify>>,
+    pub daemon_detached: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub autostart_web_service: bool,
     pub(crate) bot_worker_adapter_override: Option<Arc<dyn bots::items::WorkerExecutionAdapter>>,
 }
@@ -83,6 +84,7 @@ impl ServerBootstrapConfig {
             desktop_token: None,
             resources_dir: None,
             shutdown_notify: None,
+            daemon_detached: None,
             autostart_web_service: true,
             bot_worker_adapter_override: None,
         }
@@ -926,6 +928,14 @@ impl HeadlessServer {
             let browser_bridge = desktop_browser_bridge.unwrap_or_else(|| {
                 crate::desktop::browser_bridge::ElectronBrowserBridge::new(host.events.clone())
             });
+            let daemon_detached = config
+                .daemon_detached
+                .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            let daemon = crate::desktop::daemon::DesktopDaemonState::new(
+                daemon_detached,
+                host.domains.conversations.agent_runtime.clone(),
+                Arc::clone(&shutdown_notify),
+            );
             Some(crate::desktop::DesktopRuntimeState {
                 token_digest: desktop_token.digest(),
                 shutdown: Arc::clone(&shutdown_notify),
@@ -935,6 +945,7 @@ impl HeadlessServer {
                 browser_bridge,
                 plugin_dev,
                 events: host.events.clone(),
+                daemon,
             })
         } else {
             None

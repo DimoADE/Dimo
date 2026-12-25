@@ -189,6 +189,50 @@ pub enum RemotePermissionIntent {
     Deny,
 }
 
+/// Fallback classifier for permission option IDs when the original
+/// `AgentPermissionOption` list is unavailable. Recognizes ACP/Claude
+/// (`allow*`), Codex (`accept`, `acceptForSession`, `acceptAlways`,
+/// `allow-prefix-*`), and Muse (`approved*`) allow identifiers without
+/// misclassifying reject/decline/cancel/deny options.
+pub fn is_allow_permission_option_id(option_id: &str) -> bool {
+    let normalized = option_id.trim();
+    matches!(
+        normalized,
+        "allow"
+            | "allow_once"
+            | "allow_always"
+            | "allow_for_session"
+            | "accept"
+            | "acceptForSession"
+            | "acceptAlways"
+            | "approved"
+            | "approvedForSession"
+            | "approvedPolicyAmendment"
+    ) || normalized.starts_with("allow")
+        || normalized.starts_with("accept")
+        || normalized.starts_with("approved")
+}
+
+fn is_engine_scoped_allow_once(option: &AgentPermissionOption) -> bool {
+    option.kind == AgentPermissionOptionKind::AllowOnce
+        && (option.id.starts_with("allow-prefix-")
+            || matches!(option.id.as_str(), "acceptForSession" | "acceptAlways"))
+}
+
+fn find_plain_allow_once(options: &[AgentPermissionOption]) -> Option<&AgentPermissionOption> {
+    options
+        .iter()
+        .find(|option| {
+            option.kind == AgentPermissionOptionKind::AllowOnce
+                && !is_engine_scoped_allow_once(option)
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.kind == AgentPermissionOptionKind::AllowOnce)
+        })
+}
+
 /// Map an explicit remote approval intent onto one of a request's agent-supplied
 /// options.
 ///
@@ -203,14 +247,13 @@ pub fn decide_remote_permission_response(
 ) -> Option<AgentPermissionResponse> {
     let select = |option: &AgentPermissionOption| AgentPermissionResponse::selected(&option.id);
     match intent {
-        RemotePermissionIntent::ApproveOnce => options
-            .iter()
-            .find(|option| option.kind == AgentPermissionOptionKind::AllowOnce)
+        RemotePermissionIntent::ApproveOnce => find_plain_allow_once(options)
             .or_else(|| options.iter().find(|option| option.kind.is_allow()))
             .map(select),
         RemotePermissionIntent::ApproveAlways => options
             .iter()
             .find(|option| option.kind == AgentPermissionOptionKind::AllowAlways)
+            .or_else(|| find_plain_allow_once(options))
             .or_else(|| options.iter().find(|option| option.kind.is_allow()))
             .map(|option| AgentPermissionResponse::selected_persist(&option.id)),
         RemotePermissionIntent::Deny => Some(
@@ -238,12 +281,11 @@ pub fn decide_auto_permission_response(
             .options
             .iter()
             .find(|option| option.kind == AgentPermissionOptionKind::AllowAlways)
+            .or_else(|| find_plain_allow_once(&request.options))
             .or_else(|| request.options.iter().find(|option| option.kind.is_allow()))
             .map(|option| AgentPermissionResponse::selected(&option.id)),
-        AgentAutoApproveMode::Yolo => request
-            .options
-            .iter()
-            .find(|option| option.kind.is_allow())
+        AgentAutoApproveMode::Yolo => find_plain_allow_once(&request.options)
+            .or_else(|| request.options.iter().find(|option| option.kind.is_allow()))
             .map(|option| AgentPermissionResponse::selected(&option.id)),
     }
 }
@@ -678,5 +720,84 @@ mod tests {
             select_highest_permission_mode_from_acp(Some(&restricted_only), &[]),
             None
         );
+    }
+
+    #[test]
+    fn codex_scoped_allow_once_options_never_trigger_host_auto_approve() {
+        let mcp_options = vec![
+            option("accept", AgentPermissionOptionKind::AllowOnce),
+            option("acceptForSession", AgentPermissionOptionKind::AllowOnce),
+            option("acceptAlways", AgentPermissionOptionKind::AllowOnce),
+            option("decline", AgentPermissionOptionKind::RejectOnce),
+        ];
+        for id in ["accept", "acceptForSession", "acceptAlways"] {
+            let resp = AgentPermissionResponse::selected(id);
+            assert!(
+                !resp.should_persist_auto_approve(&mcp_options),
+                "{id} must not enable host-wide connection auto-approve"
+            );
+            assert!(!resp.should_persist_agent_auto_approve());
+        }
+        assert!(
+            AgentPermissionResponse::selected_persist("accept")
+                .should_persist_auto_approve(&mcp_options)
+        );
+        assert!(
+            AgentPermissionResponse::selected_persist_for_agent("accept")
+                .should_persist_agent_auto_approve()
+        );
+
+        let prefix_first = request_with_options(vec![
+            option("allow-prefix-0", AgentPermissionOptionKind::AllowOnce),
+            option("acceptAlways", AgentPermissionOptionKind::AllowOnce),
+            option("accept", AgentPermissionOptionKind::AllowOnce),
+            option("cancel", AgentPermissionOptionKind::RejectOnce),
+        ]);
+        assert_eq!(
+            decide_auto_permission_response(AgentAutoApproveMode::AllowAlways, &prefix_first),
+            Some(AgentPermissionResponse::selected("accept"))
+        );
+        assert_eq!(
+            decide_remote_permission_response(
+                RemotePermissionIntent::ApproveOnce,
+                &prefix_first.options
+            ),
+            Some(AgentPermissionResponse::selected("accept"))
+        );
+    }
+
+    #[test]
+    fn allow_permission_option_id_classifier_handles_codex_acp_and_muse() {
+        for allow_id in [
+            "allow",
+            "allow_once",
+            "allow_always",
+            "allow-prefix-1",
+            "accept",
+            "acceptForSession",
+            "acceptAlways",
+            "approved",
+            "approvedForSession",
+        ] {
+            assert!(
+                is_allow_permission_option_id(allow_id),
+                "expected allow for {allow_id}"
+            );
+        }
+        for reject_id in [
+            "deny",
+            "decline",
+            "cancel",
+            "reject",
+            "reject_once",
+            "reject_always",
+            "abort",
+            "disallow",
+        ] {
+            assert!(
+                !is_allow_permission_option_id(reject_id),
+                "expected non-allow for {reject_id}"
+            );
+        }
     }
 }

@@ -28,6 +28,8 @@ import {
   useToolCallResultDetail,
 } from './ToolCardShell';
 import { hasJsonFacts, jsonToFacts } from './toolArtifactModel';
+import { extractMcpAppDescriptor } from '../mcp-apps/mcpAppHost';
+import { McpAppFrame } from '../mcp-apps/McpAppFrame';
 
 function GenericToolDetail({
   arguments: args,
@@ -227,89 +229,110 @@ export function GenericToolCard({
     getEntryIcon(toolEntry)
   );
 
+  const entryMeta =
+    'meta' in entry
+      ? (entry as { meta?: unknown }).meta
+      : 'metadata' in entry
+        ? (entry as { metadata?: unknown }).metadata
+        : undefined;
+  const mcpAppDescriptor =
+    isGenericTool && actionType
+      ? extractMcpAppDescriptor({
+          meta: entryMeta,
+          result: actionType.result,
+          toolName: actionType.tool_name,
+          toolInput: actionType.arguments,
+        })
+      : null;
+
   return (
-    <ToolCardShell
-      icon={icon}
-      label={label}
-      detail={detail}
-      statusClassName={getToolStatusClassName(toolEntry.status)}
-      statusDotClassName={getToolStatusDotClassName(toolEntry.status)}
-      status={toolEntry.status}
-      expanded={effectiveExpanded}
-      expandable={hasDetails}
-      onToggle={toggle}
-    >
-      {effectiveExpanded ? (
-        <>
-          {isTaskCreate ? (
-            <ToolArtifact
-              badge={actionType.subagent_type || t('genericTool.subagent')}
-              title={actionType.description}
-            >
-              {actionType.result ? (
-                <ToolProse>
-                  <ToolResultView
-                    result={actionType.result}
-                    taskAttemptId={taskAttemptId}
-                  />
-                </ToolProse>
-              ) : null}
-            </ToolArtifact>
-          ) : null}
+    <>
+      <ToolCardShell
+        icon={icon}
+        label={label}
+        detail={detail}
+        statusClassName={getToolStatusClassName(toolEntry.status)}
+        statusDotClassName={getToolStatusDotClassName(toolEntry.status)}
+        status={toolEntry.status}
+        expanded={effectiveExpanded}
+        expandable={hasDetails}
+        onToggle={toggle}
+      >
+        {effectiveExpanded ? (
+          <>
+            {isTaskCreate ? (
+              <ToolArtifact
+                badge={actionType.subagent_type || t('genericTool.subagent')}
+                title={actionType.description}
+              >
+                {actionType.result ? (
+                  <ToolProse>
+                    <ToolResultView
+                      result={actionType.result}
+                      taskAttemptId={taskAttemptId}
+                    />
+                  </ToolProse>
+                ) : null}
+              </ToolArtifact>
+            ) : null}
 
-          {isTodo ? (
-            <ToolArtifact>
-              <ToolTodoList todos={actionType.todos} />
-            </ToolArtifact>
-          ) : null}
+            {isTodo ? (
+              <ToolArtifact>
+                <ToolTodoList todos={actionType.todos} />
+              </ToolArtifact>
+            ) : null}
 
-          {isGenericTool ? (
-            <>
-              {argumentFacts.length > 0 ? (
-                <ToolArtifact badge={t('genericTool.arguments')}>
-                  <ToolFacts facts={argumentFacts} />
-                </ToolArtifact>
-              ) : null}
-              {hasGenericResult ? (
-                <ToolArtifact
-                  badge={
-                    actionType.result ? t('genericTool.result') : undefined
-                  }
-                >
-                  <GenericToolDetail
-                    arguments={actionType.arguments}
-                    result={actionType.result}
-                    fallbackText={meaningfulInlineText}
-                    taskAttemptId={taskAttemptId}
-                    openLink={openLink}
-                    openPath={(path, line) => {
-                      const resolved = resolveToolFilePath(path);
-                      const title =
-                        deriveRelativeFilePath(resolved, null) ?? path;
-                      panelActions?.openFilePreview(resolved, {
-                        displayPath: title,
-                        title,
-                        location: fileReadLocation(line, line),
-                      });
-                    }}
-                    openDirectory={(path) => {
-                      panelActions?.revealInFileTree(path, {
-                        nodeType: 'folder',
-                      });
-                    }}
-                  />
-                </ToolArtifact>
-              ) : null}
-            </>
-          ) : null}
+            {isGenericTool ? (
+              <>
+                {argumentFacts.length > 0 ? (
+                  <ToolArtifact badge={t('genericTool.arguments')}>
+                    <ToolFacts facts={argumentFacts} />
+                  </ToolArtifact>
+                ) : null}
+                {hasGenericResult ? (
+                  <ToolArtifact
+                    badge={
+                      actionType.result ? t('genericTool.result') : undefined
+                    }
+                  >
+                    <GenericToolDetail
+                      arguments={actionType.arguments}
+                      result={actionType.result}
+                      fallbackText={meaningfulInlineText}
+                      taskAttemptId={taskAttemptId}
+                      openLink={openLink}
+                      openPath={(path, line) => {
+                        const resolved = resolveToolFilePath(path);
+                        const title =
+                          deriveRelativeFilePath(resolved, null) ?? path;
+                        panelActions?.openFilePreview(resolved, {
+                          displayPath: title,
+                          title,
+                          location: fileReadLocation(line, line),
+                        });
+                      }}
+                      openDirectory={(path) => {
+                        panelActions?.revealInFileTree(path, {
+                          nodeType: 'folder',
+                        });
+                      }}
+                    />
+                  </ToolArtifact>
+                ) : null}
+              </>
+            ) : null}
 
-          {isOther ? (
-            <ToolArtifact>
-              <ToolProse>{actionType.description}</ToolProse>
-            </ToolArtifact>
-          ) : null}
-        </>
+            {isOther ? (
+              <ToolArtifact>
+                <ToolProse>{actionType.description}</ToolProse>
+              </ToolArtifact>
+            ) : null}
+          </>
+        ) : null}
+      </ToolCardShell>
+      {mcpAppDescriptor ? (
+        <McpAppFrame descriptor={mcpAppDescriptor} />
       ) : null}
-    </ToolCardShell>
+    </>
   );
 }

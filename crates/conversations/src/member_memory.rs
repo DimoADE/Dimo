@@ -1301,14 +1301,14 @@ pub async fn memory_context_text(
         return Ok(None);
     }
     let mut titles: HashMap<String, String> = HashMap::new();
-    let mut lines = vec!["[成员记忆]".to_string()];
+    let mut lines = vec!["[Member Memory]".to_string()];
     if !activity.is_empty() {
-        lines.push("- 你最近在各处做过的事（新→旧）：".to_string());
+        lines.push("- Your recent activity across spaces (newest → oldest):".to_string());
         for entry in &activity {
             let place = if entry.thread_id == caller.thread_id {
-                "本对话".to_string()
+                "this conversation".to_string()
             } else if entry.private {
-                "私聊".to_string()
+                "DM".to_string()
             } else {
                 if !titles.contains_key(&entry.thread_id) {
                     let title = identity::load_thread(pool, &entry.thread_id)
@@ -1319,16 +1319,16 @@ pub async fn memory_context_text(
                         .unwrap_or_else(|| entry.thread_id.clone());
                     titles.insert(entry.thread_id.clone(), title);
                 }
-                format!("群「{}」", titles[&entry.thread_id])
+                format!("group \"{}\"", titles[&entry.thread_id])
             };
             lines.push(format!(
-                "  - [{}] {place}：{}",
+                "  - [{}] {place}: {}",
                 entry.created_at, entry.summary
             ));
         }
     }
     if !facts.is_empty() {
-        lines.push("- 相关长期记忆：".to_string());
+        lines.push("- Relevant long-term memory:".to_string());
         for fact in &facts {
             lines.push(format!(
                 "  - (#{} {}) {}",
@@ -1337,7 +1337,7 @@ pub async fn memory_context_text(
         }
     }
     if !topics.is_empty() || !indexed_collection.is_empty() {
-        lines.push("- 主题与收藏知识索引（可调用 `memory_search` 传入 `topic` 或 `read_space_collection_item` 按需读取）：".to_string());
+        lines.push("- Topic & collection knowledge index (call `memory_search` with `topic` or `read_space_collection_item` on demand):".to_string());
         for t in topics.iter().take(12) {
             lines.push(format!("  - [[topic:{}]] — {}", t.topic, t.summary));
         }
@@ -1346,7 +1346,7 @@ pub async fn memory_context_text(
         }
     }
     lines.push(
-        "- 记忆工具：`memory_search` 查找更多记忆或按 `topic` 调取主题文档，`memory_write` 记录/更新/移除长期事实或主题（见 `dimo-bot` Skill 的 `MEMORY.md`）。".to_string(),
+        "- Memory tools: use `memory_search` to find more memories or load a `topic` document, and `memory_write` to record/update/remove long-term facts or topics (see `MEMORY.md` in the `dimo-bot` skill).".to_string(),
     );
     Ok(Some(lines.join("\n")))
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { InlineMarkdownPreview } from './InlineMarkdownPreview';
 import { WorkspaceBotsDockSupervisorSlot } from './WorkspaceBotsDockSupervisorSlot';
 import {
   AlertTriangle,
@@ -466,12 +467,17 @@ export function WorkspaceBotsDockView(props: any) {
           />
         </span>
       );
+      const groupLastMessagePreview = group.lastMessagePreview?.trim() ?? '';
       const groupSubtitleNode = (
         <span
           className="collaboration-member-subtitle collaboration-member-last-message"
           data-testid={`dock-group-last-message-${group.id}`}
         >
-          {group.lastMessagePreview?.trim() || modeLabel}
+          {groupLastMessagePreview ? (
+            <InlineMarkdownPreview text={groupLastMessagePreview} />
+          ) : (
+            modeLabel
+          )}
         </span>
       );
 
@@ -905,7 +911,7 @@ export function WorkspaceBotsDockView(props: any) {
                     className="collaboration-member-subtitle collaboration-member-last-message"
                     data-testid={`dock-bot-last-message-${bot.id}`}
                   >
-                    {lastMessagePreview}
+                    <InlineMarkdownPreview text={lastMessagePreview} />
                   </span>
                 ) : null}
               </span>
@@ -1373,7 +1379,7 @@ export function WorkspaceBotsDockView(props: any) {
                     {item.isSupervisor ? ` · ${t('sidebar.supervisorRoleBadge')}` : ''}
                   </span>
                   <span className="text-2xs text-muted-foreground truncate">
-                    {item.subtitle}
+                    <InlineMarkdownPreview text={item.subtitle} />
                   </span>
                 </span>
               </button>
@@ -1400,7 +1406,7 @@ export function WorkspaceBotsDockView(props: any) {
                     {item.group.name}
                   </span>
                   <span className="text-2xs text-muted-foreground truncate">
-                    {item.subtitle}
+                    <InlineMarkdownPreview text={item.subtitle} />
                   </span>
                 </span>
               </button>

@@ -60,13 +60,24 @@ fn steering_version_ok(agent_info: Option<&Implementation>, min: &str) -> bool {
     agent_info.is_some_and(|info| version_at_least(&info.version, min))
 }
 
+/// Returns `true` for ACP agents (currently Antigravity `agy acp`) that accept
+/// a concurrent `session/prompt` to steer an active turn without cancelling
+/// background subagents, matching Orca's `promptSteers: true` dialect contract.
+pub(crate) fn supports_concurrent_prompt_steering(agent_id: &AgentId) -> bool {
+    AgentKind::Antigravity.matches_id(agent_id.as_str())
+}
+
 /// Native steering only when advertised, the agent has a `promptRequired`
-/// policy, and the running engine/adapter version meets the floor.
+/// policy, and the running engine/adapter version meets the floor — OR when
+/// the agent supports concurrent `session/prompt` steering (`agy acp`).
 pub(crate) fn synthesize_native_steering(
     agent_id: &AgentId,
     initialize_meta: Option<&serde_json::Value>,
     agent_info: Option<&Implementation>,
 ) -> bool {
+    if supports_concurrent_prompt_steering(agent_id) {
+        return true;
+    }
     if !AcpCapabilityNormalizer::steering_is_advertised(initialize_meta) {
         return false;
     }
@@ -136,5 +147,12 @@ mod tests {
         assert!(version_at_least("0.65.0", "0.65.0"));
         assert!(version_at_least("0.65.1-beta.2", "0.65.0"));
         assert!(!version_at_least("not-a-version", "0.65.0"));
+    }
+
+    #[test]
+    fn antigravity_enables_concurrent_prompt_steering() {
+        let agy = AgentId::parse("antigravity").unwrap();
+        assert!(supports_concurrent_prompt_steering(&agy));
+        assert!(synthesize_native_steering(&agy, None, None));
     }
 }

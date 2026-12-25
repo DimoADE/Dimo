@@ -957,6 +957,7 @@ impl AgentConnectionManager {
 }
 
 mod sessions;
+pub use sessions::ActiveWorkSummary;
 
 #[cfg(test)]
 mod tests;

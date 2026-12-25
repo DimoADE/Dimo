@@ -64,7 +64,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
     if parse_unassigned_space_id(input.space_id.trim()).is_some() {
         return Err(CollaborationError::new(
             "invalid_space_for_direct_chat",
-            "当前会话属于一对一私聊会话，无需调用 post_space_message 等群空间消息工具；请直接输出回复文本与用户交流。",
+            "This conversation is a 1-on-1 direct chat; do not call group space tools like post_space_message. Output plain reply text directly to talk to the user.",
         ));
     }
     let content = input.content.trim().to_string();

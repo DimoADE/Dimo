@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type Dispatch,
   type SetStateAction,
 } from 'react';
@@ -64,7 +65,11 @@ export function useSessionComposerDraftHydration({
   isEditingQueued?: boolean;
   onQueuedDraftSuppressed?: () => void;
 }) {
+  const previousScratchIdRef = useRef<string | undefined>(scratchId);
   const hydratedScratchIdRef = useRef<string | undefined>(undefined);
+  const [hydratedScratchId, setHydratedScratchId] = useState<
+    string | undefined
+  >(undefined);
   const hydratedEchoRef = useRef('');
   const userEditedRef = useRef(false);
   const suppressedEchoRef = useRef<string | null>(null);
@@ -72,7 +77,31 @@ export function useSessionComposerDraftHydration({
   queuedDraftSuppressedRef.current = onQueuedDraftSuppressed;
 
   useEffect(() => {
-    if (
+    const previousScratchId = previousScratchIdRef.current;
+    const switchedBetweenDistinctTargets =
+      previousScratchId !== undefined && previousScratchId !== scratchId;
+    previousScratchIdRef.current = scratchId;
+
+    let effectiveLocalMessage = localMessage;
+    let effectiveHasLocalImages = hasLocalImages;
+    if (switchedBetweenDistinctTargets) {
+      // Switching to a different project/session while staying mounted must
+      // clear the previous target's local text and attachments before
+      // hydrating the new target's draft.
+      hydratedScratchIdRef.current = undefined;
+      setHydratedScratchId(undefined);
+      hydratedEchoRef.current = '';
+      userEditedRef.current = false;
+      suppressedEchoRef.current = null;
+      effectiveLocalMessage = '';
+      effectiveHasLocalImages = false;
+      setLocalMessage('');
+      setAttachedImages((prev) => {
+        if (prev.length === 0) return prev;
+        prev.forEach(revokeComposerImagePreviewUrl);
+        return [];
+      });
+    } else if (
       hydratedScratchIdRef.current &&
       hydratedScratchIdRef.current !== scratchId
     ) {
@@ -85,11 +114,14 @@ export function useSessionComposerDraftHydration({
       hydratedScratchId: hydratedScratchIdRef.current,
       scratchId,
       scratchData,
-      localMessage,
-      hasLocalImages,
+      localMessage: effectiveLocalMessage,
+      hasLocalImages: effectiveHasLocalImages,
       queuedMessageTexts,
     });
     hydratedScratchIdRef.current = hydration.hydratedScratchId;
+    if (hydration.hydratedScratchId === scratchId && !isScratchLoading) {
+      setHydratedScratchId(scratchId);
+    }
     if (!hydration.shouldHydrate) return;
 
     hydratedEchoRef.current = hydration.message ?? '';
@@ -183,6 +215,7 @@ export function useSessionComposerDraftHydration({
       return imageCleanup.attachments;
     });
     hydratedScratchIdRef.current = cleanup.hydratedScratchId;
+    setHydratedScratchId(cleanup.hydratedScratchId);
     if (cleanup.shouldDeleteScratch) {
       await deleteScratch();
     }
@@ -196,5 +229,8 @@ export function useSessionComposerDraftHydration({
     setLocalMessage,
   ]);
 
-  return { handleAfterSendCleanup };
+  const isDraftHydrated =
+    scratchId === undefined || hydratedScratchId === scratchId;
+
+  return { handleAfterSendCleanup, isDraftHydrated };
 }

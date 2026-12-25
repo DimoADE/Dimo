@@ -499,6 +499,14 @@ impl ServerApplicationDomains {
             DomainCommand::ProviderInstancesList => {
                 Box::pin(crate::host::provider_instances::list(self, args))
             }
+            DomainCommand::ProviderInstancesFailoverStatus => {
+                Box::pin(crate::host::provider_instances::failover_status(self, args))
+            }
+            DomainCommand::ProviderInstancesSetAutoFailover => {
+                Box::pin(crate::host::provider_instances::set_auto_failover(
+                    self, args,
+                ))
+            }
             DomainCommand::ProviderInstanceCreate => {
                 Box::pin(crate::host::provider_instances::create(self, args))
             }
@@ -513,6 +521,18 @@ impl ServerApplicationDomains {
             }
             DomainCommand::ProviderInstanceTestConnection => {
                 Box::pin(crate::host::provider_instances::test_connection(self, args))
+            }
+            DomainCommand::SessionMcpStatus => {
+                Box::pin(crate::host::session_mcp::status(self, args))
+            }
+            DomainCommand::SessionMcpToggleServer => {
+                Box::pin(crate::host::session_mcp::toggle_server(self, args))
+            }
+            DomainCommand::SessionMcpReconnectServer => {
+                Box::pin(crate::host::session_mcp::reconnect_server(self, args))
+            }
+            DomainCommand::SessionMcpReadResource => {
+                Box::pin(crate::host::session_mcp::read_resource(self, args))
             }
             DomainCommand::WorkspacePs => Box::pin(self.workspace_ps(args)),
             DomainCommand::WorktreeCreate => Box::pin(self.worktree_create(args)),

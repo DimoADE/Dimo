@@ -41,6 +41,7 @@ mod pulse_dispatch;
 mod pulse_http;
 mod pulse_outbox;
 mod pulse_runtime;
+mod rate_limit_failover;
 mod remote_mcp_forwarder;
 mod remote_screen;
 mod runtime;

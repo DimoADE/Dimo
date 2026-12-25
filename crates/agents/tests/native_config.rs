@@ -507,13 +507,13 @@ async fn native_config_preserves_unknown_fields_and_reports_auth_status() {
         AgentAuthenticationStatus::Account
     );
 
-    let pi = AgentId::parse("pi").unwrap();
+    let cline = AgentId::parse("cline").unwrap();
     filesystem.files.lock().unwrap().insert(
-        PathBuf::from("/home/user/.pi/agent/auth.json"),
-        br#"{"anthropic":{"type":"api_key","key":"present"}}"#.to_vec(),
+        PathBuf::from("/home/user/.cline/data/secrets.json"),
+        br#"{"openAiApiKey":"present"}"#.to_vec(),
     );
     assert_eq!(
-        provider.read(&pi, true).await.unwrap().authentication,
+        provider.read(&cline, true).await.unwrap().authentication,
         AgentAuthenticationStatus::MultipleUnknown
     );
 }
@@ -554,12 +554,104 @@ async fn pi_custom_provider_api_key_counts_as_authenticated() {
     );
     assert_eq!(
         provider.read(&pi, true).await.unwrap().authentication,
-        AgentAuthenticationStatus::MultipleUnknown
+        AgentAuthenticationStatus::Account
     );
 
     filesystem.files.lock().unwrap().insert(
         path,
         br#"{"cc-switch-open-code-go":{"type":"api_key","key":"   "}}"#.to_vec(),
+    );
+    assert_eq!(
+        provider.read(&pi, false).await.unwrap().authentication,
+        AgentAuthenticationStatus::NotLoggedIn
+    );
+}
+
+#[tokio::test]
+async fn pi_oauth_and_api_key_entries_coexist_as_authenticated() {
+    let filesystem = Arc::new(MemoryNativeFileSystem::default());
+    let provider = isolated_bundled(filesystem.clone(), PathBuf::from("/home/user"));
+    let pi = AgentId::parse("pi").unwrap();
+    let auth_path = PathBuf::from("/home/user/.pi/agent/auth.json");
+    let models_path = PathBuf::from("/home/user/.pi/agent/models.json");
+    let pi_profile = agents::BuiltInProfileCatalog::bundled()
+        .profile(&pi)
+        .expect("pi profile")
+        .clone();
+    let account_evidence = pi_profile.account_evidence.expect("pi account evidence");
+
+    // Mixed auth.json: OAuth entries (anthropic, openai-codex) alongside API-key entries (openrouter).
+    let mixed_auth = serde_json::json!({
+        "anthropic": { "type": "oauth", "refresh": "rt-ant", "access": "at-ant", "expires": 9999999999_i64 },
+        "openai-codex": { "type": "oauth", "refresh": "rt-codex", "access": "at-codex" },
+        "openrouter": { "type": "api_key", "key": "sk-or-v1-test" }
+    });
+    assert!(account_evidence.matches(&mixed_auth));
+    filesystem.files.lock().unwrap().insert(
+        auth_path.clone(),
+        serde_json::to_vec(&mixed_auth).unwrap(),
+    );
+    let snapshot = provider.read(&pi, true).await.unwrap();
+    assert_eq!(snapshot.authentication, AgentAuthenticationStatus::Account);
+
+    let management = agents::reduce_management_snapshot(agents::ManagementFacts {
+        agent_id: pi.clone(),
+        enabled: true,
+        retired: false,
+        platform_supported: true,
+        operation: None,
+        installation_present: true,
+        required_components: vec![agents::RequiredComponentProbe {
+            component_id: "acp_adapter".to_string(),
+            state: agents::ComponentProbeState::Verified,
+        }],
+        authentication: snapshot.authentication,
+        authentication_required: pi_profile.authentication_required_by_default,
+        configuration_required: false,
+        configuration_present: true,
+    });
+    assert_eq!(management.lifecycle, api_types::AgentLifecycleState::Ready);
+
+    // OAuth in auth.json + inline apiKey in models.json also yields authenticated (not MultipleUnknown).
+    filesystem.files.lock().unwrap().insert(
+        auth_path.clone(),
+        br#"{"anthropic":{"type":"oauth","refresh":"rt-ant","access":"at-ant"}}"#.to_vec(),
+    );
+    filesystem.files.lock().unwrap().insert(
+        models_path.clone(),
+        br#"{"providers":{"gateway":{"baseUrl":"https://gateway.example/v1","api":"openai-responses","apiKey":"sk-inline"}}}"#.to_vec(),
+    );
+    assert_eq!(
+        provider.read(&pi, true).await.unwrap().authentication,
+        AgentAuthenticationStatus::Account
+    );
+
+    // Inline apiKey in models.json alone (empty auth.json) yields ApiKey.
+    filesystem
+        .files
+        .lock()
+        .unwrap()
+        .insert(auth_path.clone(), b"{}".to_vec());
+    assert_eq!(
+        provider.read(&pi, false).await.unwrap().authentication,
+        AgentAuthenticationStatus::ApiKey
+    );
+
+    // Legacy unresolved `$PI_API_KEY` placeholder alone does not count as authenticated.
+    filesystem.files.lock().unwrap().insert(
+        models_path.clone(),
+        br#"{"providers":{"gateway":{"baseUrl":"https://gateway.example/v1","api":"openai-responses","apiKey":"$PI_API_KEY"}}}"#.to_vec(),
+    );
+    assert_eq!(
+        provider.read(&pi, false).await.unwrap().authentication,
+        AgentAuthenticationStatus::NotLoggedIn
+    );
+
+    // OAuth alone yields Account; neither yields NotLoggedIn.
+    filesystem.files.lock().unwrap().remove(&models_path);
+    assert_eq!(
+        provider.read(&pi, true).await.unwrap().authentication,
+        AgentAuthenticationStatus::Account
     );
     assert_eq!(
         provider.read(&pi, false).await.unwrap().authentication,
