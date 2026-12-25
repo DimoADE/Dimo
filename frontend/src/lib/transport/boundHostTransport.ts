@@ -29,6 +29,7 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'agent-capability-catalog-updated',
   'agent-terminal-events',
   'desktop-session-attention',
+  'attention-inbox-changed',
   'file-tree-stream',
   'projects-stream',
   'project-workspaces-stream',

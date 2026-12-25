@@ -83,7 +83,12 @@
     "pulseDecisionNote": "Decision note",
     "pulseOptionalNote": "Optional note…",
     "pulseNoteRequired": "Note is required for this decision.",
-    "pulseSelectPlaceholder": "Select…"
+    "pulseSelectPlaceholder": "Select…",
+    "dismissItem": "Dismiss",
+    "dismissFailed": "Couldn't dismiss items. Try again. {{message}}",
+    "clearAll": "Clear all",
+    "clearConfirm": "Clear {{count}}",
+    "clearCancel": "Cancel"
   },
   "mcp": {
     "title": "MCP services",

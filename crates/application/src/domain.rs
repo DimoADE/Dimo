@@ -345,6 +345,7 @@ domain_commands! {
     AutomationUpdateWorkflow => "automation_update_workflow" / "automation.write",
     DelegationCancel => "delegation_cancel" / "delegation.cancel",
     AttentionInboxList => "attention_inbox_list" / "application.call",
+    AttentionInboxDismiss => "attention_inbox_dismiss" / "application.call",
     GetProjectSummaries => "get_project_summaries" / "application.call",
     SubscribeProjectSummaries => "subscribe_project_summaries" / "application.call",
     ScratchGet => "get_scratch" / "application.call",

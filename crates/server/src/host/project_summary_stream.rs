@@ -12,7 +12,7 @@ use std::{
 
 use application::ApplicationError;
 use db::models::{
-    attention::AttentionSessionRow,
+    attention::{AttentionScope, AttentionSessionRow},
     execution_process::{ExecutionProcess, ExecutionProcessRunReason},
     project::Project,
     workspace::Workspace,
@@ -296,7 +296,7 @@ pub(crate) async fn collect_project_summaries(
         sessions_in_review,
     } = domains
         .workspace_host_store()
-        .load_attention_inbox_sources(&lookup_session_ids)
+        .load_attention_inbox_sources(&lookup_session_ids, AttentionScope::ProjectSummary)
         .await
         .map_err(internal_error)?;
 
