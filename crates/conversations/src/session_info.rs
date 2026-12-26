@@ -829,28 +829,43 @@ pub fn derive_session_display_name(
     session_name
         .and_then(sanitize_agent_session_title)
         .or_else(|| first_prompt.and_then(first_prompt_session_name))
-        .unwrap_or_else(|| format!("新会话{fallback_number}"))
+        .unwrap_or_else(|| {
+            utils::ui_text!("New session {fallback_number}", "新会话{fallback_number}")
+        })
 }
 
 /// Format the display title for a forked conversation as `"（分叉）{base}"`.
 ///
 /// Prefers the source session's explicit name, falling back to its first user
-/// prompt and finally `"会话"`. Avoids stacking duplicate `"（分叉）"` / `"(分叉)"`
+/// prompt and finally the localized session label. Avoids stacking duplicate `"（分叉）"` / `"(分叉)"`
 /// prefixes when forking an already-forked conversation.
 pub fn format_forked_session_title(
+    session_name: Option<&str>,
+    first_prompt: Option<&str>,
+) -> String {
+    forked_session_title(crate::UiLocale::current(), session_name, first_prompt)
+}
+
+fn forked_session_title(
+    locale: crate::UiLocale,
     session_name: Option<&str>,
     first_prompt: Option<&str>,
 ) -> String {
     let base = session_name
         .and_then(sanitize_agent_session_title)
         .or_else(|| first_prompt.and_then(first_prompt_session_name))
-        .unwrap_or_else(|| "会话".to_string());
+        .unwrap_or_else(|| locale.pick("Session", "会话").to_string());
     let trimmed = base.trim();
-    if trimmed.starts_with("（分叉）") || trimmed.starts_with("(分叉)") {
-        trimmed.to_string()
-    } else {
-        format!("（分叉）{trimmed}")
+    let own: &[&str] = locale.pick(&["(Fork) "], &["（分叉）", "(分叉)"]);
+    if own.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        return trimmed.to_string();
     }
+    // Replace a prefix written in the other language instead of stacking on it.
+    let bare = ["(Fork) ", "（分叉）", "(分叉)"]
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))
+        .map_or(trimmed, str::trim_start);
+    format!("{}{bare}", locale.pick("(Fork) ", "（分叉）"))
 }
 
 fn strip_host_history_title_prefix(title: &str) -> &str {
@@ -1058,7 +1073,7 @@ mod tests {
             derive_session_display_name(Some("Implement auth"), Some("a much longer prompt"), 1),
             "Implement auth"
         );
-        assert_eq!(derive_session_display_name(None, None, 3), "新会话3");
+        assert_eq!(derive_session_display_name(None, None, 3), "New session 3");
         assert_eq!(
             first_prompt_session_name("  请参考附图，  对我的布局  给出建议  ").as_deref(),
             Some("请参考附图， 对我的布局 给出建议")
@@ -1313,24 +1328,39 @@ mod tests {
     fn format_forked_session_title_prefixes_and_deduplicates() {
         assert_eq!(
             format_forked_session_title(Some("修复登录问题"), None),
-            "（分叉）修复登录问题"
+            "(Fork) 修复登录问题"
         );
         assert_eq!(
             format_forked_session_title(None, Some("  帮我解决以下问题\n第二行")),
-            "（分叉）帮我解决以下问题 第二行"
+            "(Fork) 帮我解决以下问题 第二行"
         );
         assert_eq!(
             format_forked_session_title(Some("   "), Some("首句提示词")),
-            "（分叉）首句提示词"
+            "(Fork) 首句提示词"
         );
         assert_eq!(
             format_forked_session_title(Some("（分叉）已分叉会话"), None),
-            "（分叉）已分叉会话"
+            "(Fork) 已分叉会话"
         );
         assert_eq!(
             format_forked_session_title(Some("(分叉)已分叉会话"), None),
-            "(分叉)已分叉会话"
+            "(Fork) 已分叉会话"
         );
-        assert_eq!(format_forked_session_title(None, None), "（分叉）会话");
+        for (title, expected) in [
+            ("登录", "（分叉）登录"),
+            ("（分叉）登录", "（分叉）登录"),
+            ("(分叉)登录", "(分叉)登录"),
+            ("(Fork) Login", "（分叉）Login"),
+        ] {
+            assert_eq!(
+                forked_session_title(crate::UiLocale::ZhCn, Some(title), None),
+                expected
+            );
+        }
+        assert_eq!(
+            format_forked_session_title(Some("(Fork) Login"), None),
+            "(Fork) Login"
+        );
+        assert_eq!(format_forked_session_title(None, None), "(Fork) Session");
     }
 }

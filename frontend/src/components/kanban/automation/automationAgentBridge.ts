@@ -1,5 +1,7 @@
 import type { WorkflowDefinition } from 'shared/types';
 
+import i18n from '@/i18n';
+
 import type {
   StudioWorkflowDefinition,
   StudioWorkflowStep,
@@ -17,6 +19,7 @@ import {
 } from '@/lib/requestCreateSession';
 import { useLayoutStore } from '@/stores/useLayoutStore';
 
+import englishStarters from './workflowStarters.en.json';
 import dailyRepoDigestJson from '../../../../../examples/workflows/daily-repo-digest.dimo-workflow.json';
 import feishuMentionTriageJson from '../../../../../examples/workflows/feishu-mention-triage.dimo-workflow.json';
 import githubCiAutofixJson from '../../../../../examples/workflows/github-ci-autofix.dimo-workflow.json';
@@ -34,7 +37,7 @@ export interface CanonicalWorkflowStarter {
   summaryKey: string;
   promptZh: string;
   promptEn: string;
-  definition: WorkflowDefinition;
+  definitionZh: WorkflowDefinition;
 }
 
 export const CANONICAL_WORKFLOW_STARTERS: readonly CanonicalWorkflowStarter[] =
@@ -49,7 +52,7 @@ export const CANONICAL_WORKFLOW_STARTERS: readonly CanonicalWorkflowStarter[] =
         '参考 examples/workflows/github-ci-autofix.dimo-workflow.json 创建一个自动化工作流：当 GitHub Actions CI 失败时，拉起隔离分支编码会话排查并提交最小修复补丁，随后在原 PR 下回复结论。',
       promptEn:
         'Create an automation workflow modeled on examples/workflows/github-ci-autofix.dimo-workflow.json: when GitHub Actions CI fails, launch an isolated coding session to diagnose and propose a minimal fix, then comment the summary on the PR.',
-      definition: githubCiAutofixJson as unknown as WorkflowDefinition,
+      definitionZh: githubCiAutofixJson as unknown as WorkflowDefinition,
     },
     {
       id: 'feishu-mention-triage',
@@ -62,7 +65,7 @@ export const CANONICAL_WORKFLOW_STARTERS: readonly CanonicalWorkflowStarter[] =
         '参考 examples/workflows/feishu-mention-triage.dimo-workflow.json 创建一个自动化工作流：当飞书群消息 @提及我时，先由值班 Bot 分诊，再核查代码库并在原飞书话题下回复结论。',
       promptEn:
         'Create an automation workflow modeled on examples/workflows/feishu-mention-triage.dimo-workflow.json: when a Feishu group message @mentions us, triage with our duty Bot, inspect the codebase, and reply in the original Feishu thread.',
-      definition: feishuMentionTriageJson as unknown as WorkflowDefinition,
+      definitionZh: feishuMentionTriageJson as unknown as WorkflowDefinition,
     },
     {
       id: 'daily-repo-digest',
@@ -74,7 +77,7 @@ export const CANONICAL_WORKFLOW_STARTERS: readonly CanonicalWorkflowStarter[] =
         '参考 examples/workflows/daily-repo-digest.dimo-workflow.json 创建一个自动化工作流：每个工作日早上 09:30 自动汇总过去 24 小时的代码提交与潜在风险，推送通知给我。',
       promptEn:
         'Create an automation workflow modeled on examples/workflows/daily-repo-digest.dimo-workflow.json: every weekday at 09:30, summarize the past 24h commits and risks and send me a desktop notification.',
-      definition: dailyRepoDigestJson as unknown as WorkflowDefinition,
+      definitionZh: dailyRepoDigestJson as unknown as WorkflowDefinition,
     },
     {
       id: 'pr-review-gate',
@@ -86,9 +89,18 @@ export const CANONICAL_WORKFLOW_STARTERS: readonly CanonicalWorkflowStarter[] =
         '参考 examples/workflows/pr-review-gate.dimo-workflow.json 创建一个自动化工作流：收到新的 GitHub PR 时，先由审查 Bot 检查风险并运行测试验证，等待我人工批准后再向 PR 发送放行评论。',
       promptEn:
         'Create an automation workflow modeled on examples/workflows/pr-review-gate.dimo-workflow.json: when a GitHub PR opens or updates, run Bot review and isolated verification, pause for my approval, then post the sign-off comment.',
-      definition: prReviewGateJson as unknown as WorkflowDefinition,
+      definitionZh: prReviewGateJson as unknown as WorkflowDefinition,
     },
   ];
+
+export function workflowStarterDefinition(
+  starter: CanonicalWorkflowStarter,
+  language: string
+): WorkflowDefinition {
+  return isZhUiLanguage(language)
+    ? starter.definitionZh
+    : (englishStarters[starter.id] as unknown as WorkflowDefinition);
+}
 
 export function buildWorkflowTriggerRuleSpec(input: {
   studio: StudioWorkflowDefinition;
@@ -203,9 +215,21 @@ export interface DispatchedAutomationAgentSession {
   title: string;
 }
 
+function isZhUiLanguage(language?: string): boolean {
+  const resolved = (
+    language ??
+    i18n.resolvedLanguage ??
+    i18n.language ??
+    'en'
+  ).toLowerCase();
+  return resolved.startsWith('zh');
+}
+
 export function buildAutomationAgentPrompt(
-  input: AutomationAgentDispatchInput
+  input: AutomationAgentDispatchInput,
+  language?: string
 ): string {
+  const isZh = isZhUiLanguage(language);
   const activeSources = (input.sources ?? []).filter(
     (src) => !src.id.startsWith('placeholder-')
   );
@@ -217,7 +241,9 @@ export function buildAutomationAgentPrompt(
               `${src.title} (id=${src.id}, kind=${src.kind}, enabled=${src.enabled})`
           )
           .join('; ')
-      : '尚未连接真实外部事件源（可先按平台类型配置默认 filter）';
+      : isZh
+        ? '尚未连接真实外部事件源（可先按平台类型配置默认 filter）'
+        : 'No external event source connected yet (configure default filters by platform type first)';
 
   const agentsLine =
     (input.agentOptions ?? []).length > 0
@@ -233,31 +259,55 @@ export function buildAutomationAgentPrompt(
           .join(', ')
       : 'triage-bot, release-bot, reviewer-bot';
 
-  const lines: string[] = [
-    '请使用 `pulse-workflow-author` 与 `pulse-automation-architect` 技能处理以下自动化编排请求。',
-    '',
-    `## 用户诉求`,
-    input.instruction.trim(),
-    '',
-    `## 当前可用上下文`,
-    `- 已连接事件源: ${sourcesLine}`,
-    `- 可用编码 Agent: ${agentsLine}`,
-    `- 可用持久 Bot: ${botsLine}`,
-    `- 标准范例参考: examples/workflows/*.dimo-workflow.json`,
-  ];
+  const lines: string[] = isZh
+    ? [
+        '请使用 `pulse-workflow-author` 与 `pulse-automation-architect` 技能处理以下自动化编排请求。',
+        '',
+        '## 用户诉求',
+        input.instruction.trim(),
+        '',
+        '## 当前可用上下文',
+        `- 已连接事件源: ${sourcesLine}`,
+        `- 可用编码 Agent: ${agentsLine}`,
+        `- 可用持久 Bot: ${botsLine}`,
+        '- 标准范例参考: examples/workflows/*.dimo-workflow.json',
+      ]
+    : [
+        'Use the `pulse-workflow-author` and `pulse-automation-architect` skills to handle the following automation workflow request.',
+        '',
+        '## User Request',
+        input.instruction.trim(),
+        '',
+        '## Available Context',
+        `- Connected event sources: ${sourcesLine}`,
+        `- Available coding agents: ${agentsLine}`,
+        `- Available persistent bots: ${botsLine}`,
+        '- Reference examples: examples/workflows/*.dimo-workflow.json',
+      ];
 
   if (input.mode !== 'create' && input.currentDefinition) {
     const backendDef = toBackendWorkflowDefinition(input.currentDefinition);
     lines.push(
       '',
-      '## 目标工作流上下文',
-      `- workflow definitionId: ${input.definitionId ?? '(尚未持久化草稿，首次发布后自动生成)'}`,
+      isZh ? '## 目标工作流上下文' : '## Target Workflow Context',
+      `- workflow definitionId: ${
+        input.definitionId ??
+        (isZh
+          ? '(尚未持久化草稿，首次发布后自动生成)'
+          : '(unsaved draft; assigned automatically on first publish)')
+      }`,
       ...(input.sourceRuleId
-        ? [`- 关联存量 PulseRule ID: ${input.sourceRuleId}`]
+        ? [
+            isZh
+              ? `- 关联存量 PulseRule ID: ${input.sourceRuleId}`
+              : `- Linked PulseRule ID: ${input.sourceRuleId}`,
+          ]
         : []),
       ...(input.targetStepId
         ? [
-            `- 用户指定重点修改节点 stepId: ${input.targetStepId}（除非满足诉求必须调整上下游连线，否则保持其余节点稳定）`,
+            isZh
+              ? `- 用户指定重点修改节点 stepId: ${input.targetStepId}（除非满足诉求必须调整上下游连线，否则保持其余节点稳定）`
+              : `- Focused step to modify (stepId): ${input.targetStepId} (keep other steps stable unless fulfilling the request requires adjusting upstream or downstream edges)`,
           ]
         : []),
       '```json',
@@ -268,10 +318,19 @@ export function buildAutomationAgentPrompt(
 
   lines.push(
     '',
-    '## 执行要求',
-    '1. 统一以标准 WorkflowDefinition 表达任务（哪怕只有 2~3 个节点），在 `[vibex-studio:v1]` 元数据中填写简洁自然的人类语言标题与一句话摘要，不要把原始 `{{payload.*}}` 暴露在卡片标题中。',
-    '2. 调用 `workflow_publish` 发布工作流（修改已有工作流时务必传入原 `definitionId`），并同步调用 `pulse_rule_propose_or_save` 更新 `taskKind: "workflow_trigger"` 触发路由（外部平台事件需保留 `not_bot_actor` 防环条件）。',
-    '3. 完成后用两三句话简明告知已创建或更新的自动化链路摘要。'
+    ...(isZh
+      ? [
+          '## 执行要求',
+          '1. 统一以标准 WorkflowDefinition 表达任务（哪怕只有 2~3 个节点），在 `[vibex-studio:v1]` 元数据中填写简洁自然的人类语言标题与一句话摘要，不要把原始 `{{payload.*}}` 暴露在卡片标题中。',
+          '2. 调用 `workflow_publish` 发布工作流（修改已有工作流时务必传入原 `definitionId`），并同步调用 `pulse_rule_propose_or_save` 更新 `taskKind: "workflow_trigger"` 触发路由（外部平台事件需保留 `not_bot_actor` 防环条件）。',
+          '3. 完成后用两三句话简明告知已创建或更新的自动化链路摘要。',
+        ]
+      : [
+          '## Execution Requirements',
+          '1. Express the workflow using a standard WorkflowDefinition (even if it only has 2–3 steps). Fill in concise, natural human-readable titles and a one-sentence summary in the `[vibex-studio:v1]` metadata, and do not expose raw `{{payload.*}}` placeholders in card titles.',
+          '2. Call `workflow_publish` to publish the workflow (always pass the original `definitionId` when updating an existing workflow), and call `pulse_rule_propose_or_save` to update the `taskKind: "workflow_trigger"` trigger route (keep the `not_bot_actor` anti-loop condition for external platform events).',
+          '3. When finished, summarize the created or updated automation chain in 2–3 concise sentences.',
+        ])
   );
 
   return lines.join('\n');
@@ -286,9 +345,7 @@ export async function dispatchAutomationAgentRequest(
     resolvedProjectId = projects[0]?.id ?? '';
   }
   if (!resolvedProjectId) {
-    throw new Error(
-      '当前没有可用项目，请先打开或创建一个项目后再由 Agent 编排自动化。'
-    );
+    throw new Error(i18n.t('panels:pulseDeck.workbench.agent.noProjectError'));
   }
 
   const executor = (input.agentId || 'claude-code')
@@ -297,10 +354,15 @@ export async function dispatchAutomationAgentRequest(
     .replace(/-/g, '_');
   const titlePrefix =
     input.mode === 'create'
-      ? '新建自动化 · '
+      ? i18n.t('panels:pulseDeck.workbench.agent.sessionTitleCreatePrefix')
       : input.targetStepId
-        ? `修改节点(${input.targetStepId}) · `
-        : '修改自动化 · ';
+        ? i18n.t(
+            'panels:pulseDeck.workbench.agent.sessionTitleEditStepPrefix',
+            {
+              stepId: input.targetStepId,
+            }
+          )
+        : i18n.t('panels:pulseDeck.workbench.agent.sessionTitleEditPrefix');
   const sessionTitle = `${titlePrefix}${input.instruction.trim()}`.slice(0, 60);
   const fullPrompt = buildAutomationAgentPrompt(input);
 

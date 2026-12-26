@@ -743,6 +743,12 @@ pub fn host_family_stdio_spec(
     host_family_stdio_spec_with_exposure(command, product, features, http_base, token, None)
 }
 
+/// Launch arguments that give the `dimo-mcp` companion, a separate process, the
+/// UI language. English is its default. A running companion keeps its language.
+pub fn companion_language_args(locale: utils::ui_locale::UiLocale) -> Vec<String> {
+    locale.pick(Vec::new(), vec!["--ui-language".into(), "zh-CN".into()])
+}
+
 /// Static stdio spec projected into Agent native MCP files with an optional
 /// `--exposure-mode` flag (appended whenever `exposure_mode` is non-empty and
 /// not `"full"`).
@@ -785,6 +791,9 @@ pub fn host_family_stdio_spec_with_exposure(
         args.push("--exposure-mode".to_string());
         args.push(mode.to_string());
     }
+    args.extend(companion_language_args(
+        utils::ui_locale::UiLocale::current(),
+    ));
     serde_json::json!({
         "type": "stdio",
         "command": command,
@@ -1078,6 +1087,18 @@ pub fn host_collaboration_mcp_row(
     enabled: bool,
     binary_runnable: impl Fn(&str) -> bool,
 ) -> PluginMcpPluginStatus {
+    collaboration_mcp_row(
+        enabled,
+        binary_runnable,
+        utils::ui_locale::UiLocale::current(),
+    )
+}
+
+fn collaboration_mcp_row(
+    enabled: bool,
+    binary_runnable: impl Fn(&str) -> bool,
+    locale: utils::ui_locale::UiLocale,
+) -> PluginMcpPluginStatus {
     let connection = if !enabled {
         "disabled"
     } else if !binary_runnable("dimo-mcp") {
@@ -1087,8 +1108,15 @@ pub fn host_collaboration_mcp_row(
     };
     PluginMcpPluginStatus {
         plugin_id: HOST_MULTI_AGENT_ID.to_owned(),
-        name: "协作空间".to_owned(),
-        description: Some("新会话可以使用委派、角色和协作空间。".to_owned()),
+        name: locale.pick("Collaboration space", "协作空间").to_owned(),
+        description: Some(
+            locale
+                .pick(
+                    "New sessions can use delegation, roles, and collaboration spaces.",
+                    "新会话可以使用委派、角色和协作空间。",
+                )
+                .to_owned(),
+        ),
         enabled,
         enable_supported: true,
         mcp_count: 1,

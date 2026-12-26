@@ -7,6 +7,7 @@ import { Toaster } from '@/components/ui/toast';
 import { DesktopWindowControls } from '@/components/settings/DesktopWindowControls';
 import { ThemeMode } from 'shared/types';
 import { AppErrorBoundary } from '@/components/AppErrorBoundary';
+import { NativeLanguageSync } from '@/components/layout/NativeLanguageSync';
 import { SidecarRecoveryBanner } from '@/components/layout/SidecarRecoveryBanner';
 import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { getAppRouteMode } from '@/appRouteMode';
@@ -77,6 +78,7 @@ function SettingsSurfaceContent() {
         defer={!location.pathname.startsWith('/settings/plugin/')}
       />
       <AppContextMenuHost>
+        <NativeLanguageSync />
         <ThemedToaster />
         <ConversationErrorBoundary
           resetKey={location.pathname}

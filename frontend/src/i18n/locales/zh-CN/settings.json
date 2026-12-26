@@ -1182,6 +1182,9 @@
         "name": "电脑控制",
         "summary": "桌面窗口与应用的感知和自动化控制：无障碍树、截图、键鼠输入、窗口级授权和全局紧急停止。",
         "readme": "# 电脑控制\n\n让 Agent 在你共享的窗口里查看和操作桌面。共享按窗口、应用或全屏授予，分「仅查看」和「允许控制」。\n\n## 授权与能力\n\n- **窗口与屏幕感知**：获取目标窗口的无障碍树（Accessibility Tree）快照与高清区域截图。\n- **键鼠自动化交互**：在授权为「允许控制」的窗口内执行点击、拖拽、滚动与键盘输入。\n- **紧急中断保护**：启用后，新开或重新绑定的会话会带上电脑控制的 `MCP` 和 `Skill`。全局紧急停止会立刻撤销授权并打断正在执行的动作。\n\n## 状态指示\n\n窗口边缘的呼吸光带由设置里的「显示桌面共享状态指示条」控制。",
+        "contributions": {
+          "computer-use": "电脑控制"
+        },
         "config": {}
       },
       "kanbanViews": {
@@ -1268,6 +1271,9 @@
             "title": "采样温度（Temperature）",
             "description": "代码补全生成的采样温度。"
           }
+        },
+        "contributions": {
+          "code-completion-status": "AI代码补全"
         }
       },
       "voiceInput": {
@@ -1421,7 +1427,58 @@
             "title": "显示实时字幕悬浮胶囊",
             "description": "在录音、润色、预览或报错时展示可拖拽毛玻璃声波胶囊与交互预览卡片。"
           }
+        },
+        "contributions": {
+          "voice-input-status": "语音输入",
+          "voice-input-toggle": "开始/停止 AI 语音输入",
+          "voice-input-transcribe": "执行语音转写与智能润色",
+          "voice-input-cleanup": "润色语音听写文本",
+          "voice-input-configure": "配置 AI 语音输入"
         }
+      },
+      "tauriUiDebugger": {
+        "name": "UI 调试器",
+        "summary": "开发模式下点选界面元素，把源码位置、组件链和关键样式作为 token 插入会话输入框。",
+        "config": {
+          "showBall": {
+            "title": "显示悬浮球",
+            "description": "关闭后仍可用快捷键进入选择模式。仅在带源码标注的开发构建中出现。"
+          },
+          "ballPosition": {
+            "title": "悬浮球位置",
+            "description": "拖动悬浮球后会记住最近一次吸附的位置。",
+            "enum": {
+              "左下角": "左下角",
+              "右下角": "右下角"
+            }
+          },
+          "shortcut": {
+            "title": "快捷键",
+            "description": "进入/退出选择模式的快捷键；选「关闭」则只能通过悬浮球进入。",
+            "enum": {
+              "Alt+Shift+C": "Alt+Shift+C",
+              "Ctrl+Shift+X": "Ctrl+Shift+X",
+              "关闭": "关闭"
+            }
+          },
+          "insertContent": {
+            "title": "插入内容",
+            "description": "写入输入框 token 的信息量；源码位置始终包含。",
+            "enum": {
+              "源码位置": "源码位置",
+              "源码位置 + 组件链": "源码位置 + 组件链",
+              "源码位置 + 组件链 + 关键样式": "源码位置 + 组件链 + 关键样式"
+            }
+          },
+          "keepSelecting": {
+            "title": "选中后保持选择模式",
+            "description": "开启后插入一个元素仍停留在选择模式，按 Esc 退出。"
+          }
+        },
+        "contributions": {
+          "select-element": "UI 调试器：选择界面元素"
+        },
+        "readme": "# UI 调试器\n\n开发模式下（页面存在 `data-vx-source` 标注时）在窗口左下角显示悬浮球。点击或按快捷键进入选择模式，\n点选界面元素后，把源码位置 / 组件链 / 关键样式作为 element token 插入最近聚焦的会话输入框。\n\n- `Esc` 退出，`Alt` 选父级，`Shift`+点击多选（`Enter` 插入），按住 `Ctrl`（macOS `⌘`）点击可穿透到页面。\n- 配置在「插件详情 → 配置」。\n- 源码标注由 `frontend/vite.config.ts` 中仅 dev 生效的 babel 插件注入。\n"
       }
     },
     "contentTab": "内容",
@@ -1471,7 +1528,15 @@
     "confirmUpdate": "确认更新",
     "updatesAvailable": "插件有可用更新",
     "viewUpdates": "查看更新",
-    "updatesAvailableCount": "{{count}} 个插件有可用更新"
+    "updatesAvailableCount": "{{count}} 个插件有可用更新",
+    "triggerModeAuto": "自动触发 (auto)",
+    "triggerModeManual": "仅手动快捷键 (manual)",
+    "pressShortcutPlaceholder": "请按下快捷键组合 (Esc 取消)...",
+    "CancelRecordShortcut": "取消录制",
+    "addTokenPlaceholder": "输入热词后按 Enter 添加…",
+    "addTokenButton": "添加热词",
+    "addTokenShort": "添加",
+    "removeTokenAria": "移除 {{token}}"
   },
   "webService": {
     "title": "远程连接",
@@ -1766,7 +1831,32 @@
     "headlessTunnelConnecting": "正在连接…",
     "headlessTunnelDisconnected": "未连接",
     "headlessTunnelDisabled": "已停用",
-    "pairingDetected": "已从配对码识别主机地址"
+    "pairingDetected": "已从配对码识别主机地址",
+    "copyFailed": "复制失败",
+    "e2eeBadge": "端到端加密",
+    "cloudModePromptTitle": "是否使用「云服务 Beta」进行远程连接？",
+    "cloudModePromptDescription": "开启云服务可跨网络连接；若不使用云服务则采用局域网直连，请确保手机和电脑处于同一个局域网下。",
+    "useCloudServiceBeta": "使用云服务 Beta",
+    "useLanDirect": "使用局域网直连",
+    "lanDirectReminder": "当前为局域网直连模式：请确保手机和电脑处于同一个局域网（同一 Wi-Fi）下。",
+    "autoConnectLabel": "同账号与已配对设备免确认直连",
+    "autoConnectDescription": "两端登录同一 Dimo 账号或手机已配对时，免确认直连并显示 4 位连接码供对比",
+    "screenPermOpenedToast": "已打开「屏幕录制」授权设置，勾选 Dimo 后点击重新检测",
+    "accessibilityPermOpenedToast": "已打开「辅助功能」授权设置，勾选 Dimo 后即可启用远程操控",
+    "connectRequestApprovedToast": "已允许移动设备「{{deviceName}}」连接",
+    "pendingConnectRequestsTitle": "待确认连接请求",
+    "connectCodeLabel": "连接码 {{code}}",
+    "connectAction": "连接",
+    "ignoreAction": "忽略",
+    "remoteScreenPermissionsTitle": "远程屏幕与操控权限（本机）",
+    "recheckPermissions": "重新检测",
+    "screenRecordingLabel": "屏幕录制",
+    "screenRecordingDescription": "用于手机端实时查看电脑桌面与单窗口画面",
+    "accessibilityLabel": "辅助功能",
+    "accessibilityDescription": "用于手机端触控板鼠标移动、点击拖拽与键盘输入",
+    "permissionGranted": "已授权",
+    "grantPermission": "去授权",
+    "ed25519KeyBoundTooltip": "已绑定 Ed25519 设备硬件公钥"
   },
   "instructions": {
     "title": "快捷指令",
@@ -2291,6 +2381,11 @@
         "productivity": "生产力",
         "communication": "通信",
         "design": "设计"
+      },
+      "browseAllConnectors": "浏览全部连接器",
+      "loadMore": "加载更多",
+      "builtinDescriptions": {
+        "github": "议题、拉取请求和代码"
       }
     },
     "savePluginTargets": "保存 MCP 目标",
@@ -3399,6 +3494,7 @@
       "verifyAcp": "正在验证 ACP 握手",
       "publishCommand": "正在发布本地终端命令",
       "completeNative": "安装与验证完成",
+      "completeAcp": "ACP 安装完成",
       "complete": "安装与 ACP 验证完成",
       "canceled": "操作已取消",
       "canceling": "正在取消操作"
@@ -3727,7 +3823,16 @@
     "regionChina": "中国",
     "regionGlobal": "全球",
     "regionAmsterdam": "阿姆斯特丹",
-    "regionSingapore": "新加坡"
+    "regionSingapore": "新加坡",
+    "tailActionsAria": "Agent 控制与翻页",
+    "providerPresetNames": {
+      "volcengineAgentPlan": "火山 Agent Plan",
+      "volcengineCodingPlan": "火山 Coding Plan",
+      "qwenAiPlatform": "千问AI平台",
+      "qwenAiCodingPlan": "千问AI平台 Coding Plan",
+      "qwenAiTokenPlan": "千问AI平台 Token Plan",
+      "moark": "模力方舟"
+    }
   },
   "system": {
     "jsonTitle": "配置文件",
@@ -4022,7 +4127,12 @@
       "generateSpreadsheet": "生成表格",
       "sessionEnhance": "会话增强",
       "sessionMcp": "会话 MCP",
-      "pluginDevelopment": "Dimo 插件开发"
+      "pluginDevelopment": "Dimo 插件开发",
+      "packageContract": "产品包契约",
+      "initTemplates": "init 模板产物",
+      "workerAppRuntime": "Worker 与 App 运行时",
+      "linkHost": "链接运行中的 Host",
+      "pluginCreator": "Dimo 插件创建器 (v2.0)"
     }
   },
   "kanbanUi": {
@@ -4211,7 +4321,15 @@
     "renameAction": "重命名",
     "createDialogTitle": "新增 {{agent}} 实例",
     "createDialogDescription": "创建独立隔离的纯净配置实例，创建后可单独配置鉴权与供应商。",
-    "renameDialogTitle": "重命名实例"
+    "renameDialogTitle": "重命名实例",
+    "createdSuccess": "已创建实例 {{name}}",
+    "createFailed": "创建实例失败",
+    "renamedSuccess": "已重命名实例为 {{name}}",
+    "renameFailed": "重命名实例失败",
+    "setDefaultSuccess": "已设为默认实例",
+    "setDefaultFailed": "设置默认实例失败",
+    "deletedSuccess": "已删除实例",
+    "deleteFailed": "删除实例失败"
   },
   "databaseHealth": {
     "title": "数据库健康",

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentPreflightView } from 'shared/types';
 
+import i18n from '@/i18n';
+
 import {
   overlayAuthPreflightItems,
   presentPreflightItems,
@@ -120,6 +122,45 @@ describe('agentPreflightSnapshot', () => {
       'claude_code'
     );
     expect(nativeItems[0]?.label).toBe('运行入口');
+  });
+
+  it('labels the primary runtime in the UI language whatever language was stored', async () => {
+    const language = i18n.language;
+    const labelFor = (
+      id: 'acp' | 'native_runtime',
+      label: string,
+      agentId?: 'codex' | 'claude_code'
+    ) =>
+      presentPreflightItems([{ ...snapshot.items[0], id, label }], agentId)[0]
+        ?.label;
+    const storedLabels = [
+      'ACP 适配器',
+      'ACP adapter',
+      '原生引擎运行时',
+      'Native engine runtime',
+      '运行入口',
+      'Runtime entry',
+    ];
+    try {
+      for (const [uiLanguage, expected] of [
+        ['en', 'Runtime entry'],
+        ['zh-CN', '运行入口'],
+      ] as const) {
+        await i18n.changeLanguage(uiLanguage);
+        for (const stored of storedLabels) {
+          expect(labelFor('acp', stored, 'codex')).toBe(expected);
+          expect(labelFor('native_runtime', stored, 'claude_code')).toBe(
+            expected
+          );
+        }
+        if (uiLanguage === 'en') {
+          expect(expected).not.toMatch(/[\u3400-\u9fff]/u);
+        }
+        expect(labelFor('acp', 'Custom label', 'codex')).toBe('Custom label');
+      }
+    } finally {
+      await i18n.changeLanguage(language);
+    }
   });
 
   it('keeps a later auth refresh when a full preflight finishes', () => {

@@ -213,6 +213,16 @@ fn host_family_stdio_spec_is_plugin_lifetime_not_session_scoped() {
 }
 
 #[test]
+fn companion_receives_the_language_only_for_a_chinese_ui() {
+    use utils::ui_locale::UiLocale;
+    assert!(companion_language_args(UiLocale::En).is_empty());
+    assert_eq!(
+        companion_language_args(UiLocale::ZhCn),
+        ["--ui-language", "zh-CN"]
+    );
+}
+
+#[test]
 fn resolve_mcp_exposure_mode_negotiates_per_agent() {
     assert_eq!(resolve_mcp_exposure_mode("full", "antigravity"), "full");
     assert_eq!(resolve_mcp_exposure_mode("full", "claude_code"), "full");
@@ -554,7 +564,17 @@ fn status_report_includes_host_collaboration_mcp() {
     let on = with_host_collaboration_mcp(empty.clone(), true, |_| true);
     assert_eq!(on.plugins.len(), 1);
     assert_eq!(on.plugins[0].plugin_id, HOST_MULTI_AGENT_ID);
-    assert_eq!(on.plugins[0].name, "协作空间");
+    assert_eq!(on.plugins[0].name, "Collaboration space");
+    assert_eq!(
+        on.plugins[0].description.as_deref(),
+        Some("New sessions can use delegation, roles, and collaboration spaces.")
+    );
+    let chinese = collaboration_mcp_row(true, |_| true, utils::ui_locale::UiLocale::ZhCn);
+    assert_eq!(chinese.name, "协作空间");
+    assert_eq!(
+        chinese.description.as_deref(),
+        Some("新会话可以使用委派、角色和协作空间。")
+    );
     assert!(on.plugins[0].enabled);
     assert_eq!(on.plugins[0].connection, "running");
     assert_eq!(on.plugins[0].servers[0].id, DELEGATION_MCP_NAME);

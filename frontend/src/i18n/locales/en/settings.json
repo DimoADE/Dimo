@@ -1182,6 +1182,9 @@
         "name": "Computer Use",
         "summary": "See and control shared desktop windows: accessibility trees, screenshots, keyboard and pointer input, per-window grants, and a global emergency stop.",
         "readme": "# Computer Use\n\nLets an Agent read and act in windows you share. Sharing is per window, per application, or the full screen, and is either view-only or allowed to control.\n\n## Capabilities\n\n- **Window & Screen Perception**: Inspect accessibility trees and capture high-DPI window snapshots.\n- **Pointer & Keyboard Control**: Dispatch click, drag, scroll, and keystroke actions inside granted windows.\n- **Emergency Stop**: After you enable it, sessions opened or rebound later receive the Computer Use `MCP` and `Skill`. The global emergency stop revokes grants and interrupts an action in progress.\n\n## Visual Indicator\n\nThe breathing aura on a shared window is controlled by Show the desktop sharing indicator in settings.",
+        "contributions": {
+          "computer-use": "Computer Use"
+        },
         "config": {}
       },
       "kanbanViews": {
@@ -1268,6 +1271,9 @@
             "title": "Temperature",
             "description": "Sampling temperature for code completion generation."
           }
+        },
+        "contributions": {
+          "code-completion-status": "AI Code Completion"
         }
       },
       "voiceInput": {
@@ -1421,7 +1427,58 @@
             "title": "Show floating live caption pill",
             "description": "Display a draggable frosted-glass waveform pill and interactive preview/error card."
           }
+        },
+        "contributions": {
+          "voice-input-status": "Voice Input",
+          "voice-input-toggle": "Start or Stop AI Voice Input",
+          "voice-input-transcribe": "Transcribe and Polish Speech",
+          "voice-input-cleanup": "Polish Dictated Text",
+          "voice-input-configure": "Configure AI Voice Input"
         }
+      },
+      "tauriUiDebugger": {
+        "name": "UI Debugger",
+        "summary": "In development mode, select a UI element to insert its source location, component hierarchy, and key styles into the chat composer as a token.",
+        "config": {
+          "showBall": {
+            "title": "Show floating button",
+            "description": "You can still use the shortcut when the button is hidden. The button appears only in development builds with source annotations."
+          },
+          "ballPosition": {
+            "title": "Button position",
+            "description": "The button remembers the last corner it snapped to after you dragged it.",
+            "enum": {
+              "左下角": "Bottom left",
+              "右下角": "Bottom right"
+            }
+          },
+          "shortcut": {
+            "title": "Keyboard shortcut",
+            "description": "Toggle selection mode. Select Off to use only the floating button.",
+            "enum": {
+              "Alt+Shift+C": "Alt+Shift+C",
+              "Ctrl+Shift+X": "Ctrl+Shift+X",
+              "关闭": "Off"
+            }
+          },
+          "insertContent": {
+            "title": "Token contents",
+            "description": "Choose what to include in the composer token. The source location is always included.",
+            "enum": {
+              "源码位置": "Source location",
+              "源码位置 + 组件链": "Source location + component hierarchy",
+              "源码位置 + 组件链 + 关键样式": "Source location + component hierarchy + key styles"
+            }
+          },
+          "keepSelecting": {
+            "title": "Keep selecting",
+            "description": "Stay in selection mode after inserting an element. Press Esc to exit."
+          }
+        },
+        "contributions": {
+          "select-element": "UI Debugger: Select UI Element"
+        },
+        "readme": "# UI Debugger\n\nIn development mode, a floating button appears in the lower-left corner of pages with `data-vx-source` annotations. Click the button or use the keyboard shortcut to enter selection mode. Select an element to insert its source location, component hierarchy, and key styles as an element token in the last active chat composer.\n\n- Press `Esc` to exit or `Alt` to select the parent. Hold `Shift` and click to select multiple elements, then press `Enter` to insert them. Hold `Ctrl` (`⌘` on macOS) to click through to the page.\n- Open the plugin details and select Configuration to change the settings.\n- A development-only Babel plugin in `frontend/vite.config.ts` adds the source annotations.\n"
       }
     },
     "contentTab": "Content",
@@ -1471,7 +1528,15 @@
     "confirmUpdate": "Confirm update",
     "updatesAvailable": "Plugin updates available",
     "viewUpdates": "View updates",
-    "updatesAvailableCount": "{{count}} plugin updates available"
+    "updatesAvailableCount": "{{count}} plugin updates available",
+    "triggerModeAuto": "Automatic (auto)",
+    "triggerModeManual": "Manual shortcut only (manual)",
+    "pressShortcutPlaceholder": "Press shortcut keys (Esc to cancel)...",
+    "CancelRecordShortcut": "Cancel recording",
+    "addTokenPlaceholder": "Type a hotword and press Enter…",
+    "addTokenButton": "Add hotword",
+    "addTokenShort": "Add",
+    "removeTokenAria": "Remove {{token}}"
   },
   "webService": {
     "title": "Remote connection",
@@ -1766,7 +1831,32 @@
     "headlessTunnelConnecting": "Connecting…",
     "headlessTunnelDisconnected": "Disconnected",
     "headlessTunnelDisabled": "Disabled",
-    "pairingDetected": "Endpoints detected from pairing code"
+    "pairingDetected": "Endpoints detected from pairing code",
+    "copyFailed": "Copy failed",
+    "e2eeBadge": "End-to-end encrypted",
+    "cloudModePromptTitle": "Use \"Cloud Service Beta\" for remote connections?",
+    "cloudModePromptDescription": "Enable Cloud Service to connect across networks; otherwise direct LAN connection is used, requiring your phone and computer to be on the same local network.",
+    "useCloudServiceBeta": "Use Cloud Service Beta",
+    "useLanDirect": "Use LAN Direct",
+    "lanDirectReminder": "Direct LAN mode is active: make sure your phone and computer are on the same local network (same Wi-Fi).",
+    "autoConnectLabel": "Auto-connect same-account and paired devices",
+    "autoConnectDescription": "Automatically connect without prompting when signed into the same Dimo account or already paired, and show a 4-digit code to verify",
+    "screenPermOpenedToast": "Opened \"Screen Recording\" settings. Check Dimo, then click Re-check.",
+    "accessibilityPermOpenedToast": "Opened \"Accessibility\" settings. Check Dimo to enable remote control.",
+    "connectRequestApprovedToast": "Allowed mobile device \"{{deviceName}}\" to connect",
+    "pendingConnectRequestsTitle": "Pending connection requests",
+    "connectCodeLabel": "Code {{code}}",
+    "connectAction": "Connect",
+    "ignoreAction": "Ignore",
+    "remoteScreenPermissionsTitle": "Remote screen & control permissions (this computer)",
+    "recheckPermissions": "Re-check",
+    "screenRecordingLabel": "Screen Recording",
+    "screenRecordingDescription": "Allows your phone to view this desktop and individual windows in real time",
+    "accessibilityLabel": "Accessibility",
+    "accessibilityDescription": "Allows your phone trackpad to move the cursor, click, drag, and type",
+    "permissionGranted": "Granted",
+    "grantPermission": "Grant access",
+    "ed25519KeyBoundTooltip": "Ed25519 hardware public key bound"
   },
   "instructions": {
     "title": "Quick instructions",
@@ -2291,6 +2381,11 @@
         "productivity": "Productivity",
         "communication": "Communication",
         "design": "Design"
+      },
+      "browseAllConnectors": "Browse all connectors",
+      "loadMore": "Load more",
+      "builtinDescriptions": {
+        "github": "Issues, pull requests, and code"
       }
     },
     "savePluginTargets": "Save MCP targets",
@@ -3399,6 +3494,7 @@
       "verifyAcp": "Verifying the ACP handshake",
       "publishCommand": "Publishing the local terminal command",
       "completeNative": "Installation and verification complete",
+      "completeAcp": "ACP installation complete",
       "complete": "Installation and ACP verification completed",
       "canceled": "Operation canceled",
       "canceling": "Canceling the operation"
@@ -3727,7 +3823,16 @@
     "regionChina": "China",
     "regionGlobal": "Global",
     "regionAmsterdam": "Amsterdam",
-    "regionSingapore": "Singapore"
+    "regionSingapore": "Singapore",
+    "tailActionsAria": "Agent controls and pagination",
+    "providerPresetNames": {
+      "volcengineAgentPlan": "Volcengine Agent Plan",
+      "volcengineCodingPlan": "Volcengine Coding Plan",
+      "qwenAiPlatform": "Qwen AI Platform",
+      "qwenAiCodingPlan": "Qwen AI Platform Coding Plan",
+      "qwenAiTokenPlan": "Qwen AI Platform Token Plan",
+      "moark": "MoArk"
+    }
   },
   "system": {
     "jsonTitle": "Config file",
@@ -4022,7 +4127,12 @@
       "generateSpreadsheet": "Generate Spreadsheet",
       "sessionEnhance": "Session Enhancement",
       "sessionMcp": "Session MCP",
-      "pluginDevelopment": "Dimo Plugin Development"
+      "pluginDevelopment": "Dimo Plugin Development",
+      "packageContract": "Plugin package contract",
+      "initTemplates": "Files generated by init",
+      "workerAppRuntime": "Worker and app runtimes",
+      "linkHost": "Link to a running Host",
+      "pluginCreator": "Dimo Plugin Creator (v2.0)"
     }
   },
   "kanbanUi": {
@@ -4211,7 +4321,15 @@
     "renameAction": "Rename",
     "createDialogTitle": "New {{agent}} instance",
     "createDialogDescription": "Create an isolated instance configuration. You can configure authentication and model providers separately after creation.",
-    "renameDialogTitle": "Rename instance"
+    "renameDialogTitle": "Rename instance",
+    "createdSuccess": "Created instance {{name}}",
+    "createFailed": "Failed to create instance",
+    "renamedSuccess": "Renamed instance to {{name}}",
+    "renameFailed": "Failed to rename instance",
+    "setDefaultSuccess": "Set as default instance",
+    "setDefaultFailed": "Failed to set default instance",
+    "deletedSuccess": "Deleted instance",
+    "deleteFailed": "Failed to delete instance"
   },
   "databaseHealth": {
     "title": "Database health",

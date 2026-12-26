@@ -1,5 +1,40 @@
 use super::*;
 
+#[test]
+fn embedded_tool_descriptions_are_english() {
+    for schema in [TOOL_SCHEMA, include_str!("../workflow_tool_schema.json")] {
+        let tools: Vec<Value> = serde_json::from_str(schema).unwrap();
+        for tool in tools {
+            assert!(
+                !tool
+                    .to_string()
+                    .chars()
+                    .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "{tool}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chinese_ui_restores_the_chinese_description_phrases() {
+    let launch = |extra: &[&str]| {
+        let argv = ["--token", "t", "--features", "collaboration,space,workflow"];
+        let launch = parse_args_from(argv.iter().chain(extra).map(|arg| arg.to_string()))
+            .expect("valid args");
+        let companion = Companion::with_language(launch.args, launch.chinese_ui);
+        Value::Array(companion.tools).to_string()
+    };
+    let english = launch(&[]);
+    let chinese = launch(&["--ui-language", "zh-CN"]);
+    assert_eq!(english, launch(&["--ui-language", "en"]));
+    for (en, zh) in ZH_DESCRIPTION_PHRASES {
+        let json = |text: &str| Value::from(text).to_string().trim_matches('"').to_string();
+        assert!(english.contains(&json(en)) && !english.contains(&json(zh)), "{en}");
+        assert!(chinese.contains(&json(zh)) && !chinese.contains(&json(en)), "{zh}");
+    }
+}
+
 #[cfg(test)]
 mod parent_watch_tests {
     use super::*;
