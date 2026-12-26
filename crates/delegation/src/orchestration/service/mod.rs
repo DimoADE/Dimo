@@ -5,7 +5,7 @@
 //! cross-Host remote forwarding + shadow tracking.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, RwLock},
     time::Duration,
@@ -32,10 +32,7 @@ use db::models::{
     workspace::Workspace,
 };
 use serde_json::{Value, json};
-use tokio::{
-    sync::{Mutex, Notify},
-    time::Instant,
-};
+use tokio::{sync::Notify, time::Instant};
 use uuid::Uuid;
 
 use super::{
@@ -47,8 +44,9 @@ use super::{
         resolve_conversation_project_id,
     },
     reactors::{
-        RemoteDelegationWatchSpec, emit_parent_completion_event, maybe_schedule_parent_wakeup,
-        spawn_remote_delegation_watcher, sync_remote_status_into_shadow,
+        ParentWakeups, RemoteDelegationWatchSpec, emit_parent_completion_event, is_terminal_status,
+        maybe_schedule_parent_wakeup, spawn_remote_delegation_watcher,
+        sync_remote_status_into_shadow,
     },
 };
 use crate::{
@@ -64,7 +62,7 @@ pub struct OrchestrationService {
     pub pending_permissions: PendingPermissionStore,
     pub companion_memory: Arc<InMemoryCompanionFeatures>,
     remote_forwarder: RwLock<Option<SharedRemoteForwarder>>,
-    coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    coalescing_parents: ParentWakeups,
     remote_poll_interval: Duration,
     pub(super) wait_notify: Arc<Notify>,
     #[cfg(test)]
@@ -94,7 +92,7 @@ impl OrchestrationService {
             pending_permissions,
             companion_memory,
             remote_forwarder: RwLock::new(None),
-            coalescing_parents: Arc::new(Mutex::new(HashSet::new())),
+            coalescing_parents: launcher.preparations.coalescing_parents.clone(),
             remote_poll_interval: Duration::from_secs(2),
             wait_notify: launcher.preparations.wait_notify.clone(),
             #[cfg(test)]
@@ -671,13 +669,10 @@ impl OrchestrationService {
             .map(str::to_string);
 
         let task_preview: String = task.chars().take(240).collect();
-        let deadline_at =
-            Utc::now() + ChronoDuration::milliseconds(timeout_ms.min(86_400_000) as i64);
-
-        let terminal = matches!(
-            remote_status.as_str(),
-            "completed" | "failed" | "cancelled" | "timed_out"
-        );
+        let terminal = is_terminal_status(&remote_status);
+        // A finished task cannot time out, even if storing its result needs retries.
+        let deadline_at = (!terminal)
+            .then(|| Utc::now() + ChronoDuration::milliseconds(timeout_ms.min(86_400_000) as i64));
         // Persist a local shadow row so quotas, UI DelegationCards, `task_status`,
         // `task_cancel`, and automatic coalesced completion wakeups work seamlessly
         // across Hosts.
@@ -708,7 +703,7 @@ impl OrchestrationService {
                     .and_then(Value::as_str),
                 worktree_path: remote_worktree_path.as_deref(),
                 branch: remote_branch.as_deref(),
-                deadline_at: Some(deadline_at),
+                deadline_at,
             },
             terminal,
         )
@@ -786,10 +781,11 @@ impl OrchestrationService {
                 run_id: run_id.clone(),
                 child_conversation_id,
                 mode_limit: effective_mode_limit,
-                deadline_at: Some(deadline_at),
+                deadline_at,
                 max_result_bytes: config.max_result_bytes,
                 cancel_token,
                 initial_poll_interval: self.remote_poll_interval,
+                terminal_payload: terminal.then(|| remote_response.clone()),
             });
         }
 
@@ -927,6 +923,8 @@ impl OrchestrationService {
         loop {
             // Subscribe before reading so a concurrent commit cannot be missed.
             let notified = self.wait_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
 
             let record = ConversationDelegationRecord::find_by_run_id(pool, run_id)
                 .await
@@ -964,7 +962,7 @@ impl OrchestrationService {
             self.waiting.notify_one();
             let fallback = tokio::time::sleep_until(deadline.min(now + self.wait_poll_interval));
             tokio::select! {
-                _ = notified => {}
+                _ = &mut notified => {}
                 _ = fallback => {}
             }
             #[cfg(test)]

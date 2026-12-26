@@ -2,17 +2,21 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use super::*;
 
+/// Re-check interval while the publisher offers no commit wakes. The other
+/// signals can fire before the turn row is committed, so they cannot replace it.
+const UNSIGNALLED_POLL: Duration = Duration::from_millis(150);
+
 async fn wait_for_thread_wake(wakes: Option<Receiver<Uuid>>, ids: &[Uuid]) {
     if let Some(mut receiver) = wakes {
         loop {
             match receiver.recv().await {
                 Ok(id) if !ids.contains(&id) => continue,
-                Ok(_) | Err(RecvError::Lagged(_)) => return,
-                Err(RecvError::Closed) => break,
+                // Closed: re-check now, then poll without this signal.
+                Ok(_) | Err(RecvError::Lagged(_) | RecvError::Closed) => return,
             }
         }
     }
-    // Closed or unsupported channels leave the other signals and timer active.
+    // Without this signal, the other signals and the timer stay active.
     std::future::pending().await
 }
 
@@ -394,7 +398,11 @@ impl OrchestrationService {
         loop {
             // Fresh receivers skip the queued burst. Earlier commits are visible
             // to this snapshot, and later wakes queue while we read every id.
-            let commits = self.context.event_publisher.subscribe_conversation_wakes();
+            let commits = self
+                .context
+                .event_publisher
+                .subscribe_conversation_wakes()
+                .filter(|wakes| !wakes.is_closed());
             let agent_events = self.pending_permissions.thread_wakes.subscribe();
 
             let mut snapshots = Vec::with_capacity(ids.len());
@@ -427,7 +435,12 @@ impl OrchestrationService {
             }
             #[cfg(test)]
             self.waiting.notify_one();
-            let fallback = tokio::time::sleep_until(deadline.min(now + self.wait_poll_interval));
+            let poll = if commits.is_some() {
+                self.wait_poll_interval
+            } else {
+                UNSIGNALLED_POLL
+            };
+            let fallback = tokio::time::sleep_until(deadline.min(now + poll));
             tokio::select! {
                 _ = wait_for_thread_wake(commits, &ids) => {}
                 _ = wait_for_thread_wake(Some(agent_events), &ids) => {}
@@ -1229,7 +1242,7 @@ pub(crate) fn resolve_caller_mode_limit_from_state(
 
 
 #[tokio::test(start_paused = true)]
-async fn thread_wake_rechecks_on_lag_and_leaves_closed_channels_to_the_timer() {
+async fn thread_wake_rechecks_on_lag_or_close_and_waits_without_a_receiver() {
     let ids = [Uuid::new_v4()];
     let (sender, lagged) = tokio::sync::broadcast::channel(1);
     sender.send(ids[0]).unwrap();
@@ -1241,11 +1254,12 @@ async fn thread_wake_rechecks_on_lag_and_leaves_closed_channels_to_the_timer() {
     tokio::time::timeout(interval, wait_for_thread_wake(Some(lagged), &ids))
         .await
         .expect("lag may hide a watched wake");
-    for wakes in [Some(closed), None] {
-        assert!(
-            tokio::time::timeout(interval, wait_for_thread_wake(wakes, &ids))
-                .await
-                .is_err()
-        );
-    }
+    tokio::time::timeout(interval, wait_for_thread_wake(Some(closed), &ids))
+        .await
+        .expect("closure must switch the waiter to polling");
+    assert!(
+        tokio::time::timeout(interval, wait_for_thread_wake(None, &ids))
+            .await
+            .is_err()
+    );
 }

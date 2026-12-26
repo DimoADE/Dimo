@@ -8,7 +8,7 @@
 //! the initial turn. Cancellation or error cleans up newly created worktrees.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
 };
@@ -97,7 +97,10 @@ pub struct PreparedLaunchResult {
 pub struct ActivePreparations {
     // Shared by the launcher, service, and reactors for this Host.
     pub(super) wait_notify: Arc<Notify>,
+    pub(super) coalescing_parents: super::reactors::ParentWakeups,
     tokens: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
+    /// Remote children whose terminal outcome is known but may not be stored yet.
+    known_outcomes: Arc<Mutex<HashSet<Uuid>>>,
 }
 
 impl ActivePreparations {
@@ -121,6 +124,15 @@ impl ActivePreparations {
 
     pub async fn finish(&self, conversation_id: Uuid) {
         self.tokens.lock().await.remove(&conversation_id);
+        self.known_outcomes.lock().await.remove(&conversation_id);
+    }
+
+    pub(super) async fn mark_outcome_known(&self, conversation_id: Uuid) {
+        self.known_outcomes.lock().await.insert(conversation_id);
+    }
+
+    pub(super) async fn is_outcome_known(&self, conversation_id: Uuid) -> bool {
+        self.known_outcomes.lock().await.contains(&conversation_id)
     }
 }
 
@@ -483,11 +495,11 @@ impl ConversationLaunchService {
                 }
                 // Wake async parents (including wait runs promoted to async) immediately when Phase 2 fails so they never hang.
                 if local_parent_exists && status != "cancelled" && effective_async {
-                    super::reactors::deliver_coalesced_completions(
-                        &launcher.context,
-                        parent_conv_bg,
-                    )
-                    .await;
+                    launcher
+                        .preparations
+                        .coalescing_parents
+                        .deliver(&launcher.context, parent_conv_bg)
+                        .await;
                 }
             }
         });
