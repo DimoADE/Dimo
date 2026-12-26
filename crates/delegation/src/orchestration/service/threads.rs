@@ -1,4 +1,24 @@
+use tokio::sync::broadcast::{Receiver, error::RecvError};
+
 use super::*;
+
+/// Re-check interval while the publisher offers no commit wakes. The other
+/// signals can fire before the turn row is committed, so they cannot replace it.
+const UNSIGNALLED_POLL: Duration = Duration::from_millis(150);
+
+async fn wait_for_thread_wake(wakes: Option<Receiver<Uuid>>, ids: &[Uuid]) {
+    if let Some(mut receiver) = wakes {
+        loop {
+            match receiver.recv().await {
+                Ok(id) if !ids.contains(&id) => continue,
+                // Closed: re-check now, then poll without this signal.
+                Ok(_) | Err(RecvError::Lagged(_) | RecvError::Closed) => return,
+            }
+        }
+    }
+    // Without this signal, the other signals and the timer stay active.
+    std::future::pending().await
+}
 
 impl OrchestrationService {
     pub(super) async fn thread_launch(
@@ -349,7 +369,10 @@ impl OrchestrationService {
         }))
     }
 
-    pub(super) async fn thread_wait(&self, args: Value) -> Result<Value, OrchestrationError> {
+    pub(in crate::orchestration) async fn thread_wait(
+        &self,
+        args: Value,
+    ) -> Result<Value, OrchestrationError> {
         let ids: Vec<Uuid> = args
             .get("conversation_ids")
             .and_then(Value::as_array)
@@ -373,6 +396,15 @@ impl OrchestrationService {
         let control = ScopedConversationControl::new(self.context.clone());
 
         loop {
+            // Fresh receivers skip the queued burst. Earlier commits are visible
+            // to this snapshot, and later wakes queue while we read every id.
+            let commits = self
+                .context
+                .event_publisher
+                .subscribe_conversation_wakes()
+                .filter(|wakes| !wakes.is_closed());
+            let agent_events = self.pending_permissions.thread_wakes.subscribe();
+
             let mut snapshots = Vec::with_capacity(ids.len());
             let mut any_ready = false;
             for &id in &ids {
@@ -394,13 +426,29 @@ impl OrchestrationService {
                     "pending_questions": pending_questions,
                 }));
             }
-            if any_ready || Instant::now() >= deadline {
+            let now = Instant::now();
+            if any_ready || now >= deadline {
                 return Ok(json!({
                     "timed_out": !any_ready,
                     "threads": snapshots,
                 }));
             }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            #[cfg(test)]
+            self.waiting.notify_one();
+            let poll = if commits.is_some() {
+                self.wait_poll_interval
+            } else {
+                UNSIGNALLED_POLL
+            };
+            let fallback = tokio::time::sleep_until(deadline.min(now + poll));
+            tokio::select! {
+                _ = wait_for_thread_wake(commits, &ids) => {}
+                _ = wait_for_thread_wake(Some(agent_events), &ids) => {}
+                _ = self.companion_memory.wait_for_question(&ids) => {}
+                _ = fallback => {}
+            }
+            #[cfg(test)]
+            self.rechecking.notify_one();
         }
     }
 
@@ -965,6 +1013,7 @@ impl OrchestrationService {
         .await
         .ok()
         .flatten()
+        .inspect(|_| self.wait_notify.notify_waiters())
         .unwrap_or(record);
         let _ = ConversationDelegationRecord::mark_delivered(
             pool,
@@ -1191,3 +1240,26 @@ pub(crate) fn resolve_caller_mode_limit_from_state(
     limit
 }
 
+
+#[tokio::test(start_paused = true)]
+async fn thread_wake_rechecks_on_lag_or_close_and_waits_without_a_receiver() {
+    let ids = [Uuid::new_v4()];
+    let (sender, lagged) = tokio::sync::broadcast::channel(1);
+    sender.send(ids[0]).unwrap();
+    sender.send(Uuid::new_v4()).unwrap();
+    let closed = sender.subscribe();
+    drop(sender);
+
+    let interval = Duration::from_secs(1);
+    tokio::time::timeout(interval, wait_for_thread_wake(Some(lagged), &ids))
+        .await
+        .expect("lag may hide a watched wake");
+    tokio::time::timeout(interval, wait_for_thread_wake(Some(closed), &ids))
+        .await
+        .expect("closure must switch the waiter to polling");
+    assert!(
+        tokio::time::timeout(interval, wait_for_thread_wake(None, &ids))
+            .await
+            .is_err()
+    );
+}
