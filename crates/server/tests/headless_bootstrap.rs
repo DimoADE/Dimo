@@ -15,6 +15,35 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "support/locale.rs"]
+mod locale;
+
+#[tokio::test]
+async fn bootstrap_reads_ui_language_from_configured_data_dir() {
+    if !locale::in_isolated_home("bootstrap_reads_ui_language_from_configured_data_dir") {
+        return;
+    }
+    let data_dir = TempDir::new().unwrap();
+    std::fs::write(
+        utils::assets::settings_path(),
+        r#"{"frontend":{"language":"en"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data_dir.path().join("settings.json"),
+        r#"{"frontend":{"language":"zh-CN"}}"#,
+    )
+    .unwrap();
+
+    let _server = HeadlessServer::bootstrap(ServerBootstrapConfig::new(data_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        utils::ui_locale::UiLocale::current(),
+        utils::ui_locale::UiLocale::ZhCn
+    );
+}
+
 #[tokio::test]
 async fn headless_bootstrap_uses_loopback_and_reuses_the_persisted_hash() {
     let data_dir = TempDir::new().expect("data dir");

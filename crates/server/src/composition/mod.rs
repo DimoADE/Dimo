@@ -183,8 +183,12 @@ impl HeadlessServer {
                 "could not apply pending backup restore before opening database"
             );
         }
-        // After the restore, which may replace settings.json.
-        utils::ui_locale::refresh_from_settings(&utils::assets::settings_path());
+        // After the restore, which may replace settings.json. Legacy settings are
+        // adopted only into this process's own data directory.
+        if utils::assets::same_data_dir(&config.data_dir, &utils::assets::host_data_dir()) {
+            let _ = utils::assets::settings_path();
+        }
+        utils::ui_locale::refresh_from_settings(&config.data_dir.join("settings.json"));
         if config.server.host_id.trim().is_empty() {
             config.server.host_id = utils::assets::load_or_create_host_id(&config.data_dir)
                 .map_err(|error| ServerBootstrapError::HostIdentity(error.to_string()))?;

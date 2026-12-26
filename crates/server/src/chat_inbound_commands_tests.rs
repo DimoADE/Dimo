@@ -1,5 +1,50 @@
 use super::{super::qq_ws_url, *};
 
+#[path = "../tests/support/locale.rs"]
+mod locale;
+
+async fn check_ping(host: &str, channel: &str, expected: &str) {
+    let data_dir = utils::assets::host_data_dir();
+    let settings = json!({
+        "frontend": { "language": host },
+        "chat_channels": { "message_language": channel },
+    });
+    std::fs::write(data_dir.join("settings.json"), settings.to_string()).unwrap();
+    let server = crate::HeadlessServer::bootstrap(crate::ServerBootstrapConfig::new(data_dir))
+        .await
+        .unwrap();
+    assert_eq!(
+        utils::ui_locale::UiLocale::current(),
+        utils::ui_locale::UiLocale::from_tag(host)
+    );
+    let reply = dispatch_command(
+        server.pool(),
+        &server.domains().conversations,
+        "/ping",
+        "42",
+        "42",
+        "test",
+        "telegram",
+        &json!({ "chat_id": "42" }),
+    )
+    .await;
+    assert_eq!(reply, expected);
+}
+
+#[tokio::test]
+async fn chinese_ping_on_english_host() {
+    if locale::in_isolated_home("chat_inbound::commands::tests::chinese_ping_on_english_host") {
+        check_ping("en", "zh-CN", "Dimo Host 在线").await;
+    }
+}
+
+#[tokio::test]
+async fn english_ping_on_chinese_host() {
+    if locale::in_isolated_home("chat_inbound::commands::tests::english_ping_on_chinese_host") {
+        check_ping("zh-CN", "en", "Dimo Host online").await;
+    }
+}
+
 #[test]
 fn empty_config_authorizes_nobody() {
     assert!(!is_sender_authorized(
