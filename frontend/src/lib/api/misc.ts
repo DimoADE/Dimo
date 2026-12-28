@@ -112,6 +112,9 @@ export interface DirectoryChildrenResponse {
   gitignored_files: string[];
   gitignored_directories: string[];
   truncated: boolean;
+  next_cursor?: string | null;
+  total_count?: number;
+  sparse_checkout_active?: boolean;
 }
 
 export interface ReadFileResponse {
@@ -176,8 +179,16 @@ export const fileTreeApi = {
     return backendCall<string>('read_file_content', { path });
   },
 
-  saveFile: async (path: string, content: string): Promise<void> => {
-    return backendCall<void>('save_file_content', { path, content });
+  saveFile: async (
+    path: string,
+    content: string,
+    options?: { encoding?: 'utf8' | 'base64' }
+  ): Promise<void> => {
+    return backendCall<void>('save_file_content', {
+      path,
+      content,
+      ...(options?.encoding ? { encoding: options.encoding } : {}),
+    });
   },
 
   writePastedImageAsset: async (
@@ -212,11 +223,14 @@ export const fileTreeApi = {
 
   listDirectoryChildren: async (
     rootPath: string,
-    relativePath: string
+    relativePath: string,
+    options?: { cursor?: string | null; limit?: number | null }
   ): Promise<DirectoryChildrenResponse> => {
     return backendCall<DirectoryChildrenResponse>('list_directory_children', {
       rootPath,
       relativePath,
+      ...(options?.cursor ? { cursor: options.cursor } : {}),
+      ...(options?.limit != null ? { limit: options.limit } : {}),
     });
   },
 

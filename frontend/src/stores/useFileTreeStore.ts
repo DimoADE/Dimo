@@ -36,6 +36,10 @@ interface FileTreeState {
   diffFilePath: string | null;
   /** Pending request to reveal a path inside the file tree */
   revealTarget: FileTreeRevealTarget | null;
+  /** UI preferences */
+  compactFolders: boolean;
+  showHiddenFiles: boolean;
+  autoReveal: boolean;
 
   /** Actions */
   setRootPath: (path: string | null) => void;
@@ -56,10 +60,76 @@ interface FileTreeState {
   setDiffFilePath: (path: string | null) => void;
   revealInTree: (path: string, nodeType: FileTreeNodeType) => void;
   clearRevealTarget: (requestId?: number) => void;
+  setCompactFolders: (value: boolean) => void;
+  toggleCompactFolders: () => void;
+  setShowHiddenFiles: (value: boolean) => void;
+  toggleShowHiddenFiles: () => void;
+  setAutoReveal: (value: boolean) => void;
+  toggleAutoReveal: () => void;
 }
 
 let nextRevealRequestId = 1;
 const MAX_CACHED_FILE_TREE_ROOTS = 8;
+const FILE_TREE_PREFS_STORAGE_KEY = 'dimo:file-tree-preferences';
+
+interface PersistedFileTreePreferences {
+  compactFolders: boolean;
+  showHiddenFiles: boolean;
+  autoReveal: boolean;
+}
+
+const DEFAULT_FILE_TREE_PREFERENCES: PersistedFileTreePreferences = {
+  compactFolders: true,
+  showHiddenFiles: true,
+  autoReveal: true,
+};
+
+function readStoredFileTreePreferences(): PersistedFileTreePreferences {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return DEFAULT_FILE_TREE_PREFERENCES;
+  }
+  try {
+    const raw = window.localStorage.getItem(FILE_TREE_PREFS_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_FILE_TREE_PREFERENCES;
+    }
+    const parsed = JSON.parse(raw) as Partial<PersistedFileTreePreferences>;
+    return {
+      compactFolders:
+        typeof parsed.compactFolders === 'boolean'
+          ? parsed.compactFolders
+          : DEFAULT_FILE_TREE_PREFERENCES.compactFolders,
+      showHiddenFiles:
+        typeof parsed.showHiddenFiles === 'boolean'
+          ? parsed.showHiddenFiles
+          : DEFAULT_FILE_TREE_PREFERENCES.showHiddenFiles,
+      autoReveal:
+        typeof parsed.autoReveal === 'boolean'
+          ? parsed.autoReveal
+          : DEFAULT_FILE_TREE_PREFERENCES.autoReveal,
+    };
+  } catch {
+    return DEFAULT_FILE_TREE_PREFERENCES;
+  }
+}
+
+function writeStoredFileTreePreferences(
+  prefs: PersistedFileTreePreferences
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(
+      FILE_TREE_PREFS_STORAGE_KEY,
+      JSON.stringify(prefs)
+    );
+  } catch {
+    // Ignore storage quota or restricted environment errors.
+  }
+}
+
+const initialFileTreePreferences = readStoredFileTreePreferences();
 
 function setBoundedRootRecord<T>(
   record: Record<string, T>,
@@ -104,6 +174,9 @@ export const useFileTreeStore = create<FileTreeState>()((set, get) => ({
   lazyListingByRoot: {},
   diffFilePath: null,
   revealTarget: null,
+  compactFolders: initialFileTreePreferences.compactFolders,
+  showHiddenFiles: initialFileTreePreferences.showHiddenFiles,
+  autoReveal: initialFileTreePreferences.autoReveal,
 
   setRootPath: (path) => set({ rootPath: path }),
 
@@ -233,4 +306,55 @@ export const useFileTreeStore = create<FileTreeState>()((set, get) => ({
       }
       return { revealTarget: null };
     }),
+
+  setCompactFolders: (value) =>
+    set((state) => {
+      if (state.compactFolders === value) {
+        return state;
+      }
+      writeStoredFileTreePreferences({
+        compactFolders: value,
+        showHiddenFiles: state.showHiddenFiles,
+        autoReveal: state.autoReveal,
+      });
+      return { compactFolders: value };
+    }),
+
+  toggleCompactFolders: () => {
+    get().setCompactFolders(!get().compactFolders);
+  },
+
+  setShowHiddenFiles: (value) =>
+    set((state) => {
+      if (state.showHiddenFiles === value) {
+        return state;
+      }
+      writeStoredFileTreePreferences({
+        compactFolders: state.compactFolders,
+        showHiddenFiles: value,
+        autoReveal: state.autoReveal,
+      });
+      return { showHiddenFiles: value };
+    }),
+
+  toggleShowHiddenFiles: () => {
+    get().setShowHiddenFiles(!get().showHiddenFiles);
+  },
+
+  setAutoReveal: (value) =>
+    set((state) => {
+      if (state.autoReveal === value) {
+        return state;
+      }
+      writeStoredFileTreePreferences({
+        compactFolders: state.compactFolders,
+        showHiddenFiles: state.showHiddenFiles,
+        autoReveal: value,
+      });
+      return { autoReveal: value };
+    }),
+
+  toggleAutoReveal: () => {
+    get().setAutoReveal(!get().autoReveal);
+  },
 }));

@@ -4,6 +4,7 @@ use std::{
 };
 
 use application::ApplicationError;
+use base64::Engine as _;
 use db::models::{repo::Repo, workspace::Workspace, workspace_repo::WorkspaceRepo};
 use deployment::Deployment;
 use serde::Deserialize;
@@ -12,7 +13,10 @@ use uuid::Uuid;
 
 use super::{
     PathArgs,
-    file_listing::{build_git_status_map, list_directory_children_at_path, walk_file_tree},
+    file_listing::{
+        build_git_status_map, list_directory_children_at_path,
+        list_directory_children_at_path_paged, walk_file_tree,
+    },
     file_move,
     file_search::{TextSearchOptions, search_workspace_text_at_path},
 };
@@ -125,7 +129,16 @@ impl ServerApplicationDomains {
                 .await?;
         }
         let listing = tokio::task::spawn_blocking(move || {
-            list_directory_children_at_path(&root, &args.relative_path)
+            if args.cursor.is_none() && args.limit.is_none() {
+                list_directory_children_at_path(&root, &args.relative_path)
+            } else {
+                list_directory_children_at_path_paged(
+                    &root,
+                    &args.relative_path,
+                    args.cursor.as_deref(),
+                    args.limit,
+                )
+            }
         })
         .await
         .map_err(|error| ApplicationError::internal(error.to_string()))??;
@@ -168,7 +181,8 @@ impl ServerApplicationDomains {
     pub(super) async fn save_file(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: SaveFileArgs = parse(args)?;
         let path = self.sandbox_target_path(&args.path, true).await?;
-        tokio::fs::write(path, args.content)
+        let bytes = decode_save_file_content(&args.content, args.encoding.as_deref())?;
+        tokio::fs::write(path, bytes)
             .await
             .map_err(internal_error)?;
         Ok(Value::Null)
@@ -819,11 +833,32 @@ struct FileTreeArgs {
     depth: Option<u32>,
 }
 
+fn decode_save_file_content(
+    content: &str,
+    encoding: Option<&str>,
+) -> Result<Vec<u8>, ApplicationError> {
+    match encoding {
+        None | Some("utf8") => Ok(content.as_bytes().to_vec()),
+        Some("base64") => base64::engine::general_purpose::STANDARD
+            .decode(content)
+            .map_err(|error| {
+                ApplicationError::bad_request(format!("Invalid base64 content: {error}"))
+            }),
+        Some(other) => Err(ApplicationError::bad_request(format!(
+            "Unsupported encoding: {other}"
+        ))),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DirectoryChildrenArgs {
     root_path: String,
     relative_path: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -838,6 +873,8 @@ struct ReadTruncatedArgs {
 struct SaveFileArgs {
     path: String,
     content: String,
+    #[serde(default)]
+    encoding: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -875,4 +912,36 @@ struct FileAtHeadArgs {
 struct TextSearchArgs {
     root_path: String,
     options: TextSearchOptions,
+}
+
+#[cfg(test)]
+mod save_file_encoding_tests {
+    use base64::Engine as _;
+
+    use super::decode_save_file_content;
+
+    #[test]
+    fn decodes_utf8_and_base64_and_rejects_invalid_inputs() {
+        assert_eq!(
+            decode_save_file_content("hello", None).unwrap(),
+            b"hello".to_vec()
+        );
+        assert_eq!(
+            decode_save_file_content("hello", Some("utf8")).unwrap(),
+            b"hello".to_vec()
+        );
+
+        let raw_bytes = vec![0x89, b'P', b'N', b'G', 0x00, 0xFF];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_bytes);
+        assert_eq!(
+            decode_save_file_content(&encoded, Some("base64")).unwrap(),
+            raw_bytes
+        );
+
+        let invalid_b64 = decode_save_file_content("!!!not-base64!!!", Some("base64")).unwrap_err();
+        assert!(invalid_b64.to_string().contains("Invalid base64"));
+
+        let unsupported = decode_save_file_content("hello", Some("latin1")).unwrap_err();
+        assert!(unsupported.to_string().contains("Unsupported encoding"));
+    }
 }

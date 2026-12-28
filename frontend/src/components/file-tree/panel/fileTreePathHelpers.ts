@@ -69,6 +69,27 @@ export function isInvalidFileTreeItemName(name: string): boolean {
   );
 }
 
+export function isInvalidFileTreeRelativePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.startsWith('/') || trimmed.endsWith('/')) {
+    return true;
+  }
+  return trimmed
+    .split('/')
+    .some((segment) => isInvalidFileTreeItemName(segment));
+}
+
+export function collectAncestorDirectoryPaths(relativePath: string): string[] {
+  const segments = relativePath.split('/').filter(Boolean);
+  const ancestors: string[] = [];
+  let current = '';
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    current = current ? `${current}/${segments[index]}` : segments[index]!;
+    ancestors.push(current);
+  }
+  return ancestors;
+}
+
 export function remapPathSet(
   paths: Set<string>,
   sourcePath: string,

@@ -36,21 +36,3 @@
   background: var(--surface-active);
   border-color: var(--border-accent);
 }
-
-/* Inline new file/folder input */
-
-.file-tree-inline-new-row {
-  cursor: default;
-}
-
-.file-tree-row.file-tree-inline-new-row,
-.file-tree-row-wrap:hover .file-tree-inline-new-row {
-  background: transparent;
-  border-color: transparent;
-}
-
-.file-tree-name-input,
-.file-tree-name-input::placeholder {
-  font-family: var(--font-ui);
-  font-style: normal;
-}

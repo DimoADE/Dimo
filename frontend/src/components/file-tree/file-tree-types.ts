@@ -1,9 +1,15 @@
+export type FileTreeCompactSegment = {
+  name: string;
+  path: string;
+};
+
 export type FileTreeNode = {
   name: string;
   path: string;
   type: 'file' | 'folder';
   children: FileTreeNode[];
   isLazyLoadable?: boolean;
+  compactSegments?: FileTreeCompactSegment[];
 };
 
 export type FileOpenLocation = {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { IDockviewPanelProps } from 'dockview-react';
 import {
@@ -15,6 +15,10 @@ import {
   type FileTreeRevealTarget,
 } from '@/stores/useFileTreeStore';
 import { usePanelActions } from '@/hooks/usePanelActions';
+import {
+  useOptionalPanelActionsContext,
+  type PanelActions,
+} from '@/contexts/PanelActionsContext';
 import { pickHostDirectory } from '@/lib/hostFs';
 import { useProject } from '@/contexts/ProjectContext';
 import { useProjectRepos } from '@/hooks/useProjectRepos';
@@ -23,10 +27,19 @@ import { useAttempt } from '@/hooks/useAttempt';
 import { useAttemptRepo } from '@/hooks/useAttemptRepo';
 import { attemptsApi, fileTreeApi } from '@/lib/api';
 import type { DirectoryChildrenResponse } from '@/lib/api';
-import { subscribeFileTreeChanges } from '@/lib/fileTreeChangeStream';
+import { repoApi } from '@/lib/api/repos';
+import {
+  subscribeFileTreeChanges,
+  type FileTreeChange,
+} from '@/lib/fileTreeChangeStream';
 import { FileTreePanel } from '@/components/file-tree/FileTreePanel';
 import type { FileOpenLocation } from '@/components/file-tree/file-tree-types';
-import { resolveFileTreeAbsolutePath } from '@/components/file-tree/file-tree-utils';
+import {
+  normalizeDirectoryChildrenPageResponse,
+  resolveFileTreeAbsolutePath,
+  type FileTreeDirectoryPageInfo,
+} from '@/components/file-tree/file-tree-utils';
+import type { FileTreeChangedDirsSignal } from '@/components/file-tree/panel/useFileTreeLazyLoading';
 import { getEditorOpenerService } from '@/features/plugins/providers/hostProviderServices';
 import type {
   EditorType,
@@ -35,6 +48,43 @@ import type {
 } from 'shared/types';
 import { deriveWorkspaceRootPathCandidates } from './workspaceRootPath';
 import { replaceFilePathPrefix } from '@/utils/filePaths';
+
+const NOOP_REFRESH_ROOT = () => {};
+
+function extractRootPageInfo(
+  response: DirectoryChildrenResponse
+): FileTreeDirectoryPageInfo | null {
+  const normalized = normalizeDirectoryChildrenPageResponse(response);
+  if (
+    !normalized.truncated &&
+    !normalized.nextCursor &&
+    normalized.totalCount === null
+  ) {
+    return null;
+  }
+  return {
+    nextCursor: normalized.nextCursor,
+    totalCount: normalized.totalCount,
+    truncated: normalized.truncated,
+  };
+}
+
+function accumulateWatcherChange(
+  change: FileTreeChange,
+  pendingDirs: Set<string>
+): boolean {
+  if (change.changed_dirs_truncated) {
+    return true;
+  }
+  if (Array.isArray(change.changed_dirs)) {
+    for (const dir of change.changed_dirs) {
+      pendingDirs.add(dir);
+    }
+    return false;
+  }
+  // Defensive fallback when a change payload omits changed_dirs metadata.
+  return true;
+}
 
 function stripWindowsExtendedPathPrefix(path: string): string {
   return path
@@ -82,6 +132,8 @@ interface MultiRepoFileTreeSectionProps {
   repo: RepoWithTargetBranch;
   branch: string | null;
   expanded: boolean;
+  activeWorktreeId: string | null;
+  selectedFilePath: string | null;
   onToggle: () => void;
   onOpenFileForRoot: (
     repoRootPath: string,
@@ -97,6 +149,8 @@ interface MultiRepoFileTreeSectionProps {
     relativePath: string,
     editorType: EditorType
   ) => Promise<void>;
+  onOpenInTerminalForRoot?: (repoRootPath: string, relativePath: string) => void;
+  onInvalidateGitQueries: () => void;
   revealTarget: FileTreeRevealTarget | null;
 }
 
@@ -104,10 +158,14 @@ function MultiRepoFileTreeSection({
   repo,
   branch,
   expanded,
+  activeWorktreeId,
+  selectedFilePath,
   onToggle,
   onOpenFileForRoot,
   onRenameForRoot,
   onOpenInExternalEditor,
+  onOpenInTerminalForRoot,
+  onInvalidateGitQueries,
   revealTarget,
 }: MultiRepoFileTreeSectionProps) {
   const { t } = useTranslation(['panels', 'common']);
@@ -119,10 +177,18 @@ function MultiRepoFileTreeSection({
   const [gitignoredDirectories, setGitignoredDirectories] = useState<
     Set<string>
   >(new Set());
+  const [rootPageInfo, setRootPageInfo] =
+    useState<FileTreeDirectoryPageInfo | null>(null);
+  const [sparseCheckoutActive, setSparseCheckoutActive] = useState(false);
+  const [changedDirsSignal, setChangedDirsSignal] =
+    useState<FileTreeChangedDirsSignal | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const loadRequestIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
+  const pendingChangedDirsRef = useRef<Set<string>>(new Set());
+  const pendingTruncatedRef = useRef(false);
+  const changedDirsSeqRef = useRef(0);
 
   const loadChildren = useCallback(async (): Promise<boolean> => {
     if (!expanded || !repo.path) return false;
@@ -136,6 +202,8 @@ function MultiRepoFileTreeSection({
       setDirectories(response.directories);
       setGitignoredFiles(new Set(response.gitignored_files));
       setGitignoredDirectories(new Set(response.gitignored_directories));
+      setRootPageInfo(extractRootPageInfo(response));
+      setSparseCheckoutActive(Boolean(response.sparse_checkout_active));
       return true;
     } catch {
       if (requestId !== loadRequestIdRef.current) return false;
@@ -143,6 +211,8 @@ function MultiRepoFileTreeSection({
       setDirectories([]);
       setGitignoredFiles(new Set());
       setGitignoredDirectories(new Set());
+      setRootPageInfo(null);
+      setSparseCheckoutActive(false);
       return true;
     } finally {
       if (requestId === loadRequestIdRef.current) {
@@ -165,22 +235,54 @@ function MultiRepoFileTreeSection({
 
   useEffect(() => {
     if (!expanded || !repo.path) return;
-    const scheduleRefresh = () => {
-      if (refreshTimerRef.current !== null) return;
-      refreshTimerRef.current = window.setTimeout(() => {
-        refreshTimerRef.current = null;
-        void refresh();
-      }, 120);
+    const pendingDirs = pendingChangedDirsRef.current;
+
+    const flushPendingWatcherChanges = () => {
+      refreshTimerRef.current = null;
+      const dirs = Array.from(pendingDirs);
+      const truncated = pendingTruncatedRef.current;
+      pendingDirs.clear();
+      pendingTruncatedRef.current = false;
+
+      if (!truncated && dirs.length === 0) {
+        return;
+      }
+
+      if (truncated || dirs.includes('')) {
+        void loadChildren();
+      }
+
+      const nextId = changedDirsSeqRef.current + 1;
+      changedDirsSeqRef.current = nextId;
+      setChangedDirsSignal({ id: nextId, dirs, truncated });
     };
-    const unsubscribe = subscribeFileTreeChanges(repo.path, scheduleRefresh);
+
+    const handleFileTreeChange = (change: FileTreeChange) => {
+      const truncated = accumulateWatcherChange(change, pendingDirs);
+      if (truncated) {
+        pendingTruncatedRef.current = true;
+      }
+      if (refreshTimerRef.current !== null) return;
+      refreshTimerRef.current = window.setTimeout(
+        flushPendingWatcherChanges,
+        120
+      );
+    };
+
+    const unsubscribe = subscribeFileTreeChanges(
+      repo.path,
+      handleFileTreeChange
+    );
     return () => {
       unsubscribe();
+      pendingDirs.clear();
+      pendingTruncatedRef.current = false;
       if (refreshTimerRef.current !== null) {
         window.clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
     };
-  }, [expanded, refresh, repo.path]);
+  }, [expanded, loadChildren, repo.path]);
 
   const sectionRevealTarget = useMemo(() => {
     if (!revealTarget || !repo.path) return null;
@@ -191,6 +293,11 @@ function MultiRepoFileTreeSection({
     if (relativePath === null) return null;
     return { ...revealTarget, path: relativePath };
   }, [repo.path, revealTarget]);
+
+  const sectionActiveFilePath = useMemo(() => {
+    if (!selectedFilePath || !repo.path) return null;
+    return deriveRelativeFileTreePath(repo.path, selectedFilePath);
+  }, [repo.path, selectedFilePath]);
 
   const handleRename = useCallback(
     (oldPath: string, newPath: string) => {
@@ -217,6 +324,65 @@ function MultiRepoFileTreeSection({
     },
     [onOpenInExternalEditor, repo.path]
   );
+
+  const handleOpenInTerminalForRepo = useMemo(() => {
+    if (!onOpenInTerminalForRoot || !repo.path) return undefined;
+    return (relativePath: string) =>
+      onOpenInTerminalForRoot(repo.path, relativePath);
+  }, [onOpenInTerminalForRoot, repo.path]);
+
+  const handleGitStageFile = useMemo(() => {
+    if (!repo.id) return undefined;
+    const canStageAttempt =
+      Boolean(activeWorktreeId) && typeof attemptsApi?.stageFile === 'function';
+    const canStageRepo = typeof repoApi?.stageFile === 'function';
+    if (!canStageAttempt && !canStageRepo) return undefined;
+    return async (relativePath: string) => {
+      if (activeWorktreeId && canStageAttempt) {
+        await attemptsApi.stageFile(activeWorktreeId, repo.id, relativePath);
+      } else if (canStageRepo) {
+        await repoApi.stageFile(repo.id, relativePath, repo.path);
+      }
+      onInvalidateGitQueries();
+      await refresh();
+    };
+  }, [activeWorktreeId, onInvalidateGitQueries, refresh, repo.id, repo.path]);
+
+  const handleGitUnstageFile = useMemo(() => {
+    if (!repo.id) return undefined;
+    const canUnstageAttempt =
+      Boolean(activeWorktreeId) &&
+      typeof attemptsApi?.unstageFile === 'function';
+    const canUnstageRepo = typeof repoApi?.unstageFile === 'function';
+    if (!canUnstageAttempt && !canUnstageRepo) return undefined;
+    return async (relativePath: string) => {
+      if (activeWorktreeId && canUnstageAttempt) {
+        await attemptsApi.unstageFile(activeWorktreeId, repo.id, relativePath);
+      } else if (canUnstageRepo) {
+        await repoApi.unstageFile(repo.id, relativePath, repo.path);
+      }
+      onInvalidateGitQueries();
+      await refresh();
+    };
+  }, [activeWorktreeId, onInvalidateGitQueries, refresh, repo.id, repo.path]);
+
+  const handleGitDiscardFile = useMemo(() => {
+    if (!repo.id) return undefined;
+    const canRevertAttempt =
+      Boolean(activeWorktreeId) &&
+      typeof attemptsApi?.revertFile === 'function';
+    const canRevertRepo = typeof repoApi?.revertFile === 'function';
+    if (!canRevertAttempt && !canRevertRepo) return undefined;
+    return async (relativePath: string) => {
+      if (activeWorktreeId && canRevertAttempt) {
+        await attemptsApi.revertFile(activeWorktreeId, repo.id, relativePath);
+      } else if (canRevertRepo) {
+        await repoApi.revertFile(repo.id, relativePath, repo.path);
+      }
+      onInvalidateGitQueries();
+      await refresh();
+    };
+  }, [activeWorktreeId, onInvalidateGitQueries, refresh, repo.id, repo.path]);
 
   return (
     <section
@@ -269,11 +435,20 @@ function MultiRepoFileTreeSection({
             gitignoredFiles={gitignoredFiles}
             gitignoredDirectories={gitignoredDirectories}
             onRefreshFiles={refresh}
+            onRefreshRoot={NOOP_REFRESH_ROOT}
             onRenamePath={handleRename}
             onOpenInExternalEditor={handleOpenInExternalEditorForRepo}
+            onOpenInTerminal={handleOpenInTerminalForRepo}
+            onGitStageFile={handleGitStageFile}
+            onGitUnstageFile={handleGitUnstageFile}
+            onGitDiscardFile={handleGitDiscardFile}
             refreshToken={refreshToken}
             lazyLoadAllDirectories
             revealTarget={sectionRevealTarget}
+            changedDirsSignal={changedDirsSignal}
+            activeFilePath={sectionActiveFilePath}
+            rootPageInfo={rootPageInfo}
+            sparseCheckoutActive={sparseCheckoutActive}
           />
         </div>
       )}
@@ -289,8 +464,10 @@ function MultiRepoFileTreeSection({
  */
 function DockviewFileTreePanel(_props: IDockviewPanelProps) {
   const { t } = useTranslation(['panels', 'common']);
+  const queryClient = useQueryClient();
   const {
     rootPath,
+    selectedFilePath,
     revealTarget,
     setRootPath,
     setSelectedFilePath,
@@ -298,13 +475,20 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
   } = useFileTreeStore(
     useShallow((state) => ({
       rootPath: state.rootPath,
+      selectedFilePath: state.selectedFilePath,
       revealTarget: state.revealTarget,
       setRootPath: state.setRootPath,
       setSelectedFilePath: state.setSelectedFilePath,
       setDiffFilePath: state.setDiffFilePath,
     }))
   );
-  const { openFilePreview, renameFilePreviews } = usePanelActions();
+  const panelActions = usePanelActions();
+  const panelActionsContext = useOptionalPanelActionsContext();
+  const { openFilePreview, renameFilePreviews } = panelActions;
+  const openTerminalEditorTab =
+    (panelActions as Partial<PanelActions>).openTerminalEditorTab ??
+    panelActionsContext?.openTerminalEditorTab;
+
   const { projectId, project } = useProject();
   const { data: repos } = useProjectRepos(projectId);
   const projectFolderPath =
@@ -332,10 +516,19 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
   const [gitignoredDirectories, setGitignoredDirectories] = useState<
     Set<string>
   >(new Set());
+  const [rootPageInfo, setRootPageInfo] =
+    useState<FileTreeDirectoryPageInfo | null>(null);
+  const [sparseCheckoutActive, setSparseCheckoutActive] = useState(false);
+  const [changedDirsSignal, setChangedDirsSignal] =
+    useState<FileTreeChangedDirsSignal | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const loadRequestIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
+  const watcherTimerRef = useRef<number | null>(null);
+  const pendingChangedDirsRef = useRef<Set<string>>(new Set());
+  const pendingTruncatedRef = useRef(false);
+  const changedDirsSeqRef = useRef(0);
 
   const workspaceContainerRef = workspace?.container_ref ?? null;
   const workspaceUsesWorktree = workspace?.use_worktree ?? false;
@@ -377,8 +570,9 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     () =>
       orderedWorkspaceRepos.find((repo) => repo.is_primary)?.id ??
       orderedWorkspaceRepos[0]?.id ??
+      (repos?.[0] as { id?: string } | undefined)?.id ??
       null,
-    [orderedWorkspaceRepos]
+    [orderedWorkspaceRepos, repos]
   );
   const [expandedRepoIds, setExpandedRepoIds] = useState<Set<string>>(() =>
     primaryRepoId ? new Set([primaryRepoId]) : new Set()
@@ -499,6 +693,9 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     setDirectories([]);
     setGitignoredFiles(new Set());
     setGitignoredDirectories(new Set());
+    setRootPageInfo(null);
+    setSparseCheckoutActive(false);
+    setChangedDirsSignal(null);
     loadRequestIdRef.current += 1;
   }, [projectId, setDiffFilePath, setRootPath, setSelectedFilePath]);
 
@@ -605,6 +802,8 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       setGitignoredDirectories(
         new Set(resolvedResponse.gitignored_directories)
       );
+      setRootPageInfo(extractRootPageInfo(resolvedResponse));
+      setSparseCheckoutActive(Boolean(resolvedResponse.sparse_checkout_active));
       return true;
     } catch {
       if (requestId !== loadRequestIdRef.current) {
@@ -614,6 +813,8 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       setDirectories([]);
       setGitignoredFiles(new Set());
       setGitignoredDirectories(new Set());
+      setRootPageInfo(null);
+      setSparseCheckoutActive(false);
       return true;
     } finally {
       if (requestId === loadRequestIdRef.current) {
@@ -635,6 +836,13 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     }
   }, [loadRootChildren]);
 
+  const invalidateGitQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['workspaceRepoStatuses'] });
+    void queryClient.invalidateQueries({ queryKey: ['gitStatus'] });
+    void queryClient.invalidateQueries({ queryKey: ['workspaceGitStatus'] });
+    void queryClient.invalidateQueries({ queryKey: ['repoGitStatus'] });
+  }, [queryClient]);
+
   useEffect(() => {
     if (isMultiRepoWorktree) return;
     void loadRootChildren();
@@ -645,7 +853,9 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       return;
     }
 
-    const scheduleRefresh = () => {
+    const pendingDirs = pendingChangedDirsRef.current;
+
+    const scheduleFullRefresh = () => {
       if (refreshTimerRef.current !== null) {
         return;
       }
@@ -655,33 +865,74 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       }, 120);
     };
 
+    const flushPendingWatcherChanges = () => {
+      watcherTimerRef.current = null;
+      const dirs = Array.from(pendingDirs);
+      const truncated = pendingTruncatedRef.current;
+      pendingDirs.clear();
+      pendingTruncatedRef.current = false;
+
+      if (!truncated && dirs.length === 0) {
+        return;
+      }
+
+      if (truncated || dirs.includes('')) {
+        void loadRootChildren();
+      }
+
+      const nextId = changedDirsSeqRef.current + 1;
+      changedDirsSeqRef.current = nextId;
+      setChangedDirsSignal({ id: nextId, dirs, truncated });
+    };
+
+    const handleFileTreeChange = (change: FileTreeChange) => {
+      const truncated = accumulateWatcherChange(change, pendingDirs);
+      if (truncated) {
+        pendingTruncatedRef.current = true;
+      }
+      if (watcherTimerRef.current !== null) {
+        return;
+      }
+      watcherTimerRef.current = window.setTimeout(
+        flushPendingWatcherChanges,
+        120
+      );
+    };
+
     const handleWindowFocus = () => {
-      scheduleRefresh();
+      scheduleFullRefresh();
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        scheduleRefresh();
+        scheduleFullRefresh();
       }
     };
 
-    const unsubscribe = subscribeFileTreeChanges(rootPath, () => {
-      scheduleRefresh();
-    });
+    const unsubscribe = subscribeFileTreeChanges(
+      rootPath,
+      handleFileTreeChange
+    );
 
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       unsubscribe();
+      pendingDirs.clear();
+      pendingTruncatedRef.current = false;
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (refreshTimerRef.current !== null) {
         window.clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
+      if (watcherTimerRef.current !== null) {
+        window.clearTimeout(watcherTimerRef.current);
+        watcherTimerRef.current = null;
+      }
     };
-  }, [isMultiRepoWorktree, refreshFileTree, rootPath]);
+  }, [isMultiRepoWorktree, loadRootChildren, refreshFileTree, rootPath]);
 
   const handleOpenFileForRoot = useCallback(
     (
@@ -709,6 +960,19 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     [renameFilePreviews]
   );
 
+  const handleOpenInTerminalForRoot = useMemo(() => {
+    if (!openTerminalEditorTab) {
+      return undefined;
+    }
+    return (targetRootPath: string, relativePath: string) => {
+      const trimmed = relativePath.trim();
+      const cwd = trimmed
+        ? resolveFileTreeAbsolutePath(targetRootPath, trimmed)
+        : targetRootPath;
+      openTerminalEditorTab(undefined, { cwd });
+    };
+  }, [openTerminalEditorTab]);
+
   const handleToggleRepoSection = useCallback((repoId: string) => {
     setExpandedRepoIds((prev) => {
       const next = new Set(prev);
@@ -728,6 +992,119 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     },
     [handleOpenFileForRoot, rootPath]
   );
+
+  const handleOpenInTerminal = useMemo(() => {
+    if (!handleOpenInTerminalForRoot || !rootPath) {
+      return undefined;
+    }
+    return (relativePath: string) =>
+      handleOpenInTerminalForRoot(rootPath, relativePath);
+  }, [handleOpenInTerminalForRoot, rootPath]);
+
+  const handleGitStageFile = useMemo(() => {
+    if (!primaryRepoId || manualRootPath) {
+      return undefined;
+    }
+    const useAttemptApi =
+      Boolean(activeWorktreeId) &&
+      workspaceBelongsToCurrentProject &&
+      typeof attemptsApi?.stageFile === 'function';
+    const useRepoApi = typeof repoApi?.stageFile === 'function';
+    if (!useAttemptApi && !useRepoApi) {
+      return undefined;
+    }
+    return async (relativePath: string) => {
+      if (useAttemptApi && activeWorktreeId) {
+        await attemptsApi.stageFile(
+          activeWorktreeId,
+          primaryRepoId,
+          relativePath
+        );
+      } else if (useRepoApi) {
+        await repoApi.stageFile(primaryRepoId, relativePath, rootPath);
+      }
+      invalidateGitQueries();
+      await refreshFileTree();
+    };
+  }, [
+    activeWorktreeId,
+    invalidateGitQueries,
+    manualRootPath,
+    primaryRepoId,
+    refreshFileTree,
+    rootPath,
+    workspaceBelongsToCurrentProject,
+  ]);
+
+  const handleGitUnstageFile = useMemo(() => {
+    if (!primaryRepoId || manualRootPath) {
+      return undefined;
+    }
+    const useAttemptApi =
+      Boolean(activeWorktreeId) &&
+      workspaceBelongsToCurrentProject &&
+      typeof attemptsApi?.unstageFile === 'function';
+    const useRepoApi = typeof repoApi?.unstageFile === 'function';
+    if (!useAttemptApi && !useRepoApi) {
+      return undefined;
+    }
+    return async (relativePath: string) => {
+      if (useAttemptApi && activeWorktreeId) {
+        await attemptsApi.unstageFile(
+          activeWorktreeId,
+          primaryRepoId,
+          relativePath
+        );
+      } else if (useRepoApi) {
+        await repoApi.unstageFile(primaryRepoId, relativePath, rootPath);
+      }
+      invalidateGitQueries();
+      await refreshFileTree();
+    };
+  }, [
+    activeWorktreeId,
+    invalidateGitQueries,
+    manualRootPath,
+    primaryRepoId,
+    refreshFileTree,
+    rootPath,
+    workspaceBelongsToCurrentProject,
+  ]);
+
+  const handleGitDiscardFile = useMemo(() => {
+    if (!primaryRepoId || manualRootPath) {
+      return undefined;
+    }
+    const useAttemptApi =
+      Boolean(activeWorktreeId) &&
+      workspaceBelongsToCurrentProject &&
+      typeof attemptsApi?.revertFile === 'function';
+    const useRepoApi = typeof repoApi?.revertFile === 'function';
+    if (!useAttemptApi && !useRepoApi) {
+      return undefined;
+    }
+    return async (relativePath: string) => {
+      if (useAttemptApi && activeWorktreeId) {
+        await attemptsApi.revertFile(
+          activeWorktreeId,
+          primaryRepoId,
+          relativePath
+        );
+      } else if (useRepoApi) {
+        await repoApi.revertFile(primaryRepoId, relativePath, rootPath);
+      }
+      invalidateGitQueries();
+      await refreshFileTree();
+    };
+  }, [
+    activeWorktreeId,
+    invalidateGitQueries,
+    manualRootPath,
+    primaryRepoId,
+    refreshFileTree,
+    rootPath,
+    workspaceBelongsToCurrentProject,
+  ]);
 
   const handlePickFolder = useCallback(async () => {
     try {
@@ -809,6 +1186,13 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     };
   }, [revealTarget, rootPath]);
 
+  const relativeActiveFilePath = useMemo(() => {
+    if (!rootPath || !selectedFilePath) {
+      return null;
+    }
+    return deriveRelativeFileTreePath(rootPath, selectedFilePath);
+  }, [rootPath, selectedFilePath]);
+
   // Multi-repo worktree: collapsible member roots (primary expanded by default, secondary collapsed)
   if (isMultiRepoWorktree) {
     return (
@@ -823,10 +1207,16 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
             repo={repo}
             branch={branchByRepoId.get(repo.id) ?? workspace?.branch ?? null}
             expanded={expandedRepoIds.has(repo.id)}
+            activeWorktreeId={
+              workspaceBelongsToCurrentProject ? activeWorktreeId : null
+            }
+            selectedFilePath={selectedFilePath}
             onToggle={() => handleToggleRepoSection(repo.id)}
             onOpenFileForRoot={handleOpenFileForRoot}
             onRenameForRoot={handleRenameForRoot}
             onOpenInExternalEditor={handleOpenInExternalEditor}
+            onOpenInTerminalForRoot={handleOpenInTerminalForRoot}
+            onInvalidateGitQueries={invalidateGitQueries}
             revealTarget={revealTarget}
           />
         ))}
@@ -870,11 +1260,20 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
         gitignoredFiles={gitignoredFiles}
         gitignoredDirectories={gitignoredDirectories}
         onRefreshFiles={refreshFileTree}
+        onRefreshRoot={NOOP_REFRESH_ROOT}
         onRenamePath={handleRenamePath}
         onOpenInExternalEditor={handleOpenInExternalEditor}
+        onOpenInTerminal={handleOpenInTerminal}
+        onGitStageFile={handleGitStageFile}
+        onGitUnstageFile={handleGitUnstageFile}
+        onGitDiscardFile={handleGitDiscardFile}
         refreshToken={refreshToken}
         lazyLoadAllDirectories
         revealTarget={relativeRevealTarget}
+        changedDirsSignal={changedDirsSignal}
+        activeFilePath={relativeActiveFilePath}
+        rootPageInfo={rootPageInfo}
+        sparseCheckoutActive={sparseCheckoutActive}
       />
     </div>
   );

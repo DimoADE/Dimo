@@ -63,6 +63,10 @@ pub enum FilesystemWatcherError {
     InvalidPath(String),
 }
 
+#[path = "filesystem_watcher_changed_dirs.rs"]
+mod changed_dirs;
+pub use changed_dirs::{MAX_CHANGED_DIRS, collect_changed_dirs};
+
 fn canonicalize_lossy(path: &Path) -> PathBuf {
     let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     utils::path::normalize_windows_extended_path_prefix(resolved)

@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { Input } from '@/components/ui/input';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { AlertCircle } from 'lucide-react';
 
 type FileTreeNameInputProps = {
   label: string;
@@ -7,6 +7,9 @@ type FileTreeNameInputProps = {
   placeholder?: string;
   selectName?: boolean;
   error?: string | null;
+  depth?: number;
+  icon?: ReactNode;
+  nestedPathBadge?: string | null;
   onChange: (value: string) => void;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
@@ -18,6 +21,9 @@ export function FileTreeNameInput({
   placeholder,
   selectName = false,
   error,
+  depth = 1,
+  icon,
+  nestedPathBadge,
   onChange,
   onConfirm,
   onCancel,
@@ -79,60 +85,94 @@ export function FileTreeNameInput({
 
   return (
     <div
-      className="flex min-w-0 flex-1 flex-col gap-1"
+      className="file-tree-inline-new-wrap"
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      <Input
-        ref={inputRef}
-        className="file-tree-name-input min-w-0"
-        aria-label={label}
-        aria-invalid={Boolean(error)}
-        aria-describedby={error ? errorId : undefined}
-        value={value}
-        placeholder={placeholder}
-        disabled={isSubmitting}
-        onChange={(event) => {
-          mountGuardActiveRef.current = false;
-          onChange(event.target.value);
-        }}
-        onKeyDownCapture={(event) => {
-          mountGuardActiveRef.current = false;
-          if (event.nativeEvent.isComposing || event.keyCode === 229) {
-            event.stopPropagation();
-            return;
-          }
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            event.stopPropagation();
-            cancelledRef.current = true;
-            onCancel();
-          } else if (event.key === 'Enter') {
-            event.preventDefault();
-            event.stopPropagation();
-            void confirm();
-          }
-        }}
-        onBlur={() => {
-          if (
-            mountGuardActiveRef.current ||
-            submittingRef.current ||
-            cancelledRef.current
-          ) {
-            return;
-          }
-          if (value.trim()) {
-            void confirm();
-          } else {
-            onCancel();
-          }
-        }}
-      />
+      <div
+        className="file-tree-row file-tree-inline-new-row"
+        style={{ paddingLeft: `${depth * 10}px` }}
+      >
+        <span className="file-tree-spacer" aria-hidden />
+        {icon ? (
+          <span className="file-tree-icon" aria-hidden>
+            {icon}
+          </span>
+        ) : null}
+        <div
+          className={`file-tree-name-field${error ? ' is-invalid' : ''}`}
+          data-invalid={error ? 'true' : undefined}
+        >
+          <input
+            ref={inputRef}
+            type="text"
+            className="file-tree-name-input"
+            aria-label={label}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? errorId : undefined}
+            value={value}
+            placeholder={placeholder}
+            disabled={isSubmitting}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(event) => {
+              mountGuardActiveRef.current = false;
+              onChange(event.target.value);
+            }}
+            onKeyDownCapture={(event) => {
+              mountGuardActiveRef.current = false;
+              if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                event.stopPropagation();
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelledRef.current = true;
+                onCancel();
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                event.stopPropagation();
+                void confirm();
+              }
+            }}
+            onBlur={() => {
+              if (
+                mountGuardActiveRef.current ||
+                submittingRef.current ||
+                cancelledRef.current
+              ) {
+                return;
+              }
+              if (value.trim()) {
+                void confirm();
+              } else {
+                onCancel();
+              }
+            }}
+          />
+          {nestedPathBadge ? (
+            <span className="file-tree-name-nested-badge">
+              {nestedPathBadge}
+            </span>
+          ) : null}
+        </div>
+      </div>
       {error ? (
-        <span id={errorId} role="alert" className="text-xs text-destructive">
-          {error}
-        </span>
+        <div
+          id={errorId}
+          role="alert"
+          className="file-tree-inline-error"
+          style={{ marginLeft: `${depth * 10 + 42}px` }}
+        >
+          <AlertCircle
+            size={12}
+            className="file-tree-inline-error-icon"
+            aria-hidden
+          />
+          <span>{error}</span>
+        </div>
       ) : null}
     </div>
   );

@@ -138,14 +138,26 @@ export function FileTreePortals({
       {dragOverlay
         ? createPortal(
             <div
-              className="pointer-events-none fixed left-0 top-0 z-[10060] rounded-md border border-border/80 bg-popover px-2 py-1 text-xs text-popover-foreground shadow-xl"
+              className="pointer-events-none fixed left-0 top-0 z-[10060] flex items-center gap-1.5 rounded-md border border-border/80 bg-popover px-2 py-1 text-xs text-popover-foreground shadow-xl"
               style={{
                 transform: `translate3d(${dragOverlay.x + 12}px, ${dragOverlay.y + 12}px, 0)`,
                 willChange: 'transform',
               }}
             >
-              {dragOverlay.payload.kind === 'directory' ? 'Folder: ' : 'File: '}
-              {dragOverlay.payload.fileName}
+              <span>
+                {dragOverlay.payload.kind === 'directory'
+                  ? 'Folder: '
+                  : 'File: '}
+                {dragOverlay.payload.fileName}
+              </span>
+              {dragOverlay.itemCount && dragOverlay.itemCount > 1 ? (
+                <span
+                  className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground"
+                  data-testid="file-tree-drag-count-badge"
+                >
+                  +{dragOverlay.itemCount - 1}
+                </span>
+              ) : null}
             </div>,
             document.body
           )

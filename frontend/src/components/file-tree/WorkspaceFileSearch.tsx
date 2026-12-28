@@ -10,9 +10,12 @@ import { useTranslation } from 'react-i18next';
 import {
   CaseSensitive,
   ChevronRight,
+  Filter,
+  Folder,
   MoreVertical,
   Regex,
   WholeWord,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
@@ -34,6 +37,12 @@ export interface WorkspaceTextSearchController {
   setMode: (mode: WorkspaceSearchMode) => void;
   query: string;
   setQuery: (value: string) => void;
+  scopeFolder: string | null;
+  setScopeFolder: (folder: string | null) => void;
+  includePattern: string;
+  setIncludePattern: (value: string) => void;
+  excludePattern: string;
+  setExcludePattern: (value: string) => void;
   caseSensitive: boolean;
   setCaseSensitive: (value: boolean) => void;
   wholeWord: boolean;
@@ -46,6 +55,113 @@ export interface WorkspaceTextSearchController {
   isSearchMode: boolean;
   expandedFiles: Set<string>;
   toggleExpanded: (path: string) => void;
+}
+
+export function normalizeScopeFolder(
+  folder: string | null | undefined
+): string | null {
+  if (!folder) return null;
+  const normalized = folder
+    .replace(/\\/g, '/')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
+  return normalized.length > 0 ? normalized : null;
+}
+
+function splitPatternList(patternInput: string): string[] {
+  return patternInput
+    .split(/[,\n]/)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+}
+
+export function buildScopedIncludePattern(
+  scopeFolder: string | null | undefined,
+  includePattern: string
+): string | undefined {
+  const scope = normalizeScopeFolder(scopeFolder);
+  const customPatterns = splitPatternList(includePattern);
+
+  if (!scope) {
+    return customPatterns.length > 0 ? customPatterns.join(', ') : undefined;
+  }
+
+  if (customPatterns.length === 0) {
+    return `${scope}/**`;
+  }
+
+  const combined: string[] = [];
+  for (const rawSegment of customPatterns) {
+    const normalized = rawSegment
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    if (!normalized) continue;
+    if (normalized === scope || normalized.startsWith(`${scope}/`)) {
+      combined.push(normalized);
+    } else if (!normalized.includes('/')) {
+      combined.push(`${scope}/${normalized}`, `${scope}/**/${normalized}`);
+    } else if (normalized.startsWith('**/')) {
+      const rest = normalized.slice(3);
+      if (rest) {
+        combined.push(`${scope}/${rest}`, `${scope}/${normalized}`);
+      } else {
+        combined.push(`${scope}/**`);
+      }
+    } else {
+      combined.push(`${scope}/${normalized}`);
+    }
+  }
+
+  return combined.length > 0 ? combined.join(', ') : `${scope}/**`;
+}
+
+function globSegmentToRegex(pattern: string): RegExp {
+  let regexSource = '^';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        regexSource += '.*';
+        i += 1;
+      } else {
+        regexSource += '[^/]*';
+      }
+    } else if (ch === '?') {
+      regexSource += '[^/]';
+    } else if (/[.+()|^${}[\]\\]/.test(ch)) {
+      regexSource += `\\${ch}`;
+    } else {
+      regexSource += ch;
+    }
+  }
+  regexSource += '$';
+  return new RegExp(regexSource, 'i');
+}
+
+function matchesFilterPatterns(
+  filePath: string,
+  patternInput: string
+): boolean {
+  const segments = splitPatternList(patternInput);
+  if (segments.length === 0) return false;
+  const normalizedPath = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const lowerPath = normalizedPath.toLowerCase();
+  const baseName = normalizedPath.split('/').pop() ?? normalizedPath;
+
+  return segments.some((rawSegment) => {
+    const normalized = rawSegment
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    if (!normalized) return false;
+    if (normalized.includes('*') || normalized.includes('?')) {
+      const regex = globSegmentToRegex(normalized);
+      if (!normalized.includes('/')) {
+        return regex.test(baseName) || regex.test(normalizedPath);
+      }
+      return regex.test(normalizedPath);
+    }
+    return lowerPath.includes(normalized.toLowerCase());
+  });
 }
 
 function collectFilesFromTreeEntries(
@@ -123,6 +239,9 @@ export function useWorkspaceTextSearch(
 ): WorkspaceTextSearchController {
   const [mode, setMode] = useState<WorkspaceSearchMode>('content');
   const [query, setQuery] = useState('');
+  const [scopeFolder, setScopeFolderState] = useState<string | null>(null);
+  const [includePattern, setIncludePattern] = useState('');
+  const [excludePattern, setExcludePattern] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const [isRegex, setIsRegex] = useState(false);
@@ -139,12 +258,21 @@ export function useWorkspaceTextSearch(
   const fallbackFilesRef = useRef<readonly string[]>(fallbackFiles);
   fallbackFilesRef.current = fallbackFiles;
 
+  const setScopeFolder = useCallback((folder: string | null) => {
+    setScopeFolderState(normalizeScopeFolder(folder));
+  }, []);
+
   const liveQuery = query.trim();
   const deferredQuery = useDeferredValue(liveQuery);
+  const deferredIncludePattern = useDeferredValue(includePattern.trim());
+  const deferredExcludePattern = useDeferredValue(excludePattern.trim());
   const isSearchMode = liveQuery.length > 0;
 
   useEffect(() => {
     setQuery('');
+    setScopeFolderState(null);
+    setIncludePattern('');
+    setExcludePattern('');
     setCaseSensitive(false);
     setWholeWord(false);
     setIsRegex(false);
@@ -185,7 +313,28 @@ export function useWorkspaceTextSearch(
         const allFiles = Array.from(
           new Set([...fallbackFilesRef.current, ...treeFiles])
         ).sort((a, b) => a.localeCompare(b));
-        const matched = allFiles.filter((filePath) => matcher.test(filePath));
+        const matched = allFiles.filter((filePath) => {
+          if (
+            scopeFolder &&
+            filePath !== scopeFolder &&
+            !filePath.startsWith(`${scopeFolder}/`)
+          ) {
+            return false;
+          }
+          if (
+            deferredIncludePattern &&
+            !matchesFilterPatterns(filePath, deferredIncludePattern)
+          ) {
+            return false;
+          }
+          if (
+            deferredExcludePattern &&
+            matchesFilterPatterns(filePath, deferredExcludePattern)
+          ) {
+            return false;
+          }
+          return matcher.test(filePath);
+        });
         const truncated = matched.length > MAX_FILENAME_SEARCH_RESULTS;
         const visibleFiles = truncated
           ? matched.slice(0, MAX_FILENAME_SEARCH_RESULTS)
@@ -238,12 +387,24 @@ export function useWorkspaceTextSearch(
     setIsLoading(true);
     setError(null);
 
+    const effectiveIncludePattern = buildScopedIncludePattern(
+      scopeFolder,
+      deferredIncludePattern
+    );
+    const effectiveExcludePattern = deferredExcludePattern || undefined;
+
     fileTreeApi
       .searchText(rootPath, {
         query: deferredQuery,
         case_sensitive: caseSensitive,
         whole_word: wholeWord,
         is_regex: isRegex,
+        ...(effectiveIncludePattern
+          ? { include_pattern: effectiveIncludePattern }
+          : {}),
+        ...(effectiveExcludePattern
+          ? { exclude_pattern: effectiveExcludePattern }
+          : {}),
       })
       .then((response) => {
         if (cancelled) return;
@@ -264,11 +425,14 @@ export function useWorkspaceTextSearch(
     };
   }, [
     caseSensitive,
-    isRegex,
+    deferredExcludePattern,
+    deferredIncludePattern,
     deferredQuery,
+    isRegex,
     isSearchMode,
     mode,
     rootPath,
+    scopeFolder,
     wholeWord,
   ]);
 
@@ -286,6 +450,12 @@ export function useWorkspaceTextSearch(
     setMode,
     query,
     setQuery,
+    scopeFolder,
+    setScopeFolder,
+    includePattern,
+    setIncludePattern,
+    excludePattern,
+    setExcludePattern,
     caseSensitive,
     setCaseSensitive,
     wholeWord,
@@ -328,10 +498,17 @@ export function WorkspaceFileSearchField({
   const { t } = useTranslation('panels');
   const { openSurfaceMenu } = useAppContextMenu();
   const inputRef = useRef<HTMLInputElement>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const placeholder =
     search.mode === 'filename'
       ? t('searchPanel.searchFileNamePlaceholder')
       : t('searchPanel.searchPlaceholder');
+
+  const hasPatternFilters = Boolean(
+    search.includePattern.trim() || search.excludePattern.trim()
+  );
+  const showFilterRow = filtersOpen || hasPatternFilters;
+  const hasExtras = Boolean(search.scopeFolder) || showFilterRow;
 
   useEffect(() => {
     if (focusNonce === 0) return;
@@ -365,34 +542,108 @@ export function WorkspaceFileSearchField({
         iconNode: <SearchOptionIcon icon={Regex} active={search.isRegex} />,
         onSelect: () => search.setIsRegex(!search.isRegex),
       },
+      {
+        id: 'file-filters',
+        label: t('fileTreeMenu.toggleSearchFilters'),
+        iconNode: (
+          <SearchOptionIcon
+            icon={Filter}
+            active={showFilterRow || hasPatternFilters}
+          />
+        ),
+        onSelect: () => setFiltersOpen((prev) => !prev),
+      },
     ]);
   };
 
   return (
-    <div className="file-tree-search-field">
-      <TextInput
-        ref={inputRef}
-        className="file-tree-search-input"
-        label={placeholder}
-        isLabelHidden
-        size="sm"
-        placeholder={placeholder}
-        value={search.query}
-        onChange={search.setQuery}
-        hasAutoFocus={autoFocus}
-        hasClear
-        startIcon={<Icon icon="search" size="sm" />}
-      />
-      <Button
-        className="file-tree-search-options"
-        label={t('searchPanel.searchOptions')}
-        variant="ghost"
-        size="sm"
-        isIconOnly
-        icon={<MoreVertical size={14} />}
-        aria-haspopup="menu"
-        onClick={openOptionsMenu}
-      />
+    <div className="relative flex w-full min-w-0 flex-col">
+      <div className="file-tree-search-field">
+        <TextInput
+          ref={inputRef}
+          className="file-tree-search-input"
+          label={placeholder}
+          isLabelHidden
+          size="sm"
+          placeholder={placeholder}
+          value={search.query}
+          onChange={search.setQuery}
+          hasAutoFocus={autoFocus}
+          hasClear
+          startIcon={<Icon icon="search" size="sm" />}
+        />
+        <Button
+          className="file-tree-search-options"
+          label={t('searchPanel.searchOptions')}
+          variant="ghost"
+          size="sm"
+          isIconOnly
+          icon={<MoreVertical size={14} />}
+          aria-haspopup="menu"
+          onClick={openOptionsMenu}
+        />
+      </div>
+      {hasExtras ? (
+        <div
+          className="file-tree-search-extras absolute left-0 right-0 top-[calc(100%+2px)] z-20 flex flex-col gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-card-strong)] px-1.5 py-1 shadow-sm"
+          data-file-tree-search-chrome=""
+        >
+          {search.scopeFolder ? (
+            <div
+              className="flex min-w-0 items-center"
+              data-testid="search-scope-chip"
+            >
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 text-[11px] text-foreground">
+                <Folder
+                  className="h-3 w-3 shrink-0 text-muted-foreground"
+                  aria-hidden
+                />
+                <span className="truncate" title={search.scopeFolder}>
+                  {t('fileTreeMenu.searchInFolderScope', {
+                    folder: search.scopeFolder,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                  aria-label={t('fileTreeMenu.clearSearchScope')}
+                  title={t('fileTreeMenu.clearSearchScope')}
+                  onClick={() => search.setScopeFolder(null)}
+                >
+                  <X className="h-2.5 w-2.5" aria-hidden />
+                </button>
+              </span>
+            </div>
+          ) : null}
+          {showFilterRow ? (
+            <div
+              className="flex flex-col gap-1"
+              data-testid="search-filter-inputs"
+            >
+              <input
+                type="text"
+                className="file-tree-search-details-input h-6 w-full px-1.5 text-[11px]"
+                value={search.includePattern}
+                onChange={(event) =>
+                  search.setIncludePattern(event.target.value)
+                }
+                placeholder={t('fileTreeMenu.includePatternPlaceholder')}
+                aria-label={t('fileTreeMenu.includePatternPlaceholder')}
+              />
+              <input
+                type="text"
+                className="file-tree-search-details-input h-6 w-full px-1.5 text-[11px]"
+                value={search.excludePattern}
+                onChange={(event) =>
+                  search.setExcludePattern(event.target.value)
+                }
+                placeholder={t('fileTreeMenu.excludePatternPlaceholder')}
+                aria-label={t('fileTreeMenu.excludePatternPlaceholder')}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -8,14 +8,23 @@ import {
 import type { MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AtSign,
+  Check,
+  ChevronsDownUp,
   Copy,
+  Download,
   ExternalLink,
   FileCode,
   FilePlus,
   FileSearch,
+  FileText,
   FolderPlus,
+  Minus,
   Plus,
   Search,
+  SquareTerminal,
+  Trash2,
+  Undo2,
 } from 'lucide-react';
 import type { EditorType } from 'shared/types';
 import { IdeIcon, getIdeName } from '@/components/ide/IdeIcon';
@@ -48,7 +57,10 @@ export interface UseFileTreeMenusOptions {
   nodes: FileTreeNode[];
   showCollapseAll: boolean;
   toggleAllFolders: () => void;
-  openFileSearch: (mode: WorkspaceSearchMode) => void;
+  openFileSearch: (
+    mode: WorkspaceSearchMode,
+    options?: { scopeFolder?: string | null; initialQuery?: string }
+  ) => void;
   openNewFilePrompt: (parentFolder: string) => void;
   openNewFolderPrompt: (parentFolder: string) => void;
   openRenamePrompt: (path: string, isFolder: boolean) => void;
@@ -58,6 +70,29 @@ export interface UseFileTreeMenusOptions {
   openInConfiguredExternalViewer: (relativePath: string) => Promise<void>;
   duplicateItem: (relativePath: string) => Promise<void>;
   trashItem: (relativePath: string, isFolder: boolean) => Promise<void>;
+  selectedPaths?: ReadonlySet<string>;
+  expandedFolders?: ReadonlySet<string>;
+  gitStatusMap?: ReadonlyMap<string, string>;
+  compactFolders?: boolean;
+  showHiddenFiles?: boolean;
+  autoReveal?: boolean;
+  showDownloadAction?: boolean;
+  onToggleCompactFolders?: () => void;
+  onToggleHiddenFiles?: () => void;
+  onToggleAutoReveal?: () => void;
+  onCollapseFolderSubtree?: (folderPath: string) => void;
+  onOpenInTerminal?: (relativePath: string) => void;
+  onDownloadFile?: (relativePath: string) => Promise<void>;
+  onCopyFile?: (relativePath: string) => Promise<void>;
+  onTrashSelected?: (paths: string[]) => Promise<void>;
+  onCopySelectedPaths?: (
+    paths: string[],
+    mode: 'absolute' | 'relative'
+  ) => Promise<void>;
+  onReferenceSelectedToChat?: (paths: string[]) => void;
+  onGitStageFile?: (relativePath: string) => Promise<void>;
+  onGitUnstageFile?: (relativePath: string) => Promise<void>;
+  onGitDiscardFile?: (relativePath: string) => Promise<void>;
 }
 
 export function useFileTreeMenus({
@@ -78,9 +113,30 @@ export function useFileTreeMenus({
   openInConfiguredExternalViewer,
   duplicateItem,
   trashItem,
+  selectedPaths,
+  expandedFolders,
+  gitStatusMap,
+  compactFolders,
+  showHiddenFiles,
+  autoReveal,
+  showDownloadAction,
+  onToggleCompactFolders,
+  onToggleHiddenFiles,
+  onToggleAutoReveal,
+  onCollapseFolderSubtree,
+  onOpenInTerminal,
+  onDownloadFile,
+  onCopyFile,
+  onTrashSelected,
+  onCopySelectedPaths,
+  onReferenceSelectedToChat,
+  onGitStageFile,
+  onGitUnstageFile,
+  onGitDiscardFile,
 }: UseFileTreeMenusOptions) {
   const { t } = useTranslation(['panels', 'common']);
   const localDesktopHost = useLocalDesktopHost();
+  const effectiveShowDownload = showDownloadAction ?? !localDesktopHost;
 
   const [contextMenu, setContextMenu] =
     useState<FileTreeContextMenuState | null>(null);
@@ -151,7 +207,7 @@ export function useFileTreeMenus({
   const moreMenuTargetPath = selectedNodePath ?? '';
 
   const moreMenuItems = useMemo<ProductContextMenuItem[]>(() => {
-    return [
+    const items: ProductContextMenuItem[] = [
       {
         id: 'more-new',
         type: 'submenu',
@@ -244,22 +300,136 @@ export function useFileTreeMenus({
         ],
       },
     ];
+
+    const viewToggleItems: ProductContextMenuItem[] = [];
+    if (onToggleCompactFolders) {
+      viewToggleItems.push({
+        id: 'more-toggle-compact-folders',
+        label: t('fileTreeMenu.toggleCompactFolders'),
+        icon: compactFolders ? Check : undefined,
+        onSelect: onToggleCompactFolders,
+      });
+    }
+    if (onToggleHiddenFiles) {
+      viewToggleItems.push({
+        id: 'more-toggle-hidden-files',
+        label: t('fileTreeMenu.toggleHiddenFiles'),
+        icon: showHiddenFiles ? Check : undefined,
+        onSelect: onToggleHiddenFiles,
+      });
+    }
+    if (onToggleAutoReveal) {
+      viewToggleItems.push({
+        id: 'more-toggle-auto-reveal',
+        label: t('fileTreeMenu.toggleAutoReveal'),
+        icon: autoReveal ? Check : undefined,
+        onSelect: onToggleAutoReveal,
+      });
+    }
+
+    if (viewToggleItems.length > 0) {
+      items.push(
+        {
+          id: 'more-view-sep',
+          type: 'separator',
+        },
+        ...viewToggleItems
+      );
+    }
+
+    return items;
   }, [
+    autoReveal,
+    compactFolders,
     configuredEditorType,
     copyAbsolutePath,
     copyRelativePath,
     externalEditorLabel,
     moreMenuTargetPath,
+    onToggleAutoReveal,
+    onToggleCompactFolders,
+    onToggleHiddenFiles,
     openFileSearch,
     openInConfiguredExternalViewer,
     openNewFilePrompt,
     openNewFolderPrompt,
     selectedParentFolder,
+    showHiddenFiles,
     t,
   ]);
 
   const fileTreeContextMenuItems = useMemo<ProductContextMenuItem[]>(() => {
     if (!contextMenu) return [];
+
+    const effectiveMultiSelect = Boolean(
+      contextMenu.relativePath &&
+        selectedPaths &&
+        selectedPaths.size > 1 &&
+        selectedPaths.has(contextMenu.relativePath)
+    );
+
+    if (effectiveMultiSelect && selectedPaths) {
+      const batchPaths = Array.from(selectedPaths);
+      const count = batchPaths.length;
+      const items: ProductContextMenuItem[] = [];
+
+      if (onReferenceSelectedToChat) {
+        items.push({
+          id: 'reference-selected',
+          label: t('fileTreeMenu.referenceSelectedToChat', { count }),
+          icon: AtSign,
+          onSelect: () => {
+            onReferenceSelectedToChat(batchPaths);
+          },
+        });
+      }
+
+      items.push(
+        {
+          id: 'copy-paths',
+          label: t('fileTreeMenu.copyPaths'),
+          icon: Copy,
+          onSelect: () => {
+            if (onCopySelectedPaths) {
+              void onCopySelectedPaths(batchPaths, 'absolute');
+            } else {
+              void copyAbsolutePath(contextMenu.relativePath);
+            }
+          },
+        },
+        {
+          id: 'copy-relative-paths',
+          label: t('fileTreeMenu.copyRelativePaths'),
+          icon: Copy,
+          onSelect: () => {
+            if (onCopySelectedPaths) {
+              void onCopySelectedPaths(batchPaths, 'relative');
+            } else {
+              void copyRelativePath(contextMenu.relativePath);
+            }
+          },
+        },
+        {
+          id: 'delete-sep',
+          type: 'separator',
+        },
+        {
+          id: 'delete-selected',
+          label: t('fileTreeMenu.deleteSelected', { count }),
+          icon: Trash2,
+          danger: true,
+          onSelect: () => {
+            if (onTrashSelected) {
+              void onTrashSelected(batchPaths);
+            } else {
+              void trashItem(contextMenu.relativePath, contextMenu.isFolder);
+            }
+          },
+        }
+      );
+
+      return items;
+    }
 
     const items: ProductContextMenuItem[] = [
       {
@@ -314,6 +484,30 @@ export function useFileTreeMenus({
       );
     }
 
+    if (contextMenu.relativePath && contextMenu.isFolder) {
+      items.push({
+        id: 'find-in-folder',
+        label: t('fileTreeMenu.findInFolder'),
+        icon: Search,
+        onSelect: () => {
+          openFileSearch('content', { scopeFolder: contextMenu.relativePath });
+        },
+      });
+      if (
+        expandedFolders?.has(contextMenu.relativePath) &&
+        onCollapseFolderSubtree
+      ) {
+        items.push({
+          id: 'collapse-subtree',
+          label: t('fileTreeMenu.collapseSubtree'),
+          icon: ChevronsDownUp,
+          onSelect: () => {
+            onCollapseFolderSubtree(contextMenu.relativePath);
+          },
+        });
+      }
+    }
+
     const copyChildren: ProductContextMenuItem[] = [];
     if (contextMenu.relativePath && !contextMenu.isFolder) {
       copyChildren.push({
@@ -323,6 +517,16 @@ export function useFileTreeMenus({
           void duplicateItem(contextMenu.relativePath);
         },
       });
+      if (onCopyFile) {
+        copyChildren.push({
+          id: 'copy-file',
+          label: t('fileTreeMenu.copyFile'),
+          icon: FileText,
+          onSelect: () => {
+            void onCopyFile(contextMenu.relativePath);
+          },
+        });
+      }
     }
     copyChildren.push(
       {
@@ -348,6 +552,20 @@ export function useFileTreeMenus({
       children: copyChildren,
     });
 
+    if (onOpenInTerminal) {
+      const terminalPath = contextMenu.isFolder
+        ? contextMenu.relativePath
+        : contextMenuParentFolder;
+      items.push({
+        id: 'open-in-terminal',
+        label: t('fileTreeMenu.openInTerminal'),
+        icon: SquareTerminal,
+        onSelect: () => {
+          onOpenInTerminal(terminalPath);
+        },
+      });
+    }
+
     if (localDesktopHost) {
       items.push({
         id: 'open-in-file-manager',
@@ -359,6 +577,70 @@ export function useFileTreeMenus({
           );
         },
       });
+    }
+
+    if (
+      contextMenu.relativePath &&
+      !contextMenu.isFolder &&
+      onDownloadFile &&
+      effectiveShowDownload
+    ) {
+      items.push({
+        id: 'download-file',
+        label: t('fileTreeMenu.download'),
+        icon: Download,
+        onSelect: () => {
+          void onDownloadFile(contextMenu.relativePath);
+        },
+      });
+    }
+
+    const gitStatus =
+      contextMenu.relativePath && !contextMenu.isFolder
+        ? gitStatusMap?.get(contextMenu.relativePath)
+        : undefined;
+    if (gitStatus) {
+      const gitItems: ProductContextMenuItem[] = [];
+      if (onGitStageFile) {
+        gitItems.push({
+          id: 'git-stage',
+          label: t('fileTreeMenu.stageFile'),
+          icon: Plus,
+          onSelect: () => {
+            void onGitStageFile(contextMenu.relativePath);
+          },
+        });
+      }
+      if (onGitUnstageFile) {
+        gitItems.push({
+          id: 'git-unstage',
+          label: t('fileTreeMenu.unstageFile'),
+          icon: Minus,
+          onSelect: () => {
+            void onGitUnstageFile(contextMenu.relativePath);
+          },
+        });
+      }
+      if (onGitDiscardFile) {
+        gitItems.push({
+          id: 'git-discard',
+          label: t('fileTreeMenu.discardChanges'),
+          icon: Undo2,
+          danger: true,
+          onSelect: () => {
+            void onGitDiscardFile(contextMenu.relativePath);
+          },
+        });
+      }
+      if (gitItems.length > 0) {
+        items.push(
+          {
+            id: 'git-sep',
+            type: 'separator',
+          },
+          ...gitItems
+        );
+      }
     }
 
     if (contextMenu.relativePath) {
@@ -383,12 +665,27 @@ export function useFileTreeMenus({
     copyAbsolutePath,
     copyRelativePath,
     duplicateItem,
+    effectiveShowDownload,
+    expandedFolders,
+    gitStatusMap,
     localDesktopHost,
     nodes,
+    onCollapseFolderSubtree,
+    onCopyFile,
+    onCopySelectedPaths,
+    onDownloadFile,
+    onGitDiscardFile,
+    onGitStageFile,
+    onGitUnstageFile,
+    onOpenInTerminal,
+    onReferenceSelectedToChat,
+    onTrashSelected,
+    openFileSearch,
     openInFileManager,
     openNewFilePrompt,
     openNewFolderPrompt,
     openRenamePrompt,
+    selectedPaths,
     showCollapseAll,
     t,
     toggleAllFolders,

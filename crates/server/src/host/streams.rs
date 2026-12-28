@@ -72,6 +72,10 @@ struct FileTreeChangedPayload {
     /// previews for the ones it can render on its own.
     added_paths: Vec<String>,
     added_paths_truncated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    changed_dirs: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    changed_dirs_truncated: bool,
 }
 
 impl ServerApplicationDomains {
@@ -288,15 +292,32 @@ impl ServerApplicationDomains {
                             match result {
                                 Ok(events) if !events.is_empty() => {
                                     let root_for_collect = normalized_root.clone();
-                                    let Ok((added_paths, added_paths_truncated)) =
-                                        tokio::task::spawn_blocking(move || {
+                                    let Ok((
+                                        added_paths,
+                                        added_paths_truncated,
+                                        changed_dirs,
+                                        changed_dirs_truncated,
+                                    )) = tokio::task::spawn_blocking(move || {
+                                        let (added_paths, added_paths_truncated) =
                                             services::services::filesystem_watcher::collect_added_paths(
                                                 &events,
                                                 &root_for_collect,
                                                 services::services::filesystem_watcher::MAX_ADDED_PATHS,
-                                            )
-                                        })
-                                        .await
+                                            );
+                                        let (changed_dirs, changed_dirs_truncated) =
+                                            services::services::filesystem_watcher::collect_changed_dirs(
+                                                &events,
+                                                &root_for_collect,
+                                                services::services::filesystem_watcher::MAX_CHANGED_DIRS,
+                                            );
+                                        (
+                                            added_paths,
+                                            added_paths_truncated,
+                                            changed_dirs,
+                                            changed_dirs_truncated,
+                                        )
+                                    })
+                                    .await
                                     else {
                                         continue;
                                     };
@@ -306,6 +327,8 @@ impl ServerApplicationDomains {
                                             root_path: normalized_root_str.clone(),
                                             added_paths,
                                             added_paths_truncated,
+                                            changed_dirs,
+                                            changed_dirs_truncated,
                                         },
                                     );
                                 }

@@ -21,6 +21,8 @@ export interface FileTreeTopBarProps {
   hasFolders: boolean;
   showCollapseAll: boolean;
   moreMenuOpen: boolean;
+  sparseCheckoutActive?: boolean;
+  selectedCount?: number;
   onRefreshFiles?: () => void;
   onToggleAllFolders: () => void;
   onToggleMoreMenu: (anchor: FileTreeMenuAnchor) => void;
@@ -43,6 +45,8 @@ export function FileTreeTopBar({
   hasFolders,
   showCollapseAll,
   moreMenuOpen,
+  sparseCheckoutActive = false,
+  selectedCount = 0,
   onRefreshFiles,
   onToggleAllFolders,
   onToggleMoreMenu,
@@ -88,6 +92,27 @@ export function FileTreeTopBar({
             >
               <span className="file-tree-name">{workspaceRootLabel}</span>
             </button>
+            {sparseCheckoutActive ? (
+              <span
+                className="file-tree-root-badge"
+                title={t('fileTreeMenu.sparseCheckoutBadge')}
+              >
+                {t('fileTreeMenu.sparseCheckoutBadge')}
+              </span>
+            ) : null}
+            {selectedCount > 1 ? (
+              <span
+                className="file-tree-root-badge is-selection"
+                aria-label={t('fileTreeMenu.selectedCount', {
+                  count: selectedCount,
+                })}
+                title={t('fileTreeMenu.selectedCount', {
+                  count: selectedCount,
+                })}
+              >
+                {selectedCount}
+              </span>
+            ) : null}
           </div>
           <div className="file-tree-root-actions">
             <button

@@ -8,6 +8,10 @@ export interface FileTreeChange {
   added_paths?: string[] | null;
   /** Whether the host capped `added_paths` and dropped entries. */
   added_paths_truncated?: boolean | null;
+  /** Root-relative, forward-slashed directory paths whose contents changed. */
+  changed_dirs?: string[] | null;
+  /** Whether the host capped `changed_dirs` and dropped entries. */
+  changed_dirs_truncated?: boolean | null;
 }
 
 export type FileTreeChangeHandler = (change: FileTreeChange) => void;
@@ -94,7 +98,11 @@ export function subscribeFileTreeChanges(
     if (cancelled) return;
     subscribe();
     for (const current of handlers)
-      current({ root_path: rootPath, added_paths_truncated: true });
+      current({
+        root_path: rootPath,
+        added_paths_truncated: true,
+        changed_dirs_truncated: true,
+      });
   });
 
   void backendListen<FileTreeChange>('file-tree-stream', (payload) => {

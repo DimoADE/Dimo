@@ -1,5 +1,9 @@
 import i18n from '@/i18n';
-import type { FileTreeNode, FileTreeBuildNode } from './file-tree-types';
+import type {
+  FileTreeCompactSegment,
+  FileTreeNode,
+  FileTreeBuildNode,
+} from './file-tree-types';
 import type { DirectoryChildrenResponse } from '../../lib/api';
 import { languageFromPath } from '../../utils/shikiHighlighter';
 import {
@@ -8,11 +12,48 @@ import {
   imageExtensions,
 } from './file-tree-constants';
 
+const NATURAL_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export function compareFileTreeNames(a: string, b: string): number {
+  return NATURAL_COLLATOR.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+export type FileTreeDirectoryPageInfo = {
+  nextCursor: string | null;
+  totalCount: number | null;
+  truncated: boolean;
+};
+
 export type NormalizedDirectoryChildrenResponse = {
   files: string[];
   directories: string[];
   gitignoredFiles: string[];
   gitignoredDirectories: string[];
+  truncated?: boolean;
+  nextCursor?: string | null;
+  totalCount?: number | null;
+  sparseCheckoutActive?: boolean;
+};
+
+export type DirectoryChildrenPageResponseInput =
+  Partial<DirectoryChildrenResponse> & {
+    next_cursor?: string | null;
+    total_count?: number | null;
+    sparse_checkout_active?: boolean;
+  };
+
+export type NormalizedDirectoryChildrenPageResponse = {
+  files: string[];
+  directories: string[];
+  gitignoredFiles: string[];
+  gitignoredDirectories: string[];
+  truncated: boolean;
+  nextCursor: string | null;
+  totalCount: number | null;
+  sparseCheckoutActive: boolean;
 };
 
 export type FilePreviewSelection = {
@@ -96,6 +137,7 @@ export type FileTreeNodeViewStateInput = {
   mergedGitignoredDirectories: Set<string>;
   mergedGitignoredFiles: Set<string>;
   selectedNodePath: string | null;
+  selectedPaths?: ReadonlySet<string>;
   dropTargetPath: string | null;
 };
 
@@ -161,9 +203,16 @@ export type FileTreeLazyListing = {
   gitignoredDirectories: Set<string>;
   loadableDirectories: Set<string>;
   loadedDirectories: Set<string>;
+  directoryPages?: Record<string, FileTreeDirectoryPageInfo>;
 };
 
 export type ReplaceFileTreeDirectoryListingInput = {
+  parentPath: string;
+  listing: NormalizedDirectoryChildrenResponse;
+  current: FileTreeLazyListing;
+};
+
+export type AppendFileTreeDirectoryPageListingInput = {
   parentPath: string;
   listing: NormalizedDirectoryChildrenResponse;
   current: FileTreeLazyListing;
@@ -177,6 +226,7 @@ export function emptyFileTreeLazyListing(): FileTreeLazyListing {
     gitignoredDirectories: new Set(),
     loadableDirectories: new Set(),
     loadedDirectories: new Set(),
+    directoryPages: {},
   };
 }
 
@@ -238,6 +288,9 @@ export function replaceFileTreeDirectoryListing({
   const nextGitignoredDirectories = new Set(current.gitignoredDirectories);
   const nextLoadedDirectories = new Set(current.loadedDirectories);
   const nextLazyLoadableDirectories = new Set(current.loadableDirectories);
+  const nextDirectoryPages: Record<string, FileTreeDirectoryPageInfo> = {
+    ...(current.directoryPages ?? {}),
+  };
   const nextDirectorySet = new Set(listing.directories);
   const nextFileSet = new Set(listing.files);
 
@@ -253,6 +306,11 @@ export function replaceFileTreeDirectoryListing({
     deletePathAndDescendants(nextGitignoredDirectories, removed);
     deletePathAndDescendants(nextLoadedDirectories, removed);
     deletePathAndDescendants(nextLazyLoadableDirectories, removed);
+    for (const pageDir of Object.keys(nextDirectoryPages)) {
+      if (isSelfOrDescendantPath(removed, pageDir)) {
+        delete nextDirectoryPages[pageDir];
+      }
+    }
     nextFiles.forEach((path) => {
       if (path.startsWith(`${removed}/`)) {
         nextFiles.delete(path);
@@ -290,6 +348,20 @@ export function replaceFileTreeDirectoryListing({
     nextLoadedDirectories.add(parentPath);
   }
 
+  const hasPaginationMetadata =
+    listing.truncated !== undefined ||
+    listing.nextCursor !== undefined ||
+    listing.totalCount !== undefined;
+  if (hasPaginationMetadata) {
+    nextDirectoryPages[parentPath] = {
+      nextCursor: listing.nextCursor ?? null,
+      totalCount: listing.totalCount ?? null,
+      truncated: Boolean(listing.truncated ?? listing.nextCursor != null),
+    };
+  } else {
+    delete nextDirectoryPages[parentPath];
+  }
+
   return {
     files: nextFiles,
     directories: nextDirectories,
@@ -297,6 +369,57 @@ export function replaceFileTreeDirectoryListing({
     gitignoredDirectories: nextGitignoredDirectories,
     loadableDirectories: nextLazyLoadableDirectories,
     loadedDirectories: nextLoadedDirectories,
+    directoryPages: nextDirectoryPages,
+  };
+}
+
+export function appendFileTreeDirectoryPageListing({
+  parentPath,
+  listing,
+  current,
+}: AppendFileTreeDirectoryPageListingInput): FileTreeLazyListing {
+  const nextFiles = new Set(current.files);
+  const nextDirectories = new Set(current.directories);
+  const nextGitignoredFiles = new Set(current.gitignoredFiles);
+  const nextGitignoredDirectories = new Set(current.gitignoredDirectories);
+  const nextLoadedDirectories = new Set(current.loadedDirectories);
+  const nextLazyLoadableDirectories = new Set(current.loadableDirectories);
+  const nextDirectoryPages: Record<string, FileTreeDirectoryPageInfo> = {
+    ...(current.directoryPages ?? {}),
+  };
+
+  listing.files.forEach((path) => nextFiles.add(path));
+  listing.directories.forEach((path) => {
+    nextDirectories.add(path);
+    nextLazyLoadableDirectories.add(path);
+  });
+  listing.gitignoredFiles.forEach((path) => nextGitignoredFiles.add(path));
+  listing.gitignoredDirectories.forEach((path) =>
+    nextGitignoredDirectories.add(path)
+  );
+  if (parentPath) {
+    nextLoadedDirectories.add(parentPath);
+  }
+
+  const previousPage = current.directoryPages?.[parentPath];
+  const nextCursor = listing.nextCursor ?? null;
+  nextDirectoryPages[parentPath] = {
+    nextCursor,
+    totalCount: listing.totalCount ?? previousPage?.totalCount ?? null,
+    truncated:
+      listing.truncated !== undefined
+        ? Boolean(listing.truncated)
+        : nextCursor !== null,
+  };
+
+  return {
+    files: nextFiles,
+    directories: nextDirectories,
+    gitignoredFiles: nextGitignoredFiles,
+    gitignoredDirectories: nextGitignoredDirectories,
+    loadableDirectories: nextLazyLoadableDirectories,
+    loadedDirectories: nextLoadedDirectories,
+    directoryPages: nextDirectoryPages,
   };
 }
 
@@ -358,6 +481,32 @@ export function normalizeDirectoryChildrenResponse(
     gitignoredDirectories: Array.isArray(response.gitignored_directories)
       ? response.gitignored_directories
       : [],
+  };
+}
+
+export function normalizeDirectoryChildrenPageResponse(
+  response: DirectoryChildrenPageResponseInput
+): NormalizedDirectoryChildrenPageResponse {
+  const base = normalizeDirectoryChildrenResponse(response);
+  const nextCursor =
+    typeof response.next_cursor === 'string' && response.next_cursor.length > 0
+      ? response.next_cursor
+      : null;
+  const totalCount =
+    typeof response.total_count === 'number' &&
+    Number.isFinite(response.total_count) &&
+    response.total_count >= 0
+      ? response.total_count
+      : null;
+  return {
+    files: base.files,
+    directories: base.directories,
+    gitignoredFiles: base.gitignoredFiles,
+    gitignoredDirectories: base.gitignoredDirectories,
+    truncated: Boolean(response.truncated ?? nextCursor !== null),
+    nextCursor,
+    totalCount,
+    sparseCheckoutActive: Boolean(response.sparse_checkout_active),
   };
 }
 
@@ -537,6 +686,7 @@ export function deriveFileTreeNodeViewState({
   mergedGitignoredDirectories,
   mergedGitignoredFiles,
   selectedNodePath,
+  selectedPaths,
   dropTargetPath,
 }: FileTreeNodeViewStateInput): FileTreeNodeViewState {
   const isFolder = node.type === 'folder';
@@ -558,6 +708,8 @@ export function deriveFileTreeNodeViewState({
     ? mergedGitignoredDirectories.has(node.path)
     : mergedGitignoredFiles.has(node.path);
   const isDropTarget = isFolder && dropTargetPath === node.path;
+  const isSelected =
+    selectedNodePath === node.path || Boolean(selectedPaths?.has(node.path));
 
   return {
     isFolder,
@@ -573,7 +725,7 @@ export function deriveFileTreeNodeViewState({
     isDropTarget,
     rowClassName: `file-tree-row${isFolder ? ' is-folder' : ' is-file'}${
       isGitignored ? ' is-gitignored' : ''
-    }${selectedNodePath === node.path ? ' is-selected' : ''}${
+    }${isSelected ? ' is-selected' : ''}${
       isDropTarget ? ' is-drop-target' : ''
     }`,
   };
@@ -1000,11 +1152,24 @@ export function isSpecialDirectoryPath(path: string) {
   );
 }
 
+export type BuildTreeOptions = {
+  compactFolders?: boolean;
+  showHiddenFiles?: boolean;
+};
+
+function hasHiddenPathSegment(parts: string[]): boolean {
+  return parts.some((segment) => segment.startsWith('.'));
+}
+
 export function buildTree(
   files: string[],
   directories: string[],
-  lazyLoadableDirectories: Set<string>
+  lazyLoadableDirectories: Set<string>,
+  options?: BuildTreeOptions
 ): { nodes: FileTreeNode[]; folderPaths: Set<string> } {
+  const compactFolders = options?.compactFolders ?? true;
+  const showHiddenFiles = options?.showHiddenFiles ?? true;
+
   const root = new Map<string, FileTreeBuildNode>();
   const addNode = (
     map: Map<string, FileTreeBuildNode>,
@@ -1039,6 +1204,9 @@ export function buildTree(
     if (parts.length === 0) {
       return;
     }
+    if (!showHiddenFiles && hasHiddenPathSegment(parts)) {
+      return;
+    }
     let currentMap = root;
     let currentPath = '';
     parts.forEach((segment, index) => {
@@ -1068,14 +1236,30 @@ export function buildTree(
     if (a.type !== b.type) {
       return a.type === 'folder' ? -1 : 1;
     }
-    return a.name.localeCompare(b.name);
+    return compareFileTreeNames(a.name, b.name);
   };
 
   const collapseFolderChain = (
     start: FileTreeBuildNode
-  ): { node: FileTreeBuildNode; label: string; path: string } => {
+  ): {
+    node: FileTreeBuildNode;
+    label: string;
+    path: string;
+    compactSegments?: FileTreeCompactSegment[];
+  } => {
+    if (!compactFolders) {
+      return {
+        node: start,
+        label: start.name,
+        path: start.path,
+      };
+    }
+
     let node = start;
     const labels = [start.name];
+    const segments: FileTreeCompactSegment[] = [
+      { name: start.name, path: start.path },
+    ];
     let path = start.path;
 
     let canCollapse = true;
@@ -1097,6 +1281,7 @@ export function buildTree(
       }
       const next = directFolders[0];
       labels.push(next.name);
+      segments.push({ name: next.name, path: next.path });
       node = next;
       path = node.path;
     }
@@ -1105,6 +1290,7 @@ export function buildTree(
       node,
       label: labels.join('.'),
       path,
+      ...(segments.length > 1 ? { compactSegments: segments } : {}),
     };
   };
 
@@ -1121,6 +1307,9 @@ export function buildTree(
             type: 'folder' as const,
             children: toArray(collapsed.node.children),
             isLazyLoadable: collapsed.node.isLazyLoadable,
+            ...(collapsed.compactSegments
+              ? { compactSegments: collapsed.compactSegments }
+              : {}),
           };
         }
         return {
