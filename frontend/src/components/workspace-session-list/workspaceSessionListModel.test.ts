@@ -136,7 +136,7 @@ describe('groupWorkspaceSessions', () => {
     use_worktree: true,
   });
 
-  it('groups sessions by workspace and keeps newer sessions first', () => {
+  it('groups sessions by workspace, anchoring the main directory before worktrees and keeping newer sessions first', () => {
     const groups = groupWorkspaceSessions([
       session({
         id: 'old-main',
@@ -160,40 +160,70 @@ describe('groupWorkspaceSessions', () => {
     ]);
 
     expect(groups.map((group) => group.workspaceId)).toEqual([
-      'ws-wt',
       'ws-main',
+      'ws-wt',
     ]);
-    expect(groups[0]).toMatchObject({
+    expect(groups[1]).toMatchObject({
       label: 'review-login',
       useWorktree: true,
     });
-    expect(groups[1].sessions.map((item) => item.id)).toEqual([
+    expect(groups[0].sessions.map((item) => item.id)).toEqual([
       'new-main',
       'old-main',
     ]);
   });
 
-  it('keeps the active workspace first even when it is older', () => {
-    const groups = groupWorkspaceSessions(
-      [
-        session({
-          id: 'wt',
-          workspace: worktree,
-          workspaceName: 'review-login',
-          updatedAt: '2026-08-17T12:00:00Z',
-        }),
-        session({
-          id: 'main',
-          workspace: main,
-          updatedAt: '2026-08-17T09:00:00Z',
-        }),
-      ],
-      { activeWorkspaceId: 'ws-main' }
-    );
+  it('keeps workspace group order stable when activeWorkspaceId switches between main and a worktree', () => {
+    const secondWorktree = workspace({
+      id: 'ws-wt-2',
+      branch: 'feature/billing',
+      name: 'review-billing',
+      use_worktree: true,
+    });
+    const records = [
+      session({
+        id: 'wt-1',
+        workspace: worktree,
+        workspaceName: 'review-login',
+        updatedAt: '2026-08-17T12:00:00Z',
+      }),
+      session({
+        id: 'wt-2',
+        workspace: secondWorktree,
+        workspaceName: 'review-billing',
+        updatedAt: '2026-08-17T10:00:00Z',
+      }),
+      session({
+        id: 'main',
+        workspace: main,
+        updatedAt: '2026-08-17T09:00:00Z',
+      }),
+    ];
 
-    expect(groups.map((group) => group.workspaceId)).toEqual([
+    const mainActive = groupWorkspaceSessions(records, {
+      activeWorkspaceId: 'ws-main',
+    });
+    const wt1Active = groupWorkspaceSessions(records, {
+      activeWorkspaceId: 'ws-wt',
+    });
+    const wt2Active = groupWorkspaceSessions(records, {
+      activeWorkspaceId: 'ws-wt-2',
+    });
+
+    expect(mainActive.map((group) => group.workspaceId)).toEqual([
       'ws-main',
       'ws-wt',
+      'ws-wt-2',
+    ]);
+    expect(wt1Active.map((group) => group.workspaceId)).toEqual([
+      'ws-main',
+      'ws-wt',
+      'ws-wt-2',
+    ]);
+    expect(wt2Active.map((group) => group.workspaceId)).toEqual([
+      'ws-main',
+      'ws-wt',
+      'ws-wt-2',
     ]);
   });
 

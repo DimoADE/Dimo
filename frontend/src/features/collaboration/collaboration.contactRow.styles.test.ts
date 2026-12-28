@@ -149,12 +149,26 @@ describe('collaboration contact row chrome', () => {
     expect(sectionDrop.background?.value).toBe('hsl(var(--primary) / 0.06)');
   });
 
-  it('keeps the group chevron when the name is an input', () => {
+  it('keeps the group chevron when the name is an input and uses borderless underline rename chrome', () => {
     const nested = declarationsFor(
       '.collaboration-contact-section-header .collaboration-contact-group-input'
     );
     expect(nested.flex?.value).toBe('1 1 0%');
     expect(nested['min-width']?.value).toBe('0');
+
+    const renaming = declarationsFor(
+      '.collaboration-contact-section-header.is-renaming'
+    );
+    expect(renaming.background?.value).toBe('transparent');
+
+    const underline = declarationsFor(
+      '.collaboration-contact-section-header.is-renaming::after'
+    );
+    expect(underline.height?.value).toBe('1.5px');
+    expect(underline.background?.value).toBe('hsl(var(--foreground))');
+
+    const count = declarationsFor('.collaboration-contact-section-count');
+    expect(count.background?.value).toBe('transparent');
   });
 
   it('enlarges contact names and insets them from the row top', () => {

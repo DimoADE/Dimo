@@ -189,6 +189,10 @@ export function FileTreeNodeList({
       dropTargetPath,
     });
 
+    const hasInlineNewChild =
+      inlineInput.newFolderParent === node.path ||
+      inlineInput.newFileParent === node.path;
+
     return (
       <div key={node.path}>
         {inlineInput.renameTarget?.path === node.path ? (
@@ -259,11 +263,9 @@ export function FileTreeNodeList({
           </div>
         )}
         {isFolder &&
-          isExpanded &&
+          (isExpanded || hasInlineNewChild) &&
           !(isLazyFolder && node.children.length === 0) &&
-          (hasChildren ||
-            inlineInput.newFolderParent === node.path ||
-            inlineInput.newFileParent === node.path) && (
+          (hasChildren || hasInlineNewChild) && (
             <div className="file-tree-children">
               {inlineInput.newFolderParent === node.path &&
                 renderInlineNewInput('folder', depth + 1)}
@@ -273,12 +275,9 @@ export function FileTreeNodeList({
             </div>
           )}
         {isLazyFolder &&
-          isExpanded &&
+          (isExpanded || hasInlineNewChild) &&
           node.children.length === 0 &&
-          (isLazyLoading ||
-            lazyLoadError ||
-            inlineInput.newFolderParent === node.path ||
-            inlineInput.newFileParent === node.path) && (
+          (isLazyLoading || lazyLoadError || hasInlineNewChild) && (
             <div className="file-tree-children">
               {inlineInput.newFolderParent === node.path &&
                 renderInlineNewInput('folder', depth + 1)}

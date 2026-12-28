@@ -549,10 +549,11 @@ impl BotRuntime {
 
                 let (agent_text, display_text, sender_bot_tuple) =
                     if let Some(ref sender_id) = caller_bot_id {
-                        let agent_prompt = format!(
-                            "[跨 Bot 私聊消息]\n发件人: {caller_bot_name} (bot_id: {sender_id})\n\n{content}\n\n（如需直接私聊回复对方，可运行 `dimo space post {sender_id} --message \"...\" --json`）"
+                        let (agent_prompt, ui_display) = format_cross_bot_dm_envelope(
+                            &caller_bot_name,
+                            sender_id,
+                            &content,
                         );
-                        let ui_display = format!("[来自 Bot「{caller_bot_name}」] {content}");
                         (
                             agent_prompt,
                             Some(ui_display),
@@ -1301,4 +1302,37 @@ mod tests {
                 .contains("collaboration is not enabled")
         );
     }
+
+    #[test]
+    fn cross_bot_dm_envelope_uses_english_without_cjk_bias() {
+        let (agent_prompt, ui_display) = format_cross_bot_dm_envelope(
+            "Researcher",
+            "bot_research",
+            "Please summarize yesterday's release notes.",
+        );
+        assert!(agent_prompt.starts_with("[Cross-Bot Direct Message]\nFrom: Researcher (bot_id: bot_research)"));
+        assert!(agent_prompt.contains("dimo space post bot_research --message"));
+        assert_eq!(
+            ui_display,
+            "[From Bot \"Researcher\"] Please summarize yesterday's release notes."
+        );
+        let has_cjk = |text: &str| {
+            text.chars()
+                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+        };
+        assert!(!has_cjk(&agent_prompt), "unexpected CJK in agent prompt: {agent_prompt}");
+        assert!(!has_cjk(&ui_display), "unexpected CJK in ui display: {ui_display}");
+    }
+}
+
+fn format_cross_bot_dm_envelope(
+    caller_bot_name: &str,
+    sender_id: &str,
+    content: &str,
+) -> (String, String) {
+    let agent_prompt = format!(
+        "[Cross-Bot Direct Message]\nFrom: {caller_bot_name} (bot_id: {sender_id})\n\n{content}\n\n(To reply directly to this Bot, run `dimo space post {sender_id} --message \"...\" --json`)"
+    );
+    let ui_display = format!("[From Bot \"{caller_bot_name}\"] {content}");
+    (agent_prompt, ui_display)
 }

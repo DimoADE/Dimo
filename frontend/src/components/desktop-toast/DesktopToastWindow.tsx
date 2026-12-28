@@ -35,6 +35,11 @@ type DesktopToastPayload = {
   description: string;
   kind: DesktopToastKind;
   durationMs?: number | null;
+  targetKind?: 'session' | 'bot' | 'group' | null;
+  botId?: string | null;
+  botName?: string | null;
+  groupId?: string | null;
+  groupName?: string | null;
 };
 
 type DesktopToastItem = DesktopToastPayload & {
@@ -363,6 +368,11 @@ export function DesktopToastWindow() {
           description: toast.description,
           kind: toast.kind,
           durationMs: toast.durationMs ?? DEFAULT_DURATION_MS,
+          ...(toast.targetKind ? { targetKind: toast.targetKind } : {}),
+          ...(toast.botId ? { botId: toast.botId } : {}),
+          ...(toast.botName ? { botName: toast.botName } : {}),
+          ...(toast.groupId ? { groupId: toast.groupId } : {}),
+          ...(toast.groupName ? { groupName: toast.groupName } : {}),
         },
       }).catch(() => {});
     },
@@ -581,20 +591,23 @@ export function DesktopToastWindow() {
                   </div>
                 ) : (
                   <div className="vu-toast-actions">
-                    <button
-                      type="button"
-                      className="vu-toast-action vu-toast-action-secondary vu-desktop-toast-reply-action"
-                      onClick={() => {
-                        holdToast(toast.id);
-                        setExpandedReplies((previous) => ({
-                          ...previous,
-                          [toast.id]: true,
-                        }));
-                      }}
-                    >
-                      <MessageSquare aria-hidden="true" />
-                      {t('desktopToast.quickReply')}
-                    </button>
+                    {toast.targetKind !== 'bot' &&
+                    toast.targetKind !== 'group' ? (
+                      <button
+                        type="button"
+                        className="vu-toast-action vu-toast-action-secondary vu-desktop-toast-reply-action"
+                        onClick={() => {
+                          holdToast(toast.id);
+                          setExpandedReplies((previous) => ({
+                            ...previous,
+                            [toast.id]: true,
+                          }));
+                        }}
+                      >
+                        <MessageSquare aria-hidden="true" />
+                        {t('desktopToast.quickReply')}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="vu-toast-action vu-toast-action-primary"

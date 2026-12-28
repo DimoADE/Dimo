@@ -14,6 +14,7 @@ import type {
   AgentPermissionResponse,
   BotConnectorBindingRecord,
   BotConnectorOffer,
+  ConversationDelegationView,
   ConversationPermissionView,
   ConversationQuestionRequest,
   ExecutorProfileId,
@@ -22,6 +23,9 @@ import type {
 } from 'shared/types';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
 import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
+import type { TimelineQuestion } from '@/components/NormalizedConversation/TurnActivity';
+import type { WorkspaceWithSession } from '@/types/attempt';
+import { useBotToolCallDisplayMode } from '@/lib/botToolCallDisplay';
 import {
   PermissionRequestStack,
   type PermissionStackItem,
@@ -162,6 +166,8 @@ export function BotChatTab({
   const firstSeenOfferAtRef = useRef<Map<string, number>>(new Map());
   const stickToBottomRef = useRef(true);
   const pinningRef = useRef(false);
+  const smoothPinningRef = useRef(false);
+  const lastLogScrollTopRef = useRef(0);
   const pinRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const draftRef = useRef('');
@@ -172,9 +178,12 @@ export function BotChatTab({
   );
 
   const useLiveChat = !onSendMessage && !messages && !renderCoordinatorTimeline;
+  const toolCallDisplayMode = useBotToolCallDisplayMode();
+  const isFullToolCallDisplay = toolCallDisplayMode === 'full';
   const liveChat = useBotChat({
     botId: bot.id,
     enabled: useLiveChat,
+    toolCallDisplayMode,
   });
   const botContextUsage = useComposerContextUsage(
     useLiveChat ? liveChat.conversationId : null
@@ -187,13 +196,16 @@ export function BotChatTab({
       window.cancelAnimationFrame(pinRafRef.current);
       pinRafRef.current = null;
     }
+    smoothPinningRef.current = behavior === 'smooth';
     pinningRef.current = behavior === 'auto';
     scrollCollabThreadLogToBottom(el, behavior);
+    lastLogScrollTopRef.current = el.scrollTop;
     if (behavior === 'auto' && typeof window !== 'undefined') {
       pinRafRef.current = window.requestAnimationFrame(() => {
         pinRafRef.current = null;
         if (stickToBottomRef.current && logRef.current) {
           scrollCollabThreadLogToBottom(logRef.current, 'auto');
+          lastLogScrollTopRef.current = logRef.current.scrollTop;
         }
         pinningRef.current = false;
       });
@@ -280,10 +292,53 @@ export function BotChatTab({
     useLiveChat,
   ]);
 
+  const fullTurnAttempt = useMemo<WorkspaceWithSession | null>(() => {
+    if (!isFullToolCallDisplay) return null;
+    return {
+      id: liveChat.workspaceId ?? bot.id,
+      container_ref: bot.homePath ?? null,
+      session: {
+        id: liveChat.conversationId ?? undefined,
+        agent_id: liveChat.agentId ?? bot.defaultAgentId ?? undefined,
+      },
+    } as WorkspaceWithSession;
+  }, [
+    bot.defaultAgentId,
+    bot.homePath,
+    bot.id,
+    isFullToolCallDisplay,
+    liveChat.agentId,
+    liveChat.conversationId,
+    liveChat.workspaceId,
+  ]);
+
+  const fullTurnDelegations = useMemo<ConversationDelegationView[]>(() => {
+    if (!isFullToolCallDisplay) return [];
+    return liveChat.effectiveSideRows.flatMap((row) =>
+      row.row.kind === 'delegation' ? [row.row.delegation] : []
+    );
+  }, [isFullToolCallDisplay, liveChat.effectiveSideRows]);
+
+  const fullTurnQuestions = useMemo<TimelineQuestion[]>(() => {
+    if (!isFullToolCallDisplay) return [];
+    return liveChat.effectiveSideRows.flatMap((row) =>
+      row.row.kind === 'question_request'
+        ? [
+            {
+              request: row.row.request,
+              response: row.row.response ?? null,
+            },
+          ]
+        : []
+    );
+  }, [isFullToolCallDisplay, liveChat.effectiveSideRows]);
+
   const showWorkingBubble =
     isWorking &&
-    (Boolean(liveChat.activeToolName) ||
-      !(lastMessage?.role === 'coordinator' && lastMessage.streaming));
+    (isFullToolCallDisplay
+      ? !(lastMessage?.role === 'coordinator' && lastMessage.streaming)
+      : Boolean(liveChat.activeToolName) ||
+        !(lastMessage?.role === 'coordinator' && lastMessage.streaming));
 
   const workingStatusLabel = useLiveChat
     ? liveChat.activeToolName
@@ -359,13 +414,20 @@ export function BotChatTab({
     return entries;
   }, [resolvedMessages]);
 
-  const handleUserScrollIntent = useCallback(() => {
-    if (pinRafRef.current !== null && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(pinRafRef.current);
-      pinRafRef.current = null;
-    }
-    pinningRef.current = false;
-  }, []);
+  const handleUserScrollIntent = useCallback(
+    (event?: { deltaY?: number }) => {
+      if (pinRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(pinRafRef.current);
+        pinRafRef.current = null;
+      }
+      pinningRef.current = false;
+      smoothPinningRef.current = false;
+      if (typeof event?.deltaY === 'number' && event.deltaY < 0) {
+        stickToBottomRef.current = false;
+      }
+    },
+    []
+  );
 
   const handleLogScroll = useCallback(() => {
     if (pinningRef.current) return;
@@ -373,7 +435,23 @@ export function BotChatTab({
       const el = logRef.current;
       if (!el || el.clientHeight === 0) return;
       if (pinningRef.current) return;
+      const prevTop = lastLogScrollTopRef.current;
+      const nextTop = el.scrollTop;
+      lastLogScrollTopRef.current = nextTop;
       const isNearBottom = isCollabThreadLogAtBottom(el);
+      if (smoothPinningRef.current) {
+        if (isNearBottom) {
+          smoothPinningRef.current = false;
+          stickToBottomRef.current = true;
+          setAtBottom(true);
+        }
+        return;
+      }
+      if (nextTop < prevTop - 1) {
+        stickToBottomRef.current = false;
+        setAtBottom(isNearBottom);
+        return;
+      }
       stickToBottomRef.current = isNearBottom;
       setAtBottom(isNearBottom);
     };
@@ -440,7 +518,7 @@ export function BotChatTab({
     const logEl = logRef.current;
     if (!logEl || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (!stickToBottomRef.current) return;
+      if (!stickToBottomRef.current || smoothPinningRef.current) return;
       if (!logRef.current || logRef.current.clientHeight === 0) return;
       pinLogToBottom('auto');
     });
@@ -1231,6 +1309,10 @@ export function BotChatTab({
       forwardScopeKey={forwardScopeKey}
       forwardingMessage={forwardingMessage}
       forwardsByMessageId={forwardsByMessageId}
+      fullTurnAttempt={fullTurnAttempt}
+      fullTurnDelegations={fullTurnDelegations}
+      fullTurnQuestions={fullTurnQuestions}
+      isFullToolCallDisplay={isFullToolCallDisplay}
       googleSetupCards={googleSetupCards}
       googleSetupSnapshot={googleSetupSnapshot}
       googleStartError={googleStartError}

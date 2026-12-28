@@ -467,4 +467,65 @@ export class TranscribeModel {
       await rm(tmpRuntime, { recursive: true, force: true });
     }
   });
+
+  it('surfaces actionable local-model-missing in hybrid mode when unconfigured, and registers plugin.settings view with apiVersion 2.0', async () => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'dimo-voice-hybrid-'));
+    try {
+      const modelStore = new LocalModelStore({ modelsDir: tmpRoot });
+      const localRuntime = new LocalSpeechRuntime({ runtimeDir: path.join(tmpRoot, 'rt') });
+      const engine = new VoiceInputEngine({
+        config: {
+          providerProtocol: 'hybrid',
+          apiKey: '',
+          silenceFiltering: false,
+        },
+        env: {},
+        modelStore,
+        localRuntime,
+        nativeOsTranscribeImpl: async () => '',
+      });
+
+      const wavB64 = makeVoicedWavBase64(0.4);
+      await assert.rejects(
+        () => engine.transcribe({ wavBase64: wavB64, mimeType: 'audio/wav' }),
+        (err) => err?.code === 'local-model-missing' && err?.action === 'models',
+      );
+      engine.dispose();
+
+      const appMod = await import('../runtime/app.mjs');
+      assert.equal(appMod.default.apiVersion, '2.0');
+
+      const registeredViews = [];
+      const prevReact = globalThis.React;
+      globalThis.React = {
+        createElement: () => null,
+        useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+        useEffect: () => {},
+        useCallback: (fn) => fn,
+        useRef: (v) => ({ current: v }),
+      };
+      try {
+        const dispose = appMod.default.activate({
+          registerView: (view) => {
+            registeredViews.push(view);
+            return () => {};
+          },
+          registerSlot: () => () => {},
+          registerHandler: () => {},
+          worker: { invoke: async () => ({}) },
+        });
+        assert.ok(
+          registeredViews.some(
+            (v) => v.id === 'voice-input-local-models' && v.slot === 'plugin.settings',
+          ),
+          'appPlugin must register the local models panel into the plugin.settings view slot',
+        );
+        dispose();
+      } finally {
+        globalThis.React = prevReact;
+      }
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

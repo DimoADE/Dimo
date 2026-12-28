@@ -227,7 +227,10 @@ impl BotRuntime {
                     .member_by_seat(&scheduled.seat)
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| bot_id.clone());
-                let prompt = format_group_turn_prompt(
+                let ui_language =
+                    resolve_dimo_ui_language_from_settings(&self.data_dir.join("settings.json"))
+                        .await;
+                let prompt = format_group_turn_prompt_with_language(
                     &detail.group.name,
                     &detail.group.id,
                     detail.group.governance_mode,
@@ -237,6 +240,7 @@ impl BotRuntime {
                     trimmed,
                     &[],
                     None,
+                    ui_language,
                 );
                 let origin = CollaborationSpaceOrigin {
                     space_id: detail.group.id.clone(),
@@ -623,7 +627,9 @@ impl BotRuntime {
                 .member_by_seat(&next_turn.seat)
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| bot_id.clone());
-            let prompt = format_group_turn_prompt(
+            let ui_language =
+                resolve_dimo_ui_language_from_settings(&self.data_dir.join("settings.json")).await;
+            let prompt = format_group_turn_prompt_with_language(
                 &state.group_name,
                 &state.group_id,
                 state.governance_mode,
@@ -633,6 +639,7 @@ impl BotRuntime {
                 &state.original_message,
                 &state.prior_replies,
                 escalation_reason.as_deref(),
+                ui_language,
             );
             let origin = if is_handoff {
                 CollaborationSpaceOrigin {

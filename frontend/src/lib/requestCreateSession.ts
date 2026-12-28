@@ -78,7 +78,6 @@ export function requestWorkspaceCreateSessionOverlay(
 
   const layout = useLayoutStore.getState();
   if (layout.activeTab === 'kanban') {
-    layout.setRightPanelVisible(true);
     layout.setKanbanSessionVisible(true);
   }
 
@@ -108,7 +107,6 @@ export function requestCreateSessionInExecutionArea(
 
   const layout = useLayoutStore.getState();
   if (layout.activeTab === 'kanban') {
-    layout.setRightPanelVisible(true);
     layout.setKanbanSessionVisible(true);
   } else if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -142,7 +140,6 @@ export function requestCreateAgentSessionInExecutionArea(
 
   const layout = useLayoutStore.getState();
   if (layout.activeTab === 'kanban') {
-    layout.setRightPanelVisible(true);
     layout.setKanbanSessionVisible(true);
   }
 

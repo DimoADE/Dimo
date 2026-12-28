@@ -8,7 +8,7 @@ export function insertComposerTextWithUndo(
   text: string
 ): boolean {
   if (!text) return false;
-  editor.focus();
+  editor.focus({ preventScroll: true });
   const execCommand = document.execCommand?.bind(document);
   if (typeof execCommand !== 'function') return false;
   try {
@@ -26,7 +26,7 @@ export function replaceComposerValueWithUndo(
   editor: HTMLElement,
   next: string
 ): boolean {
-  editor.focus();
+  editor.focus({ preventScroll: true });
   const selection = window.getSelection();
   if (!selection) return false;
 

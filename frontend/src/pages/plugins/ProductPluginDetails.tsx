@@ -11,15 +11,19 @@ import {
 } from 'lucide-react';
 import {
   useCallback,
+  useEffect,
   useMemo,
   useState,
 } from 'react';
+import { useViews } from '@dimoai/plugin-sdk';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { AppSurfaceHost } from '@/components/plugins/AppSurfaceHost';
+import { PluginBoundary } from '@/components/plugins/PluginBoundary';
+import { syncMonorepoPluginRuntime } from '@/features/plugins/monorepoPluginBootstrap';
 import {
   CORE_PLUGIN_PLANES,
   useCoreFoundationInventory,
@@ -317,6 +321,7 @@ function CoreFoundationRow({
 
 export function PluginDetailPage() {
   const { pluginId = '' } = useParams();
+  const [searchParams] = useSearchParams();
   const decodedId = safeDecodeURIComponent(pluginId);
   const { t } = useTranslation('settings');
   const navigate = useNavigate();
@@ -327,9 +332,16 @@ export function PluginDetailPage() {
   const plugin = plugins.find((candidate) => candidate.id === decodedId);
   const detailQuery = useProductPluginDetail(api, decodedId);
   const contributionsQuery = usePluginContributionCatalog(api);
-  const [tab, setTab] = useState<PluginInspectTab>('readme');
+  const initialTabParam = searchParams.get('tab');
+  const initialTab: PluginInspectTab =
+    initialTabParam === 'config' ||
+    initialTabParam === 'contents' ||
+    initialTabParam === 'tree'
+      ? initialTabParam
+      : 'readme';
+  const [tab, setTab] = useState<PluginInspectTab>(initialTab);
   const [openedTabs, setOpenedTabs] = useState<Set<PluginInspectTab>>(
-    () => new Set(['readme'])
+    () => new Set([initialTab])
   );
   const [recovering, setRecovering] = useState(false);
   const showTree = isOpenSourcePluginOrigin(plugin ?? {});
@@ -618,6 +630,20 @@ function PluginDetailConfig({
   transport: ReturnType<typeof createBackendAppSurfaceTransport>;
   onSaved: (detail: PluginProductDetail) => void;
 }) {
+  const allViews = useViews();
+  useEffect(() => {
+    if (!plugin?.enabled) return;
+    void syncMonorepoPluginRuntime(pluginId, true).catch(() => undefined);
+  }, [plugin?.enabled, pluginId]);
+
+  const pluginSettingsViews = useMemo(
+    () =>
+      allViews.filter(
+        (view) => view.pluginId === pluginId && view.slot === 'plugin.settings'
+      ),
+    [allViews, pluginId]
+  );
+
   const surfaces = plugin
     ? appSurfaceDescriptors(plugin, contributions?.items ?? [])
     : [];
@@ -636,7 +662,29 @@ function PluginDetailConfig({
     );
   }
   return (
-    <PluginConfigForm pluginId={pluginId} detail={detail} onSaved={onSaved} />
+    <div className="space-y-4">
+      {pluginSettingsViews.map((view) => {
+        const ViewComponent = view.component;
+        if (!ViewComponent) return null;
+        return (
+          <section
+            key={view.id}
+            className="settings-surface rounded-lg border border-border/60 p-4 text-foreground"
+            data-testid={`plugin-settings-view-${view.id}`}
+          >
+            {view.title ? (
+              <h4 className="mb-3 text-sm font-medium text-foreground">
+                {view.title}
+              </h4>
+            ) : null}
+            <PluginBoundary pluginId={pluginId} slot="plugin.settings">
+              <ViewComponent pluginId={pluginId} viewId={view.id} />
+            </PluginBoundary>
+          </section>
+        );
+      })}
+      <PluginConfigForm pluginId={pluginId} detail={detail} onSaved={onSaved} />
+    </div>
   );
 }
 

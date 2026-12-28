@@ -266,6 +266,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                     internal_event_kind: None,
                 },
                 principal: json!({
+                    "origin": conversations::commit_reminder::BOT_WORKER_ORIGIN,
                     "source": "bot_v2_worker_dispatch",
                     "botId": spec.bot_id,
                     "itemId": spec.item_id,
@@ -570,7 +571,10 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                     file_refs: Vec::new(),
                     mode_override: None,
                     config_overrides: Vec::new(),
-                    principal: json!({ "source": "bot_v2_worker_steer" }),
+                    principal: json!({
+                "origin": conversations::commit_reminder::BOT_WORKER_ORIGIN,
+                "source": "bot_v2_worker_steer",
+            }),
                     promoted_input_id: None,
                     promoted_input_expected_revision: None,
                     allow_interrupt_restart: false,
@@ -603,7 +607,10 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                 visibility: ConversationInputVisibility::User,
                 internal_event_kind: None,
             },
-            principal: json!({ "source": "bot_v2_worker_steer" }),
+            principal: json!({
+                "origin": conversations::commit_reminder::BOT_WORKER_ORIGIN,
+                "source": "bot_v2_worker_steer",
+            }),
         })
         .await
         .map_err(map_application_error_to_bot_error)?;

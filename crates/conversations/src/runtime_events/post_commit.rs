@@ -718,10 +718,23 @@ pub fn start_agent_event_persistence_with_observer(
     receiver: mpsc::Receiver<AgentEventEnvelope>,
     on_envelope: impl FnMut(&AgentEventEnvelope) + Send + 'static,
 ) -> JoinHandle<()> {
+    start_agent_event_persistence_with_handlers(context, receiver, on_envelope, |_| {})
+}
+
+/// Same persist loop as [`start_agent_event_persistence`], exposing both the
+/// raw runtime envelope observer and committed [`RecordedConversationBatch`]
+/// notifications (used for desktop session attention events).
+pub fn start_agent_event_persistence_with_handlers(
+    context: ConversationContext,
+    receiver: mpsc::Receiver<AgentEventEnvelope>,
+    on_envelope: impl FnMut(&AgentEventEnvelope) + Send + 'static,
+    on_batch: impl FnMut(RecordedConversationBatch) + Send + 'static,
+) -> JoinHandle<()> {
     start_agent_event_persistence_loop(
         move || ConversationAgentEventRecorder::with_context(context.clone()),
         receiver,
         on_envelope,
+        on_batch,
     )
 }
 
@@ -729,6 +742,7 @@ pub(super) fn start_agent_event_persistence_loop(
     mut make_recorder: impl FnMut() -> ConversationAgentEventRecorder + Send + 'static,
     mut receiver: mpsc::Receiver<AgentEventEnvelope>,
     mut on_envelope: impl FnMut(&AgentEventEnvelope) + Send + 'static,
+    mut on_batch: impl FnMut(RecordedConversationBatch) + Send + 'static,
 ) -> JoinHandle<()> {
     let (flush_tx, mut flush_rx) =
         mpsc::unbounded_channel::<(Uuid, tokio::sync::oneshot::Sender<()>)>();
@@ -752,35 +766,70 @@ pub(super) fn start_agent_event_persistence_loop(
                                 None => std::future::pending::<()>().await,
                             }
                         } => {
-                            if let Err(error) = recorder.flush_due().await {
-                                tracing::warn!(%error, "failed to flush conversation events");
+                            match recorder.flush_due().await {
+                                Ok(batch) => {
+                                    if !batch.events.is_empty() || !batch.completions.is_empty() {
+                                        on_batch(batch);
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "failed to flush conversation events");
+                                }
                             }
                         }
                         Some((conversation_id, ack_tx)) = flush_rx.recv() => {
-                            if let Err(error) = recorder.flush_conversation(conversation_id).await {
-                                tracing::warn!(
-                                    %conversation_id,
-                                    %error,
-                                    "failed to flush conversation events before detach"
-                                );
+                            match recorder.flush_conversation(conversation_id).await {
+                                Ok(batch) => {
+                                    if !batch.events.is_empty() || !batch.completions.is_empty() {
+                                        on_batch(batch);
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %conversation_id,
+                                        %error,
+                                        "failed to flush conversation events before detach"
+                                    );
+                                }
                             }
                             let _ = ack_tx.send(());
                         }
                         received = receiver.recv() => {
                             match received {
                                 Some(envelope) => {
-                                    if let Err(error) = recorder.record_buffered(&envelope).await {
-                                        tracing::warn!(
-                                            sequence = envelope.sequence,
-                                            %error,
-                                            "failed to persist agent runtime event"
-                                        );
+                                    match recorder.record_buffered(&envelope).await {
+                                        Ok(batch) => {
+                                            if !batch.events.is_empty()
+                                                || !batch.completions.is_empty()
+                                            {
+                                                on_batch(batch);
+                                            }
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                sequence = envelope.sequence,
+                                                %error,
+                                                "failed to persist agent runtime event"
+                                            );
+                                        }
                                     }
                                     on_envelope(&envelope);
                                 }
                                 None => {
-                                    if let Err(error) = recorder.flush_buffered().await {
-                                        tracing::warn!(%error, "failed to flush conversation events");
+                                    match recorder.flush_buffered().await {
+                                        Ok(batch) => {
+                                            if !batch.events.is_empty()
+                                                || !batch.completions.is_empty()
+                                            {
+                                                on_batch(batch);
+                                            }
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                %error,
+                                                "failed to flush conversation events"
+                                            );
+                                        }
                                     }
                                     break;
                                 }

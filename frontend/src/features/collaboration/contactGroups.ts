@@ -349,10 +349,17 @@ export function writeLocalContactGroups(
   }
 }
 
+export function generateLocalContactGroupId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? `folder-${crypto.randomUUID()}`
+    : `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function addLocalContactGroup(
   state: LocalContactGroupsState,
   scope: string,
-  name: string
+  name: string,
+  explicitGroupId?: string
 ): LocalContactGroupsState {
   const trimmed = name.trim();
   if (!trimmed) return state;
@@ -362,10 +369,7 @@ export function addLocalContactGroup(
       (maxOrder, item) => Math.max(maxOrder, item.sort_order),
       -1
     ) + 1;
-  const id =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? `folder-${crypto.randomUUID()}`
-      : `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = explicitGroupId?.trim() || generateLocalContactGroupId();
   return {
     ...state,
     groups: [

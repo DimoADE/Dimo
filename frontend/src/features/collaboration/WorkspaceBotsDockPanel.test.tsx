@@ -2648,18 +2648,38 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
       screen.getByTestId('collaboration-create-folder-item')
     ).toHaveTextContent('New Folder');
 
-    // Create a custom folder from the + menu
+    // Create a custom folder from the + menu: creates folder immediately with name in inline editing state (no separate creation box)
     await user.click(screen.getByTestId('collaboration-create-folder-item'));
-    const createInput = await screen.findByTestId(
-      'collaboration-contact-group-create-input'
+    expect(
+      screen.queryByTestId('collaboration-contact-group-create-input')
+    ).toBeNull();
+    const renameInput = await screen.findByTestId(
+      'collaboration-contact-group-rename-input'
     );
-    await user.type(createInput, 'Ops Team{enter}');
+    expect(renameInput).toHaveValue('New Folder');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Ops Team{enter}');
 
     const opsHeader = await screen.findByRole('button', {
       name: /Collapse or expand Ops Team/i,
     });
     const opsSection = opsHeader.closest('section') as HTMLElement;
     expect(opsSection).toBeTruthy();
+
+    // Double-click the folder name to edit it inline
+    await user.dblClick(within(opsHeader).getByText('Ops Team'));
+    const editInput = await screen.findByTestId(
+      'collaboration-contact-group-rename-input'
+    );
+    expect(editInput).toHaveValue('Ops Team');
+    await user.clear(editInput);
+    await user.type(editInput, 'Platform Ops{enter}');
+
+    const renamedHeader = await screen.findByRole('button', {
+      name: /Collapse or expand Platform Ops/i,
+    });
+    const renamedSection = renamedHeader.closest('section') as HTMLElement;
+    expect(renamedSection).toBeTruthy();
 
     // Move bot into the new folder via context menu
     fireEvent.contextMenu(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`));
@@ -2668,18 +2688,18 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     });
     await user.hover(moveToTrigger);
     const opsTarget = await screen.findByRole('menuitem', {
-      name: 'Ops Team',
+      name: 'Platform Ops',
     });
     await user.click(opsTarget);
 
     await waitFor(() => {
       expect(
-        within(opsSection).getByTestId(`dock-bot-row-${MOCK_BOT.id}`)
+        within(renamedSection).getByTestId(`dock-bot-row-${MOCK_BOT.id}`)
       ).toBeInTheDocument();
     });
 
     // Delete the custom folder via header context menu; bot returns to Ungrouped
-    fireEvent.contextMenu(opsHeader);
+    fireEvent.contextMenu(renamedHeader);
     const deleteFolderItem = await screen.findByRole('menuitem', {
       name: /Delete folder/i,
     });
@@ -2687,7 +2707,9 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole('button', { name: /Collapse or expand Ops Team/i })
+        screen.queryByRole('button', {
+          name: /Collapse or expand Platform Ops/i,
+        })
       ).toBeNull();
     });
     expect(

@@ -151,7 +151,7 @@ export function insertPastedTextChipAtSelection(
 ): PastedChipUndoEntry | null {
   if (!text) return null;
   prepareEmptyComposerForTokenInsert(editor);
-  editor.focus();
+  editor.focus({ preventScroll: true });
 
   const selection = window.getSelection();
   if (!selection) return null;
@@ -206,7 +206,7 @@ export function expandPastedTextChip(
   const textNode = document.createTextNode(raw);
   chip.replaceWith(textNode);
 
-  editor.focus();
+  editor.focus({ preventScroll: true });
   const selection = window.getSelection();
   if (selection) {
     const range = document.createRange();
@@ -229,7 +229,7 @@ export function removePastedTextChip(
   removeTrailingTokenSpacer(chip);
   chip.remove();
 
-  editor.focus();
+  editor.focus({ preventScroll: true });
   const selection = window.getSelection();
   if (selection) {
     const range = document.createRange();
@@ -298,7 +298,7 @@ export function undoPastedTextChipInsert(
   if (replacedText) {
     const restored = document.createTextNode(replacedText);
     chip.replaceWith(restored);
-    editor.focus();
+    editor.focus({ preventScroll: true });
     const selection = window.getSelection();
     if (selection) {
       const range = document.createRange();
@@ -311,7 +311,7 @@ export function undoPastedTextChipInsert(
   }
 
   chip.remove();
-  editor.focus();
+  editor.focus({ preventScroll: true });
   const selection = window.getSelection();
   if (selection) {
     const range = document.createRange();

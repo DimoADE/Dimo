@@ -336,8 +336,8 @@ impl DelegationListener {
                                     "tool `{}` is only available in a Space session (current session is not a Space session)",
                                     req.name
                                 ),
-                                "recovery_hint": "Call `list_spaces` to check `is_space_session`, `supervisor_member_id`, `supervisor_direct_thread_id`, and `capabilities`; delegate to the workspace supervisor bot or use UI: 协作空间 → ＋ → 创建群聊",
-                                "ui_path": "协作空间 → ＋ → 创建群聊",
+                                "recovery_hint": "Call `list_spaces` to check `is_space_session`, `supervisor_member_id`, `supervisor_direct_thread_id`, and `capabilities`; delegate to the workspace supervisor bot or use UI: Collaboration Space → + → Create Group",
+                                "ui_path": "Collaboration Space → + → Create Group",
                             })
                         } else {
                             self.features
@@ -1223,7 +1223,7 @@ mod tests {
         assert_eq!(denied["error_code"], "session_context_restricted");
         assert_eq!(denied["reason_category"], "session_context_restricted");
         assert_eq!(denied["tool"], "manage_group");
-        assert_eq!(denied["ui_path"], "协作空间 → ＋ → 创建群聊");
+        assert_eq!(denied["ui_path"], "Collaboration Space → + → Create Group");
         assert!(
             denied["recovery_hint"]
                 .as_str()

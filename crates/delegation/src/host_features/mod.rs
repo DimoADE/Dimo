@@ -267,19 +267,19 @@ impl HostCompanionFeatures {
                             options: vec![
                                 AgentPermissionOption {
                                     id: "allow_once".to_string(),
-                                    label: "允许一次".to_string(),
+                                    label: "Allow once".to_string(),
                                     kind: AgentPermissionOptionKind::AllowOnce,
                                     description: None,
                                 },
                                 AgentPermissionOption {
                                     id: "allow_always".to_string(),
-                                    label: "始终允许".to_string(),
+                                    label: "Allow always".to_string(),
                                     kind: AgentPermissionOptionKind::AllowAlways,
                                     description: None,
                                 },
                                 AgentPermissionOption {
                                     id: "deny".to_string(),
-                                    label: "拒绝".to_string(),
+                                    label: "Deny".to_string(),
                                     kind: AgentPermissionOptionKind::RejectOnce,
                                     description: None,
                                 },

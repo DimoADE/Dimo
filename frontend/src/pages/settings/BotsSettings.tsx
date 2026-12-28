@@ -31,6 +31,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
 import {
@@ -51,6 +58,11 @@ import {
 } from '@/features/bots/connectors/guidedConnectorProviders';
 import { VaultAccountForm } from '@/features/bots/connectors/VaultAccountForm';
 import { MultiAgentSettings } from '@/features/collaboration/MultiAgentSettings';
+import {
+  setBotToolCallDisplayMode,
+  useBotToolCallDisplayMode,
+  type BotToolCallDisplayMode,
+} from '@/lib/botToolCallDisplay';
 import { setHideBotSessions, useHideBotSessions } from '@/lib/hideBotSessions';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
@@ -204,6 +216,7 @@ export function BotsSettings() {
   const transport = useBackendTransport();
   const { config, loading, updateAndSaveConfig } = useUserSystem();
   const hideBotSessions = useHideBotSessions();
+  const toolCallDisplayMode = useBotToolCallDisplayMode();
 
   const [draft, setDraft] = useState<Config | null>(() =>
     config ? cloneConfig(config) : null
@@ -553,6 +566,39 @@ export function BotsSettings() {
                 setHideBotSessions(checked);
               }}
             />
+          </div>
+
+          <div className="settings-row">
+            <div>
+              <Label htmlFor="bots-tool-call-display">
+                {t('bots.toolCallDisplayLabel')}
+              </Label>
+              <p className="settings-row__description">
+                {t('bots.toolCallDisplayHint')}
+              </p>
+            </div>
+            <Select
+              value={toolCallDisplayMode}
+              onValueChange={(value) => {
+                setBotToolCallDisplayMode(value as BotToolCallDisplayMode);
+              }}
+            >
+              <SelectTrigger
+                id="bots-tool-call-display"
+                className="!w-36"
+                aria-label={t('bots.toolCallDisplayLabel')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value="compact">
+                  {t('bots.toolCallDisplayCompact')}
+                </SelectItem>
+                <SelectItem value="full">
+                  {t('bots.toolCallDisplayFull')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </SettingsSection>
 

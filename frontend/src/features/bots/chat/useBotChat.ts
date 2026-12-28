@@ -4,7 +4,11 @@ import type {
   BotRecord,
   ContentBlock,
   DbConversationDetail,
+  MessageTurn,
+  TimelineRow,
 } from 'shared/types';
+import { planTurnBlocks } from '@/components/NormalizedConversation/messageTurnBlocks';
+import type { MessageTurnPhase } from '@/components/NormalizedConversation/MessageTurnView';
 import {
   dimoTurnIdFromTimelineRowId,
   isTimelineTurnInFlight,
@@ -20,6 +24,10 @@ import {
   isRequestTerminal,
 } from '@/features/conversation/runtimeStatus';
 import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
+import {
+  useBotToolCallDisplayMode,
+  type BotToolCallDisplayMode,
+} from '@/lib/botToolCallDisplay';
 import { useBackendTransport } from '@/lib/transport';
 
 import { botV2Keys, sendBotChat, useBotChatEnsureQuery } from '../api';
@@ -180,15 +188,25 @@ function hasTrailingToolAfter(
   return false;
 }
 
+function normalizeMessageTurnPhase(phase: string): MessageTurnPhase {
+  switch (phase) {
+    case 'persisted':
+    case 'optimistic':
+    case 'streaming':
+    case 'settled':
+    case 'failed':
+    case 'cancelled':
+    case 'interrupted':
+      return phase;
+    default:
+      return 'persisted';
+  }
+}
+
 function extractTurnMessages(
-  turn: {
-    id: string;
-    role: string;
-    timestamp: string;
-    model?: string | null;
-    blocks: readonly ContentBlock[];
-  },
-  phase: string
+  turn: MessageTurn,
+  phase: string,
+  fullToolCalls = false
 ): BotChatMessage[] {
   if (turn.role === 'system') return [];
   if (turn.role === 'user') {
@@ -208,6 +226,24 @@ function extractTurnMessages(
   }
 
   const segments = extractAssistantTextSegments(turn.blocks);
+  if (fullToolCalls) {
+    const planned = planTurnBlocks(turn.blocks);
+    if (planned.length === 0 && segments.length === 0) return [];
+    return [
+      {
+        id: turn.id,
+        role: 'coordinator',
+        content: segments.map((segment) => segment.text).join('\n\n'),
+        createdAt: turn.timestamp,
+        streaming: phase === 'streaming',
+        model: turn.model ?? null,
+        deliveryStatus: null,
+        turn,
+        turnPhase: normalizeMessageTurnPhase(phase),
+      },
+    ];
+  }
+
   if (segments.length === 0) return [];
 
   return segments.map((segment, segIdx) => {
@@ -248,7 +284,8 @@ function extractActiveToolName(blocks: readonly ContentBlock[]): string | null {
 }
 
 function extractMessagesFromConversationDetail(
-  detail: DbConversationDetail | null | undefined
+  detail: DbConversationDetail | null | undefined,
+  fullToolCalls = false
 ): BotChatMessage[] {
   if (!detail) return [];
   const rows = detail.timeline?.rows ?? [];
@@ -256,7 +293,7 @@ function extractMessagesFromConversationDetail(
   for (const entry of rows) {
     const row = entry.row;
     if (row.kind !== 'message_turn') continue;
-    extracted.push(...extractTurnMessages(row.turn, row.phase));
+    extracted.push(...extractTurnMessages(row.turn, row.phase, fullToolCalls));
   }
   return extracted;
 }
@@ -264,11 +301,14 @@ function extractMessagesFromConversationDetail(
 export { extractMessagesFromConversationDetail };
 
 export function extractMessagesFromTimeline(
-  timeline: readonly ConversationTimelineTurn[]
+  timeline: readonly ConversationTimelineTurn[],
+  fullToolCalls = false
 ): BotChatMessage[] {
   const extracted: BotChatMessage[] = [];
   for (const entry of timeline) {
-    extracted.push(...extractTurnMessages(entry.turn, entry.phase));
+    extracted.push(
+      ...extractTurnMessages(entry.turn, entry.phase, fullToolCalls)
+    );
   }
   return extracted;
 }
@@ -276,9 +316,17 @@ export function extractMessagesFromTimeline(
 export interface UseBotChatOptions {
   botId: string | null | undefined;
   enabled?: boolean;
+  toolCallDisplayMode?: BotToolCallDisplayMode;
 }
 
-export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
+export function useBotChat({
+  botId,
+  enabled = true,
+  toolCallDisplayMode: toolCallDisplayModeProp,
+}: UseBotChatOptions) {
+  const preferredToolCallDisplayMode = useBotToolCallDisplayMode();
+  const fullToolCalls =
+    (toolCallDisplayModeProp ?? preferredToolCallDisplayMode) === 'full';
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
   const [optimisticMessages, setOptimisticMessages] = useState<
@@ -387,14 +435,35 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
   });
 
   const liveMessages = useMemo(
-    () => extractMessagesFromTimeline(liveTimeline.timeline),
-    [liveTimeline.timeline]
+    () => extractMessagesFromTimeline(liveTimeline.timeline, fullToolCalls),
+    [fullToolCalls, liveTimeline.timeline]
   );
 
   const fallbackMessages = useMemo(
-    () => extractMessagesFromConversationDetail(detailQuery.data),
-    [detailQuery.data]
+    () => extractMessagesFromConversationDetail(detailQuery.data, fullToolCalls),
+    [detailQuery.data, fullToolCalls]
   );
+
+  const timelineTurns = useMemo<MessageTurn[]>(() => {
+    if (liveTimeline.timeline.length > 0) {
+      return liveTimeline.timeline.map((entry) => entry.turn);
+    }
+    const rows = detailQuery.data?.timeline?.rows ?? [];
+    const turns: MessageTurn[] = [];
+    for (const entry of rows) {
+      if (entry.row.kind === 'message_turn') {
+        turns.push(entry.row.turn);
+      }
+    }
+    return turns;
+  }, [detailQuery.data?.timeline?.rows, liveTimeline.timeline]);
+
+  const effectiveSideRows = useMemo<readonly TimelineRow[]>(() => {
+    if (liveTimeline.sideRows.length > 0) {
+      return liveTimeline.sideRows;
+    }
+    return detailQuery.data?.timeline?.rows ?? [];
+  }, [detailQuery.data?.timeline?.rows, liveTimeline.sideRows]);
 
   const historyMessages =
     liveMessages.length > 0 ? liveMessages : fallbackMessages;
@@ -785,6 +854,8 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
     workspaceId,
     agentId,
     messages,
+    timelineTurns,
+    effectiveSideRows,
     sideRows: liveTimeline.sideRows,
     respondPermission: liveTimeline.respondPermission,
     respondQuestion: liveTimeline.respondQuestion,

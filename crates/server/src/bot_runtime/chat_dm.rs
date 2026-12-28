@@ -535,6 +535,7 @@ impl BotRuntime {
         let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
         let mut principal = json!({
+            "origin": conversations::commit_reminder::BOT_DM_ORIGIN,
             "source": principal_source,
             "botId": bot.id,
         });

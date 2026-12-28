@@ -377,6 +377,7 @@ impl BotRuntime {
                     internal_event_kind,
                 },
                 principal: json!({
+                    "origin": conversations::commit_reminder::BOT_GROUP_ORIGIN,
                     "source": principal_source,
                     "botId": bot.id,
                     "groupId": group_id,

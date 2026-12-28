@@ -1,6 +1,9 @@
 //! Git hosting provider detection from repository URLs.
 
-use super::types::ProviderKind;
+use super::{
+    config::{ParsedGitUrl, is_gitea_hostname},
+    types::ProviderKind,
+};
 
 /// Detect the git hosting provider from a remote URL.
 ///
@@ -8,6 +11,8 @@ use super::types::ProviderKind;
 /// - GitHub.com: `https://github.com/owner/repo` or `git@github.com:owner/repo.git`
 /// - GitHub Enterprise: URLs containing `github.` (e.g., `https://github.company.com/owner/repo`)
 /// - Azure DevOps: `https://dev.azure.com/org/project/_git/repo` or legacy `https://org.visualstudio.com/...`
+/// - Gitea: URLs whose hostname is `gitea`, starts with `gitea.`, or contains `.gitea.`
+///   (custom hostnames/ports are resolved via `GitHostRegistry`)
 pub fn detect_provider_from_url(url: &str) -> ProviderKind {
     let url_lower = url.to_lowercase();
 
@@ -31,6 +36,13 @@ pub fn detect_provider_from_url(url: &str) -> ProviderKind {
     // GitHub Enterprise (contains "github." but not the Azure patterns above)
     if url_lower.contains("github.") {
         return ProviderKind::GitHub;
+    }
+
+    // Self-hosted Gitea hostname heuristic (inspect parsed host, not path, to avoid false positives)
+    if let Some(parsed) = ParsedGitUrl::parse(url)
+        && is_gitea_hostname(&parsed.host)
+    {
+        return ProviderKind::Gitea;
     }
 
     ProviderKind::Unknown
@@ -133,6 +145,31 @@ mod tests {
         assert_eq!(
             detect_provider_from_url("https://custom.domain.com/org/project/_git/repo"),
             ProviderKind::AzureDevOps
+        );
+    }
+
+    #[test]
+    fn test_gitea_hostname_heuristic() {
+        assert_eq!(
+            detect_provider_from_url("https://gitea.example.com/owner/repo"),
+            ProviderKind::Gitea
+        );
+        assert_eq!(
+            detect_provider_from_url("http://gitea.local:3000/owner/repo.git"),
+            ProviderKind::Gitea
+        );
+        assert_eq!(
+            detect_provider_from_url("git@gitea.internal.lan:owner/repo.git"),
+            ProviderKind::Gitea
+        );
+        assert_eq!(
+            detect_provider_from_url("ssh://git@code.gitea.local:2222/owner/repo.git"),
+            ProviderKind::Gitea
+        );
+        // Repo named "gitea" on GitHub must still resolve to GitHub, not Gitea.
+        assert_eq!(
+            detect_provider_from_url("https://github.com/go-gitea/gitea.git"),
+            ProviderKind::GitHub
         );
     }
 

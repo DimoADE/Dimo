@@ -164,6 +164,33 @@ export function assistantBlockSlices(input: {
   return slices;
 }
 
+const MAX_STATUS_SEEDED_ROW_KEYS = 256;
+
+/**
+ * Tracks assistant `row.key` values that rendered an empty pending `:status`
+ * placeholder before their first content block arrived. Keeping slice index 0
+ * pinned to `:status` prevents an unmount/remount and height jump on the first
+ * streamed thinking/text/tool chunk while leaving loaded historical turns on
+ * their semantic block keys.
+ */
+const statusSeededAssistantRowKeys = new Set<string>();
+
+function rememberStatusSeededRowKey(rowKey: string): void {
+  if (statusSeededAssistantRowKeys.has(rowKey)) {
+    statusSeededAssistantRowKeys.delete(rowKey);
+  }
+  statusSeededAssistantRowKeys.add(rowKey);
+  while (statusSeededAssistantRowKeys.size > MAX_STATUS_SEEDED_ROW_KEYS) {
+    const oldest = statusSeededAssistantRowKeys.values().next().value;
+    if (oldest === undefined) break;
+    statusSeededAssistantRowKeys.delete(oldest);
+  }
+}
+
+export function clearStatusSeededAssistantRowKeysForTests(): void {
+  statusSeededAssistantRowKeys.clear();
+}
+
 type CachedSliceTemplate = {
   key: string;
   slice: AssistantBlockSlice | null;
@@ -171,11 +198,13 @@ type CachedSliceTemplate = {
 };
 
 type CachedAssistantTurnSlices = {
+  key: string;
   blocks: ConversationTimelineTurn['turn']['blocks'];
   isStreaming: boolean;
   collapseProcess: boolean;
   hideThinking: boolean;
   isCompact: boolean;
+  wasStatusSeeded: boolean;
   queriedFolds: Array<{ startIndex: number; expanded: boolean }>;
   templates: CachedSliceTemplate[];
 };
@@ -196,14 +225,17 @@ function cachedAssistantTurnTemplates(
 ): CachedSliceTemplate[] {
   const isStreaming = row.phase === 'streaming';
   const isCompact = input.isContextCompact(row.key);
+  const wasStatusSeeded = statusSeededAssistantRowKeys.has(row.key);
   const cached = assistantTurnSlicesCache.get(row);
   if (
     cached &&
+    cached.key === row.key &&
     cached.blocks === row.turn.blocks &&
     cached.isStreaming === isStreaming &&
     cached.collapseProcess === input.collapseProcess &&
     cached.hideThinking === input.hideThinking &&
     cached.isCompact === isCompact &&
+    cached.wasStatusSeeded === wasStatusSeeded &&
     cached.queriedFolds.every(
       (fold) =>
         input.processExpanded(row.turn.id, fold.startIndex) === fold.expanded
@@ -214,6 +246,7 @@ function cachedAssistantTurnTemplates(
 
   let templates: CachedSliceTemplate[];
   const queriedFolds: Array<{ startIndex: number; expanded: boolean }> = [];
+  let seededNow = wasStatusSeeded;
   if (isCompact) {
     templates = [{ key: `turn:${row.key}`, slice: null, isLast: true }];
   } else {
@@ -231,16 +264,29 @@ function cachedAssistantTurnTemplates(
         return expanded;
       },
     });
+    if (slices.length === 1 && slices[0]?.kind === 'status') {
+      rememberStatusSeededRowKey(row.key);
+      seededNow = true;
+    }
+    const useStatusPrimarySlot = seededNow;
     if (slices.length === 0) {
-      templates = [{ key: `turn:${row.key}`, slice: null, isLast: true }];
+      templates = [
+        {
+          key: useStatusPrimarySlot
+            ? `turn:${row.key}:status`
+            : `turn:${row.key}`,
+          slice: null,
+          isLast: true,
+        },
+      ];
     } else {
       const blockKeys = uniqueBlockVirtualKeys(blocks);
       templates = slices.map((slice, sliceIndex) => {
         const suffix =
-          slice.kind === 'process-fold'
-            ? `fold:${blockKeys[slice.startIndex] ?? slice.startIndex}`
-            : slice.kind === 'status'
-              ? 'status'
+          slice.kind === 'status' || (sliceIndex === 0 && useStatusPrimarySlot)
+            ? 'status'
+            : slice.kind === 'process-fold'
+              ? `fold:${blockKeys[slice.startIndex] ?? slice.startIndex}`
               : slice.kind === 'activity-group'
                 ? (blockKeys[slice.itemIndices[0] ?? 0] ??
                   `b:${slice.itemIndices[0] ?? 0}`)
@@ -255,11 +301,13 @@ function cachedAssistantTurnTemplates(
   }
 
   assistantTurnSlicesCache.set(row, {
+    key: row.key,
     blocks: row.turn.blocks,
     isStreaming,
     collapseProcess: input.collapseProcess,
     hideThinking: input.hideThinking,
     isCompact,
+    wasStatusSeeded: seededNow,
     queriedFolds,
     templates,
   });

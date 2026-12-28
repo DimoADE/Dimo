@@ -20,6 +20,9 @@ pub const COMMIT_REMINDER_ORIGIN: &str = "commit_reminder";
 pub const LOCAL_USER_ORIGIN: &str = "local_user";
 pub const USER_ORIGIN: &str = "user";
 pub const AUTOMATION_ORIGIN: &str = "automation";
+pub const BOT_DM_ORIGIN: &str = "bot_dm";
+pub const BOT_GROUP_ORIGIN: &str = "bot_group";
+pub const BOT_WORKER_ORIGIN: &str = "bot_worker";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitReminderDecision {

@@ -40,7 +40,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 78 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 79 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -101,6 +101,7 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ChatNewSession
             | DomainCommand::BotV2ChatSwitchSession
             | DomainCommand::BotV2ChatDeleteSession
+            | DomainCommand::BotV2Notify
             | DomainCommand::BotV2MigrationStatus
             | DomainCommand::BotV2MigrationResolve
             | DomainCommand::GroupV2List
@@ -955,6 +956,14 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             to_json(result)
         }
+        DomainCommand::BotV2Notify => {
+            let input: crate::bot_runtime::BotNotificationRequest = parse_args(args)?;
+            let result = bots
+                .send_bot_notification(&domains.events, input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
         DomainCommand::BotV2MigrationStatus => {
             let status = bots.migration_status().await.map_err(map_bot_error)?;
             to_json(status)
@@ -1176,7 +1185,7 @@ pub async fn dispatch(
     }
 }
 
-async fn resolve_user_dimo_greeting_language(
+pub(crate) async fn resolve_user_dimo_greeting_language(
     domains: &ServerApplicationDomains,
     explicit_preferred_language: Option<&str>,
 ) -> Option<&'static str> {

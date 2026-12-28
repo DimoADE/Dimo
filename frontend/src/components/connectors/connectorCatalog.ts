@@ -1,4 +1,8 @@
-import type { McpMarketplaceItem } from '@/lib/api';
+import type {
+  McpMarketplaceInstallOption,
+  McpMarketplaceItem,
+} from '@/lib/api';
+import type { JsonValue } from 'shared/types';
 
 export type ConnectorCategoryId =
   | 'developer_tools'
@@ -23,6 +27,10 @@ export interface ConnectorCatalogEntry {
   remote?: boolean;
   homepage?: string | null;
   iconUrl?: string | null;
+  latestVersion?: string | null;
+  protocols?: string[];
+  source?: 'catalog' | 'official_registry';
+  matchedLiveSearch?: boolean;
   brandColor?: string;
   brandGlyph?: string;
   defaultSpec?: Record<string, unknown>;
@@ -1000,12 +1008,15 @@ export function marketplaceItemToConnectorEntry(
     .replace(/^@[^/]+\//, '')
     .replace(/[^a-zA-Z0-9_-]/g, '-')
     .toLowerCase();
+  const isReverseDnsOfficialId =
+    normalizedServerId.includes('/') && !normalizedServerId.startsWith('@');
 
   const existingBuiltin = BUILTIN_CONNECTOR_CATALOG.find(
     (entry) =>
       entry.serverId.toLowerCase() === normalizedServerId.toLowerCase() ||
-      entry.id.toLowerCase() === slug ||
-      entry.name.toLowerCase() === item.name.trim().toLowerCase()
+      (!isReverseDnsOfficialId &&
+        (entry.id.toLowerCase() === slug ||
+          entry.name.toLowerCase() === item.name.trim().toLowerCase()))
   );
 
   const normalizedKind: 'mcp' | 'connector' | 'builtin' =
@@ -1036,6 +1047,9 @@ export function marketplaceItemToConnectorEntry(
     remote: item.remote ?? existingBuiltin?.remote,
     homepage: item.homepage ?? existingBuiltin?.homepage,
     iconUrl: item.icon_url ?? existingBuiltin?.iconUrl ?? null,
+    latestVersion: item.latest_version ?? existingBuiltin?.latestVersion ?? null,
+    protocols: item.protocols?.length ? item.protocols : existingBuiltin?.protocols,
+    source: 'catalog',
     brandColor: existingBuiltin?.brandColor,
     brandGlyph: existingBuiltin?.brandGlyph,
     defaultSpec:
@@ -1046,19 +1060,202 @@ export function marketplaceItemToConnectorEntry(
 }
 
 export function mergeConnectorCatalog(
-  onlineItems: McpMarketplaceItem[]
+  onlineItems: McpMarketplaceItem[],
+  liveRegistryItems: McpMarketplaceItem[] = []
 ): ConnectorCatalogEntry[] {
   const merged = new Map<string, ConnectorCatalogEntry>();
+  const keyByServerId = new Map<string, string>();
 
   for (const builtin of BUILTIN_CONNECTOR_CATALOG) {
-    merged.set(builtin.id.toLowerCase(), builtin);
+    const key = builtin.id.toLowerCase();
+    merged.set(key, { ...builtin, source: 'catalog' });
+    keyByServerId.set(builtin.serverId.toLowerCase(), key);
   }
 
   for (const rawItem of onlineItems) {
     const converted = marketplaceItemToConnectorEntry(rawItem);
     const key = converted.id.toLowerCase();
     merged.set(key, converted);
+    keyByServerId.set(converted.serverId.toLowerCase(), key);
+  }
+
+  for (const rawItem of liveRegistryItems) {
+    const converted = marketplaceItemToConnectorEntry(rawItem);
+    const serverKey = converted.serverId.toLowerCase();
+    const existingKey =
+      keyByServerId.get(serverKey) ??
+      (merged.has(converted.id.toLowerCase())
+        ? converted.id.toLowerCase()
+        : undefined);
+
+    if (existingKey) {
+      const existing = merged.get(existingKey)!;
+      merged.set(existingKey, {
+        ...existing,
+        latestVersion: existing.latestVersion ?? converted.latestVersion,
+        protocols: existing.protocols?.length
+          ? existing.protocols
+          : converted.protocols,
+        homepage: existing.homepage ?? converted.homepage,
+        iconUrl: existing.iconUrl ?? converted.iconUrl,
+        defaultSpec: existing.defaultSpec ?? converted.defaultSpec,
+        matchedLiveSearch: true,
+      });
+      continue;
+    }
+
+    const key = converted.id.toLowerCase();
+    merged.set(key, {
+      ...converted,
+      source: 'official_registry',
+      matchedLiveSearch: true,
+    });
+    keyByServerId.set(serverKey, key);
   }
 
   return Array.from(merged.values());
+}
+
+export function entryMatchesSearchQuery(
+  entry: ConnectorCatalogEntry,
+  query: string,
+  categoryLabel: string,
+  isActiveLiveSearch: boolean
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (isActiveLiveSearch && entry.matchedLiveSearch) return true;
+
+  const haystack =
+    `${entry.name} ${entry.description} ${entry.serverId} ${categoryLabel}`.toLowerCase();
+  if (haystack.includes(q)) return true;
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return tokens.length > 1 && tokens.every((token) => haystack.includes(token));
+}
+
+export const DEFAULT_CUSTOM_SERVER_SPEC: Record<string, JsonValue> = {
+  type: 'stdio',
+  command: 'npx',
+  args: ['-y', '@modelcontextprotocol/server-filesystem', '/path'],
+};
+
+export function parseCustomSpecJsonObject(
+  rawText: string
+):
+  | { ok: true; spec: Record<string, JsonValue> }
+  | { ok: false; kind: 'not_object' }
+  | { ok: false; kind: 'syntax'; message: string } {
+  try {
+    const parsed = JSON.parse(rawText);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return { ok: false, kind: 'not_object' };
+    }
+    return { ok: true, spec: parsed as Record<string, JsonValue> };
+  } catch (err) {
+    return {
+      ok: false,
+      kind: 'syntax',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export const CONNECTOR_CATEGORY_DEFAULTS: Record<ConnectorCategoryId, string> =
+  {
+    developer_tools: '开发者工具',
+    analytics: '分析',
+    model_context_protocol: 'model context protocol',
+    marketing_automation: 'marketing automation',
+    social: '社交',
+    productivity: '生产力',
+    communication: '通信',
+    design: '设计',
+  };
+
+export function countEntriesByCategory(
+  entries: readonly ConnectorCatalogEntry[],
+  predicate: (entry: ConnectorCatalogEntry) => boolean
+): Record<ConnectorCategoryId, number> {
+  const counts: Record<ConnectorCategoryId, number> = {
+    developer_tools: 0,
+    analytics: 0,
+    model_context_protocol: 0,
+    marketing_automation: 0,
+    social: 0,
+    productivity: 0,
+    communication: 0,
+    design: 0,
+  };
+  for (const entry of entries) {
+    if (!predicate(entry)) continue;
+    counts[entry.category] = (counts[entry.category] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export function findMissingRequiredParameter(
+  option: McpMarketplaceInstallOption | null | undefined,
+  parameterValues: Record<string, JsonValue>
+) {
+  if (!option) return null;
+  return (
+    option.parameters.find((param) => {
+      if (!param.required) return false;
+      const val = parameterValues[param.key];
+      if (val === null || val === undefined) return true;
+      if (typeof val === 'string') return val.trim().length === 0;
+      return false;
+    }) ?? null
+  );
+}
+
+export function buildResolvedEntrySpec(
+  entry: ConnectorCatalogEntry,
+  option: McpMarketplaceInstallOption | null | undefined,
+  parameterValues: Record<string, JsonValue>
+): Record<string, JsonValue> {
+  const baseSpec: Record<string, JsonValue> = {
+    ...((option?.spec as Record<string, JsonValue> | undefined) ??
+      (entry.defaultSpec as Record<string, JsonValue> | undefined) ?? {
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', entry.serverId],
+      }),
+  };
+  if (entry.requiresApiKey) {
+    const rawKey = String(
+      parameterValues[entry.requiresApiKey.key] ?? ''
+    ).trim();
+    if (rawKey && entry.requiresApiKey.envKey) {
+      const existingEnv =
+        typeof baseSpec.env === 'object' &&
+        baseSpec.env !== null &&
+        !Array.isArray(baseSpec.env)
+          ? (baseSpec.env as Record<string, JsonValue>)
+          : {};
+      baseSpec.env = {
+        ...existingEnv,
+        [entry.requiresApiKey.envKey]: rawKey,
+      };
+    }
+  }
+  return baseSpec;
+}
+
+export function buildDefaultParameterValues(
+  option: McpMarketplaceInstallOption | null | undefined
+): Record<string, JsonValue> {
+  if (!option || option.parameters.length === 0) return {};
+  const defaults: Record<string, JsonValue> = {};
+  for (const param of option.parameters) {
+    if (param.default_value !== null && param.default_value !== undefined) {
+      defaults[param.key] = param.default_value;
+    } else if (param.kind === 'boolean') {
+      defaults[param.key] = false;
+    } else {
+      defaults[param.key] = '';
+    }
+  }
+  return defaults;
 }

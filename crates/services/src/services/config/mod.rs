@@ -27,6 +27,8 @@ Output shape:
 pub const COMMIT_CHANGES_INSTRUCTION_ID: &str = "commit_changes";
 pub const COMMIT_CHANGES_INSTRUCTION_COMMAND: &str = "#commit_changes";
 pub const COMMIT_CHANGES_INSTRUCTION_DESCRIPTION: &str =
+    "Review uncommitted changes and create a conventional Git commit after verification.";
+pub const COMMIT_CHANGES_INSTRUCTION_DESCRIPTION_ZH: &str =
     "检查未提交更改，并在验证后创建规范的 Git 提交。";
 pub const COMMIT_CHANGES_INSTRUCTION_CONTENT: &str = r#"There are uncommitted changes. Please review the diff with `git diff` and `git diff --staged`, then stage and commit them.
 
@@ -38,6 +40,30 @@ Generate a commit message following this format:
 - Third line onwards: a full summary explaining the change in detail, including the problem, solution, and context, wrapping lines at 72 characters
 
 Base the commit message on the actual code changes shown in the diff."#;
+pub const COMMIT_CHANGES_INSTRUCTION_CONTENT_ZH: &str = r#"当前存在未提交的更改。请使用 `git diff` 和 `git diff --staged` 审查变更，然后暂存并提交它们。
+
+请按以下格式生成提交信息：
+- 第一行：不超过 50 个字符的简短标题，格式为 `<type>(<scope>): <subject>`
+  - 可选类型：feat（新功能）、fix（修复）、docs（文档）、style（格式）、refactor（重构）、perf（性能）、test（测试）、chore（维护）、revert（回滚）
+  - 包含 scope 以标明受影响范围
+- 第二行：空行
+- 第三行起：完整说明变更详情，包括问题、方案和上下文，每行尽量控制在 72 字符以内
+
+提交信息必须基于 diff 中实际的代码变更。"#;
+
+pub fn commit_changes_instruction_for_locale(is_chinese: bool) -> (&'static str, &'static str) {
+    if is_chinese {
+        (
+            COMMIT_CHANGES_INSTRUCTION_DESCRIPTION_ZH,
+            COMMIT_CHANGES_INSTRUCTION_CONTENT_ZH,
+        )
+    } else {
+        (
+            COMMIT_CHANGES_INSTRUCTION_DESCRIPTION,
+            COMMIT_CHANGES_INSTRUCTION_CONTENT,
+        )
+    }
+}
 
 pub const DEFAULT_MERGE_COMMIT_MESSAGE_TEMPLATE: &str = "{title} (Dimo {id})\n\n{description}";
 

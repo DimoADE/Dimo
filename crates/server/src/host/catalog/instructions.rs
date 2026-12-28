@@ -5,8 +5,7 @@ use db::models::tag::{CreateTag, Tag, UpdateTag};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use services::services::config::{
-    COMMIT_CHANGES_INSTRUCTION_CONTENT, COMMIT_CHANGES_INSTRUCTION_DESCRIPTION,
-    COMMIT_CHANGES_INSTRUCTION_ID,
+    COMMIT_CHANGES_INSTRUCTION_ID, commit_changes_instruction_for_locale,
 };
 use uuid::Uuid;
 
@@ -193,33 +192,71 @@ fn tag_to_instruction(tag: Tag, metadata: &InstructionMetadata) -> Instruction {
     }
 }
 
-fn official_instructions() -> Vec<OfficialInstruction> {
-    vec![
-        OfficialInstruction {
-            id: COMMIT_CHANGES_INSTRUCTION_ID,
-            name: COMMIT_CHANGES_INSTRUCTION_ID,
-            description: COMMIT_CHANGES_INSTRUCTION_DESCRIPTION,
-            content: COMMIT_CHANGES_INSTRUCTION_CONTENT,
-        },
-        OfficialInstruction {
-            id: "review_changes",
-            name: "review_changes",
-            description: "审查当前变更，优先指出风险、回归和缺失验证。",
-            content: "请审查当前变更，优先列出具体问题、风险和缺失验证。若没有发现问题，请明确说明剩余风险。",
-        },
-        OfficialInstruction {
-            id: "write_tests",
-            name: "write_tests",
-            description: "为当前改动补充聚焦的测试计划或测试用例。",
-            content: "请基于当前改动补充必要测试。优先覆盖用户可见行为、边界条件和回归路径，保持测试范围聚焦。",
-        },
-        OfficialInstruction {
-            id: "summarize_pr",
-            name: "summarize_pr",
-            description: "生成适合 PR 的变更摘要和验证说明。",
-            content: "请根据当前 diff 生成 PR 描述，包含变更摘要、关键实现点和已完成验证。不要夸大未验证的内容。",
-        },
-    ]
+fn is_chinese_language_tag(language_tag: Option<&str>) -> bool {
+    language_tag.is_some_and(|tag| {
+        let normalized = tag.trim().replace('_', "-").to_ascii_lowercase();
+        normalized == "zh" || normalized.starts_with("zh-")
+    })
+}
+
+fn official_instructions(language_tag: Option<&str>) -> Vec<OfficialInstruction> {
+    let is_chinese = is_chinese_language_tag(language_tag);
+    let (commit_desc, commit_content) = commit_changes_instruction_for_locale(is_chinese);
+    if is_chinese {
+        vec![
+            OfficialInstruction {
+                id: COMMIT_CHANGES_INSTRUCTION_ID,
+                name: COMMIT_CHANGES_INSTRUCTION_ID,
+                description: commit_desc,
+                content: commit_content,
+            },
+            OfficialInstruction {
+                id: "review_changes",
+                name: "review_changes",
+                description: "审查当前变更，优先指出风险、回归和缺失验证。",
+                content: "请审查当前变更，优先列出具体问题、风险和缺失验证。若没有发现问题，请明确说明剩余风险。",
+            },
+            OfficialInstruction {
+                id: "write_tests",
+                name: "write_tests",
+                description: "为当前改动补充聚焦的测试计划或测试用例。",
+                content: "请基于当前改动补充必要测试。优先覆盖用户可见行为、边界条件和回归路径，保持测试范围聚焦。",
+            },
+            OfficialInstruction {
+                id: "summarize_pr",
+                name: "summarize_pr",
+                description: "生成适合 PR 的变更摘要和验证说明。",
+                content: "请根据当前 diff 生成 PR 描述，包含变更摘要、关键实现点和已完成验证。不要夸大未验证的内容。",
+            },
+        ]
+    } else {
+        vec![
+            OfficialInstruction {
+                id: COMMIT_CHANGES_INSTRUCTION_ID,
+                name: COMMIT_CHANGES_INSTRUCTION_ID,
+                description: commit_desc,
+                content: commit_content,
+            },
+            OfficialInstruction {
+                id: "review_changes",
+                name: "review_changes",
+                description: "Review the current changes, prioritizing risks, regressions, and missing verification.",
+                content: "Please review the current changes, prioritizing concrete issues, risks, and missing verification. If no issues are found, clearly state any remaining risks.",
+            },
+            OfficialInstruction {
+                id: "write_tests",
+                name: "write_tests",
+                description: "Add focused test plans or test cases for the current changes.",
+                content: "Please add necessary tests based on the current changes. Prioritize user-visible behavior, edge cases, and regression paths, keeping the test scope focused.",
+            },
+            OfficialInstruction {
+                id: "summarize_pr",
+                name: "summarize_pr",
+                description: "Generate a PR-ready change summary and verification notes.",
+                content: "Please generate a PR description based on the current diff, including a summary of changes, key implementation points, and completed verification. Do not overstate unverified items.",
+            },
+        ]
+    }
 }
 
 fn official_to_instruction(item: OfficialInstruction) -> Instruction {
@@ -256,9 +293,13 @@ pub(super) async fn list_local(
     )
 }
 
-pub(super) fn list_official() -> Result<Value, ApplicationError> {
+pub(super) async fn list_official(
+    domains: &ServerApplicationDomains,
+) -> Result<Value, ApplicationError> {
+    let language_tag =
+        crate::host::bots::resolve_user_dimo_greeting_language(domains, None).await;
     serialize(
-        official_instructions()
+        official_instructions(language_tag)
             .into_iter()
             .map(official_to_instruction)
             .collect::<Vec<_>>(),
@@ -351,7 +392,9 @@ pub(super) async fn install_official(
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: InstallOfficialArgs = parse(args)?;
-    let official = official_instructions()
+    let language_tag =
+        crate::host::bots::resolve_user_dimo_greeting_language(domains, None).await;
+    let official = official_instructions(language_tag)
         .into_iter()
         .find(|item| item.id == args.official_id)
         .ok_or_else(|| {
@@ -369,4 +412,58 @@ pub(super) async fn install_official(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::official_instructions;
+
+    fn has_cjk(text: &str) -> bool {
+        text.chars()
+            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+    }
+
+    #[test]
+    fn official_instructions_return_english_for_en_and_default_locales() {
+        for locale in [Some("en"), Some("en-US"), None] {
+            let items = official_instructions(locale);
+            assert_eq!(items.len(), 4);
+            for item in &items {
+                assert!(
+                    !has_cjk(item.description),
+                    "expected English description for {} ({locale:?}), got: {}",
+                    item.id,
+                    item.description
+                );
+                assert!(
+                    !has_cjk(item.content),
+                    "expected English prompt content for {} ({locale:?}), got: {}",
+                    item.id,
+                    item.content
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn official_instructions_return_chinese_for_zh_locales() {
+        for locale in [Some("zh-CN"), Some("zh-TW"), Some("zh")] {
+            let items = official_instructions(locale);
+            assert_eq!(items.len(), 4);
+            for item in &items {
+                assert!(
+                    has_cjk(item.description),
+                    "expected Chinese description for {} ({locale:?}), got: {}",
+                    item.id,
+                    item.description
+                );
+                assert!(
+                    has_cjk(item.content),
+                    "expected Chinese prompt content for {} ({locale:?}), got: {}",
+                    item.id,
+                    item.content
+                );
+            }
+        }
+    }
 }

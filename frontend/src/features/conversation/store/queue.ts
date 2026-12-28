@@ -77,6 +77,63 @@ export function hasPotentialStructuredToken(text: string): boolean {
  * projector revision of the same row. Non-text blocks and row metadata remain
  * authoritative.
  */
+const reconciledOptimisticTurnIdByUserRow = new WeakMap<TimelineRow, string>();
+
+export function getReconciledOptimisticTurnId(
+  row: TimelineRow
+): string | undefined {
+  return reconciledOptimisticTurnIdByUserRow.get(row);
+}
+
+function attachReconciledOptimisticTurnId(
+  row: TimelineRow,
+  optimisticTurnId: string | undefined
+): TimelineRow {
+  if (!optimisticTurnId) return row;
+  if (reconciledOptimisticTurnIdByUserRow.get(row) === optimisticTurnId) {
+    return row;
+  }
+  reconciledOptimisticTurnIdByUserRow.set(row, optimisticTurnId);
+  return row;
+}
+
+export function collectReconciledOptimisticTurnIds(
+  rows: readonly TimelineRow[]
+): ReadonlyMap<string, string> | null {
+  let map: Map<string, string> | null = null;
+  for (const row of rows) {
+    const optimisticTurnId = reconciledOptimisticTurnIdByUserRow.get(row);
+    if (!optimisticTurnId) continue;
+    const pairKey = messageTurnPairKey(row.row_id);
+    if (!pairKey) continue;
+    if (!map) map = new Map();
+    map.set(pairKey, optimisticTurnId);
+  }
+  return map;
+}
+
+export function stableTimelineTurnKey(
+  rowId: string,
+  role: MessageTurn['role'],
+  optimisticIdByPairKey?: ReadonlyMap<string, string> | null
+): string {
+  if (optimisticIdByPairKey && optimisticIdByPairKey.size > 0) {
+    const pairKey = messageTurnPairKey(rowId);
+    if (pairKey) {
+      const optimisticTurnId = optimisticIdByPairKey.get(pairKey);
+      if (optimisticTurnId) {
+        if (role === 'user' && rowId === `${pairKey}:user`) {
+          return `optimistic-${optimisticTurnId}`;
+        }
+        if (role === 'assistant' && rowId === `${pairKey}:assistant`) {
+          return `conversation-${optimisticTurnId}:assistant`;
+        }
+      }
+    }
+  }
+  return `conversation-${rowId}`;
+}
+
 export function preserveStructuredUserText(
   existing: TimelineRow,
   incoming: TimelineRow
@@ -90,9 +147,23 @@ export function preserveStructuredUserText(
     return incoming;
   }
 
+  const carriedOptimisticId =
+    reconciledOptimisticTurnIdByUserRow.get(incoming) ??
+    reconciledOptimisticTurnIdByUserRow.get(existing);
+  const carryAlias = (target: TimelineRow): TimelineRow => {
+    if (!carriedOptimisticId) return target;
+    if (
+      reconciledOptimisticTurnIdByUserRow.get(target) === carriedOptimisticId
+    ) {
+      return target;
+    }
+    const nextTarget = target === incoming ? { ...target } : target;
+    return attachReconciledOptimisticTurnId(nextTarget, carriedOptimisticId);
+  };
+
   const existingText = userTurnText(existing.row.turn);
   if (!hasPotentialStructuredToken(existingText)) {
-    return incoming;
+    return carryAlias(incoming);
   }
   const incomingText = userTurnText(incoming.row.turn);
   if (
@@ -100,7 +171,7 @@ export function preserveStructuredUserText(
     (hasPotentialStructuredToken(incomingText) &&
       getSessionComposerStructuredTokens(incomingText).length > 0)
   ) {
-    return incoming;
+    return carryAlias(incoming);
   }
 
   const existingTextBlocks = existing.row.turn.blocks.filter(
@@ -110,7 +181,7 @@ export function preserveStructuredUserText(
     (block) => block.type !== 'text'
   );
 
-  return {
+  return carryAlias({
     ...incoming,
     row: {
       ...incoming.row,
@@ -119,7 +190,7 @@ export function preserveStructuredUserText(
         blocks: [...existingTextBlocks, ...incomingNonTextBlocks],
       },
     },
-  };
+  });
 }
 
 export const TERMINAL_ROW_PHASES = new Set([
@@ -211,7 +282,10 @@ export function combineWindowAndLiveRows(
     }
     const merged = preserveStructuredUserText(row, replacement);
     if (row.row_id.includes('|') && !merged.row_id.includes('|')) {
-      return { ...merged, row_id: row.row_id };
+      return attachReconciledOptimisticTurnId(
+        { ...merged, row_id: row.row_id },
+        reconciledOptimisticTurnIdByUserRow.get(merged)
+      );
     }
     return merged;
   });
@@ -701,16 +775,19 @@ export function reconcileOptimisticTurnAgainstUserRow(
     authoritativeNonTextBlocks.length > 0
       ? authoritativeNonTextBlocks
       : optimisticNonTextBlocks;
-  const reconciledRow: TimelineRow = {
-    ...row,
-    row: {
-      ...row.row,
-      turn: {
-        ...row.row.turn,
-        blocks: [...optimisticTextBlocks, ...mergedNonTextBlocks],
+  const reconciledRow: TimelineRow = attachReconciledOptimisticTurnId(
+    {
+      ...row,
+      row: {
+        ...row.row,
+        turn: {
+          ...row.row.turn,
+          blocks: [...optimisticTextBlocks, ...mergedNonTextBlocks],
+        },
       },
     },
-  };
+    optimisticTurn.id
+  );
 
   return {
     row: reconciledRow,
@@ -736,10 +813,13 @@ export function settleIdleOpenTail(
     last.row.phase !== 'streaming'
   ) {
     const next = rows.slice();
-    next[lastIndex] = {
-      ...last,
-      row: { ...last.row, phase: 'streaming' },
-    };
+    next[lastIndex] = attachReconciledOptimisticTurnId(
+      {
+        ...last,
+        row: { ...last.row, phase: 'streaming' },
+      },
+      reconciledOptimisticTurnIdByUserRow.get(last)
+    );
     return next;
   }
   return rows;
@@ -834,8 +914,13 @@ export function withPendingAssistantTurns(
   activeTurnFallback?: {
     activeTurnId: string | null;
     activeStartedAt: string | null;
-  }
+  },
+  optimisticIdByPairKey?: ReadonlyMap<string, string> | null
 ): ConversationTimelineTurn[] {
+  const resolvedOptimisticIds =
+    optimisticIdByPairKey !== undefined
+      ? optimisticIdByPairKey
+      : collectReconciledOptimisticTurnIds(entry.rows);
   const liveEntries = Object.entries(entry.liveText);
   let result: ConversationTimelineTurn[] | null = null;
   let assistantIds: Set<string> | null = null;
@@ -895,7 +980,7 @@ export function withPendingAssistantTurns(
       ) {
         const mutable = ensureMutable();
         mutable.result.push({
-          key: `conversation-${rowId}`,
+          key: stableTimelineTurnKey(rowId, 'assistant', resolvedOptimisticIds),
           phase: 'streaming',
           revision: overlay.revision,
           turn: {
@@ -918,7 +1003,7 @@ export function withPendingAssistantTurns(
       continue;
     }
     insertAfter(userTurn, {
-      key: `conversation-${rowId}`,
+      key: stableTimelineTurnKey(rowId, 'assistant', resolvedOptimisticIds),
       phase: 'streaming',
       revision: overlay.revision,
       turn: {
@@ -982,7 +1067,11 @@ export function withPendingAssistantTurns(
       !hasOrphanAssistant
     ) {
       insertAfter(pendingUser, {
-        key: `conversation-${assistantId}`,
+        key: stableTimelineTurnKey(
+          assistantId,
+          'assistant',
+          resolvedOptimisticIds
+        ),
         phase: 'streaming',
         revision: pendingUser.revision,
         turn: {
@@ -1199,30 +1288,55 @@ export function preserveStructuredUserTextFromLiveRows(
   liveRows: TimelineRow[]
 ): TimelineRow[] {
   if (windowRows.length === 0 || liveRows.length === 0) return windowRows;
-  const liveUsers = liveRows.filter((row) => {
+  const structuredLiveUsers: TimelineRow[] = [];
+  const aliasedLiveByRowId = new Map<string, TimelineRow>();
+  for (const row of liveRows) {
     if (row.row.kind !== 'message_turn' || row.row.turn.role !== 'user') {
-      return false;
+      continue;
     }
     const text = userTurnText(row.row.turn);
-    return (
+    const hasStructured =
       hasPotentialStructuredToken(text) &&
-      getSessionComposerStructuredTokens(text).length > 0
-    );
-  });
-  if (liveUsers.length === 0) return windowRows;
+      getSessionComposerStructuredTokens(text).length > 0;
+    if (hasStructured) {
+      structuredLiveUsers.push(row);
+    }
+    if (hasStructured || reconciledOptimisticTurnIdByUserRow.has(row)) {
+      aliasedLiveByRowId.set(row.row_id, row);
+    }
+  }
+  if (structuredLiveUsers.length === 0 && aliasedLiveByRowId.size === 0) {
+    return windowRows;
+  }
   return windowRows.map((row) => {
     if (row.row.kind !== 'message_turn' || row.row.turn.role !== 'user') {
       return row;
     }
+    const exactMatch = aliasedLiveByRowId.get(row.row_id);
+    if (exactMatch) {
+      return preserveStructuredUserText(exactMatch, row);
+    }
+    if (structuredLiveUsers.length === 0) {
+      return row;
+    }
     const windowTurn = row.row.turn;
-    const match =
-      liveUsers.find((live) => live.row_id === row.row_id) ??
-      liveUsers.find(
-        (live) =>
-          live.row.kind === 'message_turn' &&
-          promptsMatch(userTurnText(live.row.turn), userTurnText(windowTurn))
-      );
-    return match ? preserveStructuredUserText(match, row) : row;
+    const promptMatch = structuredLiveUsers.find(
+      (live) =>
+        live.row.kind === 'message_turn' &&
+        promptsMatch(userTurnText(live.row.turn), userTurnText(windowTurn))
+    );
+    if (!promptMatch) return row;
+    // Only transfer structured display tokens across mismatched row_ids; never
+    // transfer an optimistic key alias from one turn onto a different row_id.
+    const existingAlias = reconciledOptimisticTurnIdByUserRow.get(row);
+    const merged = preserveStructuredUserText(promptMatch, row);
+    if (
+      !existingAlias &&
+      reconciledOptimisticTurnIdByUserRow.has(merged)
+    ) {
+      reconciledOptimisticTurnIdByUserRow.delete(merged);
+    }
+    return merged;
   });
 }
 

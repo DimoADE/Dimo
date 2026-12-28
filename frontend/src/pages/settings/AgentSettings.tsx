@@ -1448,9 +1448,17 @@ export function AgentSettings() {
           setPluginCount={setPluginCount}
           onDirtySource={setDirtySource}
           onNotifyAuthenticationChanged={notifyAuthenticationChanged}
-          onRunManagementAction={(actionId) =>
-            void runManagementAction(actionId)
-          }
+          onRunManagementAction={(actionId) => {
+            void runManagementAction(actionId).then((succeeded) => {
+              if (
+                succeeded &&
+                selectedAgent.agent_id === 'openclaw' &&
+                actionId === 'start_gateway'
+              ) {
+                void inspectAgent({ notify: false, skipUpdateCheck: true });
+              }
+            });
+          }}
           onSaveConfig={saveConfig}
           onSaveConfigFile={(request) => void saveConfigFile(request)}
           onReloadConflict={() => void reloadConflict()}

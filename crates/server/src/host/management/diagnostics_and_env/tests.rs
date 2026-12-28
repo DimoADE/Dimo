@@ -352,3 +352,125 @@ async fn probe_candidate_executable_health_rejects_broken_darwin_arm64_enoent() 
         "unexpected probe error detail: {err}"
     );
 }
+
+#[tokio::test]
+async fn openclaw_gateway_probe_retries_before_failing_and_recovers_on_delayed_listener() {
+    let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = reserved.local_addr().unwrap();
+    drop(reserved);
+
+    let endpoint = parse_openclaw_gateway_endpoint(&format!("ws://{addr}")).unwrap();
+    let held_listener = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+    let held_clone = std::sync::Arc::clone(&held_listener);
+    let binder = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
+            *held_clone.lock().await = Some(listener);
+        }
+    });
+
+    let probe = probe_openclaw_gateway_endpoint_with_retry(
+        endpoint,
+        3,
+        &[150, 200],
+        Duration::from_millis(80),
+    )
+    .await;
+    binder.await.unwrap();
+    assert!(
+        probe.reachable,
+        "retry loop must recover when listener comes up between attempts: {:?}",
+        probe.error
+    );
+}
+
+#[test]
+fn openclaw_gateway_preflight_item_marks_only_unreachable_local_gateway_repairable() {
+    let local_ep = parse_openclaw_gateway_endpoint("127.0.0.1:18789").unwrap();
+    let remote_ep = parse_openclaw_gateway_endpoint("wss://gw.example.com:8443/acp").unwrap();
+
+    let ready = build_openclaw_gateway_preflight_item(OpenClawGatewayProbe {
+        endpoint: local_ep.clone(),
+        reachable: true,
+        error: None,
+    });
+    assert_eq!(ready.status, "pass");
+    assert!(!ready.repairable);
+
+    let local_down = build_openclaw_gateway_preflight_item(OpenClawGatewayProbe {
+        endpoint: local_ep,
+        reachable: false,
+        error: Some("connection refused".to_string()),
+    });
+    assert_eq!(local_down.status, "warning");
+    assert!(local_down.repairable);
+    assert!(local_down.detail.contains("openclaw gateway start"));
+    assert!(local_down.detail.contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL));
+
+    let remote_down = build_openclaw_gateway_preflight_item(OpenClawGatewayProbe {
+        endpoint: remote_ep,
+        reachable: false,
+        error: Some("connection timed out".to_string()),
+    });
+    assert_eq!(remote_down.status, "warning");
+    assert!(!remote_down.repairable);
+    assert!(remote_down.detail.contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL));
+}
+
+#[tokio::test]
+async fn start_openclaw_local_gateway_rejects_remote_and_polls_local_readiness() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let remote_ep = parse_openclaw_gateway_endpoint("wss://gw.example.com:8443/acp").unwrap();
+    let remote_spawns = Arc::new(AtomicUsize::new(0));
+    let remote_spawns_clone = Arc::clone(&remote_spawns);
+    let remote_err = start_openclaw_local_gateway_with(
+        remote_ep,
+        Duration::from_millis(300),
+        Duration::from_millis(50),
+        move || async move {
+            remote_spawns_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    )
+    .await
+    .expect_err("remote gateway must not be started locally");
+    assert_eq!(remote_spawns.load(Ordering::SeqCst), 0);
+    assert!(
+        remote_err
+            .envelope()
+            .message
+            .contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL)
+    );
+
+    let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = reserved.local_addr().unwrap();
+    drop(reserved);
+
+    let local_ep = parse_openclaw_gateway_endpoint(&format!("ws://{addr}")).unwrap();
+    let local_spawns = Arc::new(AtomicUsize::new(0));
+    let local_spawns_clone = Arc::clone(&local_spawns);
+    let held_listener = Arc::new(tokio::sync::Mutex::new(None));
+    let held_clone = Arc::clone(&held_listener);
+    start_openclaw_local_gateway_with(
+        local_ep,
+        Duration::from_secs(2),
+        Duration::from_millis(50),
+        move || async move {
+            local_spawns_clone.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
+                    *held_clone.lock().await = Some(listener);
+                }
+            });
+            Ok(())
+        },
+    )
+    .await
+    .expect("local gateway start should succeed once listener binds");
+    assert_eq!(local_spawns.load(Ordering::SeqCst), 1);
+}

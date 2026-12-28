@@ -303,6 +303,20 @@ impl AgentConnectionRunner {
         for (key, value) in &zcode_launch_env {
             launch_env.insert(key.clone(), value.clone());
         }
+        if self.snapshot.agent_id.as_str() == "openclaw" {
+            let home = launch_env
+                .get("HOME")
+                .or_else(|| launch_env.get("USERPROFILE"))
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir);
+            super::openclaw_gateway::ensure_local_gateway_ready(
+                &acp_program,
+                home.as_deref(),
+                &launch_env,
+                &launch_args,
+            )
+            .await?;
+        }
         // Declared before `child` so this guard drops after `kill_on_drop`.
         let runtime_temp = crate::prepare_agent_runtime_temp_session(&self.snapshot.agent_id)
             .map_err(|error| {

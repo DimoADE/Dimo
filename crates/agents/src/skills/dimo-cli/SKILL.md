@@ -100,7 +100,7 @@ dimo worker dispatch --item <item_id> --prompt @brief.md --worktree new --wake s
 dimo worker batch-dispatch --file @workers.json --json
 dimo worker inspect|steer|respond|cancel|transfer <worker_run_id> ... --json
 
-dimo bot list|offer|google-setup|memory|automation ... --json
+dimo bot list|notify|offer|google-setup|memory|automation ... --json
 dimo group list --json
 dimo space list|read|post ... --json
 ```

@@ -12,9 +12,19 @@ export interface FileTreeChange {
 
 export type FileTreeChangeHandler = (change: FileTreeChange) => void;
 
+function stripWindowsExtendedPathPrefix(path: string): string {
+  return path
+    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^\\\\\?\\/i, '')
+    .replace(/^\/\?\//i, '')
+    .replace(/^\\\?\\/i, '');
+}
+
 /** The root the host reports is the same directory, spelled differently. */
 export function normalizeWatchedPath(path: string) {
-  return path.replaceAll('\\', '/').replace(/\/+$/, '');
+  return stripWindowsExtendedPathPrefix(path)
+    .replaceAll('\\', '/')
+    .replace(/\/+$/, '');
 }
 
 function watchedPathKey(path: string): string {
@@ -26,6 +36,7 @@ function watchedPathKey(path: string): string {
 
 interface RootSubscription {
   handlers: Set<FileTreeChangeHandler>;
+  matchedKeys: Set<string>;
   dispose: () => void;
 }
 
@@ -52,8 +63,10 @@ export function subscribeFileTreeChanges(
   }
 
   const handlers = new Set<FileTreeChangeHandler>([handler]);
+  const matchedKeys = new Set<string>([key]);
   const subscription: RootSubscription = {
     handlers,
+    matchedKeys,
     dispose: () => undefined,
   };
   subscriptions.set(key, subscription);
@@ -62,11 +75,20 @@ export function subscribeFileTreeChanges(
   let unlisten: (() => void) | null = null;
 
   const subscribe = () => {
-    void backendCall('subscribe_file_tree_stream', { rootPath }).catch(
-      (error) => {
+    void backendCall<{ root_path?: string } | null>(
+      'subscribe_file_tree_stream',
+      { rootPath }
+    )
+      .then((result) => {
+        if (cancelled) return;
+        const canonicalRoot = result?.root_path?.trim();
+        if (canonicalRoot) {
+          matchedKeys.add(watchedPathKey(canonicalRoot));
+        }
+      })
+      .catch((error) => {
         console.error('Failed to subscribe file tree stream:', error);
-      }
-    );
+      });
   };
   const stopReconnect = getBackendTransport().onReconnected?.(() => {
     if (cancelled) return;
@@ -80,7 +102,7 @@ export function subscribeFileTreeChanges(
       return;
     }
 
-    if (watchedPathKey(payload.root_path) !== key) {
+    if (!matchedKeys.has(watchedPathKey(payload.root_path))) {
       return;
     }
 

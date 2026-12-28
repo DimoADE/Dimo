@@ -2,6 +2,7 @@ import type { MessageTurn, TimelineRow } from 'shared/types';
 import { plausibleTurnStartMs } from '@/components/NormalizedConversation/thread/turnClock';
 import {
   alignStreamingAssistantWithUserPhase,
+  collectReconciledOptimisticTurnIds,
   dedupeTurns,
   isLiveProjectorRowId,
   liveOverlayForRow,
@@ -9,6 +10,7 @@ import {
   messageTurnPairKey,
   orderSameTurnUserBeforeAssistant,
   overlayLiveText,
+  stableTimelineTurnKey,
   toBigInt,
   withPendingAssistantTurns,
 } from './queue';
@@ -23,6 +25,7 @@ import {
 } from './turnLifecycle';
 
 type CachedProjectedRowTurn = {
+  key: string;
   blocks: MessageTurn['blocks'];
   phase: string;
   revision: TimelineRow['revision'];
@@ -58,8 +61,14 @@ export function timelineTurnsForEntry(
             row.row.turn.id === `${activeTurnId}:user`)
       )
     : false;
+  const optimisticIdByPairKey = collectReconciledOptimisticTurnIds(entry.rows);
   const persisted = entry.rows.flatMap((row) => {
     if (row.row.kind !== 'message_turn') return [];
+    const resolvedKey = stableTimelineTurnKey(
+      row.row_id,
+      row.row.turn.role,
+      optimisticIdByPairKey
+    );
     const overlay = liveOverlayForRow(row, entry.liveText);
     let timestampOverride: string | null = null;
     if (
@@ -87,6 +96,7 @@ export function timelineTurnsForEntry(
     const cached = projectedRowTurnCache.get(row);
     if (
       cached &&
+      cached.key === resolvedKey &&
       cached.blocks === row.row.turn.blocks &&
       cached.phase === row.row.phase &&
       cached.revision === row.revision &&
@@ -106,13 +116,14 @@ export function timelineTurnsForEntry(
       turn = { ...turn, timestamp: timestampOverride };
     }
     const projected: ConversationTimelineTurn = {
-      key: `conversation-${row.row_id}`,
+      key: resolvedKey,
       turn,
       revision: toBigInt(row.revision),
       phase: row.row.phase as ConversationTimelineTurn['phase'],
       forkPointStatus,
     };
     projectedRowTurnCache.set(row, {
+      key: resolvedKey,
       blocks: row.row.turn.blocks,
       phase: row.row.phase,
       revision: row.revision,
@@ -146,7 +157,8 @@ export function timelineTurnsForEntry(
       {
         activeTurnId: activeTurnId ?? null,
         activeStartedAt,
-      }
+      },
+      optimisticIdByPairKey
     )
   );
 }

@@ -55,6 +55,7 @@ export { resolveCurrentHostIdentity, type AccountHostKind };
 import {
   ACCOUNT_HOST_CONFIGS_STORAGE_KEY,
   ACCOUNT_HOST_CONFIGS_EVENT,
+  ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY,
   AUTO_SYNC_DEBOUNCE_MS,
   RELAY_LEASE_RENEW_INTERVAL_MS,
   RELAY_LEASE_MIN_REMAINING_SECONDS,
@@ -80,6 +81,11 @@ import {
   mergeAccountBuckets,
   readCombinedEnvelope,
   persistCombinedEnvelope,
+  findPersistedRevokedHostTombstone,
+  reconcileRevokedHostsForSync,
+  persistRevokedHostTombstone,
+  clearPersistedRevokedHostTombstone,
+  clearAccountRevokedHostTombstones,
 } from './accountHostConfigStorage';
 
 export {
@@ -317,11 +323,11 @@ function hasFreshIssuedRelayLease(
   if (!accountKey || !lastIssuedRelayLease) return false;
   const accountMatches =
     lastIssuedRelayLease.accountKey === accountKey ||
-    lastIssuedRelayLease.accountKey === '__active_token__';
-  if (!accountMatches || lastIssuedRelayLease.hostId !== hostId) {
+    lastIssuedRelayLease.accountKey === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY;
+  if (!accountMatches || !isSameHostId(lastIssuedRelayLease.hostId, hostId)) {
     return false;
   }
-  if (lastIssuedRelayLease.accountKey === '__active_token__') {
+  if (lastIssuedRelayLease.accountKey === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY) {
     lastIssuedRelayLease = { ...lastIssuedRelayLease, accountKey };
   }
   const nowSec = Math.floor(Date.now() / 1000);
@@ -337,13 +343,41 @@ function hasTerminalRelayLeaseFailure(
   if (!accountKey || !terminalRelayLeaseFailure) return false;
   const accountMatches =
     terminalRelayLeaseFailure.accountKey === accountKey ||
-    terminalRelayLeaseFailure.accountKey === '__active_token__' ||
-    accountKey === '__active_token__';
+    terminalRelayLeaseFailure.accountKey === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY ||
+    accountKey === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY;
   if (!accountMatches) return false;
   return (
     terminalRelayLeaseFailure.hostId === '*' ||
     isSameHostId(terminalRelayLeaseFailure.hostId, hostId)
   );
+}
+
+async function recordRevokedHostFromEvent(
+  accountKey: string,
+  knownHostId: string | null,
+  reason: string
+): Promise<void> {
+  const hostId =
+    knownHostId && !isSyntheticFallbackHostId(knownHostId)
+      ? knownHostId
+      : ((await resolveCurrentHostIdentity().catch(() => null))?.hostId ??
+        null);
+  if (!hostId || isSyntheticFallbackHostId(hostId)) {
+    return;
+  }
+  if (
+    terminalRelayLeaseFailure &&
+    terminalRelayLeaseFailure.accountKey === accountKey &&
+    terminalRelayLeaseFailure.code === reason &&
+    terminalRelayLeaseFailure.hostId === '*'
+  ) {
+    terminalRelayLeaseFailure = {
+      accountKey,
+      hostId,
+      code: reason,
+    };
+  }
+  await persistRevokedHostTombstone(accountKey, hostId, reason);
 }
 
 async function issueAndApplyLocalRelayLease(
@@ -355,11 +389,13 @@ async function issueAndApplyLocalRelayLease(
   },
   accountKey?: string | null
 ): Promise<boolean> {
+  const explicitAccountKey = accountKey ?? storeState.accountKey ?? null;
   const resolvedAccountKey =
-    accountKey ?? storeState.accountKey ?? '__active_token__';
+    explicitAccountKey ?? ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY;
   try {
     const lease = await accountApi.issueRelayLease(input);
     terminalRelayLeaseFailure = null;
+    await clearPersistedRevokedHostTombstone(explicitAccountKey, input.hostId);
     if (Number.isFinite(lease.expiresAt)) {
       lastIssuedRelayLease = {
         accountKey: resolvedAccountKey,
@@ -396,6 +432,13 @@ async function issueAndApplyLocalRelayLease(
         hostId: input.hostId,
         code: cause.code,
       };
+      if (cause.code === 'host_revoked') {
+        await persistRevokedHostTombstone(
+          explicitAccountKey,
+          input.hostId,
+          'host_revoked'
+        );
+      }
       await hostTunnelApi.setAccountLease(null).catch(() => undefined);
     }
     return false;
@@ -405,6 +448,7 @@ async function issueAndApplyLocalRelayLease(
 export async function syncCurrentHostRelayLease(options?: {
   force?: boolean;
   automatic?: boolean;
+  accountKey?: string | null;
 }): Promise<boolean> {
   if (
     !ownsLocalDesktopPreferences(getBackendTransport().environment) ||
@@ -419,16 +463,29 @@ export async function syncCurrentHostRelayLease(options?: {
   ) {
     return false;
   }
-  const resolvedAccountKey = storeState.accountKey ?? '__active_token__';
+  const explicitAccountKey =
+    options?.accountKey ?? storeState.accountKey ?? null;
+  const resolvedAccountKey =
+    explicitAccountKey ?? ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY;
   const automatic = options?.automatic ?? false;
-  if (
-    automatic &&
-    hasTerminalRelayLeaseFailure(resolvedAccountKey, identity.hostId)
-  ) {
-    return false;
-  }
-  if (!automatic) {
-    terminalRelayLeaseFailure = null;
+  if (automatic) {
+    if (hasTerminalRelayLeaseFailure(resolvedAccountKey, identity.hostId)) {
+      return false;
+    }
+    const envelope = await readCombinedEnvelope();
+    const persistedTombstone = findPersistedRevokedHostTombstone(
+      envelope,
+      explicitAccountKey,
+      identity.hostId
+    );
+    if (persistedTombstone) {
+      terminalRelayLeaseFailure = {
+        accountKey: resolvedAccountKey,
+        hostId: identity.hostId,
+        code: persistedTombstone.reason,
+      };
+      return false;
+    }
   }
   const force = options?.force ?? true;
   if (
@@ -437,8 +494,8 @@ export async function syncCurrentHostRelayLease(options?: {
   ) {
     return true;
   }
-  const cachedHost = storeState.hosts.find(
-    (item) => item.hostId === identity.hostId
+  const cachedHost = storeState.hosts.find((item) =>
+    isSameHostId(item.hostId, identity.hostId)
   );
   let osType = cachedHost?.osType?.trim() || '';
   let osArch = cachedHost?.osArch?.trim() || '';
@@ -454,7 +511,7 @@ export async function syncCurrentHostRelayLease(options?: {
       osType: osType || undefined,
       osArch: osArch || undefined,
     },
-    storeState.accountKey
+    explicitAccountKey
   );
 }
 
@@ -465,9 +522,13 @@ export async function syncAccountHostConfigs(
   if (isRemoteAccountWindow() && !options?.forceSaveCurrent) return [];
   const accountKey = resolveAccountStorageKey(user);
   if (!accountKey) {
+    const previousAccountKey = storeState.accountKey;
     lastIssuedRelayLease = null;
     terminalRelayLeaseFailure = null;
     lastLeaseRejectedRenewAt = 0;
+    if (previousAccountKey) {
+      await clearAccountRevokedHostTombstones(previousAccountKey);
+    }
     emitStore({
       accountKey: null,
       currentHostId: null,
@@ -477,6 +538,14 @@ export async function syncAccountHostConfigs(
       error: null,
     });
     return [];
+  }
+
+  if (storeState.accountKey && storeState.accountKey !== accountKey) {
+    const previousAccountKey = storeState.accountKey;
+    lastIssuedRelayLease = null;
+    terminalRelayLeaseFailure = null;
+    lastLeaseRejectedRenewAt = 0;
+    await clearAccountRevokedHostTombstones(previousAccountKey);
   }
 
   if (importingDepth > 0 && !options?.forceSaveCurrent) {
@@ -636,10 +705,66 @@ export async function syncAccountHostConfigs(
         nextHosts[captured.hostId] = effectiveCurrent;
       }
 
-      const nextBucket: AccountBucket = {
-        hosts: nextHosts,
-        deleted: nextDeleted,
-      };
+      const currentDeletedOnCloud =
+        cloudListLoaded &&
+        !cloudCurrent &&
+        Boolean(localCurrent) &&
+        !shouldUpdateLocalCurrent;
+
+      const { nextRevokedHosts, currentTombstone } =
+        reconcileRevokedHostsForSync({
+          accountKey,
+          bucketRevokedHosts: bucket.revokedHosts,
+          hostId: captured.hostId,
+          isSyntheticCurrent,
+          cloudListLoaded,
+          cloudHasCurrent: Boolean(cloudCurrent),
+          currentDeletedOnCloud,
+          inMemoryHostRevoked:
+            hasTerminalRelayLeaseFailure(accountKey, captured.hostId) &&
+            terminalRelayLeaseFailure?.code === 'host_revoked',
+        });
+
+      if (cloudListLoaded && Boolean(cloudCurrent)) {
+        if (
+          hasTerminalRelayLeaseFailure(accountKey, captured.hostId) &&
+          (terminalRelayLeaseFailure?.code === 'host_revoked' ||
+            terminalRelayLeaseFailure?.code === 'deleted_on_cloud')
+        ) {
+          terminalRelayLeaseFailure = null;
+        }
+      } else if (currentDeletedOnCloud && !isSyntheticCurrent) {
+        lastIssuedRelayLease = null;
+        terminalRelayLeaseFailure = {
+          accountKey,
+          hostId: captured.hostId,
+          code: currentTombstone?.reason ?? 'deleted_on_cloud',
+        };
+      }
+
+      let isCurrentHostRevoked = Boolean(currentTombstone);
+      if (
+        currentTombstone &&
+        !hasTerminalRelayLeaseFailure(accountKey, captured.hostId)
+      ) {
+        terminalRelayLeaseFailure = {
+          accountKey,
+          hostId: captured.hostId,
+          code: currentTombstone.reason,
+        };
+      }
+
+      const nextBucket: AccountBucket =
+        Object.keys(nextRevokedHosts).length > 0
+          ? {
+              hosts: nextHosts,
+              deleted: nextDeleted,
+              revokedHosts: nextRevokedHosts,
+            }
+          : {
+              hosts: nextHosts,
+              deleted: nextDeleted,
+            };
 
       const nextAccounts: Record<string, AccountBucket> = {
         ...envelope.accounts,
@@ -657,9 +782,14 @@ export async function syncAccountHostConfigs(
       // Only the current host is owned by this client and eligible for cloud push.
       // Non-current hosts are read-only cloud projections and must never be
       // re-uploaded when deleted remotely or out of sync with stale local cache.
+      // Background pushes are also suppressed while the current host carries a
+      // persisted revocation / cloud-deletion tombstone.
+      const allowCloudConfigPush =
+        Boolean(options?.forceSaveCurrent) || !isCurrentHostRevoked;
       const snapshotsToPush: AccountHostConfigSnapshot[] = [];
       if (
         !isSyntheticCurrent &&
+        allowCloudConfigPush &&
         (agentsLoaded || effectiveCurrent.agents.length > 0) &&
         (shouldUpdateLocalCurrent ||
           (cloudListLoaded &&
@@ -670,22 +800,46 @@ export async function syncAccountHostConfigs(
       }
 
       for (const snapshot of snapshotsToPush) {
-        await accountApi.saveHostConfig(snapshot).catch((cause) => {
+        await accountApi.saveHostConfig(snapshot).catch(async (cause) => {
+          if (cause instanceof AccountError && cause.code === 'host_revoked') {
+            isCurrentHostRevoked = true;
+            lastIssuedRelayLease = null;
+            terminalRelayLeaseFailure = {
+              accountKey,
+              hostId: snapshot.hostId,
+              code: 'host_revoked',
+            };
+            await persistRevokedHostTombstone(
+              accountKey,
+              snapshot.hostId,
+              'host_revoked'
+            );
+            if (
+              ownsLocalDesktopPreferences(getBackendTransport().environment) &&
+              snapshot.kind === 'local'
+            ) {
+              await hostTunnelApi.setAccountLease(null).catch(() => undefined);
+            }
+            return;
+          }
           if (!isIgnorableCloudSyncError(cause)) {
             console.warn('Failed to push host config to cloud account:', cause);
           }
         });
       }
 
-      const currentDeletedOnCloud =
-        cloudListLoaded &&
-        !cloudCurrent &&
-        Boolean(localCurrent) &&
-        !shouldUpdateLocalCurrent;
+      if (
+        !isSyntheticCurrent &&
+        currentDeletedOnCloud &&
+        ownsLocalDesktopPreferences(getBackendTransport().environment) &&
+        captured.kind === 'local'
+      ) {
+        await hostTunnelApi.setAccountLease(null).catch(() => undefined);
+      }
 
       if (
         !isSyntheticCurrent &&
-        !currentDeletedOnCloud &&
+        !isCurrentHostRevoked &&
         ownsLocalDesktopPreferences(getBackendTransport().environment) &&
         captured.kind === 'local' &&
         captured.hostId &&
@@ -759,13 +913,23 @@ export async function removeSavedAccountHostConfig(params: {
   const existing = envelope.accounts[accountKey] ?? { hosts: {}, deleted: {} };
   const nextHosts = { ...existing.hosts };
   delete nextHosts[targetHostId];
-  const nextBucket: AccountBucket = {
-    hosts: nextHosts,
-    deleted: {
-      ...existing.deleted,
-      [targetHostId]: new Date().toISOString(),
-    },
-  };
+  const nextBucket: AccountBucket =
+    existing.revokedHosts && Object.keys(existing.revokedHosts).length > 0
+      ? {
+          hosts: nextHosts,
+          deleted: {
+            ...existing.deleted,
+            [targetHostId]: new Date().toISOString(),
+          },
+          revokedHosts: existing.revokedHosts,
+        }
+      : {
+          hosts: nextHosts,
+          deleted: {
+            ...existing.deleted,
+            [targetHostId]: new Date().toISOString(),
+          },
+        };
   await persistCombinedEnvelope({
     version: 1,
     accounts: {
@@ -1078,12 +1242,19 @@ export function AccountHostConfigSyncBridge(): null {
 
   // Immediate sync upon login / account identity resolution, and debounced sync when Config changes.
   const hasInitialSyncForAccountRef = useRef<string | null>(null);
+  const lastSignedInAccountKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (remote) return;
     if (!isSignedIn) {
+      const previousAccountKey =
+        lastSignedInAccountKeyRef.current ?? storeState.accountKey;
+      lastSignedInAccountKeyRef.current = null;
       hasInitialSyncForAccountRef.current = null;
-      resetStoreOnSignOut();
+      resetStoreOnSignOut(previousAccountKey);
       return;
+    }
+    if (accountKey) {
+      lastSignedInAccountKeyRef.current = accountKey;
     }
     // While the account profile is still loading the relay lease stays in place.
     if (!accountKey || !user || loading || !config) return;
@@ -1107,20 +1278,36 @@ export function AccountHostConfigSyncBridge(): null {
 
     const checkFreshnessTimer = window.setInterval(
       () => {
-        void syncCurrentHostRelayLease({ force: false, automatic: true });
+        void syncCurrentHostRelayLease({
+          force: false,
+          automatic: true,
+          accountKey,
+        });
       },
       15 * 60 * 1000
     );
     const forceRenewTimer = window.setInterval(() => {
-      void syncCurrentHostRelayLease({ force: true, automatic: true });
+      void syncCurrentHostRelayLease({
+        force: true,
+        automatic: true,
+        accountKey,
+      });
     }, RELAY_LEASE_RENEW_INTERVAL_MS);
 
     const handleOnline = () => {
-      void syncCurrentHostRelayLease({ force: false, automatic: true });
+      void syncCurrentHostRelayLease({
+        force: false,
+        automatic: true,
+        accountKey,
+      });
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void syncCurrentHostRelayLease({ force: false, automatic: true });
+        void syncCurrentHostRelayLease({
+          force: false,
+          automatic: true,
+          accountKey,
+        });
       }
     };
 
@@ -1135,11 +1322,21 @@ export function AccountHostConfigSyncBridge(): null {
           typeof payload?.reason === 'string' ? payload.reason.trim() : '';
         lastIssuedRelayLease = null;
         if (reason === 'host_revoked') {
+          const knownHostId =
+            storeState.currentHostId &&
+            !isSyntheticFallbackHostId(storeState.currentHostId)
+              ? storeState.currentHostId
+              : null;
           terminalRelayLeaseFailure = {
             accountKey,
-            hostId: storeState.currentHostId ?? '*',
+            hostId: knownHostId ?? '*',
             code: 'host_revoked',
           };
+          void recordRevokedHostFromEvent(
+            accountKey,
+            knownHostId,
+            'host_revoked'
+          );
           return;
         }
         const now = Date.now();
@@ -1147,7 +1344,11 @@ export function AccountHostConfigSyncBridge(): null {
           return;
         }
         lastLeaseRejectedRenewAt = now;
-        void syncCurrentHostRelayLease({ force: true, automatic: true });
+        void syncCurrentHostRelayLease({
+          force: true,
+          automatic: true,
+          accountKey,
+        });
       }
     )
       .then((stop) => {
@@ -1158,7 +1359,11 @@ export function AccountHostConfigSyncBridge(): null {
 
     void backendListen<void>('system-power-resumed', () => {
       if (!disposed) {
-        void syncCurrentHostRelayLease({ force: true, automatic: true });
+        void syncCurrentHostRelayLease({
+          force: true,
+          automatic: true,
+          accountKey,
+        });
       }
     })
       .then((stop) => {
@@ -1244,10 +1449,14 @@ export function AccountHostConfigSyncBridge(): null {
   return null;
 }
 
-function resetStoreOnSignOut(): void {
+function resetStoreOnSignOut(previousAccountKey?: string | null): void {
+  const accountKeyToClear = previousAccountKey ?? storeState.accountKey;
   lastIssuedRelayLease = null;
   terminalRelayLeaseFailure = null;
   lastLeaseRejectedRenewAt = 0;
+  if (accountKeyToClear) {
+    void clearAccountRevokedHostTombstones(accountKeyToClear);
+  }
   if (ownsLocalDesktopPreferences(getBackendTransport().environment)) {
     void hostTunnelApi.setAccountLease(null).catch(() => undefined);
   }

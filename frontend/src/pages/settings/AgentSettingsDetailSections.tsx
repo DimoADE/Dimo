@@ -355,6 +355,9 @@ export function AgentSettingsDetailSections({
           agent={selectedAgent}
           operation={activeAgentOperation}
           preflight={preflight}
+          actions={actions}
+          actionRunning={actionRunning}
+          onRunManagementAction={onRunManagementAction}
           authentication={authenticationPanel}
           instanceSwitcher={instanceSwitcher}
           authenticationOverride={authenticationOverride}

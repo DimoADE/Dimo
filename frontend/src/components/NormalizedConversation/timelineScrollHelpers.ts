@@ -6,6 +6,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react';
+import type { Virtualizer } from '@tanstack/react-virtual';
 import type { ContextCompactPresentation } from '@/components/NormalizedConversation/MessageTurnView';
 import { isGoalToolUse } from '@/components/NormalizedConversation/tools/GoalToolCall';
 import type {
@@ -29,6 +30,7 @@ import type { TimelineVirtualEntry } from '@/components/logs/assistantVirtualSli
 import {
   ESTIMATED_CONVERSATION_ROW_HEIGHT,
   getVirtualWindowTranslateY,
+  isConversationNearBottom,
   measureScrollMargin,
   remeasureMountedVirtualRows,
   virtualListHeightPx,
@@ -147,7 +149,26 @@ export function syncVirtualWindowGeometryBeforePaint(params: {
       }
     }
 
-    if (!widthChanged) return;
+    if (!widthChanged) {
+      if (followTailRef.current) {
+        const currentViewportHeight = container.clientHeight;
+        if (currentViewportHeight > 0) {
+          const maxScroll = Math.max(
+            0,
+            container.scrollHeight - currentViewportHeight
+          );
+          if (Math.abs(container.scrollTop - maxScroll) > 1) {
+            runProgrammaticScroll(() => {
+              container.scrollTop = maxScroll;
+            });
+          }
+          rowVirtualizer.scrollOffset = container.scrollTop;
+          lastScrollTopRef.current = container.scrollTop;
+          lastScrollHeightRef.current = container.scrollHeight;
+        }
+      }
+      return;
+    }
 
     const currentViewportHeight = container.clientHeight;
     if (currentViewportHeight <= 0) return;
@@ -203,6 +224,103 @@ export function syncVirtualWindowGeometryBeforePaint(params: {
   } else {
     applyGeometry();
   }
+}
+
+export function syncVirtualListGeometryNow(params: {
+  list: HTMLDivElement;
+  win: HTMLDivElement | null;
+  rowVirtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>;
+  scrollMargin: number;
+  fallbackStart: number | undefined;
+}): {
+  liveTotalSize: number;
+  liveWindowHeight: number;
+  liveStart: number | undefined;
+} {
+  const { list, win, rowVirtualizer, scrollMargin, fallbackStart } = params;
+  const liveTotalSize = rowVirtualizer.getTotalSize();
+  const liveWindowHeight = win?.offsetHeight ?? 0;
+  const liveStart = rowVirtualizer.getVirtualItems()[0]?.start ?? fallbackStart;
+  const nextHeightCss = `${virtualListHeightPx({
+    totalSize: liveTotalSize,
+    windowStart: liveStart,
+    scrollMargin,
+    windowHeight: liveWindowHeight,
+  })}px`;
+  if (list.style.height !== nextHeightCss) {
+    list.style.height = nextHeightCss;
+  }
+  if (win && liveStart !== undefined) {
+    const nextTransform = getVirtualWindowTranslateY(liveStart, scrollMargin);
+    if (win.style.transform !== nextTransform) {
+      win.style.transform = nextTransform;
+    }
+  }
+  return { liveTotalSize, liveWindowHeight, liveStart };
+}
+
+export function scheduleTimelinePinSettle(params: {
+  remainingPasses: number;
+  containerRef: RefObject<HTMLDivElement | null>;
+  virtualListRef: RefObject<HTMLDivElement | null>;
+  virtualWindowRef: RefObject<HTMLDivElement | null>;
+  followTailRef: MutableRefObject<boolean>;
+  lastScrollTopRef: MutableRefObject<number>;
+  lastScrollHeightRef: MutableRefObject<number>;
+  pinToBottomRafRef: MutableRefObject<number | null>;
+  rowVirtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>;
+  runProgrammaticScroll: (fn: () => void) => void;
+}): void {
+  const {
+    remainingPasses,
+    containerRef,
+    virtualListRef,
+    virtualWindowRef,
+    followTailRef,
+    lastScrollTopRef,
+    lastScrollHeightRef,
+    pinToBottomRafRef,
+    rowVirtualizer,
+    runProgrammaticScroll,
+  } = params;
+  pinToBottomRafRef.current = requestAnimationFrame(() => {
+    pinToBottomRafRef.current = null;
+    const currentContainer = containerRef.current;
+    if (!currentContainer || !followTailRef.current) return;
+    const previousHeight = currentContainer.scrollHeight;
+    const list = virtualListRef.current;
+    if (list) {
+      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+      syncVirtualListGeometryNow({
+        list,
+        win: virtualWindowRef.current,
+        rowVirtualizer,
+        scrollMargin: measureScrollMargin(list, currentContainer),
+        fallbackStart: rowVirtualizer.getVirtualItems()[0]?.start,
+      });
+    }
+    const maxScroll = Math.max(
+      0,
+      currentContainer.scrollHeight - currentContainer.clientHeight
+    );
+    if (currentContainer.scrollTop < maxScroll - 1) {
+      runProgrammaticScroll(() => {
+        currentContainer.scrollTop = currentContainer.scrollHeight;
+      });
+    }
+    lastScrollTopRef.current = currentContainer.scrollTop;
+    lastScrollHeightRef.current = currentContainer.scrollHeight;
+    if (
+      remainingPasses > 0 &&
+      (currentContainer.scrollHeight !== previousHeight ||
+        !isConversationNearBottom(currentContainer))
+    ) {
+      scheduleTimelinePinSettle({
+        ...params,
+        remainingPasses: remainingPasses - 1,
+      });
+    }
+  });
 }
 
 export function shouldUpdatePaintedWindowHeight(input: {

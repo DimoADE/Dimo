@@ -1,45 +1,45 @@
 ---
 name: dimo-session-enhance
-description: 使用 Dimo 会话工具向用户提问、读取实时反馈、查询被提及的会话，或控制本会话及其子会话。
+description: Use Dimo session tools to ask the user structured questions, check mid-turn feedback notes, inspect referenced sessions, or control this session and its descendants.
 ---
 
-# 会话增强
+# Session Enhance
 
-这些工具由 Dimo Host 提供。只在插件启用、对应开关打开、并且当前会话已经完成投递时才会出现在工具清单里。没有工具就不要假装调用。
+These tools are provided by the Dimo Host. They only appear in the tool list when the plugin is enabled, the corresponding toggle is turned on, and the current session is bound. Never fabricate or pretend to call a tool that is not available.
 
-## 向用户提问
+## Ask the User
 
-`ask_user_question` 在你被一个真正的用户决策挡住时使用。调用会阻塞，直到用户作答或跳过。若当前是 Bot Coordinator 或 GroupSpace 会话，问题会出现在对应对话或任务卡片里；否则出现在会话输入框上方。
+Use `ask_user_question` when you are genuinely blocked on a user decision. The call blocks until the user answers or skips. In Bot Coordinator or GroupSpace sessions, the question appears inside that conversation or task card; otherwise it appears above the session composer.
 
-适合：选方案、确认不可逆操作、要用户在几个具体选项里挑一个。
-不适合：确认上下文里已经写明的事实、汇报进度、把长篇草稿丢回去让用户“看看对不对”。
+Good uses: choosing between approaches, confirming irreversible actions, or asking the user to pick among concrete options.
+Avoid using it to: confirm facts already stated in context, report routine progress, or dump a long draft back for open-ended review.
 
-一次调用 1–4 题，每题 2–4 个选项。不要自己加 Other，Host 会提供。推荐项放第一个并在 label 末尾加 ` (Recommended)`。用户跳过时按合理默认继续。
+Ask 1-4 questions per call, with 2-4 options each. Do not add an "Other" option yourself—the Host adds it automatically. Place the recommended option first and append ` (Recommended)` to its label. If the user skips, proceed with a sensible default.
 
-## 实时反馈
+## Mid-Turn Feedback
 
-`check_user_feedback` 在动手前和每个阶段结束后调用。用户可能在 Composer 里用「纠偏」写了中途备注。
+Call `check_user_feedback` before starting work and after completing each phase. The user may leave mid-turn steering notes in the composer.
 
-- 有新备注：按备注调整，不要装作没看见。
-- 没有新备注：继续工作，不要空转等待。
-- 不要用它代替 `ask_user_question`。纠偏是用户主动写来的，提问才是你主动打断。
+- If new notes exist: adjust your plan accordingly rather than ignoring them.
+- If no new notes exist: continue working without polling or waiting.
+- Never use it to replace `ask_user_question`. Steering notes are user-initiated; asking questions is agent-initiated.
 
-## 查询其它会话
+## Inspect Other Sessions
 
-用户用 `[title](dimo://conversation/<uuid>)` 点名另一段对话时，必须调用 `get_session_info`。把链接里的 UUID 传给 `conversation_id`。只读。找不到时返回 `found: false`，不是错误。不要根据查询结果去改那次会话，也不要扫描用户没点名的历史。
+When the user explicitly references another conversation with `[title](dimo://conversation/<uuid>)`, call `get_session_info` with that UUID as `conversation_id`. This tool is read-only. If the session is missing, it returns `found: false` rather than an error. Do not mutate the referenced session based on what you read, and do not scan history the user did not mention.
 
-`max_messages` 默认 20；传 `0` 只拿元数据。
+`max_messages` defaults to 20; pass `0` to fetch metadata only.
 
-## 会话控制
+## Session Control
 
-`send_session_input`、`cancel_session_turn`、`wait_for_session` 只作用于本会话或其子孙。
+`send_session_input`, `cancel_session_turn`, and `wait_for_session` apply only to this session or its descendants.
 
-- 给子会话追加输入，用 `send_session_input`。
-- 停掉一个在途回合，用 `cancel_session_turn`。
-- 等待某个子孙结束，用 `wait_for_session`。
+- Append input to a child session with `send_session_input`.
+- Stop an in-flight turn with `cancel_session_turn`.
+- Wait for a descendant session to finish with `wait_for_session`.
 
-不要对无关会话、已结束会话、或用户没有授权的会话发控制指令。取消不是删除历史。
+Never send control commands to unrelated, finished, or unauthorized sessions. Canceling a turn does not delete conversation history.
 
-## 失败时
+## When Unavailable
 
-工具报插件未启用或开关关闭：不要改走其它 MCP 冒充同一能力。告诉用户需要在「插件 → 会话增强」打开对应项，并新开或重新绑定会话。
+If a tool reports that the plugin is disabled or a toggle is off, do not fall back to another MCP tool to impersonate it. Tell the user to enable the corresponding setting under **Plugins -> Session Enhance** and start a new session or rebind the current one.

@@ -208,7 +208,11 @@ function renderBotsSettings(options: RenderBotsOptions = {}) {
 describe('BotsSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    HTMLElement.prototype.hasPointerCapture = vi.fn(() => false);
+    HTMLElement.prototype.releasePointerCapture = vi.fn();
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     localStorage.removeItem('dimo:hide-bot-sessions');
+    localStorage.removeItem('dimo:bot-tool-call-display');
     agentManagementApiMock.bar.mockResolvedValue([
       {
         agent_id: 'opencode',
@@ -264,6 +268,15 @@ describe('BotsSettings', () => {
     await user.click(hideSwitch);
     expect(hideSwitch).toBeChecked();
     expect(localStorage.getItem('dimo:hide-bot-sessions')).toBe('true');
+
+    const toolDisplayTrigger = screen.getByRole('combobox', {
+      name: '工具调用显示方式',
+    });
+    expect(toolDisplayTrigger).toHaveTextContent('精简');
+    await user.click(toolDisplayTrigger);
+    await user.click(screen.getByRole('option', { name: '完整' }));
+    expect(toolDisplayTrigger).toHaveTextContent('完整');
+    expect(localStorage.getItem('dimo:bot-tool-call-display')).toBe('full');
   });
 
   it('renders Assistant Templates with template copy and allows editing default Agent presets', async () => {

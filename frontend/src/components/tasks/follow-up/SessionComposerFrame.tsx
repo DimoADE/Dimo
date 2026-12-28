@@ -45,7 +45,7 @@ function handleComposerBodyClick(event: MouseEvent<HTMLDivElement>) {
     return;
   }
 
-  editable.focus();
+  editable.focus({ preventScroll: true });
   if (selection) {
     const range = document.createRange();
     range.selectNodeContents(editable);

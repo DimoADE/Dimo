@@ -434,7 +434,7 @@ impl ServerApplicationDomains {
         })
         .await
         .map_err(internal_error)??;
-        let git_host = match GitHostService::from_url(&target_remote.url) {
+        let git_host = match GitHostService::from_url_with_repo(&target_remote.url, &repo.path) {
             Ok(host) => host,
             Err(GitHostError::UnsupportedProvider) => {
                 return Err(pr_error(PrError::UnsupportedProvider));
@@ -604,27 +604,72 @@ impl ServerApplicationDomains {
             .unwrap_or_else(|| PathBuf::from(&container_ref));
         let remote_url = remote.url.clone();
         let pr_number = payload.pr_number;
-        tokio::task::spawn_blocking(move || {
-            let gh = services::services::git_host::github::GhCli::new();
-            let repo_info = gh
-                .get_repo_info(&remote_url, &worktree_path)
+        let head_branch = payload.head_branch.clone();
+        let provider_kind = GitHostService::from_url_with_repo(&remote.url, &repo.path)
+            .map(|host| host.provider_kind())
+            .map_err(|error| match error {
+                GitHostError::UnsupportedProvider => {
+                    create_from_pr_error(CreateFromPrError::UnsupportedProvider)
+                }
+                GitHostError::CliNotInstalled { provider } => {
+                    create_from_pr_error(CreateFromPrError::CliNotInstalled { provider })
+                }
+                other => internal_error(other),
+            })?;
+        tokio::task::spawn_blocking(move || match provider_kind {
+            ProviderKind::GitHub => {
+                let gh = services::services::git_host::github::GhCli::new();
+                let repo_info = gh
+                    .get_repo_info(&remote_url, &worktree_path)
+                    .map_err(|error| {
+                        create_from_pr_error(CreateFromPrError::BranchFetchFailed {
+                            message: format!("Failed to get repository info: {error}"),
+                        })
+                    })?;
+                gh.pr_checkout(
+                    &worktree_path,
+                    &repo_info.owner,
+                    &repo_info.repo_name,
+                    pr_number,
+                )
                 .map_err(|error| {
                     create_from_pr_error(CreateFromPrError::BranchFetchFailed {
-                        message: format!("Failed to get repository info: {error}"),
+                        message: error.to_string(),
                     })
                 })?;
-            gh.pr_checkout(
-                &worktree_path,
-                &repo_info.owner,
-                &repo_info.repo_name,
-                pr_number,
-            )
-            .map_err(|error| {
-                create_from_pr_error(CreateFromPrError::BranchFetchFailed {
-                    message: error.to_string(),
-                })
-            })?;
-            Ok::<(), ApplicationError>(())
+                Ok::<(), ApplicationError>(())
+            }
+            ProviderKind::Gitea => {
+                if !git2::Branch::name_is_valid(&head_branch).unwrap_or(false)
+                    || head_branch.starts_with('-')
+                {
+                    return Err(create_from_pr_error(CreateFromPrError::BranchFetchFailed {
+                        message: format!("Invalid PR head branch name: {head_branch}"),
+                    }));
+                }
+                let git_cli = git::GitCli::new();
+                let refspec = format!("pull/{pr_number}/head");
+                git_cli
+                    .fetch_with_refspec(&worktree_path, &remote_url, &refspec)
+                    .map_err(|error| {
+                        create_from_pr_error(CreateFromPrError::BranchFetchFailed {
+                            message: format!("Failed to fetch Gitea PR #{pr_number}: {error}"),
+                        })
+                    })?;
+                git_cli
+                    .git(&worktree_path, ["checkout", "-B", &head_branch, "FETCH_HEAD"])
+                    .map_err(|error| {
+                        create_from_pr_error(CreateFromPrError::BranchFetchFailed {
+                            message: format!(
+                                "Failed to checkout Gitea PR #{pr_number} branch '{head_branch}': {error}"
+                            ),
+                        })
+                    })?;
+                Ok(())
+            }
+            ProviderKind::AzureDevOps | ProviderKind::Unknown => {
+                Err(create_from_pr_error(CreateFromPrError::UnsupportedProvider))
+            }
         })
         .await
         .map_err(internal_error)??;

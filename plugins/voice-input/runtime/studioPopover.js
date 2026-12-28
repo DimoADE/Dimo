@@ -910,8 +910,19 @@ export function createVoiceUiComponents(React, deps) {
     );
   }
 
+  function VoiceLocalModelsSettingsSection() {
+    const [snap, setSnap] = useState(() => controller.getSnapshot());
+    useEffect(() => controller.subscribe(setSnap), []);
+    return h(
+      'div',
+      { className: 'flex flex-col gap-2 text-xs text-foreground' },
+      h(LocalModelsTab, { config: snap.config }),
+    );
+  }
+
   return {
     VoiceComposerToolbarButton,
     VoiceStatusPopoverView,
+    VoiceLocalModelsSettingsSection,
   };
 }

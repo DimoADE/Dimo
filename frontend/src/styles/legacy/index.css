@@ -5193,10 +5193,6 @@ html.dark {
     pointer-events: auto;
   }
 
-  .branch-info-glass-stage:has(.branch-info-error) {
-    height: 48px;
-  }
-
   .branch-info-liquid-glass {
     isolation: isolate;
     background: transparent !important;
@@ -5248,27 +5244,6 @@ html.dark {
     overflow: hidden;
   }
 
-  .branch-info-direction {
-    flex: none;
-    color: var(--text-muted);
-  }
-
-  .branch-info-current-branch {
-    min-width: 0;
-    max-width: 9rem;
-    overflow: hidden;
-    color: var(--text-strong);
-    font-family: var(--font-mono, monospace);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .branch-info-current-branch:focus-visible {
-    border-radius: var(--radius);
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
-  }
-
   .branch-info-ahead,
   .branch-info-behind,
   .branch-info-rebase-status {
@@ -5299,39 +5274,6 @@ html.dark {
     margin-left: auto;
   }
 
-  .branch-info-control-stack {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
-
-  .branch-info-branch-button {
-    display: inline-flex;
-    height: 26px;
-    min-width: 0;
-    align-items: center;
-    gap: 4px;
-    border-radius: var(--radius);
-    padding: 0 4px;
-    color: var(--text-strong);
-    font-family: var(--font-mono, monospace);
-    transition:
-      background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-      color 160ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .branch-info-branch-button:hover {
-    background: var(--surface-control-hover);
-    color: hsl(var(--primary));
-  }
-
-  .branch-info-branch-button:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
-  }
-
   .branch-info-action {
     height: 26px;
     border-radius: var(--radius);
@@ -5354,16 +5296,6 @@ html.dark {
     color: var(--text-strong) !important;
   }
 
-  .branch-info-error {
-    max-width: 15rem;
-    overflow: hidden;
-    color: hsl(var(--destructive));
-    font-size: 0.75rem;
-    line-height: 1rem;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   @container (max-width: 560px) {
     .branch-info-toolbar {
       gap: 4px;
@@ -5380,10 +5312,6 @@ html.dark {
 
     .branch-info-summary {
       gap: 4px;
-    }
-
-    .branch-info-current-branch {
-      max-width: 6rem;
     }
   }
 

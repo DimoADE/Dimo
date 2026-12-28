@@ -162,7 +162,6 @@ export function FileTreePanel({
 
   const menus = useFileTreeMenus({
     workspacePath,
-    workspaceRootLabel,
     configuredEditorType,
     selectedNodePath,
     selectedNodeType,
@@ -232,7 +231,7 @@ export function FileTreePanel({
           const shouldExpand = !expandedFolders.has(node.path);
           toggleFolder(node.path);
           if (shouldExpand && isLazyFolder) {
-            void loadLazyDirectoryChildren(node.path);
+            void loadLazyDirectoryChildren(node.path, { force: true });
           }
         }
         return;
@@ -315,7 +314,6 @@ export function FileTreePanel({
         moreMenuItems={menus.moreMenuItems}
         onCloseMoreMenu={menus.closeMoreMenu}
         contextMenu={menus.contextMenu}
-        contextMenuHeader={menus.contextMenuHeader}
         contextMenuItems={menus.fileTreeContextMenuItems}
         onCloseContextMenu={menus.closeContextMenu}
         previewPath={preview.previewPath}

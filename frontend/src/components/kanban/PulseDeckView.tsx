@@ -89,7 +89,7 @@ export function PulseDeckView({
   const kanbanSession = useOptionalKanbanSessionContext();
   const agentOptions = useManagedAgentOptions(undefined, true);
   const defaultAgentId = resolveWorkflowAgentId(agentOptions, undefined);
-  const { bots, spaces } = useCollaborationBotRoster();
+  const { bots, spaces } = useCollaborationBotRoster('default', language);
   const rootSurfaceRef = useRef<HTMLDivElement | null>(null);
 
   const {

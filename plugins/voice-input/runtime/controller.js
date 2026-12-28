@@ -89,6 +89,7 @@ export class VoiceSessionController {
   constructor(options = {}) {
     this.config = normalizeVoiceConfig(options.config || DEFAULT_VOICE_CONFIG);
     this.invokeWorker = options.invokeWorker || null;
+    this.onBeforeRecord = options.onBeforeRecord || null;
     this.getEditorBridge = options.getEditorBridge || null;
     this.insertIntoComposer = options.insertIntoComposer || null;
     this.speechRecognitionFactory =
@@ -308,6 +309,14 @@ export class VoiceSessionController {
       }
       this._audioSource = null;
     }
+    if (this._silentGainNode) {
+      try {
+        this._silentGainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this._silentGainNode = null;
+    }
     if (this._audioContext) {
       try {
         void this._audioContext.close();
@@ -342,6 +351,14 @@ export class VoiceSessionController {
 
     const audioCtx = new AudioCtx();
     this._audioContext = audioCtx;
+    if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+      try {
+        await audioCtx.resume();
+      } catch {
+        // ignore resume errors in headless/test environments
+      }
+    }
+    if (token !== this._operationToken) return;
     this._pcmSampleRate = audioCtx.sampleRate || 16000;
     const source = audioCtx.createMediaStreamSource(stream);
     this._audioSource = source;
@@ -383,6 +400,15 @@ export class VoiceSessionController {
           }
         };
         source.connect(workletNode);
+        if (typeof audioCtx.createGain === 'function' && audioCtx.destination) {
+          const silentGain = audioCtx.createGain();
+          if (silentGain.gain) {
+            silentGain.gain.value = 0;
+          }
+          workletNode.connect(silentGain);
+          silentGain.connect(audioCtx.destination);
+          this._silentGainNode = silentGain;
+        }
         this._audioWorkletNode = workletNode;
         workletReady = true;
       } catch {
@@ -415,6 +441,13 @@ export class VoiceSessionController {
     }
 
     const token = ++this._operationToken;
+    if (typeof this.onBeforeRecord === 'function') {
+      try {
+        void Promise.resolve(this.onBeforeRecord()).catch(() => {});
+      } catch {
+        // ignore config refresh errors
+      }
+    }
     this._clearError();
     this.previewDraft = null;
     this.liveTranscript = '';
@@ -605,6 +638,15 @@ export class VoiceSessionController {
   async _collectCapturedAudio() {
     let audioBase64 = '';
     let mimeType = 'audio/wav';
+
+    if (this._audioWorkletNode?.port && typeof this._audioWorkletNode.port.postMessage === 'function') {
+      try {
+        this._audioWorkletNode.port.postMessage({ type: 'flush' });
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      } catch {
+        // ignore flush failure
+      }
+    }
 
     if (this._mediaRecorder && this._mediaRecorder.state !== 'inactive') {
       await new Promise((resolve) => {
@@ -883,14 +925,26 @@ export class VoiceSessionController {
       }
       this._activeRequestId = null;
       this.lastFailedCapture = capture.audioBase64 || capture.wavBase64 ? capture : null;
-      const code = err?.code || err?.errorCode || 'transcription-failed';
+      const rawMessage = String(err?.message || err);
+      const prefixedCodeMatch = rawMessage.match(
+        /^(local-model-missing|local-engine-missing|missing-key|rejected-key|model-unavailable|no-speech|microphone-blocked|microphone-disconnected|transcription-failed):\s*([\s\S]*)$/,
+      );
+      const code =
+        err?.code ||
+        err?.errorCode ||
+        (prefixedCodeMatch ? prefixedCodeMatch[1] : 'transcription-failed');
+      const displayMessage = prefixedCodeMatch
+        ? prefixedCodeMatch[2].trim() || rawMessage
+        : rawMessage;
       const action =
         err?.action ||
         err?.errorAction ||
-        (code === 'missing-key' || code === 'rejected-key' || code === 'model-unavailable'
-          ? 'settings'
-          : 'retry');
-      this._setError(code, String(err?.message || err), action);
+        (code === 'local-model-missing' || code === 'local-engine-missing'
+          ? 'models'
+          : code === 'missing-key' || code === 'rejected-key' || code === 'model-unavailable'
+            ? 'settings'
+            : 'retry');
+      this._setError(code, displayMessage, action);
       return {
         stopped: true,
         inserted: false,

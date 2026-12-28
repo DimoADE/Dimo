@@ -47,18 +47,20 @@ import type { JsonValue } from 'shared/types';
 import { notifyLocalMcpServersChanged } from '@/components/layout/StatusBarMcp';
 import {
   ALL_CONNECTOR_CATEGORIES,
+  CONNECTOR_CATEGORY_DEFAULTS,
   type ConnectorCatalogEntry,
   type ConnectorCategoryId,
+  DEFAULT_CUSTOM_SERVER_SPEC,
   MORE_CONNECTOR_CATEGORIES,
   PRIMARY_CONNECTOR_CATEGORIES,
+  buildDefaultParameterValues,
+  buildResolvedEntrySpec,
+  countEntriesByCategory,
+  entryMatchesSearchQuery,
+  findMissingRequiredParameter,
   mergeConnectorCatalog,
+  parseCustomSpecJsonObject,
 } from './connectorCatalog';
-
-const DEFAULT_CUSTOM_SERVER_SPEC: Record<string, JsonValue> = {
-  type: 'stdio',
-  command: 'npx',
-  args: ['-y', '@modelcontextprotocol/server-filesystem', '/path'],
-};
 
 export interface ConnectorMarketplaceOpenEventDetail {
   connectorId?: string;
@@ -163,9 +165,17 @@ export function ConnectorMarketplace({
     [customAdapter, onInstalledServersChange]
   );
 
-  const [onlineItems, setOnlineItems] = useState<McpMarketplaceItem[]>([]);
+  const [catalogItems, setCatalogItems] = useState<McpMarketplaceItem[]>([]);
+  const [liveRegistryItems, setLiveRegistryItems] = useState<
+    McpMarketplaceItem[]
+  >([]);
+  const [liveRegistryQuery, setLiveRegistryQuery] = useState('');
+  const [liveRegistryLoading, setLiveRegistryLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const liveSearchSeqRef = useRef(0);
+  const liveSearchTimerRef = useRef<number | null>(null);
+  const detailRequestSeqRef = useRef(0);
 
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [activeCategory, setActiveCategory] = useState<
@@ -215,10 +225,54 @@ export function ConnectorMarketplace({
   const [customBusy, setCustomBusy] = useState(false);
   const [customError, setCustomError] = useState<string | null>(null);
 
+  const clearLiveSearchTimer = useCallback(() => {
+    if (liveSearchTimerRef.current !== null) {
+      window.clearTimeout(liveSearchTimerRef.current);
+      liveSearchTimerRef.current = null;
+    }
+  }, []);
+
+  const searchOfficialRegistry = useCallback(
+    async (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      clearLiveSearchTimer();
+      const seq = ++liveSearchSeqRef.current;
+      if (trimmed.length < 2) {
+        setLiveRegistryItems([]);
+        setLiveRegistryQuery('');
+        setLiveRegistryLoading(false);
+        return;
+      }
+
+      setLiveRegistryLoading(true);
+      try {
+        const items = await mcpMarketApi.search({
+          providerId: 'official_registry',
+          query: trimmed,
+          category: null,
+          limit: 50,
+        });
+        if (liveSearchSeqRef.current !== seq) return;
+        setLiveRegistryItems(Array.isArray(items) ? items : []);
+        setLiveRegistryQuery(trimmed.toLowerCase());
+      } catch {
+        if (liveSearchSeqRef.current !== seq) return;
+        setLiveRegistryItems([]);
+        setLiveRegistryQuery('');
+      } finally {
+        if (liveSearchSeqRef.current === seq) {
+          setLiveRegistryLoading(false);
+        }
+      }
+    },
+    [clearLiveSearchTimer]
+  );
+
   const loadMarketAndLocal = useCallback(
     async (queryOverride?: string) => {
       setLoading(true);
       setError(null);
+      const effectiveQuery = (queryOverride ?? searchQuery).trim();
       try {
         const [localResult, marketResult] = await Promise.allSettled([
           externalServers
@@ -226,8 +280,8 @@ export function ConnectorMarketplace({
             : mcpMarketApi.scanLocal(),
           mcpMarketApi.search({
             providerId: 'connector_catalog',
-            query: (queryOverride ?? searchQuery).trim() || null,
-            category: activeCategory === 'all' ? null : activeCategory,
+            query: null,
+            category: null,
             limit: 2000,
           }),
         ]);
@@ -236,15 +290,18 @@ export function ConnectorMarketplace({
           setInternalServers(localResult.value);
         }
         if (marketResult.status === 'fulfilled') {
-          setOnlineItems(marketResult.value);
+          setCatalogItems(marketResult.value);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
+      if (effectiveQuery.length >= 2) {
+        void searchOfficialRegistry(effectiveQuery);
+      }
     },
-    [activeCategory, externalServers, searchQuery]
+    [externalServers, searchOfficialRegistry, searchQuery]
   );
 
   const didInitialLoadRef = useRef(false);
@@ -253,6 +310,23 @@ export function ConnectorMarketplace({
     didInitialLoadRef.current = true;
     void loadMarketAndLocal('');
   }, [loadMarketAndLocal]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    clearLiveSearchTimer();
+    if (trimmed.length < 2) {
+      liveSearchSeqRef.current += 1;
+      setLiveRegistryItems([]);
+      setLiveRegistryQuery('');
+      setLiveRegistryLoading(false);
+      return;
+    }
+    liveSearchTimerRef.current = window.setTimeout(() => {
+      liveSearchTimerRef.current = null;
+      void searchOfficialRegistry(trimmed);
+    }, 250);
+    return clearLiveSearchTimer;
+  }, [searchQuery, searchOfficialRegistry, clearLiveSearchTimer]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -277,8 +351,12 @@ export function ConnectorMarketplace({
   }, [installedServers]);
 
   const catalogEntries = useMemo(() => {
-    return mergeConnectorCatalog(onlineItems);
-  }, [onlineItems]);
+    return mergeConnectorCatalog(catalogItems, liveRegistryItems);
+  }, [catalogItems, liveRegistryItems]);
+
+  const isActiveLiveSearch =
+    Boolean(liveRegistryQuery) &&
+    liveRegistryQuery === searchQuery.trim().toLowerCase();
 
   const getEntryStatus = useCallback(
     (entry: ConnectorCatalogEntry): 'connected' | 'included' | 'available' => {
@@ -297,94 +375,69 @@ export function ConnectorMarketplace({
   );
 
   const getCategoryLabel = useCallback(
-    (categoryId: ConnectorCategoryId): string => {
-      const defaults: Record<ConnectorCategoryId, string> = {
-        developer_tools: '开发者工具',
-        analytics: '分析',
-        model_context_protocol: 'model context protocol',
-        marketing_automation: 'marketing automation',
-        social: '社交',
-        productivity: '生产力',
-        communication: '通信',
-        design: '设计',
-      };
-      return t(
+    (categoryId: ConnectorCategoryId): string =>
+      t(
         `mcp.marketplace.categories.${categoryId}`,
-        defaults[categoryId]
-      );
-    },
+        CONNECTOR_CATEGORY_DEFAULTS[categoryId]
+      ),
     [t]
   );
 
-  const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return catalogEntries.filter((entry) => {
-      const status = getEntryStatus(entry);
-      if (connectedOnly && status === 'available') {
-        return false;
-      }
-      if (activeCategory !== 'all' && entry.category !== activeCategory) {
-        return false;
-      }
-      if (q) {
-        const categoryText = getCategoryLabel(entry.category).toLowerCase();
-        const matches =
-          entry.name.toLowerCase().includes(q) ||
-          entry.description.toLowerCase().includes(q) ||
-          entry.serverId.toLowerCase().includes(q) ||
-          categoryText.includes(q);
-        if (!matches) return false;
-      }
-      return true;
-    });
-  }, [
-    catalogEntries,
-    getEntryStatus,
-    connectedOnly,
-    activeCategory,
-    searchQuery,
-    getCategoryLabel,
-  ]);
+  const filteredEntries = useMemo(
+    () =>
+      catalogEntries.filter((entry) => {
+        if (connectedOnly && getEntryStatus(entry) === 'available') {
+          return false;
+        }
+        if (activeCategory !== 'all' && entry.category !== activeCategory) {
+          return false;
+        }
+        return entryMatchesSearchQuery(
+          entry,
+          searchQuery,
+          getCategoryLabel(entry.category),
+          isActiveLiveSearch
+        );
+      }),
+    [
+      catalogEntries,
+      getEntryStatus,
+      connectedOnly,
+      activeCategory,
+      searchQuery,
+      getCategoryLabel,
+      isActiveLiveSearch,
+    ]
+  );
 
-  const connectedCount = useMemo(() => {
-    return catalogEntries.filter((e) => getEntryStatus(e) !== 'available')
-      .length;
-  }, [catalogEntries, getEntryStatus]);
+  const connectedCount = useMemo(
+    () =>
+      catalogEntries.filter((e) => getEntryStatus(e) !== 'available').length,
+    [catalogEntries, getEntryStatus]
+  );
 
-  const categoryCounts = useMemo(() => {
-    const counts: Record<ConnectorCategoryId, number> = {
-      developer_tools: 0,
-      analytics: 0,
-      model_context_protocol: 0,
-      marketing_automation: 0,
-      social: 0,
-      productivity: 0,
-      communication: 0,
-      design: 0,
-    };
-    const q = searchQuery.trim().toLowerCase();
-    for (const entry of catalogEntries) {
-      const status = getEntryStatus(entry);
-      if (connectedOnly && status === 'available') continue;
-      if (q) {
-        const categoryText = getCategoryLabel(entry.category).toLowerCase();
-        const matches =
-          entry.name.toLowerCase().includes(q) ||
-          entry.description.toLowerCase().includes(q) ||
-          entry.serverId.toLowerCase().includes(q) ||
-          categoryText.includes(q);
-        if (!matches) continue;
-      }
-      counts[entry.category] = (counts[entry.category] ?? 0) + 1;
-    }
-    return counts;
-  }, [
-    catalogEntries,
-    getEntryStatus,
-    connectedOnly,
-    searchQuery,
-    getCategoryLabel,
-  ]);
+  const categoryCounts = useMemo(
+    () =>
+      countEntriesByCategory(
+        catalogEntries,
+        (entry) =>
+          (!connectedOnly || getEntryStatus(entry) !== 'available') &&
+          entryMatchesSearchQuery(
+            entry,
+            searchQuery,
+            getCategoryLabel(entry.category),
+            isActiveLiveSearch
+          )
+      ),
+    [
+      catalogEntries,
+      getEntryStatus,
+      connectedOnly,
+      searchQuery,
+      getCategoryLabel,
+      isActiveLiveSearch,
+    ]
+  );
 
   const isGroupedView =
     activeCategory === 'all' &&
@@ -424,6 +477,7 @@ export function ConnectorMarketplace({
 
   const openConnectDialog = useCallback(
     async (entry: ConnectorCatalogEntry) => {
+      const seq = ++detailRequestSeqRef.current;
       setConnectingEntry(entry);
       setConnectDetail(null);
       setSelectedOptionId(null);
@@ -443,6 +497,7 @@ export function ConnectorMarketplace({
             providerId: entry.providerId,
             serverId: entry.serverId,
           });
+          if (detailRequestSeqRef.current !== seq || !detail) return;
           setConnectDetail(detail);
           const optionId =
             detail.default_option_id ?? detail.install_options[0]?.id ?? null;
@@ -450,27 +505,17 @@ export function ConnectorMarketplace({
           const option =
             detail.install_options.find((item) => item.id === optionId) ??
             detail.install_options[0];
-          if (option && option.parameters.length > 0) {
-            const defaults: Record<string, JsonValue> = {};
-            for (const param of option.parameters) {
-              if (
-                param.default_value !== null &&
-                param.default_value !== undefined
-              ) {
-                defaults[param.key] = param.default_value;
-              } else if (param.kind === 'boolean') {
-                defaults[param.key] = false;
-              } else {
-                defaults[param.key] = '';
-              }
-            }
+          const defaults = buildDefaultParameterValues(option);
+          if (Object.keys(defaults).length > 0) {
             setParameterValues(defaults);
           }
         } catch {
-          // Graceful fallback to builtin defaultSpec when offline or mocked
+          if (detailRequestSeqRef.current !== seq) return;
           setConnectDetail(null);
         } finally {
-          setConnectLoadingDetail(false);
+          if (detailRequestSeqRef.current === seq) {
+            setConnectLoadingDetail(false);
+          }
         }
       }
     },
@@ -498,49 +543,22 @@ export function ConnectorMarketplace({
       return;
     }
 
-    if (selectedInstallOption) {
-      const missingRequired = selectedInstallOption.parameters.find((param) => {
-        if (!param.required) return false;
-        const val = parameterValues[param.key];
-        if (val === null || val === undefined) return true;
-        if (typeof val === 'string') return val.trim().length === 0;
-        return false;
-      });
-      if (missingRequired) {
-        setConnectError(
-          t('mcp.validation.fillRequired', { label: missingRequired.label })
-        );
-        return;
-      }
+    const missingRequired = findMissingRequiredParameter(
+      selectedInstallOption,
+      parameterValues
+    );
+    if (missingRequired) {
+      setConnectError(
+        t('mcp.validation.fillRequired', { label: missingRequired.label })
+      );
+      return;
     }
 
-    const buildBaseSpec = (): Record<string, JsonValue> => {
-      const baseSpec: Record<string, JsonValue> = {
-        ...((connectingEntry.defaultSpec as Record<string, JsonValue>) ?? {
-          type: 'stdio',
-          command: 'npx',
-          args: ['-y', connectingEntry.serverId],
-        }),
-      };
-      if (connectingEntry.requiresApiKey) {
-        const rawKey = String(
-          parameterValues[connectingEntry.requiresApiKey.key] ?? ''
-        ).trim();
-        if (rawKey && connectingEntry.requiresApiKey.envKey) {
-          const existingEnv =
-            typeof baseSpec.env === 'object' &&
-            baseSpec.env !== null &&
-            !Array.isArray(baseSpec.env)
-              ? (baseSpec.env as Record<string, JsonValue>)
-              : {};
-          baseSpec.env = {
-            ...existingEnv,
-            [connectingEntry.requiresApiKey.envKey]: rawKey,
-          };
-        }
-      }
-      return baseSpec;
-    };
+    const resolvedSpec = buildResolvedEntrySpec(
+      connectingEntry,
+      selectedInstallOption,
+      parameterValues
+    );
 
     setConnectBusy(true);
     setConnectError(null);
@@ -552,7 +570,7 @@ export function ConnectorMarketplace({
           detail: connectDetail,
           option: selectedInstallOption,
           parameterValues,
-          resolvedSpec: buildBaseSpec(),
+          resolvedSpec,
         });
       } else if (connectDetail) {
         nextServers = await mcpMarketApi.install({
@@ -566,7 +584,7 @@ export function ConnectorMarketplace({
       } else {
         nextServers = await mcpMarketApi.upsertLocal({
           serverId: connectingEntry.serverId,
-          spec: buildBaseSpec(),
+          spec: resolvedSpec,
           global: connectGlobal,
           apps: connectGlobal ? [] : connectApps,
         });
@@ -655,25 +673,16 @@ export function ConnectorMarketplace({
     if (parsedInput) {
       parsedSpec = parsedInput.spec;
     } else {
-      try {
-        const parsed = JSON.parse(customSpecText);
-        if (
-          typeof parsed !== 'object' ||
-          parsed === null ||
-          Array.isArray(parsed)
-        ) {
-          setCustomError(t('mcp.validation.specObject'));
-          return;
-        }
-        parsedSpec = parsed as Record<string, JsonValue>;
-      } catch (err) {
+      const parsed = parseCustomSpecJsonObject(customSpecText);
+      if (!parsed.ok) {
         setCustomError(
-          t('mcp.validation.jsonSyntax', {
-            message: err instanceof Error ? err.message : String(err),
-          })
+          parsed.kind === 'not_object'
+            ? t('mcp.validation.specObject')
+            : t('mcp.validation.jsonSyntax', { message: parsed.message })
         );
         return;
       }
+      parsedSpec = parsed.spec;
     }
 
     setCustomBusy(true);
@@ -733,6 +742,11 @@ export function ConnectorMarketplace({
               <span className="truncate text-sm font-medium text-foreground">
                 {entry.name}
               </span>
+              {entry.source === 'official_registry' && (
+                <span className="inline-flex shrink-0 items-center rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  MCP Registry
+                </span>
+              )}
               {isIncluded && (
                 <ShieldCheck
                   className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
@@ -864,13 +878,19 @@ export function ConnectorMarketplace({
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
-                  void loadMarketAndLocal(searchQuery);
+                  void searchOfficialRegistry(searchQuery);
                 }
               }}
               placeholder={t('mcp.marketplace.searchPlaceholder', '搜索应用')}
               aria-label={t('mcp.marketplace.searchPlaceholder', '搜索应用')}
-              className="h-9 w-full rounded-full border border-border/70 bg-muted/40 pr-4 pl-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:bg-background focus:outline-none"
+              className="h-9 w-full rounded-full border border-border/70 bg-muted/40 pr-9 pl-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:bg-background focus:outline-none"
             />
+            {liveRegistryLoading && (
+              <Loader2
+                className="pointer-events-none absolute top-1/2 right-3 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-muted-foreground"
+                aria-hidden="true"
+              />
+            )}
           </div>
 
           {mode === 'page' && (
@@ -1118,7 +1138,14 @@ export function ConnectorMarketplace({
 
             {filteredEntries.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/60 py-12 text-center text-sm text-muted-foreground">
-                {t('mcp.noMarketItems', '未找到匹配的应用或 MCP 服务')}
+                {liveRegistryLoading ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>{t('mcp.searching', 'Searching…')}</span>
+                  </span>
+                ) : (
+                  t('mcp.noMarketItems', '未找到匹配的应用或 MCP 服务')
+                )}
               </div>
             ) : (
               <>
@@ -1205,7 +1232,12 @@ export function ConnectorMarketplace({
                               ? 'default'
                               : 'outline'
                           }
-                          onClick={() => setSelectedOptionId(opt.id)}
+                          onClick={() => {
+                            setSelectedOptionId(opt.id);
+                            setParameterValues(
+                              buildDefaultParameterValues(opt)
+                            );
+                          }}
                         >
                           {opt.label}
                         </Button>
@@ -1244,6 +1276,11 @@ export function ConnectorMarketplace({
                               }))
                             }
                           />
+                          {param.description && (
+                            <p className="text-[11px] text-muted-foreground">
+                              {param.description}
+                            </p>
+                          )}
                         </div>
                       );
                     })}

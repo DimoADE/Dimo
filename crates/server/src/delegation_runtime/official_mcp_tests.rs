@@ -897,6 +897,7 @@ async fn bot_preamble_includes_dimo_cli_hint_only_when_cli_first_is_active() {
         1,
         false,
         true,
+        None,
     )
     .await;
     assert_eq!(cli_blocks.len(), 1);
@@ -942,6 +943,7 @@ async fn bot_preamble_includes_dimo_cli_hint_only_when_cli_first_is_active() {
         1,
         false,
         false,
+        None,
     )
     .await;
     assert_eq!(legacy_blocks.len(), 1);
@@ -1013,6 +1015,7 @@ async fn process_before_turn_hook_emits_cli_orchestration_instructions() {
         official_mcp: official_mcp.clone(),
         bot_sessions: BotSessionLookup::None,
         preamble_deps: BotPreambleDepsHost::default(),
+        settings_path: None,
     };
 
     let conv_id = Uuid::new_v4();
@@ -1183,4 +1186,166 @@ async fn resolve_visible_project_id_skips_hidden_bot_home_projects() {
         resolve_visible_project_id_for_conversation(&db.pool, hidden_session.id).await,
         None
     );
+}
+
+#[tokio::test]
+async fn process_before_turn_hook_injects_turn_one_locale_directive_for_en_and_zh() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("connect sqlite memory");
+    sqlx::query(
+        "CREATE TABLE conversation_turns (id TEXT PRIMARY KEY NOT NULL, conversation_id BLOB NOT NULL);
+         CREATE TABLE sessions (id BLOB PRIMARY KEY NOT NULL, delegation_call_id TEXT NULL);",
+    )
+    .execute(&pool)
+    .await
+    .expect("create minimal tables");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings_path = temp.path().join("settings.json");
+
+    let official_mcp = Arc::new(OfficialMcpRuntime::default());
+    official_mcp.publish_binding(binding("delegation"));
+    let target = RebindableBeforeTurnTarget {
+        pool: pool.clone(),
+        official_mcp,
+        bot_sessions: BotSessionLookup::None,
+        preamble_deps: BotPreambleDepsHost::default(),
+        settings_path: Some(settings_path.clone()),
+    };
+
+    let conv_id = Uuid::new_v4();
+    let ctx = BeforeTurnContext {
+        conversation_id: conv_id,
+        workspace_id: Uuid::new_v4(),
+        agent_id: AgentId::parse("codex").unwrap(),
+        text: "Hello".into(),
+        display_text: "Hello".into(),
+        origin: "user".into(),
+    };
+
+    // English UI -> English Turn-1 directive
+    tokio::fs::write(&settings_path, r#"{"frontend":{"language":"en"}}"#)
+        .await
+        .expect("write en settings");
+    let en_blocks = build_process_before_turn_blocks(&target, &ctx, true).await;
+    let en_locale_block = en_blocks
+        .iter()
+        .find(|b| b.plugin_id == "dimo.locale")
+        .expect("Turn 1 should emit English locale block");
+    assert!(
+        en_locale_block
+            .content
+            .contains("Respond in English by default unless the user writes in another language."),
+        "unexpected English locale block: {}",
+        en_locale_block.content
+    );
+
+    // Simplified Chinese UI -> Chinese Turn-1 directive
+    tokio::fs::write(&settings_path, r#"{"frontend":{"language":"zh-CN"}}"#)
+        .await
+        .expect("write zh settings");
+    let zh_blocks = build_process_before_turn_blocks(&target, &ctx, true).await;
+    let zh_locale_block = zh_blocks
+        .iter()
+        .find(|b| b.plugin_id == "dimo.locale")
+        .expect("Turn 1 should emit Chinese locale block");
+    assert!(
+        zh_locale_block
+            .content
+            .contains("默认使用简体中文回复，除非用户使用其他语言提问。"),
+        "unexpected Chinese locale block: {}",
+        zh_locale_block.content
+    );
+
+    // Turn 2+ must not re-inject the Turn-1 locale block
+    sqlx::query("INSERT INTO conversation_turns (id, conversation_id) VALUES ('t1', ?), ('t2', ?)")
+        .bind(conv_id)
+        .bind(conv_id)
+        .execute(&pool)
+        .await
+        .expect("insert 2 turns");
+    let turn2_blocks = build_process_before_turn_blocks(&target, &ctx, true).await;
+    assert!(
+        !turn2_blocks.iter().any(|b| b.plugin_id == "dimo.locale"),
+        "Turn 2+ should not re-inject dimo.locale block"
+    );
+}
+
+#[tokio::test]
+async fn bot_coordinator_turn_one_preamble_includes_locale_directive() {
+    let fx = crate::bot_mcp_tools::tests::setup_fixture().await;
+    let deps = BotPreambleDeps {
+        homes: fx.ctx.homes.clone(),
+        items: fx.ctx.items.clone(),
+        workers: fx.ctx.workers.clone(),
+        connectors: fx.ctx.connectors.clone(),
+    };
+    let home_path = PathBuf::from(&fx.bot_a.home_path);
+
+    let en_blocks = build_bot_coordinator_turn_blocks_with_options(
+        &deps,
+        &fx.bot_a.id,
+        &home_path,
+        1,
+        false,
+        true,
+        Some("en"),
+    )
+    .await;
+    assert_eq!(en_blocks.len(), 1);
+    assert!(en_blocks[0].content.contains("<language_preference>"));
+    assert!(
+        en_blocks[0]
+            .content
+            .contains("Respond in English by default unless the user writes in another language.")
+    );
+
+    let zh_blocks = build_bot_coordinator_turn_blocks_with_options(
+        &deps,
+        &fx.bot_a.id,
+        &home_path,
+        1,
+        false,
+        true,
+        Some("zh-CN"),
+    )
+    .await;
+    assert_eq!(zh_blocks.len(), 1);
+    assert!(zh_blocks[0].content.contains("<language_preference>"));
+    assert!(
+        zh_blocks[0]
+            .content
+            .contains("默认使用简体中文回复，除非用户使用其他语言提问。")
+    );
+}
+
+#[test]
+fn translated_plugin_skills_contain_no_unintended_chinese() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repo root");
+    let skill_paths = [
+        "plugins/session-enhance/contents/skills/dimo-session-enhance/SKILL.md",
+        "plugins/computer-use/contents/skills/computer-use/SKILL.md",
+        "plugins/voice-input/contents/skills/voice-input/SKILL.md",
+        "plugins/office/contents/skills/pitch-deck/SKILL.md",
+    ];
+    for rel in skill_paths {
+        let full = repo_root.join(rel);
+        let content = std::fs::read_to_string(&full)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", full.display()));
+        let chinese_chars: Vec<char> = content
+            .chars()
+            .filter(|ch| ('\u{4e00}'..='\u{9fff}').contains(ch))
+            .collect();
+        assert!(
+            chinese_chars.is_empty(),
+            "unexpected Chinese characters in {rel}: {:?}",
+            chinese_chars
+        );
+    }
 }

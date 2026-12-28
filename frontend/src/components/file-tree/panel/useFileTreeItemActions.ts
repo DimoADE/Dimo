@@ -163,9 +163,30 @@ export function useFileTreeItemActions({
       try {
         const absolutePath = resolvePath(relativePath);
         await fileTreeApi.trashItem(absolutePath);
+        setLazyListing((current) => {
+          const drop = (paths: Set<string>) =>
+            new Set(
+              Array.from(paths).filter(
+                (path) =>
+                  path !== relativePath && !path.startsWith(`${relativePath}/`)
+              )
+            );
+          return {
+            files: drop(current.files),
+            directories: drop(current.directories),
+            gitignoredFiles: drop(current.gitignoredFiles),
+            gitignoredDirectories: drop(current.gitignoredDirectories),
+            loadableDirectories: drop(current.loadableDirectories),
+            loadedDirectories: drop(current.loadedDirectories),
+          };
+        });
         if (selectedNodePath === relativePath) {
           setSelectedNodePath(null);
           setSelectedNodeType(null);
+        }
+        const parent = getParentDirectoryPath(relativePath);
+        if (parent) {
+          void loadLazyDirectoryChildren(parent, { force: true });
         }
         onRefreshFiles?.();
       } catch (e) {
@@ -174,9 +195,11 @@ export function useFileTreeItemActions({
       }
     },
     [
+      loadLazyDirectoryChildren,
       resolvePath,
       onRefreshFiles,
       selectedNodePath,
+      setLazyListing,
       setSelectedNodePath,
       setSelectedNodeType,
       t,
@@ -188,13 +211,17 @@ export function useFileTreeItemActions({
       try {
         const absolutePath = resolvePath(relativePath);
         await fileTreeApi.copyItem(absolutePath);
+        const parent = getParentDirectoryPath(relativePath);
+        if (parent) {
+          void loadLazyDirectoryChildren(parent, { force: true });
+        }
         onRefreshFiles?.();
       } catch (e) {
         console.error('Failed to duplicate item:', e);
         toast.error(t('fileTreeMenu.duplicateFailed'));
       }
     },
-    [resolvePath, onRefreshFiles, t]
+    [loadLazyDirectoryChildren, resolvePath, onRefreshFiles, t]
   );
 
   const openNewFilePrompt = useCallback(

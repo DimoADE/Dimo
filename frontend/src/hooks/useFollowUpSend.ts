@@ -192,6 +192,37 @@ export function useFollowUpSend({
       operationTargetSessionIdRef.current = targetSessionId;
       onPendingOperationIdChange?.(operationId);
       let turnAccepted = false;
+      let publishedOptimisticTurnId: string | null = null;
+      const clearOptimisticTurn = () => {
+        if (!publishedOptimisticTurnId || !targetSessionId) return;
+        const turnIdToRemove = publishedOptimisticTurnId;
+        publishedOptimisticTurnId = null;
+        publishOptimisticConversationTurn({
+          type: 'remove',
+          conversationId: targetSessionId,
+          turnId: turnIdToRemove,
+        });
+      };
+      const publishOptimisticTurn = (conversationId: string): string => {
+        if (publishedOptimisticTurnId) return publishedOptimisticTurnId;
+        const nextTurnId = `optimistic-${Date.now()}-${optimisticTurnSequence++}`;
+        publishedOptimisticTurnId = nextTurnId;
+        publishOptimisticConversationTurn({
+          type: 'add',
+          conversationId,
+          turn: {
+            id: nextTurnId,
+            role: 'user',
+            blocks: buildOptimisticUserTurnBlocks({
+              displayText: displayPrompt,
+              images,
+              fileRefs,
+            }),
+            timestamp: new Date().toISOString(),
+          },
+        });
+        return nextTurnId;
+      };
       try {
         if (shouldCreateNewSession && isSessionScopedSlashCommand(prompt)) {
           throw new Error(t('followUpSend.sessionScopedSlashCommandError'));
@@ -223,6 +254,12 @@ export function useFollowUpSend({
           targetSessionId = session.id;
           targetWorkspaceId = session.workspace_id;
           operationTargetSessionIdRef.current = session.id;
+          if (targetSessionId && targetWorkspaceId) {
+            // Buffer the optimistic user turn before selecting/announcing the
+            // newly created session so ConversationTimeline receives it before
+            // load_start instead of flashing the empty loading skeleton.
+            publishOptimisticTurn(targetSessionId);
+          }
           if (activeSessionIdRef.current === initialSessionId) {
             activeSessionIdRef.current = session.id;
             onSelectSession?.(session.id);
@@ -244,7 +281,7 @@ export function useFollowUpSend({
           throw new Error('No workspace available for ACP agent turn');
         }
 
-        if (abandonedOperationId) {
+        if (abandonedOperationId && !shouldCreateNewSession) {
           const leftoverInputs = await conversationApi
             .listInputs(targetSessionId)
             .catch(() => []);
@@ -262,21 +299,7 @@ export function useFollowUpSend({
           }
         }
 
-        const optimisticTurnId = `optimistic-${Date.now()}-${optimisticTurnSequence++}`;
-        publishOptimisticConversationTurn({
-          type: 'add',
-          conversationId: targetSessionId,
-          turn: {
-            id: optimisticTurnId,
-            role: 'user',
-            blocks: buildOptimisticUserTurnBlocks({
-              displayText: displayPrompt,
-              images,
-              fileRefs,
-            }),
-            timestamp: new Date().toISOString(),
-          },
-        });
+        publishOptimisticTurn(targetSessionId);
         try {
           const submission = await sendAgentRuntimeTurn({
             workspaceId: targetWorkspaceId,
@@ -302,11 +325,7 @@ export function useFollowUpSend({
             ('turn' in submission || 'input' in submission) &&
             submission.turn == null
           ) {
-            publishOptimisticConversationTurn({
-              type: 'remove',
-              conversationId: targetSessionId,
-              turnId: optimisticTurnId,
-            });
+            clearOptimisticTurn();
             void queryClient.invalidateQueries({
               queryKey: ['conversation-inputs', targetSessionId],
             });
@@ -318,11 +337,7 @@ export function useFollowUpSend({
             operationTargetSessionIdRef.current = undefined;
           }
         } catch (error) {
-          publishOptimisticConversationTurn({
-            type: 'remove',
-            conversationId: targetSessionId,
-            turnId: optimisticTurnId,
-          });
+          clearOptimisticTurn();
           const acceptedInput = (
             await conversationApi.listInputs(targetSessionId).catch(() => [])
           ).find(
@@ -357,6 +372,9 @@ export function useFollowUpSend({
           await onAfterSendCleanup();
         }
       } catch (error: unknown) {
+        if (!turnAccepted) {
+          clearOptimisticTurn();
+        }
         if (activeSessionIdRef.current === targetSessionId) {
           if (!turnAccepted) onSendFailure?.(acceptedMessage);
           const err = error as { message?: string };

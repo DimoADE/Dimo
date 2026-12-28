@@ -16,6 +16,7 @@ pub(in crate::manager) mod native;
 pub(in crate::manager) mod native_controls;
 pub(in crate::manager) mod native_event_helpers;
 pub(in crate::manager) mod native_events;
+pub(in crate::manager) mod openclaw_gateway;
 pub(in crate::manager) mod probe;
 pub(in crate::manager) mod process;
 pub(in crate::manager) mod prompt;

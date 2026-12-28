@@ -174,6 +174,23 @@ class DimoVoicePcmProcessor extends AudioWorkletProcessor {
     this._buffer = [];
     this._sampleCount = 0;
     this._flushThreshold = 2048;
+    this.port.onmessage = (ev) => {
+      if (ev && ev.data && ev.data.type === 'flush') {
+        this._flush();
+      }
+    };
+  }
+  _flush() {
+    if (this._sampleCount <= 0) return;
+    const merged = new Float32Array(this._sampleCount);
+    let offset = 0;
+    for (const chunk of this._buffer) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    this._buffer = [];
+    this._sampleCount = 0;
+    this.port.postMessage(merged, [merged.buffer]);
   }
   process(inputs) {
     const input = inputs && inputs[0] && inputs[0][0];
@@ -183,15 +200,7 @@ class DimoVoicePcmProcessor extends AudioWorkletProcessor {
       this._buffer.push(copy);
       this._sampleCount += copy.length;
       if (this._sampleCount >= this._flushThreshold) {
-        const merged = new Float32Array(this._sampleCount);
-        let offset = 0;
-        for (const chunk of this._buffer) {
-          merged.set(chunk, offset);
-          offset += chunk.length;
-        }
-        this._buffer = [];
-        this._sampleCount = 0;
-        this.port.postMessage(merged, [merged.buffer]);
+        this._flush();
       }
     }
     return true;

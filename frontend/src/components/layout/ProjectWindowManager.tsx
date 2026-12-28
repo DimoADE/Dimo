@@ -17,6 +17,7 @@ import {
   type SessionSummary,
 } from '@/lib/api';
 import { showDesktopToast } from '@/lib/desktopToast';
+import { requestCollaborationReveal } from '@/lib/collaborationNotificationReveal';
 import { backendListen } from '@/lib/backendTransport';
 import { getDesktopShell, hasElectronDesktopRuntime } from '@/lib/desktopShell';
 import { desktopApi } from '@/lib/api';
@@ -59,6 +60,11 @@ type ProjectSessionTarget = {
   projectId: string;
   workspaceId: string;
   sessionId: string;
+  targetKind?: 'session' | 'bot' | 'group' | null;
+  botId?: string | null;
+  botName?: string | null;
+  groupId?: string | null;
+  groupName?: string | null;
 };
 
 type SessionAttentionKind =
@@ -74,6 +80,7 @@ type SessionAttentionPayload = ProjectSessionTarget & {
   kind: SessionAttentionKind;
   title?: string | null;
   message?: string | null;
+  alwaysNotify?: boolean | null;
 };
 
 function buildTrackedProjectIds(
@@ -173,7 +180,32 @@ function ProjectNotificationBridge() {
     let recentDrainedActivation: { key: string; at: number } | null = null;
 
     const activationKey = (target: ProjectSessionTarget) =>
-      `${target.projectId}:${target.workspaceId}:${target.sessionId}`;
+      target.targetKind === 'bot' || target.targetKind === 'group'
+        ? `${target.targetKind}:${target.groupId ?? ''}:${target.botId ?? ''}:${target.sessionId}`
+        : `${target.projectId}:${target.workspaceId}:${target.sessionId}`;
+
+    const activateTarget = (target: ProjectSessionTarget) => {
+      if (target.targetKind === 'group' && target.groupId) {
+        requestCollaborationReveal({
+          targetKind: 'group',
+          groupId: target.groupId,
+          botId: target.botId ?? null,
+          name: target.groupName ?? target.botName ?? null,
+        });
+        return;
+      }
+      if (target.targetKind === 'bot' && target.botId) {
+        requestCollaborationReveal({
+          targetKind: 'bot',
+          botId: target.botId,
+          name: target.botName ?? null,
+        });
+        return;
+      }
+      if (target.projectId && target.workspaceId && target.sessionId) {
+        openProjectSession(target);
+      }
+    };
 
     const handleLiveActivation = (target: ProjectSessionTarget) => {
       if (cancelled) return;
@@ -189,7 +221,7 @@ function ProjectNotificationBridge() {
         recentDrainedActivation = null;
         return;
       }
-      openProjectSession(target);
+      activateTarget(target);
     };
 
     void backendListen<ProjectSessionTarget>(
@@ -213,12 +245,16 @@ function ProjectNotificationBridge() {
           .catch(() => null)
           .then((pending) => {
             drainInFlight = false;
+            const isCollabTarget =
+              (pending?.targetKind === 'bot' && Boolean(pending.botId)) ||
+              (pending?.targetKind === 'group' && Boolean(pending.groupId));
             if (
               cancelled ||
               !pending ||
-              !pending.projectId ||
-              !pending.workspaceId ||
-              !pending.sessionId
+              (!isCollabTarget &&
+                (!pending.projectId ||
+                  !pending.workspaceId ||
+                  !pending.sessionId))
             ) {
               return;
             }
@@ -227,7 +263,7 @@ function ProjectNotificationBridge() {
               return;
             }
             recentDrainedActivation = { key, at: Date.now() };
-            openProjectSession(pending);
+            activateTarget(pending);
           });
       })
       .catch(() => {
@@ -346,6 +382,63 @@ function ProjectNotificationBridge() {
     backendListen<SessionAttentionPayload>(
       'desktop-session-attention',
       (payload) => {
+        if (payload.targetKind === 'bot' || payload.targetKind === 'group') {
+          void (async () => {
+            const latest = latestNotificationStateRef.current;
+            const windowFocused = await isApplicationCurrentlyFocused();
+            if (cancelled) return;
+
+            const fallbackTitle =
+              payload.targetKind === 'group'
+                ? [payload.groupName, payload.botName]
+                    .filter((part): part is string => Boolean(part?.trim()))
+                    .join(' · ') ||
+                  payload.groupId ||
+                  'Group'
+                : payload.botName?.trim() || payload.botId || 'Bot';
+            const title = payload.title?.trim() || fallbackTitle;
+            const description = payload.message?.trim() || title;
+            const toastKind: 'success' | 'error' =
+              payload.kind === 'error' || payload.kind === 'warning'
+                ? 'error'
+                : 'success';
+
+            await deliverDesktopNotification({
+              windowFocused,
+              notifyWhen: payload.alwaysNotify
+                ? 'always'
+                : (latest.config?.notifications.notify_when ?? 'unfocused'),
+              soundEnabled: latest.config?.notifications.sound_enabled ?? false,
+              soundFile:
+                latest.config?.notifications.sound_file ??
+                SoundFile.ABSTRACT_SOUND1,
+              pushEnabled: latest.config?.notifications.push_enabled ?? false,
+              playSound: configApi.playNotificationSound,
+              showPush: () =>
+                showDesktopToast({
+                  projectId: payload.projectId ?? '',
+                  workspaceId: payload.workspaceId ?? '',
+                  sessionId: payload.sessionId ?? '',
+                  title,
+                  description,
+                  kind: toastKind,
+                  durationMs: 15000,
+                  targetKind: payload.targetKind,
+                  botId: payload.botId ?? null,
+                  botName: payload.botName ?? null,
+                  groupId: payload.groupId ?? null,
+                  groupName: payload.groupName ?? null,
+                }),
+            });
+          })().catch((error) => {
+            console.error(
+              'Failed to deliver bot desktop notification:',
+              error
+            );
+          });
+          return;
+        }
+
         void sessionsApi
           .getSummariesByWorkspace(payload.workspaceId)
           .then(async (summaries) => {

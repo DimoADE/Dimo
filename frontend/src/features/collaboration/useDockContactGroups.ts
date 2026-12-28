@@ -9,6 +9,8 @@ import {
   assignLocalContactGroup,
   buildContactSections,
   deleteLocalContactGroup,
+  generateLocalContactGroupId,
+  nextNewContactGroupName,
   readCollapsedSections,
   readLocalContactGroups,
   renameLocalContactGroup,
@@ -34,7 +36,6 @@ export function useDockContactGroups(params: {
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() =>
     readCollapsedSections(DOCK_CHROME_SCOPE)
   );
-  const [creatingFolder, setCreatingFolder] = useState(false);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
 
   const updateState = useCallback(
@@ -51,17 +52,21 @@ export function useDockContactGroups(params: {
   const startCreateFolder = useCallback(() => {
     dismissCreateSessionOverlays();
     onBeforeStartCreate?.();
-    setRenamingFolderId(null);
-    setCreatingFolder(true);
-  }, [onBeforeStartCreate]);
-
-  const createFolder = useCallback(
-    (name: string) => {
-      updateState((prev) => addLocalContactGroup(prev, DOCK_CHROME_SCOPE, name));
-      setCreatingFolder(false);
-    },
-    [updateState]
-  );
+    const newFolderId = generateLocalContactGroupId();
+    updateState((prev) => {
+      const defaultName = nextNewContactGroupName(
+        prev.groups.map((folder) => folder.name),
+        t('sidebar.folderDefaultName')
+      );
+      return addLocalContactGroup(
+        prev,
+        DOCK_CHROME_SCOPE,
+        defaultName,
+        newFolderId
+      );
+    });
+    setRenamingFolderId(newFolderId);
+  }, [onBeforeStartCreate, t, updateState]);
 
   const renameFolder = useCallback(
     (groupId: string, name: string) => {
@@ -169,7 +174,6 @@ export function useDockContactGroups(params: {
               label: t('sidebar.renameFolder'),
               icon: Pencil,
               onSelect: () => {
-                setCreatingFolder(false);
                 setRenamingFolderId(section.id);
               },
             },
@@ -188,7 +192,6 @@ export function useDockContactGroups(params: {
   );
 
   const resetInlineFolderEditors = useCallback(() => {
-    setCreatingFolder(false);
     setRenamingFolderId(null);
   }, []);
 
@@ -197,12 +200,9 @@ export function useDockContactGroups(params: {
       groups: state.groups,
       assignments: state.assignments,
       collapsedSections,
-      creatingFolder,
       renamingFolderId,
-      setCreatingFolder,
       setRenamingFolderId,
       startCreateFolder,
-      createFolder,
       renameFolder,
       deleteFolder,
       toggleSection,
@@ -216,8 +216,6 @@ export function useDockContactGroups(params: {
       buildMoveToFolderMenuItem,
       buildSections,
       collapsedSections,
-      createFolder,
-      creatingFolder,
       deleteFolder,
       moveEntryToSection,
       openSectionContextMenu,

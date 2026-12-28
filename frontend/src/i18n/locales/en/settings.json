@@ -34,6 +34,10 @@
     "enabledHint": "Enable Bots, assistant templates, group chats, and delegation.",
     "hideBotSessionsLabel": "Hide Bot sessions",
     "hideBotSessionsHint": "Hide Bot-owned sessions from the Kanban and Workspace session lists.",
+    "toolCallDisplayLabel": "Tool call display",
+    "toolCallDisplayHint": "Choose how Bot conversations render tool calls: Compact shows a single live status line, while Full shows complete and grouped tool components.",
+    "toolCallDisplayCompact": "Compact",
+    "toolCallDisplayFull": "Full",
     "templatesTitle": "Assistant templates",
     "templatesDescription": "Manage default Agent presets and custom assistant templates reusable when creating Bots.",
     "templatesDisabledHint": "Enable Bots above to manage assistant templates.",
@@ -2164,6 +2168,11 @@
     "notCreated": "Not created yet",
     "openLoginTerminalFailed": "Unable to open login terminal",
     "openclawSubtitle": "OpenClaw is configured via gateway environment variables (no dedicated configuration file).",
+    "openclawGatewayStarted": "OpenClaw Gateway started.",
+    "openclawGatewayTroubleshooting": "Troubleshooting",
+    "openclawGatewayReadyDetail": "Gateway is listening ({{endpoint}}).",
+    "openclawGatewayLocalUnreachableDetail": "Local OpenClaw Gateway ({{endpoint}}) is not running or unreachable. Click Start Gateway or run `openclaw gateway start` (`openclaw onboard` or `openclaw gateway run` if no service is installed). Troubleshooting: {{url}}",
+    "openclawGatewayRemoteUnreachableDetail": "Cannot reach remote OpenClaw Gateway ({{endpoint}}). Check network connectivity and `gateway.remote.url`. Troubleshooting: {{url}}",
     "opencodeSubtitle": "Quick configuration for Model and Small Model, synced two-way with opencode.json.",
     "opusDefaultModel": "Opus Default Model",
     "reLoginSwitchAccount": "Re-login / Switch account",
@@ -2520,6 +2529,8 @@
       "combined_runtime": "Official CLI runtime"
     },
     "environmentDiagnosticComponentMissing": "The executable recorded in the current installation lock no longer exists.",
+    "environmentDiagnosticOpenclawGateway": "OpenClaw Gateway",
+    "environmentDiagnosticOpenclawGatewayNotListening": "OpenClaw Gateway is not listening. Start it with `openclaw gateway start` (or `openclaw gateway run`), or configure `gateway.remote.url`. See https://docs.openclaw.ai/gateway/troubleshooting.",
     "environmentDiagnosticTerminalCommand": "Command in login shell",
     "environmentDiagnosticTerminalGap": "The command resolves in the terminal but not in the app process PATH.",
     "environmentDiagnosticTerminalExtraPaths": "PATH directories only visible to the terminal",
@@ -3187,6 +3198,10 @@
         "onboard": {
           "label": "Initialize OpenClaw",
           "description": "Run the official onboarding flow and configure the Gateway."
+        },
+        "start_gateway": {
+          "label": "Start Gateway",
+          "description": "Start the local OpenClaw Gateway service."
         }
       },
       "opencode": {

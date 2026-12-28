@@ -173,6 +173,29 @@ pub(super) const COMMAND_SPECS_B: &[CommandSpec] = &[
     },
     CommandSpec {
         domain: "bot",
+        subcommand: "notify",
+        aliases: &[],
+        summary: "Send an active desktop notification to the user from this Bot or GroupSpace.",
+        usage: "dimo bot notify --message <text|@file|-> [--title <t>] [--level info|success|warning|error] [--group <gid>] [--bot <id>] [--respect-focus]",
+        positionals: &[],
+        flags: &[
+            fl("message", &["body", "text"], FlagType::Payload, true, false, "Concise notification body shown to the user."),
+            fl("title", &[], FlagType::Payload, false, false, "Optional custom title (defaults to Bot name or Group · Bot name)."),
+            fl("level", &["kind"], FlagType::String, false, false, "Notification level: info, success, warning, or error (default: info)."),
+            fl("group", &["group-id"], FlagType::String, false, false, "Optional GroupSpace ID (auto-inferred when run inside a group room)."),
+            fl("bot", &["bot-id"], FlagType::String, false, false, "Bot ID (auto-inferred from DIMO_BOT_ID)."),
+            fl("respect-focus", &[], FlagType::Bool, false, false, "Suppress popup when the Dimo window is already focused (default: show even when focused)."),
+        ],
+        examples: &[
+            "dimo bot notify --message \"PR #42 CI passed and is ready to merge\" --level success --json",
+            "dimo bot notify --title \"Release Blocker\" --message \"Staging migration requires approval\" --level warning --json",
+        ],
+        notes: &[
+            "Bot replies do not trigger passive desktop notifications automatically. Call this command only when the user actually needs to be alerted.",
+        ],
+    },
+    CommandSpec {
+        domain: "bot",
         subcommand: "offer",
         aliases: &[],
         summary: "Emit an async non-blocking connector connection card for a Bot.",

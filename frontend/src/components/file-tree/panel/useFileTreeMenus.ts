@@ -24,7 +24,6 @@ import type { ProductContextMenuItem } from '@/components/context-menu/contextMe
 import { writeClipboardViaBridge } from '@/vscode/bridge';
 import { useLocalDesktopHost } from '@/lib/desktopShell';
 import type { FileTreeNode } from '../file-tree-types';
-import { deriveFileTreeContextMenuHeader } from '../file-tree-utils';
 import { formatFileTreeStructure } from '../fileTreeStructure';
 import type { WorkspaceSearchMode } from '../WorkspaceFileSearch';
 import { resolveParentFolderForNode } from './fileTreePathHelpers';
@@ -43,7 +42,6 @@ export interface FileTreeMenuAnchor {
 
 export interface UseFileTreeMenusOptions {
   workspacePath: string;
-  workspaceRootLabel: string;
   configuredEditorType: EditorType;
   selectedNodePath: string | null;
   selectedNodeType: 'file' | 'folder' | null;
@@ -64,7 +62,6 @@ export interface UseFileTreeMenusOptions {
 
 export function useFileTreeMenus({
   workspacePath,
-  workspaceRootLabel,
   configuredEditorType,
   selectedNodePath,
   selectedNodeType,
@@ -117,17 +114,6 @@ export function useFileTreeMenus({
         contextMenu?.isFolder ? 'folder' : 'file'
       ),
     [contextMenu?.isFolder, contextMenu?.relativePath]
-  );
-
-  const contextMenuHeader = useMemo(
-    () =>
-      contextMenu
-        ? deriveFileTreeContextMenuHeader(
-            contextMenu.relativePath,
-            workspaceRootLabel
-          )
-        : null,
-    [contextMenu, workspaceRootLabel]
   );
 
   const closeContextMenu = useCallback(() => {
@@ -411,7 +397,6 @@ export function useFileTreeMenus({
 
   return {
     contextMenu,
-    contextMenuHeader,
     fileTreeContextMenuItems,
     moreMenuAnchor,
     moreMenuItems,

@@ -648,6 +648,7 @@ fn dimo_bot_skill_states_space_protocol_and_core_tools() {
         "dimo worker transfer",
         "dimo session hand-to-bot",
         "dimo env topology",
+        "dimo bot notify",
         "dimo bot offer",
         "dimo bot google-setup",
         "dimo bot automation",

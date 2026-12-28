@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getGitHostErrorPresentation } from './gitHostUiErrors';
+import {
+  getGitHostErrorPresentation,
+  isGiteaAuthError,
+  isGitHubCliSetupError,
+} from './gitHostUiErrors';
 
 describe('getGitHostErrorPresentation', () => {
   it('maps missing remote configuration to a localized explanation', () => {
@@ -27,5 +31,26 @@ describe('getGitHostErrorPresentation', () => {
       'Issues'
     );
     expect(presentation?.requiresGhSetup).toBe(true);
+  });
+
+  it('does not prompt for GitHub CLI on Gitea auth errors and shows Gitea token guidance', () => {
+    const err =
+      'Authentication failed: Gitea authentication failed (HTTP 401) for http://localhost:3000: token is required';
+    expect(isGiteaAuthError(err)).toBe(true);
+    expect(isGitHubCliSetupError(err)).toBe(false);
+
+    const presentation = getGitHostErrorPresentation(err, 'PRs');
+    expect(presentation?.requiresGhSetup).toBeUndefined();
+    expect(presentation?.title).toContain('Gitea');
+    expect(presentation?.hint).toContain('GITEA_TOKEN');
+  });
+
+  it('does not prompt for GitHub CLI on Gitea connection errors', () => {
+    const err = 'Failed to connect to Gitea at http://localhost:3000: connection refused';
+    expect(isGitHubCliSetupError(err)).toBe(false);
+
+    const presentation = getGitHostErrorPresentation(err, 'Issues');
+    expect(presentation?.requiresGhSetup).toBeUndefined();
+    expect(presentation?.hint).toBe(err);
   });
 });

@@ -106,7 +106,10 @@ function SemanticActorChip({
 }) {
   if (actor.kind === 'bot') {
     return (
-      <span className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground">
+      <span
+        title={actor.label}
+        className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground"
+      >
         <MemberBotAvatar
           config={actor.avatar}
           animated={false}
@@ -119,7 +122,10 @@ function SemanticActorChip({
 
   if (actor.kind === 'group') {
     return (
-      <span className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground">
+      <span
+        title={actor.label}
+        className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground"
+      >
         <Users className="size-3.5 shrink-0 text-primary" />
         <span className="truncate">{actor.label}</span>
       </span>
@@ -127,7 +133,10 @@ function SemanticActorChip({
   }
 
   return (
-    <span className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground">
+    <span
+      title={actor.label}
+      className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground"
+    >
       <StudioAgentIcon
         agentId={actor.agentId}
         agentOptions={agentOptions}

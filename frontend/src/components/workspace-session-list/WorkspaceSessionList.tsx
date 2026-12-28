@@ -165,7 +165,6 @@ export function WorkspaceSessionList({
       return groupWorkspaceSessionsByStatus(sessions, statusOptions);
     }
     const workspaceGroups = groupWorkspaceSessions(sessions, {
-      activeWorkspaceId,
       sessionOrderByWorkspace: orderByWorkspace,
       sortSpecs,
     });
@@ -178,7 +177,7 @@ export function WorkspaceSessionList({
           }),
         }))
       : workspaceGroups;
-  }, [activeWorkspaceId, orderByWorkspace, sessions, sortSpecs, t, viewMode]);
+  }, [orderByWorkspace, sessions, sortSpecs, t, viewMode]);
   const pinnedSessions = useMemo(
     () =>
       showPinnedSection ? pinnedWorkspaceSessions(sessions, sortSpecs) : [],

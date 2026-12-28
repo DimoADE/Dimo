@@ -30,7 +30,7 @@ import {
   subscribeDesktopOpenFiles,
 } from '@/lib/desktopOpenFiles';
 import { useOptionalProject } from '@/contexts/ProjectContext';
-import { useOptionalWorktree } from '@/contexts/WorktreeContext';
+import { useOptionalWorktreeActions } from '@/contexts/WorktreeContext';
 import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import { registerImagePreviewSource } from '@/lib/imagePreviewRegistry';
 import { getCanvasWorkspaceController } from '@/components/kanban/canvas/canvasWorkspaceBridge';
@@ -741,19 +741,23 @@ export function usePreviewAndDiffPanelActions(
   }, [apiRef, dockviewEpoch, openFilePreview]);
 
   const projectContext = useOptionalProject();
-  const worktreeContext = useOptionalWorktree();
-  const activeScopeRef = useRef<ActiveWorkbenchScope>({
+  const worktreeActions = useOptionalWorktreeActions();
+  const worktreeActionsRef = useRef(worktreeActions);
+  worktreeActionsRef.current = worktreeActions;
+  const projectScopeRef = useRef({
     projectId: projectContext?.projectId,
     project: projectContext?.project,
     projectsById: projectContext?.projectsById ?? {},
-    activeWorktreeId: worktreeContext?.activeWorktreeId ?? null,
   });
-  activeScopeRef.current = {
+  projectScopeRef.current = {
     projectId: projectContext?.projectId,
     project: projectContext?.project,
     projectsById: projectContext?.projectsById ?? {},
-    activeWorktreeId: worktreeContext?.activeWorktreeId ?? null,
   };
+  const getActiveScope = (): ActiveWorkbenchScope => ({
+    ...projectScopeRef.current,
+    activeWorktreeId: worktreeActionsRef.current?.getActiveWorktreeId() ?? null,
+  });
 
   const uiIntentActionsRef = useRef({
     openFilePreview,
@@ -805,7 +809,7 @@ export function usePreviewAndDiffPanelActions(
         !shouldHandleWorkbenchIntent(
           payload,
           [resolvedPath],
-          activeScopeRef.current,
+          getActiveScope(),
           useFileTreeStore.getState().rootPath
         )
       ) {
@@ -836,7 +840,7 @@ export function usePreviewAndDiffPanelActions(
         !shouldHandleWorkbenchIntent(
           payload,
           [resolvedPath],
-          activeScopeRef.current,
+          getActiveScope(),
           useFileTreeStore.getState().rootPath
         )
       ) {
@@ -892,7 +896,7 @@ export function usePreviewAndDiffPanelActions(
           !shouldHandleWorkbenchIntent(
             payload,
             [],
-            activeScopeRef.current,
+            getActiveScope(),
             currentRootPath
           )
         ) {
@@ -926,7 +930,7 @@ export function usePreviewAndDiffPanelActions(
         !shouldHandleWorkbenchIntent(
           payload,
           candidateResolvedPaths,
-          activeScopeRef.current,
+          getActiveScope(),
           currentRootPath
         )
       ) {

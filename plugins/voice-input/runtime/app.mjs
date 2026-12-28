@@ -89,6 +89,7 @@ function savePersistedConfig(config) {
 }
 
 const appPlugin = {
+  apiVersion: '2.0',
   id: PLUGIN_ID,
 
   activate(context = {}) {
@@ -100,14 +101,35 @@ const appPlugin = {
       }
     }
 
+    const isSettingsWindow = (() => {
+      try {
+        if (typeof window === 'undefined') return false;
+        const label =
+          typeof window.dimoDesktop?.getWindowLabel === 'function'
+            ? window.dimoDesktop.getWindowLabel()
+            : '';
+        if (label && label.startsWith('settings')) return true;
+        return Boolean(window.location?.pathname?.startsWith('/settings'));
+      } catch {
+        return false;
+      }
+    })();
+
+    const contextConfigSnapshot =
+      typeof context?.config?.getAll === 'function'
+        ? context.config.getAll()
+        : typeof context?.config?.get === 'function'
+          ? context.config.get()
+          : context?.config && typeof context.config === 'object'
+            ? context.config
+            : {};
+
     const initialCfg = normalizeVoiceConfig({
       ...DEFAULT_VOICE_CONFIG,
       ...loadPersistedConfig(),
-      ...(typeof context?.config?.getAll === 'function'
-        ? context.config.getAll()
-        : context?.config && typeof context.config === 'object'
-          ? context.config
-          : {}),
+      ...(contextConfigSnapshot && typeof contextConfigSnapshot === 'object'
+        ? contextConfigSnapshot
+        : {}),
     });
 
     const invokeWorker = async (handler, params = {}) => {
@@ -146,7 +168,7 @@ const appPlugin = {
     };
 
     const openPluginSettings = () => {
-      const targetPath = `/plugins/${PLUGIN_ID}`;
+      const targetPath = `/plugins/${PLUGIN_ID}?tab=config`;
       try {
         if (typeof context?.ui?.openPluginSettings === 'function') {
           void context.ui.openPluginSettings(PLUGIN_ID);
@@ -171,18 +193,48 @@ const appPlugin = {
       }
     };
 
+    let syncConfigFromHost = async () => {};
     const controller = new VoiceSessionController({
       config: initialCfg,
       invokeWorker,
+      onBeforeRecord: () => syncConfigFromHost(),
       getEditorBridge,
       insertIntoComposer,
     });
+
+    syncConfigFromHost = async () => {
+      try {
+        if (typeof context?.storage?.settings?.get === 'function') {
+          const stored = await context.storage.settings.get();
+          if (stored && typeof stored === 'object' && Object.keys(stored).length > 0) {
+            controller.updateConfig(stored);
+            savePersistedConfig(controller.config);
+            return;
+          }
+        }
+      } catch {
+        // fall through to worker status
+      }
+      try {
+        const status = await invokeWorker('voice.status', {});
+        if (status?.config && typeof status.config === 'object') {
+          controller.updateConfig(status.config);
+          savePersistedConfig(controller.config);
+        }
+      } catch {
+        // ignore startup sync errors
+      }
+    };
+
+    void syncConfigFromHost();
 
     const persistAndSyncConfig = (partial) => {
       const next = controller.updateConfig(partial);
       savePersistedConfig(next);
       void invokeWorker('voice.configure', next).catch(() => {});
-      if (typeof context?.settings?.set === 'function') {
+      if (typeof context?.storage?.settings?.set === 'function') {
+        void context.storage.settings.set(next).catch(() => {});
+      } else if (typeof context?.settings?.set === 'function') {
         void context.settings.set(next).catch(() => {});
       }
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
@@ -196,6 +248,20 @@ const appPlugin = {
     };
 
     const disposers = [];
+
+    if (typeof context?.config?.onChange === 'function') {
+      try {
+        const cfgDisp = context.config.onChange((nextCfg) => {
+          if (nextCfg && typeof nextCfg === 'object') {
+            controller.updateConfig(nextCfg);
+            savePersistedConfig(controller.config);
+          }
+        });
+        if (typeof cfgDisp === 'function') disposers.push(cfgDisp);
+      } catch {
+        // ignore
+      }
+    }
 
     // 1. Provide cross-plugin service bridge
     if (typeof context?.services?.provide === 'function') {
@@ -219,13 +285,16 @@ const appPlugin = {
     // 2. Register React UI slots & views if React is available in Host
     const React = globalThis.React || globalThis.__DIMO_HOST_MODULES__?.react;
     if (React && typeof React.createElement === 'function') {
-      const { VoiceComposerToolbarButton, VoiceStatusPopoverView } =
-        createVoiceUiComponents(React, {
-          controller,
-          invokeWorker,
-          persistAndSyncConfig,
-          openPluginSettings,
-        });
+      const {
+        VoiceComposerToolbarButton,
+        VoiceStatusPopoverView,
+        VoiceLocalModelsSettingsSection,
+      } = createVoiceUiComponents(React, {
+        controller,
+        invokeWorker,
+        persistAndSyncConfig,
+        openPluginSettings,
+      });
 
       if (typeof context?.registerSlot === 'function') {
         const slotDisp = context.registerSlot({
@@ -248,13 +317,23 @@ const appPlugin = {
           component: VoiceStatusPopoverView,
         });
         if (typeof viewDisp === 'function') disposers.push(viewDisp);
+
+        const settingsViewDisp = context.registerView({
+          id: 'voice-input-local-models',
+          title: '本地离线语音模型',
+          slot: 'plugin.settings',
+          component: VoiceLocalModelsSettingsSection,
+        });
+        if (typeof settingsViewDisp === 'function') disposers.push(settingsViewDisp);
       }
     }
 
     // 3. Floating HUD capsule + preview comparison + error banner
-    const floatingHud = createFloatingHudController(controller, {
-      openPluginSettings,
-    });
+    const floatingHud = isSettingsWindow
+      ? { render: () => {}, dispose: () => {} }
+      : createFloatingHudController(controller, {
+          openPluginSettings,
+        });
     disposers.push(controller.subscribe(floatingHud.render));
 
     // 4. Global Keyboard Shortcut Listener (`auto` / `push-to-talk` / `toggle` + Esc/Enter/blur)
@@ -271,12 +350,31 @@ const appPlugin = {
         savePersistedConfig(controller.config);
       }
     };
+    const onStorageSync = (event) => {
+      if (event?.key === VOICE_CONFIG_STORAGE_KEY && event.newValue) {
+        try {
+          const parsed = JSON.parse(event.newValue);
+          if (parsed && typeof parsed === 'object') {
+            controller.updateConfig(parsed);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const onWindowFocus = () => {
+      void syncConfigFromHost();
+    };
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('keydown', shortcutHandler.onKeyDown, true);
-      window.addEventListener('keyup', shortcutHandler.onKeyUp, true);
-      window.addEventListener('blur', shortcutHandler.onBlur);
+      if (!isSettingsWindow) {
+        window.addEventListener('keydown', shortcutHandler.onKeyDown, true);
+        window.addEventListener('keyup', shortcutHandler.onKeyUp, true);
+        window.addEventListener('blur', shortcutHandler.onBlur);
+      }
       window.addEventListener('dimo:plugin-config-updated', onWindowConfigUpdated);
+      window.addEventListener('storage', onStorageSync);
+      window.addEventListener('focus', onWindowFocus);
     }
 
     // 5. Register command & status handlers
@@ -375,10 +473,14 @@ const appPlugin = {
         globalThis.__dimoVoiceInputActiveCleanup__ = null;
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('keydown', shortcutHandler.onKeyDown, true);
-        window.removeEventListener('keyup', shortcutHandler.onKeyUp, true);
-        window.removeEventListener('blur', shortcutHandler.onBlur);
+        if (!isSettingsWindow) {
+          window.removeEventListener('keydown', shortcutHandler.onKeyDown, true);
+          window.removeEventListener('keyup', shortcutHandler.onKeyUp, true);
+          window.removeEventListener('blur', shortcutHandler.onBlur);
+        }
         window.removeEventListener('dimo:plugin-config-updated', onWindowConfigUpdated);
+        window.removeEventListener('storage', onStorageSync);
+        window.removeEventListener('focus', onWindowFocus);
       }
       floatingHud.dispose();
       for (const d of disposers.splice(0)) {

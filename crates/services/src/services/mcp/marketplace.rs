@@ -109,6 +109,60 @@ pub async fn list_marketplaces() -> Result<Vec<McpMarketplaceProvider>, McpError
     ])
 }
 
+pub(super) fn snapshot_matches_official_server_id(
+    snapshot_server_id: &str,
+    requested_id: &str,
+) -> bool {
+    let req = requested_id.trim();
+    if req.contains('/') {
+        snapshot_server_id.eq_ignore_ascii_case(req)
+    } else {
+        true
+    }
+}
+
+pub(super) fn merge_official_search_results(
+    online: Vec<McpMarketplaceItem>,
+    snapshot: Vec<McpMarketplaceItem>,
+    category: Option<&str>,
+    max_items: usize,
+    installed_ids: &BTreeSet<String>,
+) -> Vec<McpMarketplaceItem> {
+    let want_category = category
+        .map(str::trim)
+        .filter(|cat| !cat.is_empty() && !cat.eq_ignore_ascii_case("all"))
+        .map(|cat| catalog::normalize_connector_category(Some(cat), "", ""));
+
+    let mut merged = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for mut item in online {
+        annotate_item_status(&mut item, installed_ids);
+        if let Some(ref want) = want_category
+            && item.category.as_deref() != Some(want.as_str())
+        {
+            continue;
+        }
+        if seen.insert(item.server_id.to_ascii_lowercase()) {
+            merged.push(item);
+            if merged.len() >= max_items {
+                return merged;
+            }
+        }
+    }
+
+    for item in snapshot {
+        if seen.insert(item.server_id.to_ascii_lowercase()) {
+            merged.push(item);
+            if merged.len() >= max_items {
+                break;
+            }
+        }
+    }
+
+    merged
+}
+
 pub async fn search_marketplace_with_category(
     provider_id: String,
     query: Option<String>,
@@ -135,41 +189,26 @@ pub async fn search_marketplace_with_category(
             &installed_ids,
         )),
         MARKETPLACE_OFFICIAL => {
-            let mut snapshot_items = catalog::search_builtin_catalog(
+            let snapshot_items = catalog::search_builtin_catalog(
                 &q,
                 category.as_deref(),
                 max_catalog,
                 &installed_ids,
             );
-            if !q.trim().is_empty()
-                && let Ok(online) =
-                    search_official_registry(&q, limit.unwrap_or(50).clamp(1, 100)).await
-            {
-                let mut seen: BTreeSet<String> = snapshot_items
-                    .iter()
-                    .map(|item| item.server_id.to_ascii_lowercase())
-                    .collect();
-                for mut item in online {
-                    annotate_item_status(&mut item, &installed_ids);
-                    if let Some(ref cat) = category
-                        && !cat.trim().is_empty()
-                        && !cat.trim().eq_ignore_ascii_case("all")
-                    {
-                        let want = catalog::normalize_connector_category(Some(cat), "", "");
-                        if item.category.as_deref() != Some(want.as_str()) {
-                            continue;
-                        }
-                    }
-                    let key = item.server_id.to_ascii_lowercase();
-                    if seen.insert(key) {
-                        snapshot_items.push(item);
-                    }
-                }
+            if q.trim().is_empty() {
+                return Ok(snapshot_items);
             }
-            if snapshot_items.len() > max_catalog {
-                snapshot_items.truncate(max_catalog);
-            }
-            Ok(snapshot_items)
+            let online =
+                search_official_registry(&q, limit.unwrap_or(50).clamp(1, 100))
+                    .await
+                    .unwrap_or_default();
+            Ok(merge_official_search_results(
+                online,
+                snapshot_items,
+                category.as_deref(),
+                max_catalog,
+                &installed_ids,
+            ))
         }
         MARKETPLACE_SMITHERY => {
             let max = limit.unwrap_or(30).clamp(1, 100);
@@ -226,7 +265,9 @@ pub async fn get_marketplace_server_detail(
             })
         }
         MARKETPLACE_OFFICIAL => {
-            if let Some(detail) = catalog::get_snapshot_server_detail(&server_id, &installed_ids) {
+            if let Some(detail) = catalog::get_snapshot_server_detail(&server_id, &installed_ids)
+                && snapshot_matches_official_server_id(&detail.server_id, &server_id)
+            {
                 return Ok(detail);
             }
             let detail = fetch_official_server_detail(&server_id).await?;
@@ -367,8 +408,13 @@ pub async fn install_marketplace_server(
                 catalog::resolve_snapshot_install_spec(&server_id, &option_id, &values)?
             }
             MARKETPLACE_OFFICIAL => {
-                if let Ok(resolved) =
-                    catalog::resolve_snapshot_install_spec(&server_id, &option_id, &values)
+                let use_snapshot =
+                    catalog::get_snapshot_server_detail(&server_id, &BTreeSet::new()).is_some_and(
+                        |detail| snapshot_matches_official_server_id(&detail.server_id, &server_id),
+                    );
+                if use_snapshot
+                    && let Ok(resolved) =
+                        catalog::resolve_snapshot_install_spec(&server_id, &option_id, &values)
                 {
                     resolved
                 } else {

@@ -205,18 +205,12 @@ impl ServerApplicationDomains {
         .await
         .map_err(internal_error)??;
         let state_filter = args.issue_state.unwrap_or_else(|| "open".to_string());
-        let remote_url = remote.url.clone();
-        let issues = tokio::task::spawn_blocking(move || {
-            let cli = services::services::git_host::github::GhCli::new();
-            let info = cli
-                .get_repo_info(&remote_url, &path)
-                .map_err(|error| error.to_string())?;
-            cli.list_issues(&info.owner, &info.repo_name, &state_filter)
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(internal_error)?
-        .map_err(internal_error)?;
+        let host =
+            GitHostService::from_url_with_repo(&remote.url, &path).map_err(internal_error)?;
+        let issues = host
+            .list_issues(&path, &remote.url, &state_filter)
+            .await
+            .map_err(internal_error)?;
         serialize(issues)
     }
 
@@ -235,7 +229,8 @@ impl ServerApplicationDomains {
         })
         .await
         .map_err(internal_error)??;
-        let host = GitHostService::from_url(&remote.url).map_err(internal_error)?;
+        let host =
+            GitHostService::from_url_with_repo(&remote.url, &path).map_err(internal_error)?;
         serialize(
             host.list_open_prs(&path, &remote.url)
                 .await

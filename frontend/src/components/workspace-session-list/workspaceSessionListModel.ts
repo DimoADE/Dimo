@@ -89,15 +89,22 @@ export function groupWorkspaceSessions(
           );
   });
 
-  const activeWorkspaceId = options.activeWorkspaceId ?? null;
-
   return [...groups.values()].sort((left, right) => {
-    if (activeWorkspaceId) {
-      if (left.workspaceId === activeWorkspaceId) return -1;
-      if (right.workspaceId === activeWorkspaceId) return 1;
+    if (left.useWorktree !== right.useWorktree) {
+      return left.useWorktree ? 1 : -1;
     }
 
-    return latestSessionTimestamp(right) - latestSessionTimestamp(left);
+    if (left.pinned !== right.pinned) {
+      return left.pinned ? -1 : 1;
+    }
+
+    const timeDelta =
+      latestSessionTimestamp(right) - latestSessionTimestamp(left);
+    if (timeDelta !== 0) {
+      return timeDelta;
+    }
+
+    return left.workspaceId.localeCompare(right.workspaceId);
   });
 }
 

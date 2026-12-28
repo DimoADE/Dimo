@@ -1011,4 +1011,58 @@ describe('useFollowUpSend', () => {
     expect(onAfterSendCleanup).not.toHaveBeenCalled();
     expect(result.current.followUpError).toBeNull();
   });
+
+  it('publishes the optimistic user turn before onSelectSession and onSessionCreated on first send (Issue #150)', async () => {
+    createMock.mockResolvedValue({ id: 'sess-first', workspace_id: 'ws-1' });
+    sendTurnMock.mockResolvedValue({});
+
+    const callOrder: string[] = [];
+    const unsubscribe = subscribeToOptimisticConversationTurns((event) => {
+      if (event.type === 'add') {
+        callOrder.push(`optimistic:${event.conversationId}`);
+      }
+    });
+
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useFollowUpSend({
+          sessionId: undefined,
+          workspaceId: 'ws-1',
+          isNewSessionMode: true,
+          message: 'hello pi',
+          executorProfileId: { executor: 'pi' as const } as never,
+          conflictMarkdown: null,
+          reviewMarkdown: '',
+          clearComments: vi.fn(),
+          onAfterSendCleanup: vi.fn(),
+          onSelectSession: (id) => {
+            callOrder.push(`select:${id}`);
+          },
+          onSessionCreated: ({ sessionId }) => {
+            callOrder.push(`created:${sessionId}`);
+          },
+        }),
+      { wrapper }
+    );
+
+    try {
+      await act(async () => {
+        await result.current.onSendFollowUp();
+      });
+
+      expect(callOrder).toEqual([
+        'optimistic:sess-first',
+        'select:sess-first',
+        'created:sess-first',
+      ]);
+      expect(listInputsMock).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
 });

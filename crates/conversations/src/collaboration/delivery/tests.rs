@@ -1880,7 +1880,7 @@ async fn space_delivery_strips_mention_for_display_and_embeds_protocol_context()
     assert_eq!(text.matches("请你分析我当前项目的性能").count(), 1);
     assert_eq!(payload["collaborationOrigin"]["threadKind"], "group");
     assert_eq!(payload["collaborationOrigin"]["senderKind"], "user");
-    assert_eq!(payload["collaborationOrigin"]["senderNickname"], "你");
+    assert_eq!(payload["collaborationOrigin"]["senderNickname"], "You");
 
     let context = persona_prompt_text(&pool, a).await.unwrap().unwrap();
     assert!(context.contains("[Space Member Identity]"));

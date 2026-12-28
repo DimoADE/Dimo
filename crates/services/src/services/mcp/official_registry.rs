@@ -210,7 +210,6 @@ pub(super) fn official_input_required(item: &OfficialInput) -> bool {
             .default
             .as_deref()
             .is_some_and(contains_unresolved_placeholder)
-        || official_input_default(item).is_none()
 }
 
 pub(super) fn infer_parameter_kind(format: Option<&str>) -> String {
@@ -481,12 +480,8 @@ pub(super) fn official_stdio_parameter_fields(
     fields
 }
 
-pub(super) fn resolve_official_package(
-    package: &OfficialPackage,
-    values: &Map<String, Value>,
-    enforce_required: bool,
-) -> Result<Value, McpError> {
-    let runtime = package
+fn infer_package_runtime(package: &OfficialPackage) -> Option<String> {
+    package
         .runtime_hint
         .as_deref()
         .map(str::trim)
@@ -497,6 +492,14 @@ pub(super) fn resolve_official_package(
             "pypi" => Some("uvx".to_string()),
             _ => None,
         })
+}
+
+pub(super) fn resolve_official_package(
+    package: &OfficialPackage,
+    values: &Map<String, Value>,
+    enforce_required: bool,
+) -> Result<Value, McpError> {
+    let runtime = infer_package_runtime(package)
         .ok_or_else(|| bad(format!("package '{}' has no runtime", package.identifier)))?;
     let mut args = Vec::new();
     if runtime == "npx" {
@@ -521,10 +524,14 @@ pub(super) fn resolve_official_package(
         .as_deref()
         .map(str::trim)
         .filter(|version| !version.is_empty() && *version != "latest");
+    let has_explicit_version = identifier
+        .strip_prefix('@')
+        .unwrap_or(identifier)
+        .contains('@');
     let package_spec = match (runtime.as_str(), package.registry_type.trim(), version) {
         ("uvx", "pypi", Some(version)) => format!("{identifier}=={version}"),
         ("npx", _, Some(version))
-            if !identifier.contains('@') && !identifier.starts_with("http") =>
+            if !has_explicit_version && !identifier.starts_with("http") =>
         {
             format!("{identifier}@{version}")
         }
@@ -626,6 +633,14 @@ pub(super) fn official_entry_to_item(entry: &OfficialServerResponse) -> McpMarke
         &name,
         &description,
     ));
+    let namespace = server
+        .name
+        .split_once('/')
+        .map(|(ns, _)| ns.trim().to_string())
+        .filter(|ns| !ns.is_empty());
+    let default_spec = build_official_install_options(server).ok().and_then(|opts| {
+        super::types::select_default_install_option(&opts).map(|opt| opt.spec.clone())
+    });
     McpMarketplaceItem {
         provider_id: MARKETPLACE_OFFICIAL.to_string(),
         server_id: server.name.clone(),
@@ -654,14 +669,14 @@ pub(super) fn official_entry_to_item(entry: &OfficialServerResponse) -> McpMarke
             .map(str::to_string),
         protocols: official_protocols(server),
         owner: None,
-        namespace: None,
+        namespace,
         downloads: None,
         score: None,
         is_deployed: None,
         category,
         kind: Some("mcp".to_string()),
         status: None,
-        default_spec: None,
+        default_spec,
     }
 }
 
@@ -705,11 +720,17 @@ pub(super) async fn search_official_registry(
 pub(super) async fn fetch_official_server_detail(
     server_id: &str,
 ) -> Result<OfficialServerResponse, McpError> {
-    let encoded = encode_query_component(server_id);
+    let trimmed = server_id.trim();
+    let encoded = encode_query_component(trimmed);
     let url =
         format!("https://registry.modelcontextprotocol.io/v0.1/servers/{encoded}/versions/latest");
     let client = marketplace_http_client()?;
     let response = send_request("failed to fetch official MCP server", client.get(url)).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(not_found(format!(
+            "official MCP server '{trimmed}' not found"
+        )));
+    }
     if !response.status().is_success() {
         return Err(internal(format!(
             "official MCP server detail request failed: HTTP {}",
@@ -745,10 +766,9 @@ pub(super) fn build_official_install_options(
             id: format!("official:package:{index}:{protocol}"),
             protocol: protocol.to_string(),
             label: if protocol == "stdio" {
-                format!(
-                    "stdio ({})",
-                    package.runtime_hint.as_deref().unwrap_or("runtime")
-                )
+                let runtime_label = infer_package_runtime(package)
+                    .unwrap_or_else(|| "runtime".to_string());
+                format!("stdio ({runtime_label})")
             } else {
                 format!("{protocol} (package)")
             },

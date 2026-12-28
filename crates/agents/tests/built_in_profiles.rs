@@ -897,7 +897,7 @@ fn codeg_account_action_matrix_is_complete() {
         ("claude_code", &["login", "logout", "subscription"][..]),
         ("codex", &["login", "logout", "subscription"][..]),
         ("antigravity", &["login", "logout"][..]),
-        ("openclaw", &["onboard"][..]),
+        ("openclaw", &["onboard", "start_gateway"][..]),
         ("opencode", &["login", "logout"][..]),
         ("cline", &["login"][..]),
         ("hermes", &["setup", "model"][..]),
@@ -924,6 +924,17 @@ fn codeg_account_action_matrix_is_complete() {
                 || (action.programs.is_empty() && action.url.is_some())
         }));
     }
+    let openclaw = catalog
+        .profile(&AgentId::parse("openclaw").unwrap())
+        .unwrap();
+    let start_gateway = openclaw
+        .management_actions
+        .iter()
+        .find(|action| action.id == "start_gateway")
+        .expect("openclaw start_gateway action");
+    assert_eq!(start_gateway.programs.len(), 1);
+    assert_eq!(start_gateway.programs[0].program, "openclaw");
+    assert_eq!(start_gateway.programs[0].args, &["gateway", "start"]);
 }
 
 #[test]

@@ -34,6 +34,10 @@
     "enabledHint": "开启后可使用 Bots、助手模板、协作群聊与任务委派。",
     "hideBotSessionsLabel": "隐藏 Bot 会话",
     "hideBotSessionsHint": "在看板和工作区的会话列表中隐藏属于 Bot 的会话。",
+    "toolCallDisplayLabel": "工具调用显示方式",
+    "toolCallDisplayHint": "选择 Bot 会话中工具调用的展示方式：精简仅显示当前运行中的单行状态，完整显示全部工具调用与聚合组件。",
+    "toolCallDisplayCompact": "精简",
+    "toolCallDisplayFull": "完整",
     "templatesTitle": "助手模板",
     "templatesDescription": "管理各 Agent 默认配置与自定义助手模板，新建 Bot 时可直接套用。",
     "templatesDisabledHint": "开启 Bots 功能后可管理助手模板。",
@@ -2164,6 +2168,11 @@
     "notCreated": "尚未创建",
     "openLoginTerminalFailed": "无法打开登录终端",
     "openclawSubtitle": "OpenClaw 通过网关环境变量配置（无独立配置文件）。",
+    "openclawGatewayStarted": "OpenClaw Gateway 已启动。",
+    "openclawGatewayTroubleshooting": "排查指南",
+    "openclawGatewayReadyDetail": "Gateway 已就绪 ({{endpoint}})。",
+    "openclawGatewayLocalUnreachableDetail": "本地 OpenClaw Gateway ({{endpoint}}) 未启动或无法连接。点击「启动 Gateway」或运行 `openclaw gateway start`（未安装后台服务时请运行 `openclaw onboard` 或 `openclaw gateway run`）。排查指南：{{url}}",
+    "openclawGatewayRemoteUnreachableDetail": "无法连接远程 OpenClaw Gateway ({{endpoint}})。请检查网络与 `gateway.remote.url` 配置。排查指南：{{url}}",
     "opencodeSubtitle": "Model 与 Small Model 快捷配置，并与 opencode.json 双向联动。",
     "opusDefaultModel": "Opus 默认模型",
     "reLoginSwitchAccount": "重新登录 / 切换账号",
@@ -2520,6 +2529,8 @@
       "combined_runtime": "官方 CLI 运行时"
     },
     "environmentDiagnosticComponentMissing": "当前安装锁记录的可执行文件已不存在。",
+    "environmentDiagnosticOpenclawGateway": "OpenClaw Gateway",
+    "environmentDiagnosticOpenclawGatewayNotListening": "OpenClaw Gateway 当前未在监听。请运行 `openclaw gateway start`（或 `openclaw gateway run`）启动本地服务，或在配置中设置 `gateway.remote.url`；排查指南：https://docs.openclaw.ai/gateway/troubleshooting。",
     "environmentDiagnosticTerminalCommand": "登录 Shell 中的命令",
     "environmentDiagnosticTerminalGap": "终端能够解析该命令，但应用进程 PATH 无法解析。",
     "environmentDiagnosticTerminalExtraPaths": "仅终端可见的 PATH 目录",
@@ -3187,6 +3198,10 @@
         "onboard": {
           "label": "初始化 OpenClaw",
           "description": "运行官方引导并配置 Gateway。"
+        },
+        "start_gateway": {
+          "label": "启动 Gateway",
+          "description": "启动本地 OpenClaw Gateway 服务。"
         }
       },
       "opencode": {

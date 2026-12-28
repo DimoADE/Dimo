@@ -62,4 +62,23 @@ describe('useFileTreeStore expansion', () => {
       ...useFileTreeStore.getState().expandedFoldersFor('/repo-b'),
     ]).toEqual(['lib']);
   });
+
+  it('clears revealTarget only when the requestId matches or is omitted', () => {
+    useFileTreeStore.getState().revealInTree('/repo/src/a.ts', 'file');
+    const first = useFileTreeStore.getState().revealTarget;
+    expect(first).not.toBeNull();
+
+    useFileTreeStore.getState().revealInTree('/repo/src/b.ts', 'file');
+    const second = useFileTreeStore.getState().revealTarget;
+    expect(second).not.toBeNull();
+    expect(second!.requestId).not.toBe(first!.requestId);
+
+    // Stale requestId must not clear a newer revealTarget
+    useFileTreeStore.getState().clearRevealTarget(first!.requestId);
+    expect(useFileTreeStore.getState().revealTarget).toEqual(second);
+
+    // Matching requestId clears revealTarget
+    useFileTreeStore.getState().clearRevealTarget(second!.requestId);
+    expect(useFileTreeStore.getState().revealTarget).toBeNull();
+  });
 });

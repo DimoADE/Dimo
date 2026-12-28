@@ -1841,4 +1841,148 @@ describe('PanelActionsContext editor placement', () => {
       )
     ).toBe(true);
   });
+
+  it('queues openSessionTab before Dockview mounts and replaces the unbound Sessions placeholder on ready', () => {
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??=
+      ResizeObserverStub;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const api = createDockview(container, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    api.layout(1200, 600, true);
+
+    let actions: PanelActions | undefined;
+    function Probe() {
+      actions = usePanelActionsContext();
+      return null;
+    }
+
+    try {
+      const welcome = api.addPanel({
+        id: PANEL_IDS.WELCOME,
+        component: PANEL_IDS.WELCOME,
+        title: 'Welcome',
+      });
+      (welcome.group as { id: string }).id = 'group-editor-1';
+      const rightGroup = api.addGroup({
+        id: 'group-right',
+        referencePanel: welcome,
+        direction: 'right',
+      });
+      api.addPanel({
+        id: PANEL_IDS.AI_CHAT,
+        component: PANEL_IDS.AI_CHAT,
+        title: 'Sessions',
+        position: { referenceGroup: rightGroup, direction: 'within' },
+      });
+      syncDockviewGroupRegistry(api);
+
+      renderWithQueryClient(
+        <PanelActionsProvider>
+          <Probe />
+        </PanelActionsProvider>
+      );
+
+      // Called while returning from Automation Tasks before Dockview mounts
+      act(() => {
+        actions?.openSessionTab({
+          sessionId: 'session-queued',
+          workspaceId: 'ws-1',
+          title: 'Queued Session',
+        });
+      });
+
+      // Dockview mounts and registers its API -> queued session replaces "Sessions"
+      act(() => {
+        actions?.setDockviewApi(api as unknown as DockviewApi);
+      });
+
+      expect(api.getPanel(PANEL_IDS.AI_CHAT)).toBeUndefined();
+      expect(api.getPanel('ai-chat:session-queued')).toBeDefined();
+    } finally {
+      api.dispose();
+      container.remove();
+    }
+  });
+
+  it('removes a stray unbound Sessions placeholder in group-right when focusing an existing session tab in an editor group', () => {
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??=
+      ResizeObserverStub;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const api = createDockview(container, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    api.layout(1200, 600, true);
+
+    let actions: PanelActions | undefined;
+    function Probe() {
+      actions = usePanelActionsContext();
+      return null;
+    }
+
+    try {
+      const boundInEditor = api.addPanel({
+        id: 'ai-chat:session-editor',
+        component: PANEL_IDS.AI_CHAT,
+        title: 'Editor Session',
+        params: { sessionId: 'session-editor', workspaceId: 'ws-1' },
+      });
+      (boundInEditor.group as { id: string }).id = 'group-editor-1';
+      const rightGroup = api.addGroup({
+        id: 'group-right',
+        referencePanel: boundInEditor,
+        direction: 'right',
+      });
+      api.addPanel({
+        id: PANEL_IDS.AI_CHAT,
+        component: PANEL_IDS.AI_CHAT,
+        title: 'Sessions',
+        position: { referenceGroup: rightGroup, direction: 'within' },
+      });
+      syncDockviewGroupRegistry(api);
+
+      renderWithQueryClient(
+        <PanelActionsProvider>
+          <Probe />
+        </PanelActionsProvider>
+      );
+      act(() => actions?.setDockviewApi(api as unknown as DockviewApi));
+
+      act(() => {
+        actions?.openSessionTab({
+          sessionId: 'session-editor',
+          workspaceId: 'ws-1',
+          title: 'Editor Session',
+        });
+      });
+
+      expect(api.getPanel(PANEL_IDS.AI_CHAT)).toBeUndefined();
+      expect(api.getPanel('ai-chat:session-editor')).toBeDefined();
+    } finally {
+      api.dispose();
+      container.remove();
+    }
+  });
 });

@@ -17,8 +17,8 @@ fn handles_covers_all_bot_v2_and_group_v2_domain_commands() {
 
     assert_eq!(
         bot_and_group_commands.len(),
-        78,
-        "expected all 78 bot_v2.* + group_v2.* DomainCommands"
+        79,
+        "expected all 79 bot_v2.* + group_v2.* DomainCommands"
     );
     for cmd in bot_and_group_commands {
         assert!(

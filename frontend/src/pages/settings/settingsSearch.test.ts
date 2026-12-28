@@ -56,6 +56,7 @@ describe('SETTINGS_SEARCH_ENTRIES', () => {
       'bots.switchesTitle',
       'bots.enabledLabel',
       'bots.hideBotSessionsLabel',
+      'bots.toolCallDisplayLabel',
       'bots.templatesTitle',
       'bots.connectionsTitle',
     ]) {

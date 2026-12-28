@@ -560,6 +560,7 @@ async fn resilient_agent_event_loop_recovers_after_panic_and_keeps_receiver_aliv
             }
             processed_clone.fetch_add(1, Ordering::SeqCst);
         },
+        |_| {},
     );
 
     let mut env1 = envelope(message_chunk());

@@ -1067,7 +1067,7 @@ pub(crate) fn origin_from_envelope(
             space_id: space_id.to_string(),
             thread_kind: space_thread_kind(space_id).to_string(),
             sender_kind: "user".to_string(),
-            sender_nickname: "你".to_string(),
+            sender_nickname: "You".to_string(),
             sender_conversation_id: None,
             sender_member_id: None,
         };

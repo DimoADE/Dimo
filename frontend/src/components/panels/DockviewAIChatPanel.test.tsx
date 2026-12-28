@@ -73,11 +73,18 @@ vi.mock('@/contexts/KanbanSessionContext', () => ({
   useOptionalKanbanSessionContext: () => ({
     replaceRightSession: replaceRightSessionMock,
   }),
+  useOptionalKanbanSessionActions: () => ({
+    replaceRightSession: replaceRightSessionMock,
+  }),
 }));
 
 vi.mock('@/contexts/WorktreeContext', () => ({
   useOptionalWorktree: () => ({
     activeWorktreeId: 'workspace-initial',
+    setActiveWorktree: setActiveWorktreeMock,
+  }),
+  useOptionalWorktreeActions: () => ({
+    getActiveWorktreeId: () => 'workspace-initial',
     setActiveWorktree: setActiveWorktreeMock,
   }),
 }));
@@ -862,5 +869,64 @@ describe('DockviewAIChatPanel', () => {
       'ws-b-2',
       'task-b-2'
     );
+  });
+
+  it('does not re-render sibling session tabs when an unrelated project session updates', () => {
+    const tabA = createPanelApi('ai-chat:session-a', {
+      isVisible: true,
+      isActive: true,
+      isGroupActive: true,
+    });
+    const tabB = createPanelApi('ai-chat:session-b', {
+      isVisible: true,
+      isActive: true,
+      isGroupActive: false,
+    });
+
+    kanbanSessionsStore.setSessions([
+      {
+        id: 'session-a',
+        name: 'Session A',
+        executor: 'CLAUDE_CODE',
+        taskId: 'task-a',
+        workspace: { id: 'ws-a' },
+      } as never,
+      {
+        id: 'session-b',
+        name: 'Session B',
+        executor: 'CODEX',
+        taskId: 'task-b',
+        workspace: { id: 'ws-b' },
+      } as never,
+    ]);
+
+    renderChatPanel(tabA, { sessionId: 'session-a', workspaceId: 'ws-a' });
+    renderChatPanel(tabB, { sessionId: 'session-b', workspaceId: 'ws-b' });
+
+    conversationRenderSpy.mockClear();
+    branchHeaderRenderSpy.mockClear();
+
+    act(() => {
+      kanbanSessionsStore.setSessions([
+        {
+          id: 'session-a',
+          name: 'Session A Updated',
+          executor: 'CLAUDE_CODE',
+          taskId: 'task-a',
+          workspace: { id: 'ws-a' },
+        } as never,
+        {
+          id: 'session-b',
+          name: 'Session B',
+          executor: 'CODEX',
+          taskId: 'task-b',
+          workspace: { id: 'ws-b' },
+        } as never,
+      ]);
+    });
+
+    expect(tabA.setTitleSpy).toHaveBeenCalledWith('Session A Updated');
+    expect(conversationRenderSpy).not.toHaveBeenCalled();
+    expect(branchHeaderRenderSpy).not.toHaveBeenCalled();
   });
 });

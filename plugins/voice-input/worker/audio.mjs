@@ -145,13 +145,13 @@ export function detectSilenceAndTrimPcm(samples, sampleRate = 16000, options = {
     if (rms > peakRms) peakRms = rms;
   }
 
-  const minSpeechRms = options.minSpeechRms ?? 0.008;
+  const minSpeechRms = options.minSpeechRms ?? 0.003;
   // Adaptive noise floor: 20th percentile RMS * 2.2, bounded by minSpeechRms
   const sortedRms = Array.from(rmsValues).sort((a, b) => a - b);
   const noiseFloor = sortedRms[Math.floor(sortedRms.length * 0.2)] || 0;
   const threshold = Math.max(
     minSpeechRms,
-    Math.min(0.035, noiseFloor * 2.2 + 0.003),
+    Math.min(0.035, noiseFloor * 2.2 + 0.0015),
   );
 
   const active = new Uint8Array(frameCount);

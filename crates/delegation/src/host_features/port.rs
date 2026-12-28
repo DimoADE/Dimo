@@ -570,46 +570,26 @@ async fn collaboration_tool(
         "list_roles" => Ok(json!({ "roles": collaboration::list_roles(pool).await? })),
         "list_teams" => Ok(json!({ "teams": collaboration::list_teams(pool).await? })),
         "create_role" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "manage workspace roles (管理角色)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "manage workspace roles").await?;
             Ok(serde_json::to_value(
                 collaboration::create_role(pool, role_input(&arguments)).await?,
             )
             .unwrap_or(json!({})))
         }
         "update_role" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "manage workspace roles (管理角色)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "manage workspace roles").await?;
             Ok(serde_json::to_value(
                 collaboration::update_role(pool, &text("role_id"), role_input(&arguments)).await?,
             )
             .unwrap_or(json!({})))
         }
         "delete_role" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "manage workspace roles (管理角色)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "manage workspace roles").await?;
             collaboration::delete_role(pool, &text("role_id")).await?;
             Ok(json!({ "deleted": true }))
         }
         "create_team" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "manage workspace teams (管理团队)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "manage workspace teams").await?;
             Ok(serde_json::to_value(
                 collaboration::create_team(
                     pool,
@@ -627,12 +607,7 @@ async fn collaboration_tool(
             .unwrap_or(json!({})))
         }
         "update_team" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "manage workspace teams (管理团队)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "manage workspace teams").await?;
             Ok(serde_json::to_value(
                 collaboration::update_team(
                     pool,
@@ -651,22 +626,13 @@ async fn collaboration_tool(
             .unwrap_or(json!({})))
         }
         "delete_team" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "manage workspace teams (管理团队)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "manage workspace teams").await?;
             collaboration::delete_team(pool, &text("team_id")).await?;
             Ok(json!({ "deleted": true }))
         }
         "create_conversation" => {
-            require_supervisor_if_space_session(
-                pool,
-                caller_id,
-                "create workspace sessions (创建会话)",
-            )
-            .await?;
+            require_supervisor_if_space_session(pool, caller_id, "create workspace sessions")
+                .await?;
             let created = collaboration::create_spawned_conversation(
                 pool,
                 collaboration::CreateSpawnedConversation {
@@ -701,12 +667,8 @@ async fn collaboration_tool(
             Ok(serde_json::to_value(created).unwrap_or(json!({})))
         }
         "create_collaboration_space" => {
-            collaboration::require_workspace_supervisor(
-                pool,
-                caller_id,
-                "create group spaces (创建群组)",
-            )
-            .await?;
+            collaboration::require_workspace_supervisor(pool, caller_id, "create group spaces")
+                .await?;
             let space = collaboration::create_collaboration_space(
                 pool,
                 caller_id,

@@ -24,11 +24,13 @@ import type {
   BotRecord,
   BotStatus,
   ContentBlock,
+  ConversationDelegationView,
   ConversationPermissionView,
   ConversationQuestionRequest,
   DbConversationDetail,
   GroupGovernanceMode,
   GroupMembershipV2Record,
+  MessageTurn,
   TimelineRow,
 } from 'shared/types';
 
@@ -37,8 +39,17 @@ import {
   PermissionRequestStack,
   type PermissionStackItem,
 } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import { planTurnBlocks } from '@/components/NormalizedConversation/messageTurnBlocks';
+import {
+  MessageTurnView,
+  type MessageTurnPhase,
+} from '@/components/NormalizedConversation/MessageTurnView';
+import { SubagentLifecycleProvider } from '@/components/NormalizedConversation/tools/SubagentLifecycleContext';
+import type { TimelineQuestion } from '@/components/NormalizedConversation/TurnActivity';
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { Button } from '@/components/ui/button';
+import { useBotToolCallDisplayMode } from '@/lib/botToolCallDisplay';
+import type { WorkspaceWithSession } from '@/types/attempt';
 import { getBotAvatar } from '@/features/bots/api/botAvatarStore';
 import { formatForwardedTargetsLabel, type ForwardedTargetRecord } from '@/features/bots/chat/forwardedMessage';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
@@ -352,6 +363,23 @@ interface ExtractedMemberReply {
   streaming: boolean;
   terminal: boolean;
   timestamp?: string;
+  turn?: MessageTurn;
+  turnPhase?: MessageTurnPhase;
+}
+
+function normalizeMemberTurnPhase(phase: string): MessageTurnPhase {
+  switch (phase) {
+    case 'persisted':
+    case 'optimistic':
+    case 'streaming':
+    case 'settled':
+    case 'failed':
+    case 'cancelled':
+    case 'interrupted':
+      return phase;
+    default:
+      return 'persisted';
+  }
 }
 
 export interface GroupChatPanelProps {
@@ -411,17 +439,14 @@ function findTurnErrorInRows(
 
 function findAssistantReplyInTurns(
   turns: ReadonlyArray<{
-    id: string;
-    role: string;
-    blocks: readonly ContentBlock[];
-    timestamp?: string;
+    turn: MessageTurn;
     phase: string;
   }>,
   targetTurnId: string
 ): ExtractedMemberReply | null {
   let matchedUserIndex = -1;
   for (let i = 0; i < turns.length; i += 1) {
-    const item = turns[i];
+    const { turn: item, phase } = turns[i];
     const baseId = dimoTurnIdFromTimelineRowId(item.id);
     if (
       item.role !== 'user' &&
@@ -431,14 +456,17 @@ function findAssistantReplyInTurns(
         baseId === targetTurnId)
     ) {
       const text = extractTextFromBlocks(item.blocks);
-      const streaming = item.phase === 'streaming';
-      const terminal = isTerminalTurnPhase(item.phase);
-      if (text || streaming || terminal) {
+      const hasBlocks = planTurnBlocks(item.blocks).length > 0;
+      const streaming = phase === 'streaming';
+      const terminal = isTerminalTurnPhase(phase);
+      if (text || hasBlocks || streaming || terminal) {
         return {
           text,
           streaming,
           terminal,
           timestamp: item.timestamp,
+          turn: item,
+          turnPhase: normalizeMemberTurnPhase(phase),
         };
       }
     }
@@ -454,18 +482,21 @@ function findAssistantReplyInTurns(
 
   if (matchedUserIndex >= 0) {
     for (let i = matchedUserIndex + 1; i < turns.length; i += 1) {
-      const next = turns[i];
+      const { turn: next, phase } = turns[i];
       if (next.role === 'user') break;
       if (next.role === 'system') continue;
       const text = extractTextFromBlocks(next.blocks);
-      const streaming = next.phase === 'streaming';
-      const terminal = isTerminalTurnPhase(next.phase);
-      if (text || streaming || terminal) {
+      const hasBlocks = planTurnBlocks(next.blocks).length > 0;
+      const streaming = phase === 'streaming';
+      const terminal = isTerminalTurnPhase(phase);
+      if (text || hasBlocks || streaming || terminal) {
         return {
           text,
           streaming,
           terminal,
           timestamp: next.timestamp,
+          turn: next,
+          turnPhase: normalizeMemberTurnPhase(phase),
         };
       }
     }
@@ -480,10 +511,7 @@ function extractReplyFromTimeline(
 ): ExtractedMemberReply | null {
   return findAssistantReplyInTurns(
     timeline.map((entry) => ({
-      id: entry.turn.id,
-      role: entry.turn.role,
-      blocks: entry.turn.blocks,
-      timestamp: entry.turn.timestamp,
+      turn: entry.turn,
       phase: entry.phase,
     })),
     targetTurnId
@@ -496,19 +524,13 @@ function extractReplyFromDetail(
 ): ExtractedMemberReply | null {
   const rows = detail?.timeline?.rows ?? [];
   const mapped: Array<{
-    id: string;
-    role: string;
-    blocks: readonly ContentBlock[];
-    timestamp?: string;
+    turn: MessageTurn;
     phase: string;
   }> = [];
   for (const entry of rows) {
     if (entry.row.kind !== 'message_turn') continue;
     mapped.push({
-      id: entry.row.turn.id,
-      role: entry.row.turn.role,
-      blocks: entry.row.turn.blocks,
-      timestamp: entry.row.turn.timestamp,
+      turn: entry.row.turn,
       phase: entry.row.phase,
     });
   }
@@ -568,6 +590,7 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   const { t } = useTranslation('bots');
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
+  const isFullToolCallDisplay = useBotToolCallDisplayMode() === 'full';
   const [promotedLive, setPromotedLive] = useState(false);
   const staticFallbackText =
     typeof turn.fallbackContent === 'string' ? turn.fallbackContent : null;
@@ -842,9 +865,83 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
     [forwardedTo, t]
   );
 
+  const allConversationTurns = useMemo<MessageTurn[]>(() => {
+    if (!isFullToolCallDisplay || hasStaticFallback) return [];
+    if (liveTimeline.timeline.length > 0) {
+      return liveTimeline.timeline.map((item) => item.turn);
+    }
+    const rows = detailQuery.data?.timeline?.rows ?? [];
+    const turns: MessageTurn[] = [];
+    for (const rowEntry of rows) {
+      if (rowEntry.row.kind === 'message_turn') {
+        turns.push(rowEntry.row.turn);
+      }
+    }
+    return turns;
+  }, [
+    detailQuery.data?.timeline?.rows,
+    hasStaticFallback,
+    isFullToolCallDisplay,
+    liveTimeline.timeline,
+  ]);
+
+  const fullTurnAttempt = useMemo<WorkspaceWithSession | null>(() => {
+    if (!isFullToolCallDisplay || hasStaticFallback) return null;
+    return {
+      id: detailQuery.data?.summary?.workspace_id ?? bot?.id ?? turn.botId,
+      container_ref: bot?.homePath ?? null,
+      session: {
+        id: turn.conversationId ?? undefined,
+        agent_id: agentId ?? undefined,
+      },
+    } as WorkspaceWithSession;
+  }, [
+    agentId,
+    bot?.homePath,
+    bot?.id,
+    detailQuery.data?.summary?.workspace_id,
+    hasStaticFallback,
+    isFullToolCallDisplay,
+    turn.botId,
+    turn.conversationId,
+  ]);
+
+  const fullTurnDelegations = useMemo<ConversationDelegationView[]>(() => {
+    if (!isFullToolCallDisplay || hasStaticFallback) return [];
+    return effectiveSideRows.flatMap((row) =>
+      row.row.kind === 'delegation' ? [row.row.delegation] : []
+    );
+  }, [effectiveSideRows, hasStaticFallback, isFullToolCallDisplay]);
+
+  const fullTurnQuestions = useMemo<TimelineQuestion[]>(() => {
+    if (!isFullToolCallDisplay || hasStaticFallback) return [];
+    return effectiveSideRows.flatMap((row) =>
+      row.row.kind === 'question_request'
+        ? [
+            {
+              request: row.row.request,
+              response: row.row.response ?? null,
+            },
+          ]
+        : []
+    );
+  }, [effectiveSideRows, hasStaticFallback, isFullToolCallDisplay]);
+
+  const renderFullTurn = Boolean(
+    isFullToolCallDisplay &&
+      !hasStaticFallback &&
+      reply?.turn &&
+      fullTurnAttempt &&
+      planTurnBlocks(reply.turn.blocks).length > 0
+  );
+
   return (
     <article
-      className="collaboration-message"
+      className={
+        renderFullTurn
+          ? 'collaboration-message collaboration-message--full-turn'
+          : 'collaboration-message'
+      }
       data-testid={`group-member-reply-${turn.botId}-${turn.turnId}`}
       data-reply-phase={phase}
       data-live-active={liveActive ? 'true' : 'false'}
@@ -925,7 +1022,24 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
             ) : null}
           </div>
 
-          {reply?.text ? (
+          {renderFullTurn && reply?.turn && fullTurnAttempt ? (
+            <SubagentLifecycleProvider turns={allConversationTurns}>
+              <MessageTurnView
+                turn={reply.turn}
+                phase={
+                  reply.turnPhase ??
+                  (reply.streaming ? 'streaming' : 'persisted')
+                }
+                attempt={fullTurnAttempt}
+                task={null}
+                workspacePath={bot?.homePath}
+                collapseProcess={false}
+                delegations={fullTurnDelegations}
+                questions={fullTurnQuestions}
+                suppressStreamingStatus
+              />
+            </SubagentLifecycleProvider>
+          ) : reply?.text ? (
             <SpaceMessageBody
               fromYou={false}
               text={reply.text}

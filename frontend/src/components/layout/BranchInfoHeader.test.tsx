@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BranchInfoHeader } from './BranchInfoHeader';
 
 const branchHeaderMocks = vi.hoisted(() => ({
   useTaskAttempt: vi.fn(),
+  useWorkspaceBranchStatus: vi.fn(),
 }));
 
 const legacyStyles = readFileSync(
@@ -44,12 +44,6 @@ vi.mock('@/utils/platform', async (importOriginal) => {
   };
 });
 
-vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({
-    invalidateQueries: vi.fn(),
-  }),
-}));
-
 vi.mock('@/contexts/WorktreeContext', () => ({
   useWorktree: () => ({ activeWorktreeId: 'workspace-1' }),
   useOptionalWorktree: () => ({ activeWorktreeId: 'workspace-1' }),
@@ -61,18 +55,8 @@ vi.mock('@/contexts/KanbanSessionContext', () => ({
 }));
 
 vi.mock('@/hooks/useWorkspaceBranchStatus', () => ({
-  useWorkspaceBranchStatus: () => ({
-    data: [
-      {
-        repo_id: 'repo-1',
-        repo_name: 'Dimo',
-        target_branch_name: 'main',
-        commits_ahead: 2,
-        commits_behind: 0,
-        is_rebase_in_progress: false,
-      },
-    ],
-  }),
+  useWorkspaceBranchStatus: (...args: unknown[]) =>
+    branchHeaderMocks.useWorkspaceBranchStatus(...args),
 }));
 
 vi.mock('@/hooks/useTaskAttempt', () => ({
@@ -88,19 +72,20 @@ vi.mock('@/hooks/useTask', () => ({
   }),
 }));
 
-vi.mock('@/hooks/useRepoBranches', () => ({
-  useRepoBranches: () => ({ data: [] }),
-}));
-
-vi.mock('@/hooks/useChangeTargetBranch', () => ({
-  useChangeTargetBranch: () => ({
-    isPending: false,
-    mutate: vi.fn(),
-  }),
-}));
-
 describe('BranchInfoHeader', () => {
   beforeEach(() => {
+    branchHeaderMocks.useWorkspaceBranchStatus.mockReturnValue({
+      data: [
+        {
+          repo_id: 'repo-1',
+          repo_name: 'Dimo',
+          target_branch_name: 'main',
+          commits_ahead: 2,
+          commits_behind: 1,
+          is_rebase_in_progress: false,
+        },
+      ],
+    });
     branchHeaderMocks.useTaskAttempt.mockReturnValue({
       data: {
         task_id: 'task-1',
@@ -110,7 +95,7 @@ describe('BranchInfoHeader', () => {
     });
   });
 
-  it('keeps the Git workspace controls in a rounded liquid-glass toolbar', () => {
+  it('omits top-left current and target branch labels while keeping commit status and Git Actions', () => {
     render(<BranchInfoHeader />);
 
     const toolbar = screen.getByRole('toolbar', {
@@ -123,20 +108,15 @@ describe('BranchInfoHeader', () => {
     expect(glass).toContainElement(toolbar);
     expect(screen.getByRole('button', { name: 'Git 操作' })).toBeVisible();
     expect(
-      screen.queryByRole('button', { name: 'Rebase' })
+      screen.queryByRole('button', { name: '目标分支：main' })
     ).not.toBeInTheDocument();
+    expect(screen.queryByText('main')).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: 'Rebase Back' })
+      screen.queryByText('feature/liquid-toolbar')
     ).not.toBeInTheDocument();
-    expect(screen.queryByText('目标')).not.toBeInTheDocument();
-    expect(screen.getByText('main')).toBeVisible();
-    expect(screen.queryByText('当前')).not.toBeInTheDocument();
-    expect(screen.getByText('feature/liquid-toolbar')).toBeVisible();
-    expect(screen.getByText('–')).toBeVisible();
-
-    expect(
-      screen.queryByTestId('branch-pulse-guard-trigger')
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText('–')).not.toBeInTheDocument();
+    expect(screen.getByText('2')).toBeVisible();
+    expect(screen.getByText('1')).toBeVisible();
 
     const actionsRule =
       legacyStyles.match(/\.branch-info-actions\s*\{[^}]+\}/u)?.[0] ?? '';
@@ -162,51 +142,9 @@ describe('BranchInfoHeader', () => {
 
     expect(container).toBeEmptyDOMElement();
     expect(
-      screen.queryByTestId('branch-info-standard-checkout')
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByTestId('branch-pulse-guard-trigger')
-    ).not.toBeInTheDocument();
-    expect(
       screen.queryByRole('toolbar', { name: 'Git 工作区控制' })
     ).not.toBeInTheDocument();
-    expect(screen.queryByText('Git Actions')).not.toBeInTheDocument();
-  });
-
-  it('reveals the target label when the target branch is hovered', async () => {
-    const user = userEvent.setup();
-
-    render(<BranchInfoHeader />);
-
-    const targetBranch = screen.getByRole('button', {
-      name: '目标分支：main',
-    });
-
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
-
-    await user.hover(targetBranch);
-
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      '目标分支：main'
-    );
-  });
-
-  it('reveals the current label when the current branch is hovered', async () => {
-    const user = userEvent.setup();
-
-    render(<BranchInfoHeader />);
-
-    const currentBranch = screen.getByLabelText(
-      '当前分支：feature/liquid-toolbar'
-    );
-
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
-
-    await user.hover(currentBranch);
-
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      '当前分支：feature/liquid-toolbar'
-    );
+    expect(screen.queryByText('Git 操作')).not.toBeInTheDocument();
   });
 
   it('reserves scrollable clearance below the floating toolbar', () => {
@@ -238,5 +176,18 @@ describe('BranchInfoHeader', () => {
 
     expect(getComputedStyle(viewport).overflowY).toBe('auto');
     expect(getComputedStyle(viewport).paddingTop).toBe('44px');
+  });
+
+  it('keeps the toolbar stably mounted for a worktree workspace while branchStatus is loading or empty', () => {
+    branchHeaderMocks.useWorkspaceBranchStatus.mockReturnValue({
+      data: [],
+    });
+
+    render(<BranchInfoHeader workspaceId="workspace-1" />);
+
+    expect(
+      screen.getByRole('toolbar', { name: 'Git 工作区控制' })
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Git 操作' })).toBeVisible();
   });
 });

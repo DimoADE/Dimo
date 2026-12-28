@@ -12,16 +12,24 @@ import {
   KanbanSessionProvider,
   useKanbanSessionContext,
 } from '@/contexts/KanbanSessionContext';
-import { PanelActionsProvider } from '@/contexts/PanelActionsContext';
+import {
+  PanelActionsProvider,
+  useOptionalPanelActionsContext,
+} from '@/contexts/PanelActionsContext';
 import { TerminalProvider } from '@/contexts/TerminalContext';
 import { ReviewProvider } from '@/contexts/ReviewProvider';
 import { IDELayout } from '@/components/layout/IDELayout';
 import { pickDefaultProjectTarget } from '@/components/layout/projectRailProjects';
 import { KanbanSessionConversationPlacementProvider } from '@/components/kanban/KanbanSessionConversationView';
 import { useOptionalBasicGuide } from '@/features/basic-guide/BasicGuideContext';
+import { markThreadRead } from '@/features/bots/api/botAvatarStore';
+import {
+  botCollaborationPanelId,
+  groupCollaborationPanelId,
+} from '@/features/collaboration/WorkspaceCollaborationStagePanel';
 import { useProjects } from '@/hooks/useProjects';
 import { useWindowProjectsStore } from '@/stores/useWindowProjectsStore';
-import { useLayoutStore } from '@/stores/useLayoutStore';
+import { PANEL_IDS, useLayoutStore } from '@/stores/useLayoutStore';
 import { attemptsApi } from '@/lib/api';
 import { useKanbanBoardStyle } from '@/lib/kanbanBoardStyle';
 import { normalizeProjectRoute, paths } from '@/lib/paths';
@@ -30,6 +38,10 @@ import {
   type FocusSurface,
 } from '@/lib/projectFocusRouting';
 import { requestCanvasReveal } from '@/lib/canvasSessionReveal';
+import {
+  clearCollaborationReveal,
+  subscribeCollaborationReveal,
+} from '@/lib/collaborationNotificationReveal';
 
 interface WorkspaceLayoutProps {
   /** Content for the right fixed panel (AI Chat area) */
@@ -278,6 +290,49 @@ function PendingProjectFocusBridge() {
   return null;
 }
 
+function PendingCollaborationRevealBridge() {
+  const panelActions = useOptionalPanelActionsContext();
+
+  useEffect(() => {
+    if (!panelActions) {
+      return;
+    }
+    return subscribeCollaborationReveal((target) => {
+      if (target.targetKind === 'group' && target.groupId) {
+        markThreadRead(`group:${target.groupId}`);
+        panelActions.openOrFocusPanel(
+          groupCollaborationPanelId(target.groupId),
+          target.name?.trim() || target.groupId,
+          {
+            __component: PANEL_IDS.COLLABORATION_SPACE,
+            targetType: 'group',
+            spaceId: target.groupId,
+            botId: null,
+          }
+        );
+        clearCollaborationReveal();
+        return;
+      }
+      if (target.targetKind === 'bot' && target.botId) {
+        markThreadRead(`bot:${target.botId}`);
+        panelActions.openOrFocusPanel(
+          botCollaborationPanelId(target.botId),
+          target.name?.trim() || target.botId,
+          {
+            __component: PANEL_IDS.COLLABORATION_SPACE,
+            targetType: 'bot',
+            botId: target.botId,
+            spaceId: null,
+          }
+        );
+        clearCollaborationReveal();
+      }
+    });
+  }, [panelActions]);
+
+  return null;
+}
+
 /**
  * WorkspaceLayout wraps IDELayout with all necessary context providers.
  * This is the top-level layout component for the IDE workspace.
@@ -294,6 +349,7 @@ export function WorkspaceLayout({
         <ReviewProvider>
           <TerminalProvider>
             <PanelActionsProvider>
+              <PendingCollaborationRevealBridge />
               <KanbanSessionConversationPlacementProvider>
                 <IDELayout
                   rightPanelContent={rightPanelContent}

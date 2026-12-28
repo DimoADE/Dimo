@@ -16,7 +16,7 @@ use automation::{
     SystemClock,
 };
 use conversations::{
-    ConversationContext, DefaultConversationHost, start_agent_event_persistence_with_observer,
+    ConversationContext, DefaultConversationHost, start_agent_event_persistence_with_handlers,
 };
 use deployment::{Deployment, DeploymentError};
 use local_deployment::LocalDeployment;
@@ -32,6 +32,8 @@ use crate::{
     automation_runtime::HeadlessAutomationRuntime, automation_store::SqliteAutomationStore,
     delegation_runtime::HeadlessDelegationRuntime,
 };
+
+pub(crate) mod desktop_attention;
 
 #[derive(Clone, Debug)]
 pub struct ReadyServerInfo {
@@ -286,7 +288,9 @@ impl HeadlessServer {
             .await;
         let agent_event_task = {
             let events = events.clone();
-            start_agent_event_persistence_with_observer(
+            let attention_pool = read_pool.clone();
+            let attention_events = events.clone();
+            start_agent_event_persistence_with_handlers(
                 conversation_context.clone(),
                 agent_events,
                 move |envelope| {
@@ -300,6 +304,13 @@ impl HeadlessServer {
                     ) {
                         events.emit("agent-events", envelope);
                     }
+                },
+                move |batch| {
+                    desktop_attention::dispatch_recorded_batch(
+                        attention_pool.clone(),
+                        attention_events.clone(),
+                        batch,
+                    );
                 },
             )
         };

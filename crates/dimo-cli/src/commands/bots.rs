@@ -291,6 +291,30 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
         "google-setup" => dispatch_google_setup(args, client).await?,
         "memory" => dispatch_bot_memory(args, client).await?,
         "automation" => dispatch_bot_automation(args, client).await?,
+        "notify" => {
+            let message = args
+                .payload_flag("message")?
+                .or(args.payload_flag("body")?)
+                .or(args.payload_flag("text")?)
+                .ok_or_else(|| {
+                    CliError::invalid_args("Missing required flag `--message <text|@file|->`.")
+                })?;
+            let mut body = Map::new();
+            insert_bot_id(&mut body, args, client);
+            if let Some(conv_id) = client.config().conversation_id.as_deref() {
+                body.insert("conversationId".to_string(), json!(conv_id));
+            }
+            insert_opt_str(&mut body, "groupId", args.flag_any(&["group", "group-id"]));
+            insert_opt_string(&mut body, "title", args.payload_flag("title")?);
+            body.insert("message".to_string(), json!(message));
+            insert_opt_str(&mut body, "level", args.flag_any(&["level", "kind"]));
+            if args.has_bool("respect-focus") {
+                body.insert("respectFocus".to_string(), json!(true));
+            }
+            client
+                .call_command("bot_v2.notify", Value::Object(body))
+                .await?
+        }
         "list" => client.call_command("bot_v2.list", json!({})).await?,
         "get" => {
             let bot_id = args.req_pos(2, "bot_id")?;
@@ -416,7 +440,7 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
         other => {
             return Err(CliError::invalid_args_with_hint(
                 format!("Unknown `bot` subcommand `{other}`."),
-                "Valid subcommands: offer, google-setup, memory, automation, list, get, create, update.",
+                "Valid subcommands: notify, offer, google-setup, memory, automation, list, get, create, update.",
             ));
         }
     };

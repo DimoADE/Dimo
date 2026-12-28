@@ -18,6 +18,7 @@ const PANEL_REGISTRY_PREFIX = 'panelRegistry.';
 
 /** Hardcoded English titles the panels were created with before i18n. */
 const LEGACY_TITLES: Record<string, string[]> = {
+  'ai-chat': ['Sessions'],
   'session-details': ['Session Details'],
   'session-list': ['Session List'],
   'file-tree': ['File Explorer'],

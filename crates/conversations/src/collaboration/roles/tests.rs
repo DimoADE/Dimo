@@ -927,7 +927,7 @@ async fn list_space_views_expose_space_lead_nickname() {
     );
     assert_eq!(
         spaces_view["capabilities"]["manage_group"]["ui_path"],
-        "协作空间 → ＋ → 创建群聊"
+        "Collaboration Space → + → Create Group"
     );
     let space_item = spaces_view["spaces"]
         .as_array()

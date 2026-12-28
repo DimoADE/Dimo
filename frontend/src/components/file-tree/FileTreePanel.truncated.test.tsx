@@ -629,4 +629,157 @@ describe('FileTreePanel lazy directory loading', () => {
     expect(root?.querySelector('.file-tree-chevron')).toBeNull();
     expect(root).toHaveTextContent('repo');
   });
+
+  it('omits the file name and path header at the top of the file context menu', () => {
+    renderTree(
+      <FileTreePanel
+        workspacePath="/repo"
+        files={['rust-toolchain.toml']}
+        directories={[]}
+        isLoading={false}
+      />
+    );
+
+    fireEvent.contextMenu(
+      screen.getByRole('button', { name: /rust-toolchain\.toml/i })
+    );
+
+    const menu = screen.getByRole('menu');
+    expect(menu).not.toHaveTextContent('rust-toolchain.toml');
+    expect(menu.querySelector('button')).toHaveTextContent('新建文件');
+    expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1);
+  });
+
+  it('keeps the inline new-file and new-folder inputs open when menu pointerdown is followed by immediate blur and creates items inside empty folders', async () => {
+    vi.mocked(fileTreeApi.saveFile).mockResolvedValue(undefined);
+    vi.mocked(fileTreeApi.createDirectory).mockResolvedValue(undefined);
+
+    renderTree(
+      <FileTreePanel
+        workspacePath="/repo"
+        files={[]}
+        directories={['empty-dir']}
+        isLoading={false}
+        lazyLoadAllDirectories={false}
+      />
+    );
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /empty-dir/i }));
+    const newFileBtn = screen.getByRole('button', { name: '新建文件' });
+    fireEvent.pointerDown(newFileBtn, { button: 0 });
+
+    const fileInput = screen.getByRole('textbox', { name: '新建文件' });
+    // Simulate a stray browser focus shift on the same opening frame
+    fireEvent.blur(fileInput);
+    expect(
+      screen.getByRole('textbox', { name: '新建文件' })
+    ).toBeInTheDocument();
+
+    fireEvent.change(fileInput, { target: { value: 'hello.ts' } });
+    fireEvent.keyDown(fileInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(fileTreeApi.saveFile).toHaveBeenCalledWith(
+        '/repo/empty-dir/hello.ts',
+        ''
+      );
+    });
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /empty-dir/i }));
+    fireEvent.pointerDown(screen.getByRole('button', { name: '新建文件夹' }), {
+      button: 0,
+    });
+    const folderInput = screen.getByRole('textbox', { name: '新建文件夹' });
+    fireEvent.change(folderInput, { target: { value: 'nested' } });
+    fireEvent.keyDown(folderInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(fileTreeApi.createDirectory).toHaveBeenCalledWith(
+        '/repo/empty-dir/nested'
+      );
+    });
+  });
+
+  it('reloads directory children when collapsing and re-expanding a folder', async () => {
+    vi.mocked(fileTreeApi.listDirectoryChildren)
+      .mockResolvedValueOnce({
+        files: ['src/old.ts'],
+        directories: [],
+        gitignored_files: [],
+        gitignored_directories: [],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        files: ['src/new.ts'],
+        directories: [],
+        gitignored_files: [],
+        gitignored_directories: [],
+        truncated: false,
+      });
+
+    renderTree(
+      <FileTreePanel
+        workspacePath="/repo"
+        files={[]}
+        directories={['src']}
+        isLoading={false}
+      />
+    );
+
+    const folderButton = screen.getByRole('button', { name: /src/i });
+    fireEvent.click(folderButton);
+    expect(
+      await screen.findByRole('button', { name: /old\.ts/i })
+    ).toBeInTheDocument();
+
+    // Collapse then re-expand -> must re-fetch from disk
+    fireEvent.click(folderButton);
+    fireEvent.click(folderButton);
+
+    expect(
+      await screen.findByRole('button', { name: /new\.ts/i })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /old\.ts/i })).toBeNull();
+    expect(fileTreeApi.listDirectoryChildren).toHaveBeenCalledTimes(2);
+  });
+
+  it('consumes revealTarget once and does not re-expand a folder after the user collapses it and the panel remounts', async () => {
+    useFileTreeStore.getState().revealInTree('/repo/src/index.ts', 'file');
+    const pendingReveal = useFileTreeStore.getState().revealTarget!;
+
+    const { unmount } = renderTree(
+      <FileTreePanel
+        workspacePath="/repo"
+        files={[]}
+        directories={['src']}
+        isLoading={false}
+        revealTarget={{ ...pendingReveal, path: 'src/index.ts' }}
+      />
+    );
+
+    expect(
+      await screen.findByRole('button', { name: /index\.ts/i })
+    ).toBeInTheDocument();
+    expect(useFileTreeStore.getState().revealTarget).toBeNull();
+
+    // User manually collapses src
+    fireEvent.click(screen.getByRole('button', { name: /src/i }));
+    expect(screen.queryByRole('button', { name: /index\.ts/i })).toBeNull();
+
+    // Remount reading the current store revealTarget (now null) -> folder stays collapsed
+    unmount();
+    const nextReveal = useFileTreeStore.getState().revealTarget;
+    renderTree(
+      <FileTreePanel
+        workspacePath="/repo"
+        files={[]}
+        directories={['src']}
+        isLoading={false}
+        revealTarget={nextReveal}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /src/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /index\.ts/i })).toBeNull();
+  });
 });

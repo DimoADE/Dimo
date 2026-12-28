@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Context,
   type ReactNode,
@@ -75,16 +76,41 @@ interface KanbanSessionContextValue {
   ) => void;
 }
 
+export interface KanbanSessionActions {
+  openSessionFromList: (session: KanbanSessionPlacement) => void;
+  placeCreatedSession: (session: KanbanSessionPlacement) => void;
+  placeForkedChild: (
+    session: KanbanSessionPlacement,
+    parentSessionId: string | null
+  ) => void;
+  replaceRightSession: (session: KanbanSessionPlacement) => void;
+  activateExecutionSession: (session: KanbanSessionPlacement) => void;
+  promoteMonitorSession: (sessionId: string) => void;
+  cancelMonitorSession: (sessionId: string) => void;
+  pruneSessions: (
+    availableSessionIds: Set<string>,
+    knownWorkspaceIds?: Set<string>
+  ) => void;
+}
+
 const GLOBAL_KANBAN_SESSION_CONTEXT_KEY =
   '__DIMO_KANBAN_SESSION_CONTEXT__' as const;
+const GLOBAL_KANBAN_SESSION_ACTIONS_CONTEXT_KEY =
+  '__DIMO_KANBAN_SESSION_ACTIONS_CONTEXT__' as const;
 const globalKanbanSessionScope = globalThis as typeof globalThis & {
   [GLOBAL_KANBAN_SESSION_CONTEXT_KEY]?: Context<KanbanSessionContextValue | null>;
+  [GLOBAL_KANBAN_SESSION_ACTIONS_CONTEXT_KEY]?: Context<KanbanSessionActions | null>;
 };
 
 const KanbanSessionContext: Context<KanbanSessionContextValue | null> =
   globalKanbanSessionScope[GLOBAL_KANBAN_SESSION_CONTEXT_KEY] ??
   (globalKanbanSessionScope[GLOBAL_KANBAN_SESSION_CONTEXT_KEY] =
     createContext<KanbanSessionContextValue | null>(null));
+
+const KanbanSessionActionsContext: Context<KanbanSessionActions | null> =
+  globalKanbanSessionScope[GLOBAL_KANBAN_SESSION_ACTIONS_CONTEXT_KEY] ??
+  (globalKanbanSessionScope[GLOBAL_KANBAN_SESSION_ACTIONS_CONTEXT_KEY] =
+    createContext<KanbanSessionActions | null>(null));
 
 interface ProjectKanbanState {
   projectKey: string;
@@ -519,10 +545,58 @@ export function KanbanSessionProvider({ children }: { children: ReactNode }) {
     ]
   );
 
+  const actionsRef = useRef<KanbanSessionActions>({
+    openSessionFromList,
+    placeCreatedSession: placeCreatedSessionInLayout,
+    placeForkedChild: placeForkedChildInLayout,
+    replaceRightSession: replaceRightSessionInLayout,
+    activateExecutionSession,
+    promoteMonitorSession,
+    cancelMonitorSession,
+    pruneSessions,
+  });
+  actionsRef.current = {
+    openSessionFromList,
+    placeCreatedSession: placeCreatedSessionInLayout,
+    placeForkedChild: placeForkedChildInLayout,
+    replaceRightSession: replaceRightSessionInLayout,
+    activateExecutionSession,
+    promoteMonitorSession,
+    cancelMonitorSession,
+    pruneSessions,
+  };
+
+  const stableActions = useMemo<KanbanSessionActions>(
+    () => ({
+      openSessionFromList: (session) =>
+        actionsRef.current.openSessionFromList(session),
+      placeCreatedSession: (session) =>
+        actionsRef.current.placeCreatedSession(session),
+      placeForkedChild: (session, parentSessionId) =>
+        actionsRef.current.placeForkedChild(session, parentSessionId),
+      replaceRightSession: (session) =>
+        actionsRef.current.replaceRightSession(session),
+      activateExecutionSession: (session) =>
+        actionsRef.current.activateExecutionSession(session),
+      promoteMonitorSession: (sessionId) =>
+        actionsRef.current.promoteMonitorSession(sessionId),
+      cancelMonitorSession: (sessionId) =>
+        actionsRef.current.cancelMonitorSession(sessionId),
+      pruneSessions: (availableSessionIds, knownWorkspaceIds) =>
+        actionsRef.current.pruneSessions(
+          availableSessionIds,
+          knownWorkspaceIds
+        ),
+    }),
+    []
+  );
+
   return (
-    <KanbanSessionContext.Provider value={value}>
-      {children}
-    </KanbanSessionContext.Provider>
+    <KanbanSessionActionsContext.Provider value={stableActions}>
+      <KanbanSessionContext.Provider value={value}>
+        {children}
+      </KanbanSessionContext.Provider>
+    </KanbanSessionActionsContext.Provider>
   );
 }
 
@@ -538,4 +612,8 @@ export function useKanbanSessionContext() {
 
 export function useOptionalKanbanSessionContext() {
   return useContext(KanbanSessionContext);
+}
+
+export function useOptionalKanbanSessionActions() {
+  return useContext(KanbanSessionActionsContext);
 }

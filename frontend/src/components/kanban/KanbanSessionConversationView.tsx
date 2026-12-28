@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
   type Context,
-  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -1006,20 +1005,24 @@ const KanbanSessionConversationContent = memo(
     const hasFloatingComposer = Boolean(
       interactive && !shouldShowNewSessionPrompt && !isPluginModeTakeover
     );
+    const floatingStageRef = useRef<HTMLDivElement | null>(null);
     const handleFloatingComposerInsetChange = useCallback(() => {
       if (isAtConversationBottomRef.current) {
         logsRef.current?.scrollToBottom('auto');
       }
     }, []);
-    const { dockRef: composerDockRef, height: floatingComposerHeight } =
-      useFloatingComposerInset({
-        enabled: hasFloatingComposer,
-        onInsetChange: handleFloatingComposerInsetChange,
-      });
+    const { dockRef: composerDockRef } = useFloatingComposerInset({
+      enabled: hasFloatingComposer,
+      stageRef: floatingStageRef,
+      onInsetChange: handleFloatingComposerInsetChange,
+    });
 
     return (
       <EntriesProvider runtimeKey={conversationKey}>
-        <ConversationStatusProvider key={conversationKey} enabled={interactive}>
+        <ConversationStatusProvider
+          runtimeKey={conversationKey}
+          enabled={interactive}
+        >
           <ExecutionProcessesProvider
             attemptId={attempt.id}
             sessionId={activeSession?.id ?? attempt.session?.id}
@@ -1046,16 +1049,10 @@ const KanbanSessionConversationContent = memo(
                     />
                   ) : (
                     <div
+                      ref={floatingStageRef}
                       className="conversation-floating-stage relative flex min-h-0 flex-1 flex-col"
                       data-floating-composer={
                         hasFloatingComposer ? 'true' : undefined
-                      }
-                      style={
-                        hasFloatingComposer
-                          ? ({
-                              '--conv-floating-composer-height': `${floatingComposerHeight}px`,
-                            } as CSSProperties)
-                          : undefined
                       }
                     >
                       <div className="min-h-0 flex-1 overflow-hidden">

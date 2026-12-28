@@ -8,6 +8,11 @@ export type DesktopToastPayload = {
   description: string;
   kind: 'success' | 'error';
   durationMs?: number;
+  targetKind?: 'session' | 'bot' | 'group' | null;
+  botId?: string | null;
+  botName?: string | null;
+  groupId?: string | null;
+  groupName?: string | null;
 };
 
 export async function showDesktopToast(

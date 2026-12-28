@@ -72,7 +72,7 @@ pub async fn ensure_user_member(
         return Ok(MemberRecord {
             member_id: "user".to_string(),
             conversation_id: None,
-            nickname: "你".to_string(),
+            nickname: "You".to_string(),
             kind: "user".to_string(),
             visible_to_agents: 0,
         });
@@ -89,7 +89,7 @@ pub async fn ensure_user_member(
     {
         return Ok(existing);
     }
-    insert_member(pool, space_id, None, "你", "user", false).await
+    insert_member(pool, space_id, None, "You", "user", false).await
 }
 
 pub(crate) async fn batch_load_space_members_by_space(
@@ -418,7 +418,7 @@ pub async fn list_collaboration_spaces_for_caller(
                 "allowed"
             },
             "supervisor_only_actions": ["create", "delete"],
-            "ui_path": "协作空间 → ＋ → 创建群聊",
+            "ui_path": "Collaboration Space → + → Create Group",
         },
         "manage_bot": {
             "available_in_session": true,
@@ -429,7 +429,7 @@ pub async fn list_collaboration_spaces_for_caller(
                 "role_restricted"
             },
             "supervisor_only_in_space": ["create", "update", "delete", "interrupt"],
-            "ui_path": "协作空间 → ＋ → 创建助手",
+            "ui_path": "Collaboration Space → + → Create Assistant",
         },
     });
     let mut overview = json!({
@@ -464,7 +464,7 @@ pub async fn list_space_members_detailed(
     .map_err(db)?
     .unwrap_or_else(|| {
         if parse_unassigned_space_id(space_id).is_some() {
-            "未定空间".to_string()
+            "Untitled Space".to_string()
         } else {
             space_id.to_string()
         }
@@ -592,7 +592,7 @@ pub async fn list_space_members_detailed(
         "members": members_json,
         "user_recipient": {
             "nickname": "User",
-            "aliases": ["@User", "@Person", "@你", "@用户"],
+            "aliases": ["@User", "@Person"],
             "usage": "In the current Space, write plain text directly to Person. When posting across Spaces via post_space_message, pass \"User\" or \"Person\" in `to`. Only start with @Nickname when addressing another Bot."
         }
     }))
@@ -670,7 +670,7 @@ pub async fn list_spaces_for_caller(
                     "members": members,
                     "user_recipient": {
                         "nickname": "User",
-                        "aliases": ["@User", "@Person", "@你", "@用户"],
+                        "aliases": ["@User", "@Person"],
                         "usage": "In the current Space, write plain text directly to Person. When posting across Spaces via post_space_message, pass \"User\" or \"Person\" in `to`. Only start with @Nickname when addressing another Bot."
                     }
                 }));

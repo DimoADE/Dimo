@@ -19,10 +19,14 @@ type AgentPreflightCheckItemProps = {
 
 type CheckStatus = AgentPreflightItemView['status'];
 
+const OPENCLAW_GATEWAY_TROUBLESHOOTING_URL =
+  'https://docs.openclaw.ai/gateway/troubleshooting';
+
 export function humanizePreflightId(
   value: string,
   nativeEngine = false
 ): string {
+  if (value === 'openclaw.gateway') return 'OpenClaw Gateway';
   const known: Record<string, string> = {
     runtime: nativeEngine ? 'Runtime entry' : 'Runtime',
     native_runtime: 'Runtime entry',
@@ -70,13 +74,27 @@ export function AgentPreflightCard({
       : item.label;
   const detail =
     english && item.detail && /[\u3400-\u9fff]/u.test(item.detail)
-      ? passed
-        ? t('agents.preflightDetailPass', { label })
-        : warning
-          ? t('agents.preflightDetailWarning', { label })
+      ? item.id === 'openclaw.gateway'
+        ? passed
+          ? t('agents.openclawGatewayReadyDetail', {
+              endpoint: item.path ?? '127.0.0.1:18789',
+            })
           : item.repairable
-            ? t('agents.preflightDetailRepairable', { label })
-            : t('agents.preflightDetailFail', { label })
+            ? t('agents.openclawGatewayLocalUnreachableDetail', {
+                endpoint: item.path ?? '127.0.0.1:18789',
+                url: OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
+              })
+            : t('agents.openclawGatewayRemoteUnreachableDetail', {
+                endpoint: item.path ?? '127.0.0.1:18789',
+                url: OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
+              })
+        : passed
+          ? t('agents.preflightDetailPass', { label })
+          : warning
+            ? t('agents.preflightDetailWarning', { label })
+            : item.repairable
+              ? t('agents.preflightDetailRepairable', { label })
+              : t('agents.preflightDetailFail', { label })
       : item.detail;
   return (
     <AgentPreflightCheckItem

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -228,44 +229,119 @@ const ConversationStatusContext =
 const ConversationStatusActionsContext =
   createContext<ConversationStatusActionsValue | null>(null);
 
+type ConversationStatusState = {
+  runtimeKey: string | undefined;
+  notices: ConversationStatusNotice[];
+  sessionBindReady: boolean;
+  question: PendingConversationQuestion | null;
+  permissions: PendingConversationPermission[];
+  childrenDock: ConversationChildrenDock | null;
+  rateLimit: ActiveConversationRateLimit | null;
+};
+
+function createEmptyStatusState(
+  runtimeKey: string | undefined
+): ConversationStatusState {
+  return {
+    runtimeKey,
+    notices: EMPTY_NOTICES,
+    sessionBindReady: false,
+    question: null,
+    permissions: EMPTY_PERMISSIONS,
+    childrenDock: null,
+    rateLimit: null,
+  };
+}
+
 export function ConversationStatusProvider({
   children,
   enabled = true,
+  runtimeKey,
 }: {
   children: ReactNode;
   enabled?: boolean;
+  runtimeKey?: string;
 }) {
-  const [notices, setNoticesState] =
-    useState<ConversationStatusNotice[]>(EMPTY_NOTICES);
-  const [sessionBindReady, setSessionBindReady] = useState(false);
-  const [question, setQuestionState] =
-    useState<PendingConversationQuestion | null>(null);
-  const [permissions, setPermissionsState] =
-    useState<PendingConversationPermission[]>(EMPTY_PERMISSIONS);
-  const [childrenDock, setChildrenDockState] =
-    useState<ConversationChildrenDock | null>(null);
-  const [rateLimit, setRateLimitState] =
-    useState<ActiveConversationRateLimit | null>(null);
+  const [state, setState] = useState<ConversationStatusState>(() =>
+    createEmptyStatusState(runtimeKey)
+  );
+  const runtimeKeyRef = useRef(runtimeKey);
+  runtimeKeyRef.current = runtimeKey;
+
+  if (state.runtimeKey !== runtimeKey) {
+    setState(createEmptyStatusState(runtimeKey));
+  }
+
+  const activeState =
+    state.runtimeKey === runtimeKey
+      ? state
+      : createEmptyStatusState(runtimeKey);
 
   const setNotices = useCallback((next: ConversationStatusNotice[]) => {
-    setNoticesState((prev) => {
-      if (statusNoticesEqual(prev, next)) return prev;
-      return next.length === 0 ? EMPTY_NOTICES : next;
+    setState((prev) => {
+      const base =
+        prev.runtimeKey === runtimeKeyRef.current
+          ? prev
+          : createEmptyStatusState(runtimeKeyRef.current);
+      if (statusNoticesEqual(base.notices, next)) {
+        return base === prev ? prev : base;
+      }
+      return {
+        ...base,
+        notices: next.length === 0 ? EMPTY_NOTICES : next,
+      };
+    });
+  }, []);
+
+  const setSessionBindReady = useCallback((ready: boolean) => {
+    setState((prev) => {
+      const base =
+        prev.runtimeKey === runtimeKeyRef.current
+          ? prev
+          : createEmptyStatusState(runtimeKeyRef.current);
+      if (base.sessionBindReady === ready) {
+        return base === prev ? prev : base;
+      }
+      return {
+        ...base,
+        sessionBindReady: ready,
+      };
     });
   }, []);
 
   const setQuestion = useCallback(
     (next: PendingConversationQuestion | null) => {
-      setQuestionState((prev) => (pendingQuestionEqual(prev, next) ? prev : next));
+      setState((prev) => {
+        const base =
+          prev.runtimeKey === runtimeKeyRef.current
+            ? prev
+            : createEmptyStatusState(runtimeKeyRef.current);
+        if (pendingQuestionEqual(base.question, next)) {
+          return base === prev ? prev : base;
+        }
+        return {
+          ...base,
+          question: next,
+        };
+      });
     },
     []
   );
 
   const setPermissions = useCallback(
     (next: PendingConversationPermission[]) => {
-      setPermissionsState((prev) => {
-        if (pendingPermissionsEqual(prev, next)) return prev;
-        return next.length === 0 ? EMPTY_PERMISSIONS : next;
+      setState((prev) => {
+        const base =
+          prev.runtimeKey === runtimeKeyRef.current
+            ? prev
+            : createEmptyStatusState(runtimeKeyRef.current);
+        if (pendingPermissionsEqual(base.permissions, next)) {
+          return base === prev ? prev : base;
+        }
+        return {
+          ...base,
+          permissions: next.length === 0 ? EMPTY_PERMISSIONS : next,
+        };
       });
     },
     []
@@ -273,16 +349,38 @@ export function ConversationStatusProvider({
 
   const setChildrenDock = useCallback(
     (next: ConversationChildrenDock | null) => {
-      setChildrenDockState((prev) =>
-        childrenDockEqual(prev, next) ? prev : next
-      );
+      setState((prev) => {
+        const base =
+          prev.runtimeKey === runtimeKeyRef.current
+            ? prev
+            : createEmptyStatusState(runtimeKeyRef.current);
+        if (childrenDockEqual(base.childrenDock, next)) {
+          return base === prev ? prev : base;
+        }
+        return {
+          ...base,
+          childrenDock: next,
+        };
+      });
     },
     []
   );
 
   const setRateLimit = useCallback(
     (next: ActiveConversationRateLimit | null) => {
-      setRateLimitState((prev) => (rateLimitEqual(prev, next) ? prev : next));
+      setState((prev) => {
+        const base =
+          prev.runtimeKey === runtimeKeyRef.current
+            ? prev
+            : createEmptyStatusState(runtimeKeyRef.current);
+        if (rateLimitEqual(base.rateLimit, next)) {
+          return base === prev ? prev : base;
+        }
+        return {
+          ...base,
+          rateLimit: next,
+        };
+      });
     },
     []
   );
@@ -304,27 +402,28 @@ export function ConversationStatusProvider({
       setPermissions,
       setQuestion,
       setRateLimit,
+      setSessionBindReady,
     ]
   );
 
   const value = useMemo<ConversationStatusContextValue>(
     () => ({
       ...actionsValue,
-      notices,
-      sessionBindReady,
-      question,
-      permissions,
-      childrenDock,
-      rateLimit,
+      notices: activeState.notices,
+      sessionBindReady: activeState.sessionBindReady,
+      question: activeState.question,
+      permissions: activeState.permissions,
+      childrenDock: activeState.childrenDock,
+      rateLimit: activeState.rateLimit,
     }),
     [
       actionsValue,
-      childrenDock,
-      notices,
-      permissions,
-      question,
-      rateLimit,
-      sessionBindReady,
+      activeState.childrenDock,
+      activeState.notices,
+      activeState.permissions,
+      activeState.question,
+      activeState.rateLimit,
+      activeState.sessionBindReady,
     ]
   );
 

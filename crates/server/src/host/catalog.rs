@@ -174,7 +174,7 @@ pub(crate) async fn dispatch(
         DomainCommand::McpUpsertLocalServer => mcp::upsert(domains, args).await,
         DomainCommand::McpUninstallServer => mcp::uninstall(domains, args).await,
         DomainCommand::ListInstructions => instructions::list_local(domains, args).await,
-        DomainCommand::ListOfficialInstructions => instructions::list_official(),
+        DomainCommand::ListOfficialInstructions => instructions::list_official(domains).await,
         DomainCommand::CreateInstruction => instructions::create(domains, args).await,
         DomainCommand::UpdateInstruction => instructions::update(domains, args).await,
         DomainCommand::DeleteInstruction => instructions::delete(domains, args).await,

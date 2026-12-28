@@ -60,7 +60,9 @@ if (-not $chosen) {
 }
 $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen)
 $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-$engine.SetInputToWaveFile($args[0])
+$wavPath = $env:DIMO_VOICE_WAV_PATH
+if (-not $wavPath -or -not (Test-Path -LiteralPath $wavPath)) { exit 0 }
+$engine.SetInputToWaveFile($wavPath)
 $parts = New-Object System.Collections.Generic.List[string]
 while ($true) {
   $res = $engine.Recognize()
@@ -82,12 +84,15 @@ Write-Output ($parts -join ' ')
         'Bypass',
         '-Command',
         psScript,
-        tmpPath,
       ],
       {
         timeout: 20_000,
         windowsHide: true,
         maxBuffer: 1024 * 1024,
+        env: {
+          ...process.env,
+          DIMO_VOICE_WAV_PATH: tmpPath,
+        },
       },
     );
     return String(stdout || '').trim();

@@ -155,6 +155,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     'bots.switchesTitle',
     'bots.enabledLabel',
     'bots.hideBotSessionsLabel',
+    'bots.toolCallDisplayLabel',
     'bots.templatesTitle',
     'bots.connectionsTitle',
   ]),

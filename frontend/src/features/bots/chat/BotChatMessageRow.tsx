@@ -1,7 +1,14 @@
 import { memo, useCallback, useMemo, type MouseEvent } from 'react';
 import { ArrowUpRight, Forward } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { ConversationDelegationView, MessageTurn } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
+import {
+  MessageTurnView,
+  type MessageTurnPhase,
+} from '@/components/NormalizedConversation/MessageTurnView';
+import type { TimelineQuestion } from '@/components/NormalizedConversation/TurnActivity';
+import type { WorkspaceWithSession } from '@/types/attempt';
 import {
   MemberBotAvatar,
   type MemberBotAvatarConfig,
@@ -87,6 +94,13 @@ export interface BotChatMessageRowProps {
     conversationId: string,
     targetEnvironmentId: string | null
   ) => void;
+  /** Present when Bot tool call display mode is `'full'` and full MessageTurn data is available. */
+  turn?: MessageTurn | null;
+  turnPhase?: MessageTurnPhase;
+  fullTurnAttempt?: WorkspaceWithSession | null;
+  delegations?: ConversationDelegationView[];
+  questions?: TimelineQuestion[];
+  onOpenChild?: (childConversationId: string) => void;
 }
 
 export const BotChatMessageRow = memo(function BotChatMessageRow({
@@ -108,6 +122,12 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
   forwardedTo = null,
   onBubbleContextMenu,
   onOpenWorkerTimeline,
+  turn = null,
+  turnPhase,
+  fullTurnAttempt = null,
+  delegations,
+  questions,
+  onOpenChild,
 }: BotChatMessageRowProps) {
   const { t } = useTranslation('bots');
   const forwardedLabel = useMemo(
@@ -171,9 +191,15 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
   const resolvedModelText =
     modelLabel || (agentId ? getAgentName(agentId) : '');
 
+  const renderFullTurn = Boolean(!fromYou && turn && fullTurnAttempt);
+
   return (
     <article
-      className="collaboration-message"
+      className={
+        renderFullTurn
+          ? 'collaboration-message collaboration-message--full-turn'
+          : 'collaboration-message'
+      }
       data-cluster={cluster ?? undefined}
       data-testid={`bot-chat-msg-${id}`}
       data-message-id={id}
@@ -226,14 +252,28 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
             </div>
           ) : null}
 
-          <SpaceMessageBody
-            fromYou={false}
-            text={content}
-            workspaceId={workspaceId ?? undefined}
-            workspacePath={workspacePath ?? undefined}
-            reactions={reactions}
-            streaming={streaming}
-          />
+          {renderFullTurn && turn && fullTurnAttempt ? (
+            <MessageTurnView
+              turn={turn}
+              phase={turnPhase ?? (streaming ? 'streaming' : 'persisted')}
+              attempt={fullTurnAttempt}
+              task={null}
+              workspacePath={workspacePath}
+              collapseProcess={false}
+              delegations={delegations}
+              questions={questions}
+              onOpenChild={onOpenChild}
+            />
+          ) : (
+            <SpaceMessageBody
+              fromYou={false}
+              text={content}
+              workspaceId={workspaceId ?? undefined}
+              workspacePath={workspacePath ?? undefined}
+              reactions={reactions}
+              streaming={streaming}
+            />
+          )}
 
           {forwardedLabel ? (
             <div

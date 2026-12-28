@@ -147,6 +147,7 @@ mod group_chat;
 mod group_sessions;
 mod handoff;
 mod helpers;
+mod notify;
 mod settlement;
 mod space_collab;
 mod worker_adapter;
@@ -162,8 +163,10 @@ pub use helpers::{
     is_hidden_internal_user_prompt, resolve_bot_greeting_language_tag,
 };
 pub(crate) use helpers::{
-    resolve_highest_permission_mode_for_agent, resolve_known_highest_permission_mode_for_agent,
+    resolve_dimo_ui_language_from_settings, resolve_highest_permission_mode_for_agent,
+    resolve_known_highest_permission_mode_for_agent, turn_language_preference_instruction,
 };
+pub use notify::{BotNotificationRequest, BotNotificationResult};
 #[cfg(test)]
 pub(crate) use settlement::reconcile_active_remote_workers;
 #[allow(unused_imports)]

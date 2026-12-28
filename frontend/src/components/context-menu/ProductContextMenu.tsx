@@ -463,6 +463,8 @@ function MenuButton({
       onMouseEnter={onMouseEnter}
       onPointerDown={(event) => {
         if (event.button === 0 && !disabled) {
+          event.preventDefault();
+          event.stopPropagation();
           pointerDownHandledRef.current = true;
           onClick(event);
         }

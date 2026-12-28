@@ -550,6 +550,59 @@ pub fn resolve_bot_greeting_language_tag(
     }
 }
 
+/// Resolves Dimo's UI language directly from a unified `settings.json` file
+/// (`frontend.language` first, then `application.language`, then OS locale when `Browser`).
+pub(crate) async fn resolve_dimo_ui_language_from_settings(
+    settings_path: &Path,
+) -> Option<&'static str> {
+    let frontend_language = services::services::settings_store::read_section::<
+        serde_json::Map<String, Value>,
+    >(settings_path, "frontend")
+    .await
+    .ok()
+    .flatten()
+    .and_then(|prefs| {
+        prefs
+            .get("language")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let config_language = services::services::config::try_load_config_from_file(settings_path)
+        .await
+        .ok()
+        .flatten()
+        .map(|cfg| cfg.language)
+        .unwrap_or(UiLanguage::Browser);
+    resolve_bot_greeting_language_tag(frontend_language.as_deref(), config_language)
+}
+
+/// Returns a concise default-language directive for Turn-1 system prompts so agents
+/// match Dimo's UI language unless the user writes in another language.
+pub(crate) fn turn_language_preference_instruction(
+    language_tag: Option<&str>,
+) -> Option<&'static str> {
+    match language_tag.and_then(normalize_greeting_language_tag) {
+        Some("en") => {
+            Some("Respond in English by default unless the user writes in another language.")
+        }
+        Some("zh-CN") => Some("默认使用简体中文回复，除非用户使用其他语言提问。"),
+        Some("zh-TW") => Some("預設使用繁體中文回覆，除非使用者使用其他語言提問。"),
+        Some("ja") => Some(
+            "Respond in Japanese (日本語) by default unless the user writes in another language.",
+        ),
+        Some("ko") => Some(
+            "Respond in Korean (한국어) by default unless the user writes in another language.",
+        ),
+        Some("fr") => Some(
+            "Respond in French (Français) by default unless the user writes in another language.",
+        ),
+        Some("es") => Some(
+            "Respond in Spanish (Español) by default unless the user writes in another language.",
+        ),
+        _ => None,
+    }
+}
+
 /// Builds the lightweight synthetic first-turn prompt instructing a newly created Bot to
 /// introduce itself proactively. The frontend filters user turns prefixed with
 /// [`BOOTSTRAP_GREETING_PREFIX`] so only the Bot's greeting is displayed.
@@ -578,7 +631,7 @@ pub fn build_bot_bootstrap_greeting_prompt_with_language(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(super) fn format_group_turn_prompt(
     group_name: &str,
     group_id: &str,
@@ -589,6 +642,33 @@ pub(super) fn format_group_turn_prompt(
     original_message: &str,
     prior_replies: &[GroupRoundReplyEntry],
     escalation_reason: Option<&str>,
+) -> String {
+    format_group_turn_prompt_with_language(
+        group_name,
+        group_id,
+        governance_mode,
+        round_number,
+        sender_label,
+        charter_excerpt,
+        original_message,
+        prior_replies,
+        escalation_reason,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn format_group_turn_prompt_with_language(
+    group_name: &str,
+    group_id: &str,
+    governance_mode: GroupGovernanceMode,
+    round_number: u32,
+    sender_label: &str,
+    charter_excerpt: Option<&str>,
+    original_message: &str,
+    prior_replies: &[GroupRoundReplyEntry],
+    escalation_reason: Option<&str>,
+    language_tag: Option<&str>,
 ) -> String {
     let mut sections = vec![format!(
         "[Group Space: {} | group_id: {} | Governance: {} | Round: {} | Sender: {}]",
@@ -629,6 +709,9 @@ pub(super) fn format_group_turn_prompt(
             "## Prior Replies in This Cycle\n{}",
             formatted_prior.join("\n\n")
         ));
+    }
+    if let Some(language_line) = turn_language_preference_instruction(language_tag) {
+        sections.push(format!("Language preference: {language_line}"));
     }
     sections.push(
         "Follow `dimo-bot` Skill (`SPACE-RULES.md`): reply `[PASS]` alone if nothing new to add; use bare `@BotName ` or `@slug ` to hand off."
@@ -967,4 +1050,63 @@ pub(super) fn spawn_bot_event_bridge(
             }
         }
     }))
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn group_turn_prompt_includes_locale_preference_for_en_and_zh() {
+        let en_prompt = format_group_turn_prompt_with_language(
+            "Ops Group",
+            "grp_1",
+            GroupGovernanceMode::LeadCoordinated,
+            1,
+            "User",
+            None,
+            "Check deployment status",
+            &[],
+            None,
+            Some("en"),
+        );
+        assert!(
+            en_prompt.contains(
+                "Language preference: Respond in English by default unless the user writes in another language."
+            ),
+            "unexpected en group prompt: {en_prompt}"
+        );
+
+        let zh_prompt = format_group_turn_prompt_with_language(
+            "Ops Group",
+            "grp_1",
+            GroupGovernanceMode::LeadCoordinated,
+            1,
+            "User",
+            None,
+            "Check deployment status",
+            &[],
+            None,
+            Some("zh-CN"),
+        );
+        assert!(
+            zh_prompt.contains(
+                "Language preference: 默认使用简体中文回复，除非用户使用其他语言提问。"
+            ),
+            "unexpected zh group prompt: {zh_prompt}"
+        );
+
+        let default_prompt = format_group_turn_prompt(
+            "Ops Group",
+            "grp_1",
+            GroupGovernanceMode::LeadCoordinated,
+            1,
+            "User",
+            None,
+            "Check deployment status",
+            &[],
+            None,
+        );
+        assert!(!default_prompt.contains("Language preference:"));
+    }
 }

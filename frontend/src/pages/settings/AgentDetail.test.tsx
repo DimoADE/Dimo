@@ -1153,4 +1153,149 @@ describe('AgentDetail', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('shows Start Gateway and Troubleshooting actions for unreachable local OpenClaw Gateway, and hides Start Gateway for remote', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const onRunManagementAction = vi.fn();
+    const openclawAgent: AgentManagementView = {
+      ...agent,
+      agent_id: 'openclaw',
+      display_name: 'OpenClaw',
+      lifecycle: 'ready',
+      runtime_version: null,
+      acp_version: '2026.9.8',
+    };
+    const openclawActions = {
+      agent_id: 'openclaw',
+      actions: [
+        {
+          id: 'start_gateway',
+          label: '启动 Gateway',
+          description: '启动本地 OpenClaw Gateway 服务',
+          label_key: 'agents.managementAction.openclaw.start_gateway.label',
+          description_key:
+            'agents.managementAction.openclaw.start_gateway.description',
+          kind: 'setup' as const,
+          available: true,
+          unavailable_reason: null,
+          url: null,
+        },
+      ],
+    };
+    try {
+      const { rerender } = render(
+        <AgentDetail
+          agent={openclawAgent}
+          operation={null}
+          actions={openclawActions}
+          onRunManagementAction={onRunManagementAction}
+          preflight={{
+            agent_id: 'openclaw',
+            checked_at: '2026-04-12T10:00:00Z',
+            items: [
+              {
+                id: 'acp',
+                label: '运行入口',
+                status: 'pass',
+                detail: '',
+                version: '2026.9.8',
+                path: '/usr/local/bin/openclaw',
+                source: null,
+                repairable: true,
+                update_available: false,
+                available_version: null,
+                update_group: null,
+              },
+              {
+                id: 'openclaw.gateway',
+                label: 'OpenClaw Gateway',
+                status: 'warning',
+                detail: '本地 OpenClaw Gateway (127.0.0.1:18789) 未启动',
+                version: null,
+                path: '127.0.0.1:18789',
+                source: null,
+                repairable: true,
+                update_available: false,
+                available_version: null,
+                update_group: null,
+              },
+            ],
+          }}
+          checking={false}
+          checkingUpdate={false}
+          updateCheck={null}
+          onSetEnabled={vi.fn()}
+          onPreflight={vi.fn()}
+          onInstall={vi.fn()}
+          onRepair={vi.fn()}
+          onCheckUpdate={vi.fn()}
+          onCancelOperation={vi.fn()}
+          onUninstall={vi.fn()}
+          onRemove={vi.fn()}
+          onExportDiagnostics={vi.fn()}
+        />
+      );
+
+      await userEvent.click(
+        screen.getByRole('button', { name: '启动 Gateway' })
+      );
+      expect(onRunManagementAction).toHaveBeenCalledWith('start_gateway');
+
+      await userEvent.click(screen.getByRole('button', { name: '排查指南' }));
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://docs.openclaw.ai/gateway/troubleshooting',
+        '_blank',
+        'noopener,noreferrer'
+      );
+
+      rerender(
+        <AgentDetail
+          agent={openclawAgent}
+          operation={null}
+          actions={openclawActions}
+          onRunManagementAction={onRunManagementAction}
+          preflight={{
+            agent_id: 'openclaw',
+            checked_at: '2026-04-12T10:00:00Z',
+            items: [
+              {
+                id: 'openclaw.gateway',
+                label: 'OpenClaw Gateway',
+                status: 'warning',
+                detail: '无法连接远程 OpenClaw Gateway (wss://gw.example.com)',
+                version: null,
+                path: 'wss://gw.example.com',
+                source: null,
+                repairable: false,
+                update_available: false,
+                available_version: null,
+                update_group: null,
+              },
+            ],
+          }}
+          checking={false}
+          checkingUpdate={false}
+          updateCheck={null}
+          onSetEnabled={vi.fn()}
+          onPreflight={vi.fn()}
+          onInstall={vi.fn()}
+          onRepair={vi.fn()}
+          onCheckUpdate={vi.fn()}
+          onCancelOperation={vi.fn()}
+          onUninstall={vi.fn()}
+          onRemove={vi.fn()}
+          onExportDiagnostics={vi.fn()}
+        />
+      );
+
+      expect(
+        screen.queryByRole('button', { name: '启动 Gateway' })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: '排查指南' })
+      ).toBeInTheDocument();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

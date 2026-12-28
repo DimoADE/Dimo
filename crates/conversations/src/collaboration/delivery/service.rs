@@ -89,7 +89,7 @@ pub async fn send_user_text_to_conversation(
                 space_id: thread_id.clone(),
                 thread_kind: space_thread_kind(&thread_id).to_string(),
                 sender_kind: "user".to_string(),
-                sender_nickname: "你".to_string(),
+                sender_nickname: "You".to_string(),
                 sender_conversation_id: None,
                 sender_member_id: None,
             };

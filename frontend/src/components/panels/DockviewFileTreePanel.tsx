@@ -124,24 +124,26 @@ function MultiRepoFileTreeSection({
   const loadRequestIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
 
-  const loadChildren = useCallback(async () => {
-    if (!expanded || !repo.path) return;
+  const loadChildren = useCallback(async (): Promise<boolean> => {
+    if (!expanded || !repo.path) return false;
     const requestId = loadRequestIdRef.current + 1;
     loadRequestIdRef.current = requestId;
     setIsLoading(true);
     try {
       const response = await fileTreeApi.listDirectoryChildren(repo.path, '');
-      if (requestId !== loadRequestIdRef.current) return;
+      if (requestId !== loadRequestIdRef.current) return false;
       setFiles(response.files);
       setDirectories(response.directories);
       setGitignoredFiles(new Set(response.gitignored_files));
       setGitignoredDirectories(new Set(response.gitignored_directories));
+      return true;
     } catch {
-      if (requestId !== loadRequestIdRef.current) return;
+      if (requestId !== loadRequestIdRef.current) return false;
       setFiles([]);
       setDirectories([]);
       setGitignoredFiles(new Set());
       setGitignoredDirectories(new Set());
+      return true;
     } finally {
       if (requestId === loadRequestIdRef.current) {
         setIsLoading(false);
@@ -150,8 +152,10 @@ function MultiRepoFileTreeSection({
   }, [expanded, repo.path]);
 
   const refresh = useCallback(async () => {
-    await loadChildren();
-    setRefreshToken((value) => value + 1);
+    const applied = await loadChildren();
+    if (applied) {
+      setRefreshToken((value) => value + 1);
+    }
   }, [loadChildren]);
 
   useEffect(() => {
@@ -532,7 +536,7 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
   }, [rootPath, activeWorktreeId, projectFolderPath, setRootPath]);
 
   // Load root directory children
-  const loadRootChildren = useCallback(async () => {
+  const loadRootChildren = useCallback(async (): Promise<boolean> => {
     const allowedRoots = new Set(
       [manualRootPath, projectFolderPath, ...workspaceRootCandidates].filter(
         (candidate): candidate is string => Boolean(candidate)
@@ -542,7 +546,7 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       (rootPath && allowedRoots.has(rootPath) ? rootPath : null) ||
       manualRootPath ||
       projectFolderPath;
-    if (!loadRoot) return;
+    if (!loadRoot) return false;
     const requestId = loadRequestIdRef.current + 1;
     loadRequestIdRef.current = requestId;
     setIsLoading(true);
@@ -588,7 +592,7 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       }
 
       if (requestId !== loadRequestIdRef.current) {
-        return;
+        return false;
       }
 
       if (resolvedRootPath !== rootPath && allowedRoots.has(resolvedRootPath)) {
@@ -601,14 +605,16 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
       setGitignoredDirectories(
         new Set(resolvedResponse.gitignored_directories)
       );
+      return true;
     } catch {
       if (requestId !== loadRequestIdRef.current) {
-        return;
+        return false;
       }
       setFiles([]);
       setDirectories([]);
       setGitignoredFiles(new Set());
       setGitignoredDirectories(new Set());
+      return true;
     } finally {
       if (requestId === loadRequestIdRef.current) {
         setIsLoading(false);
@@ -623,8 +629,10 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
   ]);
 
   const refreshFileTree = useCallback(async () => {
-    await loadRootChildren();
-    setRefreshToken((value) => value + 1);
+    const applied = await loadRootChildren();
+    if (applied) {
+      setRefreshToken((value) => value + 1);
+    }
   }, [loadRootChildren]);
 
   useEffect(() => {

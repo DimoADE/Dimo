@@ -13,7 +13,9 @@ use tracing::info;
 
 use super::{
     GitHostProvider,
-    types::{CreatePrRequest, GitHostError, OpenPrInfo, ProviderKind, UnifiedPrComment},
+    types::{
+        CreatePrRequest, GitHostError, GitHubIssueInfo, OpenPrInfo, ProviderKind, UnifiedPrComment,
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -261,6 +263,26 @@ impl GitHostProvider for GitHubProvider {
                 ))
             })?;
         prs.map_err(GitHostError::from)
+    }
+
+    async fn list_issues(
+        &self,
+        repo_path: &Path,
+        remote_url: &str,
+        state: &str,
+    ) -> Result<Vec<GitHubIssueInfo>, GitHostError> {
+        let repo_info = self.get_repo_info(remote_url, repo_path).await?;
+        let cli = self.gh_cli.clone();
+        let repo_spec = repo_info.repo_spec();
+        let state = state.to_string();
+        let issues = task::spawn_blocking(move || cli.list_issues_for_repo(&repo_spec, &state))
+            .await
+            .map_err(|err| {
+                GitHostError::Repository(format!(
+                    "Failed to execute GitHub CLI for listing issues: {err}"
+                ))
+            })?;
+        issues.map_err(GitHostError::from)
     }
 
     fn provider_kind(&self) -> ProviderKind {

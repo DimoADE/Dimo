@@ -171,7 +171,6 @@ export const HOST_CALL_TIMEOUT_EXEMPT_COMMANDS = new Set<string>([
   'conversation_export_html',
   'conversation_export_markdown',
   'conversation_import',
-  'conversation_side_chat_send',
   'conversation_start_turn',
   'enhance_prompt',
   'group_v2.chat_send',
@@ -463,6 +462,11 @@ export interface DesktopToastPayload {
   description: string;
   kind: string;
   durationMs?: number | null;
+  targetKind?: 'session' | 'bot' | 'group' | null;
+  botId?: string | null;
+  botName?: string | null;
+  groupId?: string | null;
+  groupName?: string | null;
 }
 
 export interface PendingModelRouterImport {

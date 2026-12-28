@@ -12,14 +12,14 @@ import { KanbanSessionConversationView } from '@/components/kanban/KanbanSession
 import { sessionListAgentKey } from '@/components/kanban/session-hub/utils';
 import { BranchInfoHeader } from '@/components/layout/BranchInfoHeader';
 import { sessionListTitle } from '@/components/workspace-session-list/workspaceSessionListModel';
-import { useOptionalKanbanSessionContext } from '@/contexts/KanbanSessionContext';
+import { useOptionalKanbanSessionActions } from '@/contexts/KanbanSessionContext';
 import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOptionalProject } from '@/contexts/ProjectContext';
 import {
   retainRightPanelHost,
   useRightPanelSlot,
 } from '@/contexts/RightPanelSlotContext';
-import { useOptionalWorktree } from '@/contexts/WorktreeContext';
+import { useOptionalWorktreeActions } from '@/contexts/WorktreeContext';
 import { useKanbanProjectSessions } from '@/hooks/useKanbanProjectSessions';
 import { sessionsApi } from '@/lib/api';
 import { requestWorkspaceCreateSessionOverlay } from '@/lib/requestCreateSession';
@@ -80,118 +80,62 @@ function useDockviewPanelGroupActive(
   return isGroupActive;
 }
 
-function WorkspaceSessionTabContent({
+interface SyncedSessionTabMeta {
+  workspaceId: string | null;
+  taskId: string | null;
+  isKeepAlivePinned: boolean;
+}
+
+const EMPTY_SYNCED_SESSION_TAB_META: SyncedSessionTabMeta = {
+  workspaceId: null,
+  taskId: null,
+  isKeepAlivePinned: false,
+};
+
+function SessionTabProjectSync({
+  projectId,
   sessionId,
-  workspaceId,
+  switchedWorkspaceId,
+  fallbackWorkspaceId,
   panelApi,
+  onMetaChange,
 }: {
+  projectId: string | undefined;
   sessionId: string;
-  workspaceId: string;
+  switchedWorkspaceId: string | null;
+  fallbackWorkspaceId: string;
   panelApi: IDockviewPanelProps['api'];
+  onMetaChange: (meta: SyncedSessionTabMeta) => void;
 }) {
-  const projectContext = useOptionalProject();
-  const projectId = projectContext?.projectId;
-  const isGitProject = Boolean(projectContext?.project?.is_git);
-  const kanbanSession = useOptionalKanbanSessionContext();
-  const worktree = useOptionalWorktree();
-  const { openSessionTab } = usePanelActionsContext();
   const { sessions, sessionsResolved } = useKanbanProjectSessions(projectId);
   const matchingSession = useMemo(
     () => sessions.find((item) => item.id === sessionId) ?? null,
     [sessionId, sessions]
   );
-  const [switchedWorkspace, setSwitchedWorkspace] = useState<{
-    workspaceId: string;
-    taskId?: string | null;
-  } | null>(null);
-
-  useEffect(() => {
-    setSwitchedWorkspace(null);
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (
-      switchedWorkspace &&
-      matchingSession?.workspace?.id === switchedWorkspace.workspaceId
-    ) {
-      setSwitchedWorkspace(null);
-    }
-  }, [matchingSession?.workspace?.id, switchedWorkspace]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleWorkspaceSwitched = (event: Event) => {
-      const detail = (event as CustomEvent<SessionWorkspaceSwitchedPayload>)
-        .detail;
-      if (!detail || detail.session_id !== sessionId) return;
-      const nextWorkspaceId = detail.to_workspace_id?.trim();
-      if (!nextWorkspaceId) return;
-
-      setSwitchedWorkspace({
-        workspaceId: nextWorkspaceId,
-        taskId: detail.task_id ?? null,
-      });
-
-      const currentParams =
-        (panelApi.getParameters?.() as SessionTabPanelParams | undefined) ?? {};
-      if (currentParams.workspaceId !== nextWorkspaceId) {
-        panelApi.updateParameters({
-          ...currentParams,
-          sessionId,
-          workspaceId: nextWorkspaceId,
-        });
-      }
-
-      if (isGloballyActiveSessionPanel(panelApi) && detail.working_dir?.trim()) {
-        const nextRoot = detail.working_dir.trim();
-        const fileTreeState = useFileTreeStore.getState();
-        if (fileTreeState.rootPath !== nextRoot) {
-          fileTreeState.setRootPath(nextRoot);
-          fileTreeState.setSelectedFilePath(null);
-          fileTreeState.setDiffFilePath(null);
-        }
-      }
-    };
-
-    window.addEventListener(
-      SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
-      handleWorkspaceSwitched
-    );
-    return () => {
-      window.removeEventListener(
-        SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
-        handleWorkspaceSwitched
-      );
-    };
-  }, [panelApi, sessionId]);
-
-  const effectiveWorkspaceId =
-    switchedWorkspace?.workspaceId ??
-    matchingSession?.workspace?.id ??
-    workspaceId;
-  const effectiveTaskId =
-    switchedWorkspace?.taskId ?? matchingSession?.taskId ?? null;
-  const worktreeRef = useRef(worktree);
-  worktreeRef.current = worktree;
-  const isSessionKeepAlivePinned = Boolean(
+  const matchedWorkspaceId = matchingSession?.workspace?.id ?? null;
+  const matchedTaskId = matchingSession?.taskId ?? null;
+  const isKeepAlivePinned = Boolean(
     matchingSession?.isRunning ||
       matchingSession?.status === 'inprogress' ||
       matchingSession?.status === 'inreview' ||
       matchingSession?.pinnedAt
   );
-  const { isVisible, shouldKeepMounted } = useDockviewPanelKeepAlive(panelApi, {
-    scope: `session-tab:${projectId ?? 'global'}`,
-    maxWarmHidden: DEFAULT_MAX_WARM_HIDDEN_PANELS,
-    pinned: isSessionKeepAlivePinned,
-  });
-  const isGroupActive = useDockviewPanelGroupActive(panelApi);
-  const [hasFocusWithin, setHasFocusWithin] = useState(false);
+  const effectiveWorkspaceId =
+    switchedWorkspaceId ?? matchedWorkspaceId ?? fallbackWorkspaceId;
 
-  useEffect(() => {
-    if (!isVisible) {
-      setHasFocusWithin(false);
-    }
-  }, [isVisible]);
+  useLayoutEffect(() => {
+    onMetaChange({
+      workspaceId: matchedWorkspaceId,
+      taskId: matchedTaskId,
+      isKeepAlivePinned,
+    });
+  }, [
+    isKeepAlivePinned,
+    matchedTaskId,
+    matchedWorkspaceId,
+    onMetaChange,
+    sessionId,
+  ]);
 
   useEffect(() => {
     if (isWorkflowRunSession(matchingSession)) {
@@ -243,16 +187,135 @@ function WorkspaceSessionTabContent({
     }
   }, [effectiveWorkspaceId, matchingSession, panelApi, sessionId]);
 
+  return null;
+}
+
+function WorkspaceSessionTabContent({
+  sessionId,
+  workspaceId,
+  panelApi,
+}: {
+  sessionId: string;
+  workspaceId: string;
+  panelApi: IDockviewPanelProps['api'];
+}) {
+  const projectContext = useOptionalProject();
+  const projectId = projectContext?.projectId;
+  const isGitProject = Boolean(projectContext?.project?.is_git);
+  const kanbanSession = useOptionalKanbanSessionActions();
+  const worktreeActions = useOptionalWorktreeActions();
+  const { openSessionTab } = usePanelActionsContext();
+  const [syncedMeta, setSyncedMeta] = useState<SyncedSessionTabMeta>(
+    EMPTY_SYNCED_SESSION_TAB_META
+  );
+  const [switchedWorkspace, setSwitchedWorkspace] = useState<{
+    workspaceId: string;
+    taskId?: string | null;
+  } | null>(null);
+
+  const handleSyncedMetaChange = useCallback((next: SyncedSessionTabMeta) => {
+    setSyncedMeta((current) =>
+      current.workspaceId === next.workspaceId &&
+      current.taskId === next.taskId &&
+      current.isKeepAlivePinned === next.isKeepAlivePinned
+        ? current
+        : next
+    );
+  }, []);
+
+  const prevSessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    setSwitchedWorkspace(null);
+    setSyncedMeta(EMPTY_SYNCED_SESSION_TAB_META);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (
+      switchedWorkspace &&
+      syncedMeta.workspaceId === switchedWorkspace.workspaceId
+    ) {
+      setSwitchedWorkspace(null);
+    }
+  }, [switchedWorkspace, syncedMeta.workspaceId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleWorkspaceSwitched = (event: Event) => {
+      const detail = (event as CustomEvent<SessionWorkspaceSwitchedPayload>)
+        .detail;
+      if (!detail || detail.session_id !== sessionId) return;
+      const nextWorkspaceId = detail.to_workspace_id?.trim();
+      if (!nextWorkspaceId) return;
+
+      setSwitchedWorkspace({
+        workspaceId: nextWorkspaceId,
+        taskId: detail.task_id ?? null,
+      });
+
+      const currentParams =
+        (panelApi.getParameters?.() as SessionTabPanelParams | undefined) ?? {};
+      if (currentParams.workspaceId !== nextWorkspaceId) {
+        panelApi.updateParameters({
+          ...currentParams,
+          sessionId,
+          workspaceId: nextWorkspaceId,
+        });
+      }
+
+      if (isGloballyActiveSessionPanel(panelApi) && detail.working_dir?.trim()) {
+        const nextRoot = detail.working_dir.trim();
+        const fileTreeState = useFileTreeStore.getState();
+        if (fileTreeState.rootPath !== nextRoot) {
+          fileTreeState.setRootPath(nextRoot);
+          fileTreeState.setSelectedFilePath(null);
+          fileTreeState.setDiffFilePath(null);
+        }
+      }
+    };
+
+    window.addEventListener(
+      SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+      handleWorkspaceSwitched
+    );
+    return () => {
+      window.removeEventListener(
+        SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+        handleWorkspaceSwitched
+      );
+    };
+  }, [panelApi, sessionId]);
+
+  const effectiveWorkspaceId =
+    switchedWorkspace?.workspaceId ?? syncedMeta.workspaceId ?? workspaceId;
+  const effectiveTaskId = switchedWorkspace?.taskId ?? syncedMeta.taskId;
+  const worktreeActionsRef = useRef(worktreeActions);
+  worktreeActionsRef.current = worktreeActions;
+  const { isVisible, shouldKeepMounted } = useDockviewPanelKeepAlive(panelApi, {
+    scope: `session-tab:${projectId ?? 'global'}`,
+    maxWarmHidden: DEFAULT_MAX_WARM_HIDDEN_PANELS,
+    pinned: syncedMeta.isKeepAlivePinned,
+  });
+  const isGroupActive = useDockviewPanelGroupActive(panelApi);
+  const [hasFocusWithin, setHasFocusWithin] = useState(false);
+
+  useEffect(() => {
+    if (!isVisible) {
+      setHasFocusWithin(false);
+    }
+  }, [isVisible]);
+
   useEffect(() => {
     const syncActiveSession = () => {
       kanbanSession?.replaceRightSession({
         sessionId,
         workspaceId: effectiveWorkspaceId,
       });
-      const currentWorktree = worktreeRef.current;
+      const currentWorktree = worktreeActionsRef.current;
       if (
         currentWorktree &&
-        currentWorktree.activeWorktreeId !== effectiveWorkspaceId
+        currentWorktree.getActiveWorktreeId() !== effectiveWorkspaceId
       ) {
         currentWorktree.setActiveWorktree(
           effectiveWorkspaceId,
@@ -333,6 +396,14 @@ function WorkspaceSessionTabContent({
         }
       }}
     >
+      <SessionTabProjectSync
+        projectId={projectId}
+        sessionId={sessionId}
+        switchedWorkspaceId={switchedWorkspace?.workspaceId ?? null}
+        fallbackWorkspaceId={workspaceId}
+        panelApi={panelApi}
+        onMetaChange={handleSyncedMetaChange}
+      />
       {isGitProject && isVisible ? (
         <BranchInfoHeader workspaceId={effectiveWorkspaceId} />
       ) : null}

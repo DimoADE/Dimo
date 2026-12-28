@@ -72,11 +72,6 @@ export type FileTreeContextMenuPosition = {
   left: number;
 };
 
-export type FileTreeContextMenuHeader = {
-  title: string;
-  subtitle: string | null;
-};
-
 export type FileTreeKeyboardActionInput = {
   selectedNodePath: string | null;
   selectedNodeType: 'file' | 'folder' | null;
@@ -500,23 +495,6 @@ export function deriveFileTreeContextMenuPosition({
   return {
     top: Math.max(12, Math.min(y, viewportHeight - 260)),
     left: Math.max(12, Math.min(x, viewportWidth - 240)),
-  };
-}
-
-export function deriveFileTreeContextMenuHeader(
-  relativePath: string,
-  workspaceRootLabel: string
-): FileTreeContextMenuHeader {
-  if (!relativePath) {
-    return {
-      title: workspaceRootLabel,
-      subtitle: null,
-    };
-  }
-
-  return {
-    title: relativePath.split('/').filter(Boolean).pop() ?? relativePath,
-    subtitle: relativePath,
   };
 }
 

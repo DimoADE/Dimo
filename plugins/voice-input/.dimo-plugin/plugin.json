@@ -65,7 +65,7 @@
           ],
           "default": "handy-computer/SenseVoiceSmall-gguf",
           "title": "本地离线模型 (GGUF)",
-          "description": "选择本机运行的离线语音识别模型（在状态栏「本地模型」面板一键下载、校验或零拷贝链接本地文件）。",
+          "description": "选择本机运行的离线语音识别模型（可在上方「本地离线语音模型」面板或状态栏一键下载、校验或零拷贝链接本地文件）。",
           "x-visible-when": {
             "providerProtocol": [
               "local-model"

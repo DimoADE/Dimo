@@ -410,7 +410,7 @@ async fn run_quick_tunnel_supervisor(local_port: u16) {
                     }
                     if let Some(reason) = terminal_lease_rejection(&error) {
                         tracing::warn!(reason, "official relay rejected the account lease");
-                        drop_rejected_account_lease(&token).await;
+                        drop_rejected_account_lease(&token, reason).await;
                     }
                 }
             }

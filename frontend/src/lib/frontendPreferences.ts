@@ -47,6 +47,7 @@ const STORAGE_KEYS = {
   'dimo:auto-open-created-previews': 'auto_open_created_previews',
   'dimo:settings-nav-float': 'settings_nav_float',
   'dimo:hide-bot-sessions': 'hide_bot_sessions',
+  'dimo:bot-tool-call-display': 'bot_tool_call_display',
   'dimo:hide-default-workspace': 'hide_default_workspace',
   'dimo:hide-inactive-7d-sessions': 'hide_inactive_7d_sessions',
   'dimo:last-session-agent': 'last_session_agent',

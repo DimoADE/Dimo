@@ -69,7 +69,6 @@ import { CollaborationGlobalSearchModal } from '@/features/collaboration/Collabo
 import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import {
   CONTACT_DRAG_TYPE,
-  ContactGroupNameInput,
   ContactGroupSections,
 } from '@/features/collaboration/ContactGroupSections';
 import { cycleTypeFilter } from '@/features/collaboration/contactChrome';
@@ -113,7 +112,6 @@ export function WorkspaceBotsDockView(props: any) {
     countsByBotId,
     createBotOpen,
     createGroupOpen,
-    creatingContactGroup,
     deleteBotTarget,
     deleteGroupMutation,
     deleteGroupTarget,
@@ -125,7 +123,6 @@ export function WorkspaceBotsDockView(props: any) {
     groupSessionsById,
     groups,
     handleConfirmBatchDelete,
-    handleCreateContactGroup,
     handleDeleteChildSession,
     handleGroupDropBot,
     handleInlineRenameKeyDown,
@@ -171,7 +168,6 @@ export function WorkspaceBotsDockView(props: any) {
     setContextMenu,
     setCreateBotOpen,
     setCreateGroupOpen,
-    setCreatingContactGroup,
     setDeleteBotTarget,
     setDeleteGroupTarget,
     setGroupDropTargetId,
@@ -1257,9 +1253,7 @@ export function WorkspaceBotsDockView(props: any) {
               <p className="px-2 py-3 text-xs text-muted-foreground">
                 {t('sidebar.loading')}
               </p>
-            ) : isEmptyAll &&
-              contactGroups.length === 0 &&
-              !creatingContactGroup ? (
+            ) : isEmptyAll && contactGroups.length === 0 ? (
               <div className="collaboration-empty-actions px-3 text-center">
                 <MemberBotAvatar
                   config={deriveMemberBotAvatar('dimo-welcome')}
@@ -1284,14 +1278,6 @@ export function WorkspaceBotsDockView(props: any) {
               </div>
             ) : (
               <>
-                {creatingContactGroup ? (
-                  <ContactGroupNameInput
-                    placeholder={t('sidebar.folderNamePlaceholder')}
-                    testId="collaboration-contact-group-create-input"
-                    onSubmit={handleCreateContactGroup}
-                    onCancel={() => setCreatingContactGroup(false)}
-                  />
-                ) : null}
                 <ContactGroupSections
                   sections={contactSections}
                   collapsed={collapsedContactSections}
@@ -1301,6 +1287,7 @@ export function WorkspaceBotsDockView(props: any) {
                     t('sidebar.toggleFolderAria', { name })
                   }
                   onToggle={handleToggleContactSection}
+                  onRenameStart={setRenamingContactGroupId}
                   onRenameSubmit={handleRenameContactGroup}
                   onRenameCancel={() => setRenamingContactGroupId(null)}
                   onHeaderContextMenu={openContactSectionContextMenu}

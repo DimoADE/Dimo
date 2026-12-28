@@ -150,7 +150,7 @@ function GroupMemberSpaceSender({
   );
 }
 
-type MessageTurnPhase =
+export type MessageTurnPhase =
   | 'persisted'
   | 'optimistic'
   | 'streaming'

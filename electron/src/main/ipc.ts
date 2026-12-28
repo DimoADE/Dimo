@@ -194,6 +194,28 @@ function extractToastPayload(
       : 'success';
   const durationMs =
     typeof candidate.durationMs === 'number' ? candidate.durationMs : null;
+  const targetKind =
+    candidate.targetKind === 'bot' ||
+    candidate.targetKind === 'group' ||
+    candidate.targetKind === 'session'
+      ? candidate.targetKind
+      : null;
+  const botId =
+    typeof candidate.botId === 'string' && candidate.botId.trim()
+      ? candidate.botId
+      : null;
+  const botName =
+    typeof candidate.botName === 'string' && candidate.botName.trim()
+      ? candidate.botName
+      : null;
+  const groupId =
+    typeof candidate.groupId === 'string' && candidate.groupId.trim()
+      ? candidate.groupId
+      : null;
+  const groupName =
+    typeof candidate.groupName === 'string' && candidate.groupName.trim()
+      ? candidate.groupName
+      : null;
 
   return {
     projectId,
@@ -203,6 +225,11 @@ function extractToastPayload(
     description,
     kind,
     durationMs,
+    ...(targetKind ? { targetKind } : {}),
+    ...(botId ? { botId } : {}),
+    ...(botName ? { botName } : {}),
+    ...(groupId ? { groupId } : {}),
+    ...(groupName ? { groupName } : {}),
   };
 }
 

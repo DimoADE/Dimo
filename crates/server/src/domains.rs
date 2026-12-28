@@ -74,8 +74,6 @@ pub struct ServerApplicationDomains {
     pub(crate) delegation_broker: Option<Arc<delegation::DelegationBroker>>,
     pub(crate) prompt_enhancement: Arc<Mutex<Option<PromptEnhancementRun>>>,
     pub(crate) rate_limit_recovery: Arc<agents::rate_limit_recovery::UsageLimitRecovery>,
-    pub(crate) side_chats:
-        Arc<Mutex<std::collections::HashMap<String, crate::host::side_chat::SideChatRun>>>,
     pub(crate) allow_loopback_outbox: bool,
     pub(crate) bots: crate::bot_runtime::BotRuntime,
 }
@@ -265,9 +263,7 @@ impl ServerApplicationDomains {
             | DomainCommand::ConversationFork
             | DomainCommand::ConversationCheckRollbackSafety
             | DomainCommand::ConversationRateLimitUpdateAutoResume
-            | DomainCommand::ConversationRateLimitCancelWait
-            | DomainCommand::ConversationSideChatSend
-            | DomainCommand::ConversationSideChatAbort => {
+            | DomainCommand::ConversationRateLimitCancelWait => {
                 self.dispatch_conversation_command(principal, command, args)
             }
             DomainCommand::WorkspaceContinueConflicts
@@ -778,12 +774,6 @@ impl ServerApplicationDomains {
             DomainCommand::ConversationRateLimitCancelWait => Box::pin(
                 crate::host::rewind_and_recovery::cancel_rate_limit_wait(self, args),
             ),
-            DomainCommand::ConversationSideChatSend => {
-                Box::pin(crate::host::side_chat::send(self, args))
-            }
-            DomainCommand::ConversationSideChatAbort => {
-                Box::pin(crate::host::side_chat::abort(self, args))
-            }
             _ => unreachable!("non-conversation command routed to dispatch_conversation_command"),
         }
     }

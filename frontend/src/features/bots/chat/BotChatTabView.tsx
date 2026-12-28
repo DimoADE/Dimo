@@ -16,11 +16,14 @@ import type {
   BotConnectorOffer,
   BotRecord,
   ConnectorBindingKind,
+  MessageTurn,
 } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
+import type { MessageTurnPhase } from '@/components/NormalizedConversation/MessageTurnView';
 import { ConversationMessageNav } from '@/components/NormalizedConversation/thread/ConversationMessageNav';
+import { SubagentLifecycleProvider } from '@/components/NormalizedConversation/tools/SubagentLifecycleContext';
 import { Button } from '@/components/ui/button';
 import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
@@ -61,6 +64,8 @@ export interface BotChatMessage {
   streaming?: boolean;
   model?: string | null;
   deliveryStatus?: MessageDeliveryTickStatus;
+  turn?: MessageTurn;
+  turnPhase?: MessageTurnPhase;
 }
 
 export interface BotChatTabProps {
@@ -218,6 +223,10 @@ export function BotChatTabView(props: any) {
     forwardScopeKey,
     forwardingMessage,
     forwardsByMessageId,
+    fullTurnAttempt,
+    fullTurnDelegations,
+    fullTurnQuestions,
+    isFullToolCallDisplay,
     googleSetupCards,
     googleSetupSnapshot,
     googleStartError,
@@ -639,41 +648,57 @@ export function BotChatTabView(props: any) {
                 </div>
               </div>
             ) : (
-              <div ref={contentRef} className="collaboration-thread-content">
-                {timelineEntries.map((item: any) => {
-                  if (item.kind === 'message') {
-                    const { message, messageIndex } = item;
-                    return (
-                      <BotChatMessageRow
-                        key={message.id}
-                        id={message.id}
-                        fromYou={message.role === 'user'}
-                        content={message.content}
-                        cluster={messageClusters[messageIndex] ?? null}
-                        authorName={bot.name}
-                        avatar={avatar}
-                        agentId={bot.defaultAgentId}
-                        modelLabel={message.model ?? bot.defaultModel}
-                        workspaceId={liveChat.workspaceId}
-                        workspacePath={bot.homePath}
-                        streaming={Boolean(message.streaming)}
-                        avatarAnimated={isVisible && Boolean(message.streaming)}
-                        showIdentity={false}
-                        deliveryStatus={
-                          message.role === 'user'
-                            ? (message.deliveryStatus ?? 'delivered')
-                            : null
-                        }
-                        forwardedTo={forwardsByMessageId[message.id] ?? null}
-                        onBubbleContextMenu={openMessageContextMenu}
-                        onOpenWorkerTimeline={
-                          onOpenWorkerTimeline
-                            ? handleOpenWorkerTimeline
-                            : undefined
-                        }
-                      />
-                    );
-                  }
+              <SubagentLifecycleProvider
+                turns={isFullToolCallDisplay ? liveChat.timelineTurns : []}
+              >
+                <div ref={contentRef} className="collaboration-thread-content">
+                  {timelineEntries.map((item: any) => {
+                    if (item.kind === 'message') {
+                      const { message, messageIndex } = item;
+                      return (
+                        <BotChatMessageRow
+                          key={message.id}
+                          id={message.id}
+                          fromYou={message.role === 'user'}
+                          content={message.content}
+                          cluster={messageClusters[messageIndex] ?? null}
+                          authorName={bot.name}
+                          avatar={avatar}
+                          agentId={bot.defaultAgentId}
+                          modelLabel={message.model ?? bot.defaultModel}
+                          workspaceId={liveChat.workspaceId}
+                          workspacePath={bot.homePath}
+                          streaming={Boolean(message.streaming)}
+                          avatarAnimated={
+                            isVisible && Boolean(message.streaming)
+                          }
+                          showIdentity={false}
+                          deliveryStatus={
+                            message.role === 'user'
+                              ? (message.deliveryStatus ?? 'delivered')
+                              : null
+                          }
+                          forwardedTo={forwardsByMessageId[message.id] ?? null}
+                          onBubbleContextMenu={openMessageContextMenu}
+                          onOpenWorkerTimeline={
+                            onOpenWorkerTimeline
+                              ? handleOpenWorkerTimeline
+                              : undefined
+                          }
+                          turn={isFullToolCallDisplay ? message.turn : null}
+                          turnPhase={message.turnPhase}
+                          fullTurnAttempt={fullTurnAttempt}
+                          delegations={fullTurnDelegations}
+                          questions={fullTurnQuestions}
+                          onOpenChild={
+                            onOpenWorkerTimeline
+                              ? (childId) =>
+                                  handleOpenWorkerTimeline(childId, null)
+                              : undefined
+                          }
+                        />
+                      );
+                    }
 
                   if (item.kind === 'google_setup_card') {
                     if (!googleSetupSnapshot) return null;
@@ -894,6 +919,7 @@ export function BotChatTabView(props: any) {
                   </div>
                 ) : null}
               </div>
+              </SubagentLifecycleProvider>
             )}
           </div>
 

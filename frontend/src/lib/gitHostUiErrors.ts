@@ -24,9 +24,41 @@ export function normalizeGitHostErrorMessage(error: unknown): string {
   return '';
 }
 
+export function isGiteaError(error: unknown): boolean {
+  const lowered = normalizeGitHostErrorMessage(error).toLowerCase();
+  if (!lowered) return false;
+  return (
+    lowered.includes('gitea') ||
+    lowered.includes('dimo.gitea') ||
+    lowered.includes('git_hosts.json')
+  );
+}
+
+export function isGiteaAuthError(error: unknown): boolean {
+  const lowered = normalizeGitHostErrorMessage(error).toLowerCase();
+  if (!isGiteaError(lowered)) return false;
+  return (
+    lowered.includes('authentication failed') ||
+    lowered.includes('unauthorized') ||
+    lowered.includes('401') ||
+    lowered.includes('403') ||
+    lowered.includes('forbidden') ||
+    lowered.includes('token') ||
+    lowered.includes('insufficient permissions')
+  );
+}
+
 export function isGitHubCliSetupError(error: unknown): boolean {
   const lowered = normalizeGitHostErrorMessage(error).toLowerCase();
   if (!lowered) return false;
+  if (
+    isGiteaError(lowered) ||
+    lowered.includes('azure cli') ||
+    lowered.includes('`az`') ||
+    lowered.includes("'az'")
+  ) {
+    return false;
+  }
   return (
     lowered.includes('github cli') ||
     lowered.includes('`gh`') ||
@@ -53,6 +85,19 @@ export function getGitHostErrorPresentation(
   }
 
   const lowered = message.toLowerCase();
+
+  if (isGiteaAuthError(message)) {
+    return {
+      title: i18n.t('app:gitHostErrors.giteaAuthRequired.title', {
+        subject,
+        defaultValue: `无法加载 ${subject}：Gitea 认证失败或缺少访问令牌`,
+      }),
+      hint: i18n.t('app:gitHostErrors.giteaAuthRequired.hint', {
+        defaultValue:
+          '请检查 Gitea 实例地址与 Personal Access Token（可在 git_hosts.json、GITEA_TOKEN 环境变量或 git config dimo.giteaToken 中配置）。',
+      }),
+    };
+  }
 
   if (isGitHubCliSetupError(message)) {
     return {

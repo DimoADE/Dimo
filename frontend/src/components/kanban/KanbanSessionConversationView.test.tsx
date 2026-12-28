@@ -2613,4 +2613,86 @@ describe('KanbanSessionConversationView', () => {
     fireEvent.click(backToBottomButton);
     expect(virtualizedListScrollToBottomMock).toHaveBeenCalledWith('auto');
   });
+
+  it('keeps VirtualizedList and TaskFollowUpSection mounted without remounting when a new session acquires its sessionId on first send (Issue #150)', () => {
+    const workspace = createWorkspace('workspace-first-send');
+    const createdSession = createSession('session-first-send', workspace.id);
+    useWorkspaceSessionsMock.mockReturnValue({
+      sessions: [],
+      selectedSession: undefined,
+      selectedSessionId: undefined,
+      selectSession: vi.fn(),
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: true,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KanbanSessionConversationView
+            workspaceId={workspace.id}
+            sessionId={undefined}
+            embedded={true}
+            interactive={true}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    const listBefore = screen.getByTestId('virtualized-list');
+    const followUpBefore = screen.getByTestId('follow-up-section');
+    const dockBefore = screen.getByTestId('conversation-floating-composer-dock');
+    expect(listBefore).toHaveTextContent(`${workspace.id}:none`);
+
+    // First send creates the session and transitions sessionId from undefined -> session-first-send
+    queryClient.setQueryData(['session', createdSession.id], createdSession);
+    useWorkspaceSessionsMock.mockReturnValue({
+      sessions: [createdSession],
+      selectedSession: createdSession,
+      selectedSessionId: createdSession.id,
+      selectSession: vi.fn(),
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: false,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    });
+
+    rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KanbanSessionConversationView
+            workspaceId={workspace.id}
+            sessionId={createdSession.id}
+            embedded={true}
+            interactive={true}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    const listAfter = screen.getByTestId('virtualized-list');
+    const followUpAfter = screen.getByTestId('follow-up-section');
+    const dockAfter = screen.getByTestId('conversation-floating-composer-dock');
+    expect(listAfter).toBe(listBefore);
+    expect(followUpAfter).toBe(followUpBefore);
+    expect(dockAfter).toBe(dockBefore);
+    expect(listAfter).toHaveTextContent(
+      `${workspace.id}:${createdSession.id}`
+    );
+  });
 });

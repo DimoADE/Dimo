@@ -296,13 +296,22 @@ pub(super) const ANTIGRAVITY_ACTIONS: &[ProfileManagementAction] = &[
         &[program("agy", &["logout"])],
     ),
 ];
-pub(super) const OPENCLAW_ACTIONS: &[ProfileManagementAction] = &[terminal_action(
-    "onboard",
-    "初始化 OpenClaw",
-    "运行官方引导并配置 Gateway",
-    ProfileManagementActionKind::Setup,
-    &[program("openclaw", &["onboard"])],
-)];
+pub(super) const OPENCLAW_ACTIONS: &[ProfileManagementAction] = &[
+    terminal_action(
+        "onboard",
+        "初始化 OpenClaw",
+        "运行官方引导并配置 Gateway",
+        ProfileManagementActionKind::Setup,
+        &[program("openclaw", &["onboard"])],
+    ),
+    terminal_action(
+        "start_gateway",
+        "启动 Gateway",
+        "启动本地 OpenClaw Gateway 服务",
+        ProfileManagementActionKind::Setup,
+        &[program("openclaw", &["gateway", "start"])],
+    ),
+];
 pub(super) const OPENCODE_ACTIONS: &[ProfileManagementAction] = &[
     terminal_action(
         "login",

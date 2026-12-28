@@ -25,7 +25,6 @@ pub mod remote_profiles;
 pub mod rewind_and_recovery;
 pub mod row_ops;
 pub mod session_mcp;
-pub mod side_chat;
 pub mod streams;
 pub mod surface;
 pub mod workspace_files;

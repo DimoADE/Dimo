@@ -52,10 +52,11 @@ use self::{
     },
     diagnostics_and_env::{
         InstalledComponent, apply_environment_patch, build_environment_diagnostics,
-        discover_profile_acp_with_diagnostics, execute_non_antigravity_action,
-        management_action_kind, management_program_names, parse_agent_env, probe_openclaw_gateway,
-        probe_profile_dependencies, project_agent_environment,
-        resolve_management_program_from_components,
+        build_openclaw_gateway_preflight_item, discover_profile_acp_with_diagnostics,
+        execute_non_antigravity_action, management_action_kind, management_program_names,
+        parse_agent_env, probe_openclaw_gateway, probe_profile_dependencies,
+        project_agent_environment, resolve_management_program_from_components,
+        start_openclaw_local_gateway,
     },
     native_preflight::{
         LEGACY_SHIM_REPAIR_DETAIL, PrimaryRuntimePreflightInput,
@@ -651,33 +652,7 @@ pub async fn preflight(
     }
     if agent_id.as_str() == "openclaw" && acp_ok {
         let gateway = probe_openclaw_gateway(dirs::home_dir().as_deref(), &env).await;
-        items.push(AgentPreflightItemView {
-            id: "openclaw.gateway".to_string(),
-            label: "OpenClaw Gateway".to_string(),
-            status: if gateway.reachable { "pass" } else { "warning" }.to_string(),
-            detail: if gateway.reachable {
-                format!("Gateway 已就绪 ({})", gateway.endpoint.display)
-            } else if gateway.endpoint.is_local {
-                format!(
-                    "OpenClaw CLI 已安装，但本地 Gateway ({}) 未在监听；请先运行 `openclaw gateway start`（或 `openclaw gateway run`）启动 Gateway，或在配置中设置 gateway.remote.url ({})",
-                    gateway.endpoint.display,
-                    gateway.error.as_deref().unwrap_or("connection refused")
-                )
-            } else {
-                format!(
-                    "OpenClaw CLI 已安装，但无法连接远程 Gateway ({})；请检查网络或 gateway.remote.url 配置 ({})",
-                    gateway.endpoint.display,
-                    gateway.error.as_deref().unwrap_or("connection refused")
-                )
-            },
-            version: None,
-            path: Some(gateway.endpoint.display),
-            source: None,
-            repairable: false,
-            update_available: false,
-            available_version: None,
-            update_group: None,
-        });
+        items.push(build_openclaw_gateway_preflight_item(gateway));
     }
     items.extend(dependency_items);
     items.extend(auth_mode_item);
@@ -924,6 +899,21 @@ async fn run_action_with_runtime(
             account_catalog_sync::ExplicitCatalogSyncAction::InvalidateOnly,
         )
         .await;
+        crate::host::events::current_host_events()
+            .emit("agent-management-snapshot-invalidated", ());
+        return Ok(AgentManagementActionReceipt {
+            agent_id,
+            action_id,
+            launched: true,
+        });
+    }
+
+    if agent_id.as_str() == "openclaw" && action_id == "start_gateway" {
+        let environment = read_agent_environment(pool, &agent_id).await?;
+        let program =
+            resolve_management_action_program(pool, &agent_id, action, &environment).await;
+        start_openclaw_local_gateway(dirs::home_dir().as_deref(), &environment, action, program)
+            .await?;
         crate::host::events::current_host_events()
             .emit("agent-management-snapshot-invalidated", ());
         return Ok(AgentManagementActionReceipt {

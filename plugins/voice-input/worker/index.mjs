@@ -437,6 +437,40 @@ export class VoiceInputEngine {
 
     let rawText = '';
     let resolvedProvider = protocol;
+    let usedActiveEngine = false;
+
+    const tryInstalledLocalModel = async () => {
+      if (!this.modelStore || !this.localRuntime || !effectiveWavBase64) return false;
+      const targetModelId = params.localModelId || cfg.localModelId;
+      const model =
+        this.modelStore.catalog?.find((m) => m.id === targetModelId) ||
+        getLocalSpeechModel(targetModelId);
+      if (!model) return false;
+      const modelPath = await this.modelStore.getInstalledPath(model);
+      if (!modelPath) return false;
+      const engineStatus = await this.localRuntime.getEngineStatus();
+      if (!engineStatus.installed) return false;
+      const parsedWav = parseWavBuffer(Buffer.from(effectiveWavBase64, 'base64'));
+      if (!parsedWav || !parsedWav.samples || parsedWav.samples.length === 0) return false;
+      usedActiveEngine = true;
+      const localRes = await this.localRuntime.transcribePcm({
+        modelPath,
+        modelId: model.id,
+        pcmFloat32: parsedWav.samples,
+        sampleRate: parsedWav.sampleRate,
+        language,
+        translateToEnglish: Boolean(translateToEnglish && model.supportsTranslation),
+        vocabulary: cfg.vocabulary,
+        acceleration: cfg.localAcceleration,
+        unloadTimeoutSec: cfg.localUnloadTimeoutSec,
+        signal: abortController.signal,
+      });
+      rawText = String(localRes?.text || '').trim();
+      const shortName = model.filename.replace(/\.gguf$/i, '');
+      resolvedProvider = `local-model:${shortName}${localRes?.backend ? ` (${localRes.backend})` : ''}`;
+      this.metrics.localModelTranscriptions += 1;
+      return true;
+    };
 
     try {
       if (protocol === 'local-model') {
@@ -447,7 +481,7 @@ export class VoiceInputEngine {
         if (!model) {
           throw makeVoiceError(
             'local-model-missing',
-            `未知的本地语音模型：${String(targetModelId)}，请在状态栏「本地模型」面板重新选择。`,
+            `未知的本地语音模型：${String(targetModelId)}，请在插件设置「本地离线语音模型」面板重新选择。`,
             'models',
             false,
           );
@@ -457,7 +491,7 @@ export class VoiceInputEngine {
         if (!modelPath) {
           throw makeVoiceError(
             'local-model-missing',
-            `尚未安装本地模型「${model.name}」，请在状态栏「本地模型」面板一键下载或导入本地文件。`,
+            `尚未安装本地模型「${model.name}」，请在插件设置「本地离线语音模型」面板一键下载或导入本地文件。`,
             'models',
             false,
           );
@@ -467,7 +501,7 @@ export class VoiceInputEngine {
         if (!engineStatus.installed) {
           throw makeVoiceError(
             'local-engine-missing',
-            '尚未安装本地语音推理引擎（transcribe.cpp），请在状态栏「本地模型」面板点击「安装推理引擎」。',
+            '尚未安装本地语音推理引擎（transcribe.cpp），请在插件设置「本地离线语音模型」面板点击「安装推理引擎」。',
             'models',
             false,
           );
@@ -492,6 +526,7 @@ export class VoiceInputEngine {
           );
         }
 
+        usedActiveEngine = true;
         const localRes = await this.localRuntime.transcribePcm({
           modelPath,
           modelId: model.id,
@@ -520,6 +555,7 @@ export class VoiceInputEngine {
               isLocalhostUrl(cfg.baseUrl)));
 
         if (canUseCloud) {
+          usedActiveEngine = true;
           let req;
           if (protocol === 'xai-stt') {
             req = buildXaiSttRequest({
@@ -598,19 +634,27 @@ export class VoiceInputEngine {
             false,
           );
         } else if (liveTranscript) {
+          usedActiveEngine = true;
           rawText = liveTranscript;
           resolvedProvider =
             protocol === 'hybrid' ? 'hybrid-browser-speech' : 'browser-speech';
           this.metrics.browserFallbackTranscriptions += 1;
         } else if (
+          protocol === 'hybrid' &&
+          !(silenceMeta && silenceMeta.hasSpeech === false) &&
+          (await tryInstalledLocalModel())
+        ) {
+          // Automatically used installed local offline GGUF model in hybrid mode
+        } else if (
           (protocol === 'browser-speech' || protocol === 'hybrid') &&
-          (wavBase64 || effectiveAudioBase64)
+          (effectiveWavBase64 || wavBase64)
         ) {
           const osText = await this.nativeOsTranscribeImpl(
-            wavBase64 || effectiveAudioBase64,
+            effectiveWavBase64 || wavBase64,
             language,
           );
           if (osText && osText.trim()) {
+            usedActiveEngine = true;
             rawText = osText.trim();
             resolvedProvider = 'os-speech';
             this.metrics.osSpeechTranscriptions += 1;
@@ -619,6 +663,14 @@ export class VoiceInputEngine {
       }
 
       if (!rawText) {
+        if (!usedActiveEngine && (protocol === 'hybrid' || protocol === 'browser-speech')) {
+          throw makeVoiceError(
+            'local-model-missing',
+            '未识别到语音：当前未配置云端 API 密钥，也未下载本地离线语音模型。请在「插件设置 → 语音输入 → 本地离线语音模型」一键下载模型，或配置云端 API 密钥。',
+            'models',
+            false,
+          );
+        }
         throw makeVoiceError(
           'no-speech',
           '未识别到有效语音内容，请检查麦克风或重试。',

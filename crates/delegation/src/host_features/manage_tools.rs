@@ -369,7 +369,7 @@ pub(super) async fn manage_bot_tool(
                 collaboration::require_workspace_supervisor(
                     pool,
                     caller_id,
-                    "update another bot or modify persona/agent/mode/model/thinking settings (修改其他 Bot 或变更人设/模型/思考程度配置)",
+                    "update another bot or modify persona/agent/mode/model/thinking settings",
                 )
                 .await?;
             }
@@ -606,7 +606,7 @@ pub(super) async fn manage_group_tool(
             let v1_allowed = collaboration::require_workspace_supervisor(
                 pool,
                 caller_id,
-                "create group spaces (创建群组)",
+                "create group spaces",
             )
             .await;
             match v1_allowed {

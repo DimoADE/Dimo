@@ -1215,6 +1215,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<CheckpointCompactionReport>(&mut decls);
     insert_declaration::<DatabaseMaintenanceStats>(&mut decls);
     insert_declaration::<DatabaseCompactResult>(&mut decls);
+    insert_declaration::<services::services::git_host::ProviderKind>(&mut decls);
     decls
 }
 

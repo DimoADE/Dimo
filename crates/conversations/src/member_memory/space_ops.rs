@@ -20,7 +20,7 @@ pub(super) fn build_memory_summary_card(
         if !global_items.is_empty() {
             sections.push(MemorySummarySection {
                 id: "global".to_string(),
-                title: "全局协作规范".to_string(),
+                title: "Global Collaboration Guidelines".to_string(),
                 items: global_items,
             });
         }
@@ -33,7 +33,7 @@ pub(super) fn build_memory_summary_card(
         if !private_items.is_empty() {
             sections.push(MemorySummarySection {
                 id: "private".to_string(),
-                title: "私聊偏好与约定".to_string(),
+                title: "Direct Chat Preferences & Conventions".to_string(),
                 items: private_items,
             });
         }
@@ -46,7 +46,7 @@ pub(super) fn build_memory_summary_card(
         if !thread_items.is_empty() {
             sections.push(MemorySummarySection {
                 id: "threads".to_string(),
-                title: "群组专项经验".to_string(),
+                title: "Group-Specific Notes".to_string(),
                 items: thread_items,
             });
         }
@@ -55,7 +55,7 @@ pub(super) fn build_memory_summary_card(
         if !group_items.is_empty() {
             sections.push(MemorySummarySection {
                 id: "group".to_string(),
-                title: "本群共享共识与规范".to_string(),
+                title: "Shared Group Conventions".to_string(),
                 items: group_items,
             });
         }
@@ -64,7 +64,7 @@ pub(super) fn build_memory_summary_card(
     if !activity.is_empty() {
         sections.push(MemorySummarySection {
             id: "activity".to_string(),
-            title: "近期关键动态".to_string(),
+            title: "Recent Key Activity".to_string(),
             items: activity.iter().take(3).map(|a| a.summary.clone()).collect(),
         });
     }
@@ -78,7 +78,7 @@ pub(super) fn build_memory_summary_card(
     if !index_items.is_empty() {
         sections.push(MemorySummarySection {
             id: "index".to_string(),
-            title: "主题与收藏知识索引".to_string(),
+            title: "Topics & Collection Index".to_string(),
             items: index_items,
         });
     }
@@ -357,7 +357,7 @@ pub async fn ask_space_memory(
         });
         let view = view_space_memory(pool, space_id, explicit_member_id).await?;
         return Ok(MemoryAskResponse {
-            reply: format!("已记住：{}", fact.content),
+            reply: format!("Remembered: {}", fact.content),
             changes,
             matched_facts: vec![fact],
             view,
@@ -413,29 +413,50 @@ pub async fn ask_space_memory(
             });
             let view = view_space_memory(pool, space_id, explicit_member_id).await?;
             return Ok(MemoryAskResponse {
-                reply: format!("已移除记忆 #{}：{}", target_fact.id, target_fact.content),
+                reply: format!("Removed memory #{}: {}", target_fact.id, target_fact.content),
                 changes,
                 matched_facts: Vec::new(),
                 view,
             });
         }
         return Ok(MemoryAskResponse {
-            reply: format!("未找到与「{raw_target}」匹配的记忆条目，未执行删除。"),
+            reply: format!(
+                "No memory entry matching \"{raw_target}\" was found; nothing was deleted."
+            ),
             changes,
             matched_facts: Vec::new(),
             view: current_view,
         });
     }
 
-    // 3. Check for REPLACE / EDIT instruction ("把 #1 改成 ...", "把 xxx 改成 yyy")
-    if let Some(rest) = trimmed.strip_prefix("把")
-        && let Some((left, right)) = rest
-            .split_once("改成：")
-            .or_else(|| rest.split_once("改成:"))
-            .or_else(|| rest.split_once("改成"))
-            .or_else(|| rest.split_once("替换为"))
-            .or_else(|| rest.split_once("修改为"))
-    {
+    // 3. Check for REPLACE / EDIT instruction ("把 #1 改成 ...", "update #1 to ...", "replace ... with ...")
+    let replace_pair = trimmed
+        .strip_prefix("把")
+        .and_then(|rest| {
+            rest.split_once("改成：")
+                .or_else(|| rest.split_once("改成:"))
+                .or_else(|| rest.split_once("改成"))
+                .or_else(|| rest.split_once("替换为"))
+                .or_else(|| rest.split_once("修改为"))
+        })
+        .or_else(|| {
+            if lower.starts_with("update ") {
+                let rest = &trimmed[7..];
+                let rest_lower = &lower[7..];
+                rest_lower
+                    .find(" to ")
+                    .map(|idx| (&rest[..idx], &rest[idx + 4..]))
+            } else if lower.starts_with("replace ") {
+                let rest = &trimmed[8..];
+                let rest_lower = &lower[8..];
+                rest_lower
+                    .find(" with ")
+                    .map(|idx| (&rest[..idx], &rest[idx + 6..]))
+            } else {
+                None
+            }
+        });
+    if let Some((left, right)) = replace_pair {
         let left = left.trim();
         let right = right.trim();
         if !left.is_empty() && !right.is_empty() {
@@ -466,14 +487,16 @@ pub async fn ask_space_memory(
                 });
                 let view = view_space_memory(pool, space_id, explicit_member_id).await?;
                 return Ok(MemoryAskResponse {
-                    reply: format!("已将记忆 #{} 更新为：{}", updated.id, updated.content),
+                    reply: format!("Updated memory #{} to: {}", updated.id, updated.content),
                     changes,
                     matched_facts: vec![updated],
                     view,
                 });
             }
             return Ok(MemoryAskResponse {
-                reply: format!("未找到与「{left}」匹配的记忆条目，无法修改。"),
+                reply: format!(
+                    "No memory entry matching \"{left}\" was found; nothing was updated."
+                ),
                 changes,
                 matched_facts: Vec::new(),
                 view: current_view,
@@ -515,10 +538,11 @@ pub async fn ask_space_memory(
 
     let reply = if matched_facts.is_empty() && matched_topics.is_empty() {
         if view.facts.is_empty() && view.topics.is_empty() {
-            "当前空间还没有记录任何长期记忆。你可以输入「记住：…」直接添加规则。".to_string()
+            "No long-term memory entries recorded in this space yet. Type \"remember: ...\" to add one."
+                .to_string()
         } else {
             format!(
-                "未找到与「{}」直接匹配的记忆（当前共有 {} 条核心记忆、{} 个主题文档）。你可以输入「记住：…」新增，或输入「把 #ID 改成 …」修改。",
+                "No memory entries directly matched \"{}\" ({} core facts, {} topic documents). Type \"remember: ...\" to add one or \"update #ID to ...\" to edit.",
                 trimmed,
                 view.facts.len(),
                 view.topics.len()
@@ -533,7 +557,7 @@ pub async fn ask_space_memory(
                 .collect::<Vec<_>>()
                 .join("\n");
             parts.push(format!(
-                "找到 {} 条相关记忆：\n{}",
+                "Found {} matching memory entries:\n{}",
                 matched_facts.len(),
                 bullets
             ));
@@ -544,7 +568,7 @@ pub async fn ask_space_memory(
                 .map(|t| format!("• [[topic:{}]] — {}", t.topic, t.summary))
                 .collect::<Vec<_>>()
                 .join("\n");
-            parts.push(format!("关联主题文档：\n{t_bullets}"));
+            parts.push(format!("Related topic documents:\n{t_bullets}"));
         }
         parts.join("\n\n")
     };

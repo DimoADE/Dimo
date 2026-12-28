@@ -419,9 +419,10 @@ pub(in super::super) async fn build_environment_diagnostics(
                 format!("LISTENING · {}", gateway.endpoint.display)
             } else {
                 format!(
-                    "NOT LISTENING · {} · {} (CLI readiness is separate from gateway service)",
+                    "NOT LISTENING · {} · {} (CLI readiness is separate from gateway service; troubleshooting: {})",
                     gateway.endpoint.display,
-                    gateway.error.as_deref().unwrap_or("connection refused")
+                    gateway.error.as_deref().unwrap_or("connection refused"),
+                    OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
                 )
             },
             if gateway.reachable {

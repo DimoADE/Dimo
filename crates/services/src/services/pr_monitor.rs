@@ -4,6 +4,7 @@ use db::{
     DBService,
     models::{
         merge::{Merge, MergeStatus, PrMerge},
+        repo::Repo,
         task::{Task, TaskStatus},
         workspace::{Workspace, WorkspaceError},
     },
@@ -90,7 +91,13 @@ impl<C: ContainerService + Send + Sync + 'static> PrMonitorService<C> {
 
     /// Check the status of a specific PR
     async fn check_pr_status(&self, pr_merge: &PrMerge) -> Result<(), PrMonitorError> {
-        let git_host = git_host::GitHostService::from_url(&pr_merge.pr_info.url)?;
+        let repo = Repo::find_by_id(self.db.reader().as_pool(), pr_merge.repo_id).await?;
+        let git_host = match repo.as_ref() {
+            Some(repo) => {
+                git_host::GitHostService::from_url_with_repo(&pr_merge.pr_info.url, &repo.path)?
+            }
+            None => git_host::GitHostService::from_url(&pr_merge.pr_info.url)?,
+        };
         let pr_status = git_host.get_pr_status(&pr_merge.pr_info.url).await?;
 
         debug!(

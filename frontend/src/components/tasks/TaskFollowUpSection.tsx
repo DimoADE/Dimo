@@ -141,7 +141,26 @@ interface TaskFollowUpSectionProps {
   >;
 }
 
-export function TaskFollowUpSection({
+export function TaskFollowUpSection(props: TaskFollowUpSectionProps) {
+  const needsActiveWorktree =
+    props.sessionState.isNewSessionMode ||
+    (!props.session?.workspace_id && !props.workspaceId);
+
+  if (needsActiveWorktree) {
+    return <UnboundTaskFollowUpSection {...props} />;
+  }
+
+  return <TaskFollowUpSectionInner {...props} activeWorktreeId={null} />;
+}
+
+function UnboundTaskFollowUpSection(props: TaskFollowUpSectionProps) {
+  const activeWorktreeId = useOptionalWorktree()?.activeWorktreeId ?? null;
+  return (
+    <TaskFollowUpSectionInner {...props} activeWorktreeId={activeWorktreeId} />
+  );
+}
+
+function TaskFollowUpSectionInner({
   taskId,
   session,
   isSessionLoading = false,
@@ -151,7 +170,8 @@ export function TaskFollowUpSection({
   onSessionCreated,
   onSessionSelected,
   sessionState,
-}: TaskFollowUpSectionProps) {
+  activeWorktreeId,
+}: TaskFollowUpSectionProps & { activeWorktreeId: string | null }) {
   const { t } = useTranslation('app');
   const isEditorAreaVisible = useLayoutStore(
     (state) => state.isEditorAreaVisible
@@ -160,7 +180,6 @@ export function TaskFollowUpSection({
     widthMode,
     isEditorAreaVisible
   );
-  const activeWorktreeId = useOptionalWorktree()?.activeWorktreeId ?? null;
   const { workspaceId: routeWorkspaceId } = useParams<{
     workspaceId?: string;
   }>();

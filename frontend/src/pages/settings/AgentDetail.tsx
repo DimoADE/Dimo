@@ -5,6 +5,7 @@ import {
   KeyRound,
   Loader2,
   Minus,
+  Play,
   RefreshCw,
   Stethoscope,
   Trash2,
@@ -15,6 +16,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   AgentDiagnosticView,
+  AgentManagementActionsView,
   AgentManagementView,
   AgentPreflightItemView,
   AgentPreflightView,
@@ -55,11 +57,16 @@ import { presentPreflightItems } from './agentPreflightSnapshot';
 import { AgentSectionHeading } from './SettingsSection';
 
 const OPERATION_DIAGNOSTICS_KEY = 'dimo:operation-diagnostics';
+const OPENCLAW_GATEWAY_TROUBLESHOOTING_URL =
+  'https://docs.openclaw.ai/gateway/troubleshooting';
 
 type AgentDetailProps = {
   agent: AgentManagementView;
   operation: AgentOperationState | null;
   preflight: AgentPreflightView | null;
+  actions?: AgentManagementActionsView | null;
+  actionRunning?: string | null;
+  onRunManagementAction?: (actionId: string) => void;
   authentication?: ReactNode;
   instanceSwitcher?: ReactNode;
   authenticationOverride?: AgentManagementView['authentication'];
@@ -96,6 +103,9 @@ export function AgentDetail({
   agent,
   operation,
   preflight,
+  actions = null,
+  actionRunning = null,
+  onRunManagementAction,
   authentication,
   instanceSwitcher,
   authenticationOverride,
@@ -157,6 +167,23 @@ export function AgentDetail({
     agent.agent_id === 'kiro' && primaryPreflightItem?.status === 'fail'
       ? 'https://kiro.dev/docs/getting-started/installation/'
       : null;
+  const openclawGatewayItem =
+    agent.agent_id === 'openclaw'
+      ? items.find((item) => item.id === 'openclaw.gateway')
+      : undefined;
+  const openclawGatewayUnreachable =
+    openclawGatewayItem != null && openclawGatewayItem.status !== 'pass';
+  const openclawStartGatewayAction =
+    openclawGatewayUnreachable && openclawGatewayItem.repairable
+      ? actions?.actions.find((action) => action.id === 'start_gateway')
+      : undefined;
+  const showOpenclawStartGateway = Boolean(
+    openclawGatewayUnreachable &&
+      openclawGatewayItem.repairable &&
+      onRunManagementAction &&
+      (openclawStartGatewayAction == null ||
+        openclawStartGatewayAction.available)
+  );
   const [customVersion, setCustomVersion] = useState('');
   const [installPopoverStep, setInstallPopoverStep] = useState<
     'menu' | 'custom_version' | null
@@ -543,6 +570,57 @@ export function AgentDetail({
                 >
                   <Wrench aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />
                   {t('agents.repairInstallation')}
+                </Button>
+              ) : null}
+              {showOpenclawStartGateway ? (
+                <Button
+                  key="openclaw-start-gateway"
+                  size="sm"
+                  variant="outline"
+                  className="h-8"
+                  disabled={busy || agent.retired || actionRunning !== null}
+                  onClick={() => onRunManagementAction?.('start_gateway')}
+                >
+                  {actionRunning === 'start_gateway' ? (
+                    <Loader2
+                      aria-hidden="true"
+                      className="mr-1.5 h-3.5 w-3.5 animate-spin"
+                    />
+                  ) : (
+                    <Play
+                      aria-hidden="true"
+                      className="mr-1.5 h-3.5 w-3.5"
+                    />
+                  )}
+                  {t(
+                    openclawStartGatewayAction?.label_key ??
+                      'agents.managementAction.openclaw.start_gateway.label',
+                    {
+                      defaultValue:
+                        openclawStartGatewayAction?.label ?? '启动 Gateway',
+                    }
+                  )}
+                </Button>
+              ) : null}
+              {openclawGatewayUnreachable ? (
+                <Button
+                  key="openclaw-gateway-troubleshooting"
+                  size="sm"
+                  variant="outline"
+                  className="h-8"
+                  onClick={() =>
+                    window.open(
+                      OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
+                      '_blank',
+                      'noopener,noreferrer'
+                    )
+                  }
+                >
+                  <ExternalLink
+                    aria-hidden="true"
+                    className="mr-1.5 h-3.5 w-3.5"
+                  />
+                  {t('agents.openclawGatewayTroubleshooting', '排查指南')}
                 </Button>
               ) : null}
               {externalInstallUrl ? (

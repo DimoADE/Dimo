@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { act, render, screen } from '@testing-library/react';
 import type { CSSProperties } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -234,5 +235,72 @@ describe('useFloatingComposerInset', () => {
     expect(
       stage.style.getPropertyValue('--conv-floating-composer-height')
     ).toBe('181px');
+  });
+
+  it('writes the CSS variable directly to stageRef without triggering host re-renders on composer resize', () => {
+    const renderSpy = vi.fn();
+    const onInsetChange = vi.fn();
+    const observedHeights: string[] = [];
+
+    function StageRefHarness({ enabled }: { enabled: boolean }) {
+      renderSpy();
+      const stageRef = useRef<HTMLDivElement | null>(null);
+      const { dockRef } = useFloatingComposerInset({
+        enabled,
+        stageRef,
+        onInsetChange: (next) => {
+          observedHeights.push(
+            stageRef.current?.style.getPropertyValue(
+              '--conv-floating-composer-height'
+            ) ?? ''
+          );
+          onInsetChange(next);
+        },
+      });
+      return (
+        <div ref={stageRef} data-testid="stage">
+          <div ref={dockRef} data-testid="dock" />
+        </div>
+      );
+    }
+
+    render(<StageRefHarness enabled={true} />);
+    const stage = screen.getByTestId('stage');
+    const dock = screen.getByTestId('dock');
+
+    // Ref-based dock attachment must not trigger an extra host re-render on mount.
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+
+    renderSpy.mockClear();
+    onInsetChange.mockClear();
+    observedHeights.length = 0;
+
+    let offsetHeight = 148;
+    Object.defineProperty(dock, 'offsetHeight', {
+      configurable: true,
+      get: () => offsetHeight,
+    });
+
+    act(() => {
+      resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+    });
+
+    expect(
+      stage.style.getPropertyValue('--conv-floating-composer-height')
+    ).toBe('148px');
+    expect(observedHeights).toEqual(['148px']);
+    expect(onInsetChange).toHaveBeenCalledWith(148);
+    expect(renderSpy).not.toHaveBeenCalled();
+
+    offsetHeight = 204;
+    act(() => {
+      resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+    });
+
+    expect(
+      stage.style.getPropertyValue('--conv-floating-composer-height')
+    ).toBe('204px');
+    expect(observedHeights).toEqual(['148px', '204px']);
+    expect(renderSpy).not.toHaveBeenCalled();
   });
 });

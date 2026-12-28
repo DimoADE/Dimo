@@ -166,7 +166,7 @@ pub(super) async fn workspace_pr_comments(
     let remote = git
         .resolve_remote_for_branch(&repo.path, &workspace_repo.target_branch)
         .map_err(internal_error)?;
-    let git_host = match GitHostService::from_url(&remote.url) {
+    let git_host = match GitHostService::from_url_with_repo(&remote.url, &repo.path) {
         Ok(host) => host,
         Err(GitHostError::CliNotInstalled { provider }) => {
             return serialize(PrCommentsResult {

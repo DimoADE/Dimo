@@ -798,3 +798,169 @@ describe('liveText overlay ordering and suffix deduplication', () => {
     ]);
   });
 });
+
+describe('optimistic-to-persisted React/virtualizer key stability (Issue #150)', () => {
+  it('keeps user and primary assistant turn keys identical across optimistic, live row_ops, streaming deltas, settled upsert, and detail reload', () => {
+    let state = conversationStoreReducer(emptyConversationStoreState, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: emptyDetail([], 0n),
+    });
+
+    // Stage 1: Optimistic user turn + synthesized pending assistant bubble
+    state = conversationStoreReducer(state, {
+      type: 'optimistic_turn',
+      conversationId: CONVERSATION_ID,
+      turn: messageTurn('opt-stable-1', 'user', [
+        { type: 'text', text: 'Explain Pi streaming' },
+      ]),
+    });
+
+    const stage1 = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(stage1).toHaveLength(2);
+    const stage1UserKey = stage1[0]!.key;
+    const stage1AssistantKey = stage1[1]!.key;
+    expect(stage1UserKey).toBe('optimistic-opt-stable-1');
+    expect(stage1AssistantKey).toBe('conversation-opt-stable-1:assistant');
+
+    // Stage 2a: Server persists user row (reconciles optimistic turn)
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: {
+        conversation_id: CONVERSATION_ID,
+        last_sequence: 1n,
+        ops: [
+          {
+            op: 'upsert',
+            row: timelineRow('turn-server-99:user', 1n, {
+              kind: 'message_turn',
+              phase: 'streaming',
+              turn: messageTurn('turn-server-99:user', 'user', [
+                { type: 'text', text: 'Explain Pi streaming' },
+              ]),
+            }),
+          },
+        ],
+        session_modes: null,
+        session_config_options: null,
+      },
+    });
+
+    const stage2a = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(stage2a).toHaveLength(2);
+    expect(stage2a[0]!.key).toBe(stage1UserKey);
+    expect(stage2a[1]!.key).toBe(stage1AssistantKey);
+
+    // Stage 2b: Server streams first live text overlay before assistant row upsert
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: {
+        conversation_id: CONVERSATION_ID,
+        last_sequence: 2n,
+        ops: [
+          {
+            op: 'append_text',
+            row_id: 'turn-server-99:assistant',
+            revision: 2n,
+            stream: 'reasoning',
+            delta: 'Thinking...',
+          },
+        ],
+        session_modes: null,
+        session_config_options: null,
+      },
+    });
+
+    const stage2b = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(stage2b).toHaveLength(2);
+    expect(stage2b[0]!.key).toBe(stage1UserKey);
+    expect(stage2b[1]!.key).toBe(stage1AssistantKey);
+
+    // Stage 3: Server upserts streaming/settled user + assistant rows
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: {
+        conversation_id: CONVERSATION_ID,
+        last_sequence: 4n,
+        ops: [
+          {
+            op: 'upsert',
+            row: timelineRow('turn-server-99:user', 3n, {
+              kind: 'message_turn',
+              phase: 'settled',
+              turn: messageTurn('turn-server-99:user', 'user', [
+                { type: 'text', text: 'Explain Pi streaming' },
+              ]),
+            }),
+          },
+          {
+            op: 'upsert',
+            row: timelineRow('turn-server-99:assistant', 4n, {
+              kind: 'message_turn',
+              phase: 'settled',
+              turn: messageTurn('turn-server-99:assistant', 'assistant', [
+                { type: 'thinking', text: 'Thinking...' },
+                { type: 'text', text: 'Here is how it streams.' },
+              ]),
+            }),
+          },
+        ],
+        session_modes: null,
+        session_config_options: null,
+      },
+    });
+
+    const stage3 = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(stage3).toHaveLength(2);
+    expect(stage3[0]!.key).toBe(stage1UserKey);
+    expect(stage3[1]!.key).toBe(stage1AssistantKey);
+
+    // Stage 4: Full detail reload preserves stable keys without leaking onto other turns
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: emptyDetail(
+        [
+          timelineRow('turn-server-99:user', 3n, {
+            kind: 'message_turn',
+            phase: 'settled',
+            turn: messageTurn('turn-server-99:user', 'user', [
+              { type: 'text', text: 'Explain Pi streaming' },
+            ]),
+          }),
+          timelineRow('turn-server-99:assistant', 4n, {
+            kind: 'message_turn',
+            phase: 'settled',
+            turn: messageTurn('turn-server-99:assistant', 'assistant', [
+              { type: 'thinking', text: 'Thinking...' },
+              { type: 'text', text: 'Here is how it streams.' },
+            ]),
+          }),
+          timelineRow('turn-other-100:user', 5n, {
+            kind: 'message_turn',
+            phase: 'settled',
+            turn: messageTurn('turn-other-100:user', 'user', [
+              { type: 'text', text: 'Explain Pi streaming' },
+            ]),
+          }),
+          timelineRow('turn-other-100:assistant', 6n, {
+            kind: 'message_turn',
+            phase: 'settled',
+            turn: messageTurn('turn-other-100:assistant', 'assistant', [
+              { type: 'text', text: 'Second reply' },
+            ]),
+          }),
+        ],
+        6n
+      ),
+    });
+
+    const stage4 = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(stage4.map((t) => t.key)).toEqual([
+      stage1UserKey,
+      stage1AssistantKey,
+      'conversation-turn-other-100:user',
+      'conversation-turn-other-100:assistant',
+    ]);
+  });
+});

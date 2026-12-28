@@ -137,7 +137,7 @@ pub use relation::{
 pub use runtime_events::{
     ConversationAgentEventRecorder, RecordedConversationBatch, RecordedConversationCompletion,
     RuntimeEventRecordError, flush_conversation_persistence, start_agent_event_persistence,
-    start_agent_event_persistence_with_observer,
+    start_agent_event_persistence_with_handlers, start_agent_event_persistence_with_observer,
 };
 pub use scoped_control::{
     ScopedConversationControl, ScopedConversationControlError, ScopedConversationWait,

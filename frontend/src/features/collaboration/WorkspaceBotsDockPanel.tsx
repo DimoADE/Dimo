@@ -1350,7 +1350,6 @@ export default function WorkspaceBotsDockPanel() {
       countsByBotId={countsByBotId}
       createBotOpen={createBotOpen}
       createGroupOpen={createGroupOpen}
-      creatingContactGroup={dockFolders.creatingFolder}
       deleteBotTarget={deleteBotTarget}
       deleteGroupMutation={deleteGroupMutation}
       deleteGroupTarget={deleteGroupTarget}
@@ -1361,7 +1360,6 @@ export default function WorkspaceBotsDockPanel() {
       groupSessionsById={groupSessionsById}
       groups={groups}
       handleConfirmBatchDelete={handleConfirmBatchDelete}
-      handleCreateContactGroup={dockFolders.createFolder}
       handleDeleteChildSession={handleDeleteChildSession}
       handleGroupDropBot={handleGroupDropBot}
       handleInlineRenameKeyDown={handleInlineRenameKeyDown}
@@ -1407,7 +1405,6 @@ export default function WorkspaceBotsDockPanel() {
       setContextMenu={setContextMenu}
       setCreateBotOpen={setCreateBotOpen}
       setCreateGroupOpen={setCreateGroupOpen}
-      setCreatingContactGroup={dockFolders.setCreatingFolder}
       setDeleteBotTarget={setDeleteBotTarget}
       setDeleteGroupTarget={setDeleteGroupTarget}
       setGroupDropTargetId={setGroupDropTargetId}

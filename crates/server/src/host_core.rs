@@ -356,7 +356,6 @@ pub(crate) fn host_application_core_with_outbox_policy(
         delegation_broker,
         prompt_enhancement: Arc::new(tokio::sync::Mutex::new(None)),
         rate_limit_recovery: rate_limit_recovery.clone(),
-        side_chats: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         allow_loopback_outbox,
         bots,
     });

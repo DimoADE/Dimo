@@ -1,5 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import type { DockviewApi } from 'dockview-react';
 import { GROUP_IDS, PANEL_IDS, useLayoutStore } from '@/stores/useLayoutStore';
 import { terminalShelfGroupId } from '@/lib/terminalShelf';
 import {
@@ -46,6 +47,16 @@ interface SessionAndGeneralPanelDeps {
   toggleBotsPanel: () => void;
 }
 
+function removeUnboundSessionPlaceholder(dockviewApi: DockviewApi): void {
+  const placeholder = dockviewApi.getPanel(PANEL_IDS.AI_CHAT);
+  if (!placeholder) return;
+  try {
+    dockviewApi.removePanel(placeholder);
+  } catch {
+    // Ignore placeholder cleanup failures during layout transitions.
+  }
+}
+
 export function useSessionAndGeneralPanelActions(
   core: DockviewCore,
   deps: SessionAndGeneralPanelDeps
@@ -53,6 +64,7 @@ export function useSessionAndGeneralPanelActions(
   const queryClient = useQueryClient();
   const {
     apiRef,
+    dockviewEpoch,
     sidebarApiRef,
     workspaceSidebarControllerRef,
     preferredEditorGroupIdRef,
@@ -185,6 +197,11 @@ export function useSessionAndGeneralPanelActions(
     ]
   );
 
+  const pendingSessionTabRef = useRef<{
+    options: OpenSessionTabOptions;
+    projectKey: string;
+  } | null>(null);
+
   const openSessionTab = useCallback(
     (options: OpenSessionTabOptions) => {
       if (!options.sessionId || !options.workspaceId) return;
@@ -196,6 +213,7 @@ export function useSessionAndGeneralPanelActions(
       }
       const canvasController = getCanvasWorkspaceController();
       if (canvasController) {
+        pendingSessionTabRef.current = null;
         canvasController.openOrFocusSession({
           sessionId: options.sessionId,
           expanded: true,
@@ -203,7 +221,14 @@ export function useSessionAndGeneralPanelActions(
         return;
       }
       const dockviewApi = apiRef.current;
-      if (!dockviewApi) return;
+      if (!dockviewApi) {
+        pendingSessionTabRef.current = {
+          options,
+          projectKey: useLayoutStore.getState().currentProjectKey,
+        };
+        return;
+      }
+      pendingSessionTabRef.current = null;
 
       const activate = options.activate ?? true;
       const panelId = sessionPanelId(options.sessionId);
@@ -260,6 +285,7 @@ export function useSessionAndGeneralPanelActions(
         if (activate) {
           activatePanelWithoutDetaching(existingPanel, dockviewApi);
         }
+        removeUnboundSessionPlaceholder(dockviewApi);
         syncWorkspaceOpenSessionIdsFromDockview(dockviewApi);
         return;
       }
@@ -382,6 +408,7 @@ export function useSessionAndGeneralPanelActions(
           }
         }
       }
+      removeUnboundSessionPlaceholder(dockviewApi);
 
       if (activate) {
         panel.api.setActive();
@@ -399,6 +426,17 @@ export function useSessionAndGeneralPanelActions(
       queryClient,
     ]
   );
+
+  useEffect(() => {
+    const pending = pendingSessionTabRef.current;
+    if (!pending) return;
+    if (!apiRef.current && !getCanvasWorkspaceController()) return;
+    pendingSessionTabRef.current = null;
+    if (useLayoutStore.getState().currentProjectKey !== pending.projectKey) {
+      return;
+    }
+    openSessionTab(pending.options);
+  }, [apiRef, dockviewEpoch, openSessionTab]);
 
   const isPanelOpen = useCallback(
     (panelId: string) => {

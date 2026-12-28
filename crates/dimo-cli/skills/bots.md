@@ -39,6 +39,7 @@ Always pass `--json` for structured output. Coordinator-only commands return exi
 | Command | Flags & Notes |
 | :--- | :--- |
 | `dimo bot list` / `dimo bot get <bot_id>` | List or inspect Bot v2 records via `HostCommandRegistry`. |
+| `dimo bot notify --message <text\|@file> [--title <t>] [--level info\|success\|warning\|error] [--group <gid>] [--bot <id>] [--respect-focus]` | Send an active desktop notification to the user (auto-infers Bot/Group room from session context). Bot replies are silent by default; call only when user attention is genuinely needed. |
 | `dimo bot create --name <n> [--agent <a>] [--model <m>] [--persona <text\|@file>]` | Create a Bot record. |
 | `dimo bot update <bot_id> [--name <n>] [--agent <a>] [--model <m>] [--status active\|paused\|archived]` | Update a Bot record. |
 | `dimo group list` / `dimo group get <group_id>` / `dimo group create --name <n>` / `dimo group update <group_id> [--name <n>]` | Manage multi-Bot GroupSpaces. |
@@ -46,6 +47,7 @@ Always pass `--json` for structured output. Coordinator-only commands return exi
 
 ## Common Pitfalls
 - Never pass plaintext API keys or passwords into `bot memory write`; SecretScanner rejects and redacts them.
+- Call `dimo bot notify` sparingly (completed background work, actionable blockers, or explicit user reminders)—not on routine replies.
 - Always pass `--version <n>` on `dimo item update`. Exit code `5` means another update won the race—re-read and retry.
 - Prefer `--prompt @brief.md` on Windows for multiline Worker briefs containing quotes or `%VAR%`.
 - Use `dimo status --json`, `dimo search <query> --json`, `dimo ask ...`, `dimo agent-context --json`, and `dimo skills installed --json` for runtime diagnostics, history lookup, structured user clarification, and skill discovery.

@@ -102,11 +102,39 @@ describe('fileTreeChangeStream', () => {
     expect(workspace).toHaveBeenCalledTimes(1);
   });
 
-  it('normalizes separators and trailing slashes', async () => {
+  it('normalizes separators, Windows extended prefixes, and trailing slashes', async () => {
     const { normalizeWatchedPath } = await loadStream();
 
     expect(normalizeWatchedPath('/workspace/')).toBe('/workspace');
     expect(normalizeWatchedPath('C:\\work\\repo\\')).toBe('C:/work/repo');
+    expect(normalizeWatchedPath('\\\\?\\C:\\work\\repo\\')).toBe(
+      'C:/work/repo'
+    );
+  });
+
+  it('delivers updates when the host reports a canonicalized symlink or Windows extended root path', async () => {
+    transport.backendCall.mockResolvedValue({
+      root_path: '/private/var/workspace',
+    });
+    const { subscribeFileTreeChanges } = await loadStream();
+    const handler = vi.fn();
+
+    const stop = subscribeFileTreeChanges('/var/workspace', handler);
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(transport.backendCall).toHaveBeenCalledWith(
+        'subscribe_file_tree_stream',
+        { rootPath: '/var/workspace' }
+      )
+    );
+
+    delivered[0]({
+      root_path: '/private/var/workspace',
+      added_paths: ['demo.txt'],
+    });
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    stop();
   });
 
   it('resubscribes after every consumer of a root has gone', async () => {

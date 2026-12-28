@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   type Context,
   type ReactNode,
 } from 'react';
@@ -19,15 +20,28 @@ export interface WorktreeState {
   setActiveWorktree: (worktreeId: string | null, taskId: string | null) => void;
 }
 
+export interface WorktreeActions {
+  getActiveWorktreeId: () => string | null;
+  setActiveWorktree: (worktreeId: string | null, taskId: string | null) => void;
+}
+
 const GLOBAL_WORKTREE_CONTEXT_KEY = '__DIMO_WORKTREE_CONTEXT__' as const;
+const GLOBAL_WORKTREE_ACTIONS_CONTEXT_KEY =
+  '__DIMO_WORKTREE_ACTIONS_CONTEXT__' as const;
 const globalWorktreeScope = globalThis as typeof globalThis & {
   [GLOBAL_WORKTREE_CONTEXT_KEY]?: Context<WorktreeState | null>;
+  [GLOBAL_WORKTREE_ACTIONS_CONTEXT_KEY]?: Context<WorktreeActions | null>;
 };
 
 const WorktreeContext: Context<WorktreeState | null> =
   globalWorktreeScope[GLOBAL_WORKTREE_CONTEXT_KEY] ??
   (globalWorktreeScope[GLOBAL_WORKTREE_CONTEXT_KEY] =
     createContext<WorktreeState | null>(null));
+
+const WorktreeActionsContext: Context<WorktreeActions | null> =
+  globalWorktreeScope[GLOBAL_WORKTREE_ACTIONS_CONTEXT_KEY] ??
+  (globalWorktreeScope[GLOBAL_WORKTREE_ACTIONS_CONTEXT_KEY] =
+    createContext<WorktreeActions | null>(null));
 
 export function WorktreeProvider({ children }: { children: ReactNode }) {
   const { workspaceId } = useParams<{ workspaceId?: string }>();
@@ -52,6 +66,8 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
 
   const activeWorktreeId = currentWorktreeState.activeWorktreeId;
   const activeTaskId = currentWorktreeState.activeTaskId;
+  const activeWorktreeIdRef = useRef<string | null>(activeWorktreeId);
+  activeWorktreeIdRef.current = activeWorktreeId;
 
   useEffect(() => {
     setWorktreeState((current) =>
@@ -75,21 +91,41 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
 
   const setActiveWorktree = useCallback(
     (worktreeId: string | null, taskId: string | null) => {
-      setWorktreeState((current) => ({
-        ...current,
-        activeWorktreeId: worktreeId,
-        activeTaskId: taskId,
-      }));
+      setWorktreeState((current) =>
+        current.activeWorktreeId === worktreeId &&
+        current.activeTaskId === taskId
+          ? current
+          : {
+              ...current,
+              activeWorktreeId: worktreeId,
+              activeTaskId: taskId,
+            }
+      );
     },
     []
   );
 
+  const getActiveWorktreeId = useCallback(
+    () => activeWorktreeIdRef.current,
+    []
+  );
+
+  const actionsValue = useMemo<WorktreeActions>(
+    () => ({ getActiveWorktreeId, setActiveWorktree }),
+    [getActiveWorktreeId, setActiveWorktree]
+  );
+
+  const stateValue = useMemo<WorktreeState>(
+    () => ({ activeWorktreeId, activeTaskId, setActiveWorktree }),
+    [activeWorktreeId, activeTaskId, setActiveWorktree]
+  );
+
   return (
-    <WorktreeContext.Provider
-      value={{ activeWorktreeId, activeTaskId, setActiveWorktree }}
-    >
-      {children}
-    </WorktreeContext.Provider>
+    <WorktreeActionsContext.Provider value={actionsValue}>
+      <WorktreeContext.Provider value={stateValue}>
+        {children}
+      </WorktreeContext.Provider>
+    </WorktreeActionsContext.Provider>
   );
 }
 
@@ -101,4 +137,8 @@ export function useWorktree(): WorktreeState {
 
 export function useOptionalWorktree(): WorktreeState | null {
   return useContext(WorktreeContext);
+}
+
+export function useOptionalWorktreeActions(): WorktreeActions | null {
+  return useContext(WorktreeActionsContext);
 }

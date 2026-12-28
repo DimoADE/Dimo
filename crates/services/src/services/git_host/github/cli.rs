@@ -385,11 +385,20 @@ impl GhCli {
         Ok(())
     }
 
-    /// List open issues for a GitHub repository.
+    /// List issues for a GitHub repository.
     pub fn list_issues(
         &self,
         owner: &str,
         repo: &str,
+        state: &str,
+    ) -> Result<Vec<GitHubIssueInfo>, GhCliError> {
+        self.list_issues_for_repo(&format!("{owner}/{repo}"), state)
+    }
+
+    /// List issues for a GitHub repository spec (`owner/repo` or `hostname/owner/repo`).
+    pub fn list_issues_for_repo(
+        &self,
+        repo_spec: &str,
         state: &str,
     ) -> Result<Vec<GitHubIssueInfo>, GhCliError> {
         let raw = self.run(
@@ -397,7 +406,7 @@ impl GhCli {
                 "issue",
                 "list",
                 "--repo",
-                &format!("{owner}/{repo}"),
+                repo_spec,
                 "--state",
                 state,
                 "--limit",

@@ -1155,10 +1155,19 @@ export function RightPanelContent() {
     onSessionControlsPresetChange: handleSessionControlsPresetChange,
   };
 
+  const branchHeaderWorkspaceId =
+    isWorkspaceRoute && workspaceExecutionWorkspaceId
+      ? workspaceExecutionWorkspaceId
+      : bindExecutionConversation && showRightSession && visibleRightSession
+        ? visibleRightSession.workspaceId
+        : null;
+
   return (
     <div ref={rootRef} className="h-full flex overflow-hidden bg-transparent">
       <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden">
-        {isSlotSurfaceAttached && isGitProject ? <BranchInfoHeader /> : null}
+        {isSlotSurfaceAttached && isGitProject && branchHeaderWorkspaceId ? (
+          <BranchInfoHeader workspaceId={branchHeaderWorkspaceId} />
+        ) : null}
         <div className="right-panel-conversation-region relative flex-1 min-h-0 overflow-hidden">
           {isSlotSurfaceAttached ? (
             isWorkspaceRoute && workspaceExecutionWorkspaceId ? (

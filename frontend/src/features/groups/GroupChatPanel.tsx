@@ -136,6 +136,8 @@ export function GroupChatPanel({
   const prevActiveSessionIdRef = useRef<string | null>(null);
   const stickToBottomRef = useRef(true);
   const pinningRef = useRef(false);
+  const smoothPinningRef = useRef(false);
+  const lastLogScrollTopRef = useRef(0);
   const pinRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
 
@@ -155,13 +157,16 @@ export function GroupChatPanel({
       window.cancelAnimationFrame(pinRafRef.current);
       pinRafRef.current = null;
     }
+    smoothPinningRef.current = behavior === 'smooth';
     pinningRef.current = behavior === 'auto';
     scrollCollabThreadLogToBottom(el, behavior);
+    lastLogScrollTopRef.current = el.scrollTop;
     if (behavior === 'auto' && typeof window !== 'undefined') {
       pinRafRef.current = window.requestAnimationFrame(() => {
         pinRafRef.current = null;
         if (stickToBottomRef.current && logRef.current) {
           scrollCollabThreadLogToBottom(logRef.current, 'auto');
+          lastLogScrollTopRef.current = logRef.current.scrollTop;
         }
         pinningRef.current = false;
       });
@@ -475,7 +480,7 @@ export function GroupChatPanel({
     const logEl = logRef.current;
     if (!logEl || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (!stickToBottomRef.current) return;
+      if (!stickToBottomRef.current || smoothPinningRef.current) return;
       if (!logRef.current || logRef.current.clientHeight === 0) return;
       pinLogToBottom('auto');
     });
@@ -486,13 +491,20 @@ export function GroupChatPanel({
     return () => observer.disconnect();
   }, [groupId, hasEntries, pinLogToBottom]);
 
-  const handleUserScrollIntent = useCallback(() => {
-    if (pinRafRef.current !== null && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(pinRafRef.current);
-      pinRafRef.current = null;
-    }
-    pinningRef.current = false;
-  }, []);
+  const handleUserScrollIntent = useCallback(
+    (event?: { deltaY?: number }) => {
+      if (pinRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(pinRafRef.current);
+        pinRafRef.current = null;
+      }
+      pinningRef.current = false;
+      smoothPinningRef.current = false;
+      if (typeof event?.deltaY === 'number' && event.deltaY < 0) {
+        stickToBottomRef.current = false;
+      }
+    },
+    []
+  );
 
   const handleLogScroll = useCallback(() => {
     if (pinningRef.current) return;
@@ -500,7 +512,23 @@ export function GroupChatPanel({
       const el = logRef.current;
       if (!el || el.clientHeight === 0) return;
       if (pinningRef.current) return;
+      const prevTop = lastLogScrollTopRef.current;
+      const nextTop = el.scrollTop;
+      lastLogScrollTopRef.current = nextTop;
       const isNearBottom = isCollabThreadLogAtBottom(el);
+      if (smoothPinningRef.current) {
+        if (isNearBottom) {
+          smoothPinningRef.current = false;
+          stickToBottomRef.current = true;
+          setAtBottom(true);
+        }
+        return;
+      }
+      if (nextTop < prevTop - 1) {
+        stickToBottomRef.current = false;
+        setAtBottom(isNearBottom);
+        return;
+      }
       stickToBottomRef.current = isNearBottom;
       setAtBottom(isNearBottom);
     };

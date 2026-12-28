@@ -26,8 +26,14 @@ describe('hardcoded string i18n', () => {
   it('re-localizes persisted builtin Dockview tab titles on language switch', async () => {
     await i18n.changeLanguage('zh-CN');
     expect(resolveBuiltinPanelTitle('welcome', 'Welcome', t)).toBe('欢迎');
+    expect(resolveBuiltinPanelTitle('ai-chat', 'Sessions', t)).toBe(
+      zhPanels.panelRegistry.aiChat
+    );
     await i18n.changeLanguage('en');
     expect(resolveBuiltinPanelTitle('welcome', '欢迎', t)).toBe('Welcome');
+    expect(resolveBuiltinPanelTitle('ai-chat', 'Sessions', t)).toBe(
+      enPanels.panelRegistry.aiChat
+    );
     expect(resolveBuiltinPanelTitle('session-list', 'Session List', t)).toBe(
       enPanels.panelRegistry.sessionList
     );

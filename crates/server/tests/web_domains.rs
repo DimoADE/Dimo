@@ -582,4 +582,43 @@ async fn file_mutations_and_workflow_sources_are_confined_to_sandbox_roots() {
         StatusCode::FORBIDDEN
     );
     assert!(!outside_file.exists());
+
+    // Non-git folder projects registered via `projects.root_path` must also allow
+    // file/folder creation inside their root while still rejecting outside paths.
+    let folder_project_dir = TempDir::new().expect("folder project dir");
+    let create_project_status = call_status(
+        app.clone(),
+        "create_project",
+        serde_json::json!({
+            "payload": {
+                "name": "Plain Folder",
+                "rootPath": folder_project_dir.path(),
+            }
+        }),
+    )
+    .await;
+    assert_eq!(create_project_status, StatusCode::OK);
+
+    let project_subdir = folder_project_dir.path().join("notes");
+    assert_eq!(
+        call_status(
+            app.clone(),
+            "create_directory",
+            serde_json::json!({ "path": project_subdir }),
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    let project_file = project_subdir.join("todo.md");
+    assert_eq!(
+        call_status(
+            app.clone(),
+            "save_file_content",
+            serde_json::json!({ "path": project_file, "content": "- [x] works\n" }),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert!(project_file.is_file());
 }

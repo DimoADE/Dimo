@@ -268,6 +268,10 @@ impl ServerApplicationDomains {
                     ))
                 })?;
         let canonical_root_str = canonical_root.to_string_lossy().to_string();
+        let response_root_str =
+            utils::path::normalize_windows_extended_path_prefix(&canonical_root)
+                .to_string_lossy()
+                .to_string();
         let host_events = self.events.clone();
         let channel = format!("file-tree-stream:{canonical_root_str}");
         let task_key = format!("file-tree:{canonical_root_str}");
@@ -321,7 +325,7 @@ impl ServerApplicationDomains {
                 }
             })
         });
-        Ok(Value::Null)
+        Ok(json!({ "root_path": response_root_str }))
     }
 
     async fn subscribe_scratch_stream(&self, args: Value) -> Result<Value, ApplicationError> {

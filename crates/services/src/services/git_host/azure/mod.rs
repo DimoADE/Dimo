@@ -13,7 +13,9 @@ use tracing::info;
 
 use super::{
     GitHostProvider,
-    types::{CreatePrRequest, GitHostError, OpenPrInfo, ProviderKind, UnifiedPrComment},
+    types::{
+        CreatePrRequest, GitHostError, GitHubIssueInfo, OpenPrInfo, ProviderKind, UnifiedPrComment,
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -176,6 +178,15 @@ impl GitHostProvider for AzureDevOpsProvider {
         // Listing open PRs is not yet implemented for Azure DevOps (the GitHub
         // path is). This is a missing feature, not an unsupported provider;
         // callers degrade gracefully (no PR monitoring) until it lands.
+        Err(GitHostError::UnsupportedProvider)
+    }
+
+    async fn list_issues(
+        &self,
+        _repo_path: &Path,
+        _remote_url: &str,
+        _state: &str,
+    ) -> Result<Vec<GitHubIssueInfo>, GitHostError> {
         Err(GitHostError::UnsupportedProvider)
     }
 

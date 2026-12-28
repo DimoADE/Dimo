@@ -74,7 +74,6 @@ import { PiProjectTrustBanner } from '@/features/conversation/PiProjectTrustBann
 import { nextSurfaceActive } from '@/features/conversation/surfaceActivity';
 import { getErrorMessage } from '@/lib/modals';
 import { toast } from '@/components/ui/toast';
-import { SideChatPane } from './sidechat/SideChatPane';
 import { useUserSystem } from '@/components/ConfigProvider';
 import { ConversationMessageNav } from './thread/ConversationMessageNav';
 import {
@@ -90,7 +89,7 @@ import { useConversationTimeline } from '@/features/conversation/useConversation
 import { WorkflowRunCard } from '@/features/workflow/WorkflowRunCard';
 import { useOptionalConversationStatusEnabled } from '@/contexts/ConversationStatusContext';
 import { useSessionSurfaceChrome } from '@/contexts/SessionSurfaceChromeContext';
-import { useOptionalKanbanSessionContext } from '@/contexts/KanbanSessionContext';
+import { useOptionalKanbanSessionActions } from '@/contexts/KanbanSessionContext';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useActiveExecutorProfile } from '@/contexts/ActiveExecutorProfileContext';
 import { useAttemptRepo } from '@/hooks/useAttemptRepo';
@@ -210,7 +209,7 @@ const AgentTimelineConversation = forwardRef<
   const conversation = useConversationTimeline(sessionId, {
     active: surfaceActive,
   });
-  const kanbanSessions = useOptionalKanbanSessionContext();
+  const kanbanSessions = useOptionalKanbanSessionActions();
   const panelActions = useOptionalPanelActionsContext();
   const queryClient = useContext(QueryClientContext);
   const pendingFork = usePendingForkHandoff(sessionId);
@@ -1470,13 +1469,6 @@ const AgentTimelineConversation = forwardRef<
           />
         );
       })}
-      {sessionId ? (
-        <SideChatPane
-          conversationId={sessionId}
-          turns={conversation.timeline}
-          workspacePath={workspaceRoot}
-        />
-      ) : null}
     </div>
   );
 });

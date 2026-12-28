@@ -53,6 +53,7 @@ export function ContactGroupNameInput({
         data-testid={testId}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === 'Enter') {
             event.preventDefault();
             finish(true);
@@ -83,6 +84,7 @@ export function ContactGroupSections<E extends { key: string }>({
   renamePlaceholder,
   toggleLabel,
   onToggle,
+  onRenameStart,
   onRenameSubmit,
   onRenameCancel,
   onHeaderContextMenu,
@@ -96,6 +98,7 @@ export function ContactGroupSections<E extends { key: string }>({
   renamePlaceholder: string;
   toggleLabel: (name: string) => string;
   onToggle: (sectionId: string) => void;
+  onRenameStart?: (sectionId: string) => void;
   onRenameSubmit: (sectionId: string, name: string) => void;
   onRenameCancel: () => void;
   onHeaderContextMenu: (
@@ -171,8 +174,11 @@ export function ContactGroupSections<E extends { key: string }>({
                   onSubmit={(name) => onRenameSubmit(section.id, name)}
                   onCancel={onRenameCancel}
                 />
-                <span className="collaboration-contact-section-count">
-                  {section.entries.length}
+                <span
+                  className="collaboration-contact-section-kbd"
+                  aria-hidden="true"
+                >
+                  ↵
                 </span>
               </div>
             ) : (
@@ -194,7 +200,18 @@ export function ContactGroupSections<E extends { key: string }>({
                   aria-hidden
                   className="collaboration-contact-section-chevron"
                 />
-                <span className="collaboration-contact-section-name">
+                <span
+                  className="collaboration-contact-section-name"
+                  onDoubleClick={
+                    !section.ungrouped && onRenameStart
+                      ? (event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          onRenameStart(section.id);
+                        }
+                      : undefined
+                  }
+                >
                   {section.name}
                 </span>
                 <span className="collaboration-contact-section-count">

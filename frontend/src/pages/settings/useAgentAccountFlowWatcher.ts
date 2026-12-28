@@ -144,8 +144,8 @@ export function useAgentAccountFlowWatcher({
   }, [providerInstanceId, registryOpen, selectedAgentId, watchAccountFlow]);
 
   const runManagementAction = useCallback(
-    async (actionId: string) => {
-      if (!selectedAgentId) return;
+    async (actionId: string): Promise<boolean> => {
+      if (!selectedAgentId) return false;
       const watchIdAtStart = authWatchGeneration.current;
       setActionRunning(actionId);
       try {
@@ -171,13 +171,15 @@ export function useAgentAccountFlowWatcher({
         toast.success(
           actionId === 'subscription'
             ? t('settings:agents.subscriptionOpened')
-            : selectedAgentId === 'antigravity' && actionId === 'login'
-              ? t('settings:agents.browserLoginStarted')
-              : (selectedAgentId === 'antigravity' ||
-                    selectedAgentId === 'kimi_code') &&
-                  actionId === 'logout'
-                ? t('settings:agents.accountSignedOut')
-                : t('settings:agents.terminalFlowStarted')
+            : selectedAgentId === 'openclaw' && actionId === 'start_gateway'
+              ? t('settings:agents.openclawGatewayStarted')
+              : selectedAgentId === 'antigravity' && actionId === 'login'
+                ? t('settings:agents.browserLoginStarted')
+                : (selectedAgentId === 'antigravity' ||
+                      selectedAgentId === 'kimi_code') &&
+                    actionId === 'logout'
+                  ? t('settings:agents.accountSignedOut')
+                  : t('settings:agents.terminalFlowStarted')
         );
         if (actionId === 'login' || actionId === 'logout') {
           await watchAccountFlow(
@@ -187,10 +189,12 @@ export function useAgentAccountFlowWatcher({
             providerInstanceId
           );
         }
+        return true;
       } catch (error) {
         toast.error(
           errorMessage(error, t('settings:agents.accountFlowFailed'))
         );
+        return false;
       } finally {
         if (
           authWatchGeneration.current === watchIdAtStart ||

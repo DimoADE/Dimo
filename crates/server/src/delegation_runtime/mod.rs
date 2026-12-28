@@ -335,6 +335,7 @@ impl HeadlessDelegationRuntime {
             official_mcp: official_mcp.clone(),
             bot_sessions: bot_sessions.clone(),
             preamble_deps: global_bot_preamble_deps_host(),
+            settings_path: Some(data_dir.join("settings.json")),
         });
         let reactors = delegation::orchestration::spawn_orchestration_reactors(
             conversation_context.clone(),

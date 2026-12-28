@@ -249,7 +249,7 @@ impl ServerApplicationDomains {
             return Ok(requested);
         }
         let roots = self.sandbox_roots().await?;
-        if roots.iter().any(|root| requested.starts_with(root)) {
+        if is_within_sandbox_roots(&requested, &roots) {
             return Ok(requested);
         }
         Err(ApplicationError::forbidden(
@@ -285,7 +285,7 @@ impl ServerApplicationDomains {
             ));
         }
         let roots = self.sandbox_roots().await?;
-        if roots.iter().any(|root| resolved.starts_with(root)) {
+        if is_within_sandbox_roots(&resolved, &roots) {
             return Ok(utils::path::normalize_windows_extended_path_prefix(
                 resolved,
             ));
@@ -301,6 +301,17 @@ impl ServerApplicationDomains {
             .fetch_all(&self.pool)
             .await
             .map_err(internal_error)?
+        {
+            if let Ok(path) = tokio::fs::canonicalize(path).await {
+                roots.insert(path);
+            }
+        }
+        for path in sqlx::query_scalar::<_, String>(
+            "SELECT root_path FROM projects WHERE root_path != ''",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(internal_error)?
         {
             if let Ok(path) = tokio::fs::canonicalize(path).await {
                 roots.insert(path);
@@ -333,8 +344,34 @@ impl ServerApplicationDomains {
             return Ok(true);
         }
         let roots = self.sandbox_roots().await?;
-        Ok(roots.iter().any(|root| canonical.starts_with(root)))
+        Ok(is_within_sandbox_roots(&canonical, &roots))
     }
+}
+
+fn is_within_sandbox_roots(candidate: &Path, roots: &[PathBuf]) -> bool {
+    if roots.iter().any(|root| candidate.starts_with(root)) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let norm_candidate = utils::path::normalize_windows_extended_path_prefix(candidate);
+        let candidate_parts: Vec<Component<'_>> = norm_candidate.components().collect();
+        return roots.iter().any(|root| {
+            let norm_root = utils::path::normalize_windows_extended_path_prefix(root);
+            let root_parts: Vec<Component<'_>> = norm_root.components().collect();
+            candidate_parts.len() >= root_parts.len()
+                && root_parts
+                    .iter()
+                    .zip(candidate_parts.iter())
+                    .all(|(r, c)| {
+                        r.as_os_str()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case(&c.as_os_str().to_string_lossy())
+                    })
+        });
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 pub(crate) async fn resolve_canonical_sandbox_candidate(

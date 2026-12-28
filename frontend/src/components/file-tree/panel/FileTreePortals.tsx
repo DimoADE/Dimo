@@ -3,10 +3,7 @@ import type { MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
-import type {
-  FilePreviewKind,
-  FileTreeContextMenuHeader,
-} from '../file-tree-utils';
+import type { FilePreviewKind } from '../file-tree-utils';
 import type { FileTreeDragOverlayState } from './useFileTreeDragAndDrop';
 import type {
   FileTreeContextMenuState,
@@ -28,7 +25,6 @@ export interface FileTreePortalsProps {
   moreMenuItems: ProductContextMenuItem[];
   onCloseMoreMenu: () => void;
   contextMenu: FileTreeContextMenuState | null;
-  contextMenuHeader: FileTreeContextMenuHeader | null;
   contextMenuItems: ProductContextMenuItem[];
   onCloseContextMenu: () => void;
   previewPath: string | null;
@@ -63,7 +59,6 @@ export function FileTreePortals({
   moreMenuItems,
   onCloseMoreMenu,
   contextMenu,
-  contextMenuHeader,
   contextMenuItems,
   onCloseContextMenu,
   previewPath,
@@ -101,7 +96,6 @@ export function FileTreePortals({
         <ProductContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          header={contextMenuHeader ?? undefined}
           items={contextMenuItems}
           itemRole="button"
           onClose={onCloseContextMenu}

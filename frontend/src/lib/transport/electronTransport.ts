@@ -242,6 +242,8 @@ export class ElectronTransport implements BackendTransport {
   private readonly sidecarStatusListeners = new Set<
     (snapshot: SidecarStatusSnapshot) => void
   >();
+  private readonly reconnectListeners = new Set<(generation: number) => void>();
+  private unlistenWebReconnect: (() => void) | null = null;
   private readonly unlistenSidecarEvents: Array<() => void> = [];
   private readonly readyWaiters: Array<{
     resolve: (web: WebTransport) => void;
@@ -278,8 +280,10 @@ export class ElectronTransport implements BackendTransport {
     });
     if (options.webTransport) {
       this.web = options.webTransport;
+      this.attachWebReconnect(this.web);
     } else if (initialBackend) {
       this.web = this.createInternalWebTransport(initialBackend);
+      this.attachWebReconnect(this.web);
     } else {
       this.web = null;
     }
@@ -375,6 +379,27 @@ export class ElectronTransport implements BackendTransport {
 
   getChannelBudgetStats(): Record<TransportChannel, ChannelStats> {
     return this.channelBudget.getStats();
+  }
+
+  private attachWebReconnect(web: WebTransport): void {
+    this.unlistenWebReconnect?.();
+    this.unlistenWebReconnect =
+      web.onReconnected?.((generation) => {
+        for (const listener of Array.from(this.reconnectListeners)) {
+          try {
+            listener(generation);
+          } catch {
+            // Isolate subscriber errors so all reconnect listeners still run.
+          }
+        }
+      }) ?? null;
+  }
+
+  onReconnected(listener: (generation: number) => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
+    };
   }
 
   private emitSidecarStatus(next: SidecarStatusSnapshot): void {
@@ -537,6 +562,8 @@ export class ElectronTransport implements BackendTransport {
       if (this.web) {
         const existingWeb = this.web;
         this.web = null;
+        this.unlistenWebReconnect?.();
+        this.unlistenWebReconnect = null;
         existingWeb.destroy();
       }
       this.rejectReadyWaiters(exitError);
@@ -614,6 +641,7 @@ export class ElectronTransport implements BackendTransport {
       this.incarnationGuard.setIncarnation(backend.incarnation ?? null);
       const created = this.createInternalWebTransport(backend);
       this.web = created;
+      this.attachWebReconnect(created);
       this.onReconfigure?.(backend);
       this.resolveReadyWaiters(created);
       return created;
@@ -1119,6 +1147,9 @@ export class ElectronTransport implements BackendTransport {
       true
     );
     this.sidecarStatusListeners.clear();
+    this.reconnectListeners.clear();
+    this.unlistenWebReconnect?.();
+    this.unlistenWebReconnect = null;
     const listeners = this.unlistenSidecarEvents.splice(
       0,
       this.unlistenSidecarEvents.length

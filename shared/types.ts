@@ -610,7 +610,7 @@ export type UnifiedPrComment =
       diff_hunk: string | null;
     };
 
-export type ProviderKind = "git_hub" | "azure_dev_ops" | "unknown";
+export type ProviderKind = "git_hub" | "azure_dev_ops" | "gitea" | "unknown";
 
 export type OpenPrInfo = {
   number: bigint;

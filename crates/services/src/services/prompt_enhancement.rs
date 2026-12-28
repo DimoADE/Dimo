@@ -101,8 +101,29 @@ fn selected_prompt_enhancement_instruction(config: &Config) -> Cow<'_, str> {
     }
 }
 
+fn contains_ascii_phrase(lower: &str, phrase: &str) -> bool {
+    let mut start = 0;
+    while let Some(offset) = lower[start..].find(phrase) {
+        let idx = start + offset;
+        let end = idx + phrase.len();
+        let before_ok = lower[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = lower[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 fn is_context_dependent_prompt(draft_prompt: &str) -> bool {
-    [
+    const ZH_MARKERS: &[&str] = &[
         "继续",
         "上面",
         "前文",
@@ -120,9 +141,57 @@ fn is_context_dependent_prompt(draft_prompt: &str) -> bool {
         "接着",
         "它",
         "这个问题",
-    ]
-    .iter()
-    .any(|marker| draft_prompt.contains(marker))
+    ];
+    if ZH_MARKERS.iter().any(|marker| draft_prompt.contains(marker)) {
+        return true;
+    }
+
+    let lower = draft_prompt.to_ascii_lowercase();
+    const EN_PHRASES: &[&str] = &[
+        "fix this",
+        "explain this",
+        "change this",
+        "update this",
+        "refactor this",
+        "keep going",
+        "go on",
+        "as above",
+        "same as",
+        "the same",
+        "follow up",
+        "follow-up",
+        "last message",
+        "previous message",
+        "earlier message",
+    ];
+    if EN_PHRASES
+        .iter()
+        .any(|phrase| contains_ascii_phrase(&lower, phrase))
+    {
+        return true;
+    }
+
+    const EN_WORDS: &[&str] = &[
+        "continue",
+        "above",
+        "previous",
+        "earlier",
+        "before",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "its",
+        "same",
+        "again",
+        "here",
+        "there",
+        "followup",
+    ];
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| !token.is_empty() && EN_WORDS.contains(&token))
 }
 
 fn trim_prompt_enhancement_context(
@@ -310,7 +379,7 @@ pub fn extract_enhanced_prompt(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PromptEnhancementContextMessage, extract_enhanced_prompt,
+        PromptEnhancementContextMessage, extract_enhanced_prompt, is_context_dependent_prompt,
         is_prompt_enhancement_cancelled_stop, trim_prompt_enhancement_context,
     };
 
@@ -372,5 +441,31 @@ mod tests {
         assert!(is_prompt_enhancement_cancelled_stop(Some("Canceled")));
         assert!(!is_prompt_enhancement_cancelled_stop(Some("end_turn")));
         assert!(!is_prompt_enhancement_cancelled_stop(None));
+    }
+
+    #[test]
+    fn detects_context_dependent_prompts_in_english_and_chinese() {
+        // English follow-up / deictic cues
+        assert!(is_context_dependent_prompt("continue"));
+        assert!(is_context_dependent_prompt("Please continue the refactor."));
+        assert!(is_context_dependent_prompt("Fix this failing test"));
+        assert!(is_context_dependent_prompt("Explain this error"));
+        assert!(is_context_dependent_prompt("Check the previous output above"));
+        assert!(is_context_dependent_prompt("Apply the same change to it"));
+        assert!(is_context_dependent_prompt("What does that mean?"));
+        assert!(is_context_dependent_prompt("Keep going with the migration"));
+
+        // Chinese follow-up / deictic cues
+        assert!(is_context_dependent_prompt("继续修复这个问题"));
+        assert!(is_context_dependent_prompt("把上面那个改一下"));
+
+        // Standalone prompts should NOT trigger false positives (e.g. "it" inside "write"/"unit"/"git")
+        assert!(!is_context_dependent_prompt(
+            "Write a unit test for git commit parsing"
+        ));
+        assert!(!is_context_dependent_prompt(
+            "Add a dark mode toggle to Settings"
+        ));
+        assert!(!is_context_dependent_prompt("帮我实现一个登录表单"));
     }
 }

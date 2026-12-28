@@ -18,6 +18,10 @@ import {
   hostTunnelApi,
   webServiceApi,
 } from '@/lib/api';
+import {
+  configureBackendTransport,
+  fallbackDesktopTransport,
+} from '@/lib/backendTransport';
 import { getBackendTransport } from '@/lib/transport';
 
 import {
@@ -41,6 +45,7 @@ import {
   syncCurrentHostRelayLease,
   type AccountHostConfigSnapshot,
 } from './accountHostConfigs';
+import { resetAccountOverviewCache } from './useDimoAccount';
 
 vi.mock('@/components/ConfigProvider', () => ({
   useUserSystem: () => ({ config: null, loading: true }),
@@ -189,6 +194,7 @@ describe('accountHostConfigs', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    resetAccountOverviewCache();
     resetAccountHostConfigsForTests();
     vi.restoreAllMocks();
     vi.mocked(getBackendTransport).mockReturnValue({
@@ -620,6 +626,7 @@ describe('accountHostConfigs', () => {
       expect(lease).not.toHaveBeenCalled();
     } finally {
       view.unmount();
+      configureBackendTransport(fallbackDesktopTransport);
     }
     expect(stop).toHaveBeenCalledOnce();
   });
@@ -1130,5 +1137,329 @@ describe('accountHostConfigs', () => {
     // Explicit manual renewal still works once user re-enables/retries
     expect(await syncCurrentHostRelayLease()).toBe(true);
     expect(issueLeaseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('persists host_revoked from live host-tunnel-lease-rejected across power-resume/online/restarts and clears only on manual reconnect success', async () => {
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'vbx_user_token_1');
+    const listeners = new Map<string, (payload: unknown) => void>();
+    configureBackendTransport({
+      environment: 'desktop',
+      call: vi.fn(),
+      listen: vi.fn(async (eventName, cb) => {
+        listeners.set(eventName, cb as (payload: unknown) => void);
+        return () => {
+          listeners.delete(eventName);
+        };
+      }),
+    });
+    vi.spyOn(accountApi, 'overview').mockResolvedValue({
+      user: testUser,
+    } as never);
+    vi.spyOn(webServiceApi, 'getStatus').mockResolvedValue({
+      running: true,
+      port: 17891,
+      address: '127.0.0.1:17891',
+      token_configured: true,
+      started_at: '2026-11-24T00:00:00Z',
+      message: null,
+      host_id: 'live-revoked-host',
+      host_name: 'WORK-PC',
+    });
+    let currentTheme = ThemeMode.DARK;
+    vi.spyOn(configApi, 'getConfig').mockImplementation(async () => ({
+      config: makeConfig({ theme: currentTheme }),
+      environment: makeEnvironment(),
+      capabilities: {},
+      executors: {},
+    }));
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([
+      makeAgent('CLAUDE_CODE', 'Claude Code', true, 0),
+    ]);
+    vi.spyOn(accountApi, 'listHostConfigs').mockResolvedValue({ hosts: [] });
+    const saveCloudSpy = vi
+      .spyOn(accountApi, 'saveHostConfig')
+      .mockResolvedValue({ ok: true });
+    vi.spyOn(hostTunnelApi, 'setAccountLease').mockResolvedValue({
+      enabled: true,
+      saved: [],
+      active_id: 'auto-quick-tunnel',
+      pending: null,
+      relay_state: 'connected',
+      last_error: null,
+    });
+    const issueLeaseSpy = vi
+      .spyOn(accountApi, 'issueRelayLease')
+      .mockResolvedValue({
+        leaseToken: 'vbx_rly_v1.live.sig',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        relayHost: 'dimo-ai.com',
+        relayPort: 443,
+        tenantOrigin: 'https://dimo-ai.com/t/live-revoked-host',
+        hostId: 'live-revoked-host',
+        leaseVersion: 1,
+      });
+
+    await syncAccountHostConfigs(testUser);
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(1);
+    saveCloudSpy.mockClear();
+
+    const view = render(createElement(AccountHostConfigSyncBridge));
+    try {
+      await waitFor(() =>
+        expect(listeners.has('host-tunnel-lease-rejected')).toBe(true)
+      );
+      listeners.get('host-tunnel-lease-rejected')?.({
+        ts: 1_700_000_000,
+        reason: 'host_revoked',
+      });
+
+      await waitFor(() => {
+        const persisted = JSON.parse(
+          window.localStorage.getItem(ACCOUNT_HOST_CONFIGS_STORAGE_KEY) || '{}'
+        ) as {
+          accounts?: Record<
+            string,
+            { revokedHosts?: Record<string, { reason: string }> }
+          >;
+        };
+        expect(
+          persisted.accounts?.xielinge?.revokedHosts?.['host:live-revoked-host']
+            ?.reason
+        ).toBe('host_revoked');
+      });
+
+      // Automatic triggers (power resume, online, visibilitychange) must NOT re-mint
+      listeners.get('system-power-resumed')?.(undefined);
+      window.dispatchEvent(new Event('online'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(
+        await syncCurrentHostRelayLease({ force: true, automatic: true })
+      ).toBe(false);
+      expect(issueLeaseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      configureBackendTransport(fallbackDesktopTransport);
+    }
+
+    // Simulate app restart (clear in-memory state while keeping localStorage)
+    resetAccountHostConfigsForTests();
+    currentTheme = ThemeMode.LIGHT;
+    expect(
+      await syncCurrentHostRelayLease({ force: true, automatic: true })
+    ).toBe(false);
+    await syncAccountHostConfigs(testUser);
+    expect(saveCloudSpy).not.toHaveBeenCalled();
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(1);
+
+    // Failed manual reconnect must NOT clear persisted tombstone
+    issueLeaseSpy.mockRejectedValueOnce(new AccountError('network'));
+    expect(await syncCurrentHostRelayLease()).toBe(false);
+    expect(
+      await syncCurrentHostRelayLease({ force: true, automatic: true })
+    ).toBe(false);
+
+    // Successful explicit manual reconnect clears tombstone and restores auto-sync
+    expect(await syncCurrentHostRelayLease()).toBe(true);
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(3);
+    const afterReconnect = JSON.parse(
+      window.localStorage.getItem(ACCOUNT_HOST_CONFIGS_STORAGE_KEY) || '{}'
+    ) as {
+      accounts?: Record<string, { revokedHosts?: Record<string, unknown> }>;
+    };
+    expect(afterReconnect.accounts?.xielinge?.revokedHosts).toBeUndefined();
+  });
+
+  it('persists deleted_on_cloud tombstone across restarts, blocks background pushes/renewals, and auto-clears when cloud lists the host again', async () => {
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'vbx_user_token_1');
+    const existingConfig = makeConfig({ theme: ThemeMode.DARK });
+    const existingSnapshot: AccountHostConfigSnapshot = {
+      schemaVersion: 1,
+      accountKey: 'xielinge',
+      hostId: 'host:deleted-cloud-pc',
+      hostName: 'DELETED-CLOUD-PC',
+      kind: 'local',
+      osType: 'Windows',
+      osArch: 'x86_64',
+      updatedAt: '2026-11-24T00:00:00.000Z',
+      fingerprint: 'a'.repeat(64),
+      dimoSettings: {
+        userConfig: extractPortableUserConfig(existingConfig),
+        frontendPreferences: {},
+      },
+      agents: [
+        {
+          agentId: 'CLAUDE_CODE',
+          displayName: 'Claude Code',
+          enabled: true,
+          position: 0,
+          builtIn: true,
+        },
+      ],
+    };
+    window.localStorage.setItem(
+      ACCOUNT_HOST_CONFIGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        accounts: {
+          xielinge: {
+            hosts: { [existingSnapshot.hostId]: existingSnapshot },
+            deleted: {},
+          },
+        },
+      })
+    );
+
+    vi.spyOn(webServiceApi, 'getStatus').mockResolvedValue({
+      running: true,
+      port: 17891,
+      address: '127.0.0.1:17891',
+      token_configured: true,
+      started_at: '2026-11-24T00:00:00Z',
+      message: null,
+      host_id: 'deleted-cloud-pc',
+      host_name: 'DELETED-CLOUD-PC',
+      machine_fingerprint: 'a'.repeat(64),
+    });
+    let currentTheme = ThemeMode.DARK;
+    vi.spyOn(configApi, 'getConfig').mockImplementation(async () => ({
+      config: makeConfig({ theme: currentTheme }),
+      environment: makeEnvironment(),
+      capabilities: {},
+      executors: {},
+    }));
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([
+      makeAgent('CLAUDE_CODE', 'Claude Code', true, 0),
+    ]);
+    const listCloudSpy = vi
+      .spyOn(accountApi, 'listHostConfigs')
+      .mockResolvedValue({ hosts: [] });
+    const saveCloudSpy = vi
+      .spyOn(accountApi, 'saveHostConfig')
+      .mockResolvedValue({ ok: true });
+    const setLeaseSpy = vi
+      .spyOn(hostTunnelApi, 'setAccountLease')
+      .mockResolvedValue({
+        enabled: false,
+        saved: [],
+        active_id: null,
+        pending: null,
+        relay_state: 'idle',
+        last_error: null,
+      });
+    const issueLeaseSpy = vi
+      .spyOn(accountApi, 'issueRelayLease')
+      .mockResolvedValue({
+        leaseToken: 'vbx_rly_v1.restored.sig',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        relayHost: 'dimo-ai.com',
+        relayPort: 443,
+        tenantOrigin: 'https://dimo-ai.com/t/deleted-cloud-pc',
+        hostId: 'deleted-cloud-pc',
+        leaseVersion: 2,
+      });
+
+    // Cloud no longer lists previously synced host -> records deleted_on_cloud tombstone and drops local lease
+    await syncAccountHostConfigs(testUser);
+    expect(saveCloudSpy).not.toHaveBeenCalled();
+    expect(issueLeaseSpy).not.toHaveBeenCalled();
+    expect(setLeaseSpy).toHaveBeenCalledWith(null);
+
+    // After app restart + local config edit, background sync & automatic timers still do not recreate host
+    resetAccountHostConfigsForTests();
+    currentTheme = ThemeMode.LIGHT;
+    await syncAccountHostConfigs(testUser);
+    expect(saveCloudSpy).not.toHaveBeenCalled();
+    expect(issueLeaseSpy).not.toHaveBeenCalled();
+    expect(
+      await syncCurrentHostRelayLease({ force: true, automatic: true })
+    ).toBe(false);
+    expect(issueLeaseSpy).not.toHaveBeenCalled();
+
+    // Once cloud lists the host again, tombstone lifts automatically and sync/lease resume
+    listCloudSpy.mockResolvedValue({ hosts: [existingSnapshot] });
+    await syncAccountHostConfigs(testUser);
+    expect(saveCloudSpy).toHaveBeenCalledTimes(1);
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(1);
+    const persisted = JSON.parse(
+      window.localStorage.getItem(ACCOUNT_HOST_CONFIGS_STORAGE_KEY) || '{}'
+    ) as {
+      accounts?: Record<string, { revokedHosts?: Record<string, unknown> }>;
+    };
+    expect(persisted.accounts?.xielinge?.revokedHosts).toBeUndefined();
+  });
+
+  it('scopes revocation tombstones per account and clears them on account switch or sign-out', async () => {
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'vbx_user_token_1');
+    const secondUser = {
+      displayName: 'Bob',
+      username: 'bob',
+      email: 'bob@vibex.dev',
+    };
+    vi.spyOn(webServiceApi, 'getStatus').mockResolvedValue({
+      running: true,
+      port: 17891,
+      address: '127.0.0.1:17891',
+      token_configured: true,
+      started_at: '2026-11-24T00:00:00Z',
+      message: null,
+      host_id: 'shared-laptop',
+      host_name: 'SHARED-LAPTOP',
+    });
+    vi.spyOn(configApi, 'getConfig').mockResolvedValue({
+      config: makeConfig(),
+      environment: makeEnvironment(),
+      capabilities: {},
+      executors: {},
+    });
+    vi.spyOn(agentManagementApi, 'bar').mockResolvedValue([
+      makeAgent('CLAUDE_CODE', 'Claude Code', true, 0),
+    ]);
+    vi.spyOn(accountApi, 'listHostConfigs').mockResolvedValue({ hosts: [] });
+    vi.spyOn(accountApi, 'saveHostConfig').mockResolvedValue({ ok: true });
+    vi.spyOn(hostTunnelApi, 'setAccountLease').mockResolvedValue({
+      enabled: true,
+      saved: [],
+      active_id: 'auto-quick-tunnel',
+      pending: null,
+      relay_state: 'connected',
+      last_error: null,
+    });
+    const issueLeaseSpy = vi
+      .spyOn(accountApi, 'issueRelayLease')
+      .mockRejectedValueOnce(new AccountError('host_revoked'))
+      .mockResolvedValue({
+        leaseToken: 'vbx_rly_v1.ok.sig',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        relayHost: 'dimo-ai.com',
+        relayPort: 443,
+        tenantOrigin: 'https://dimo-ai.com/t/shared-laptop',
+        hostId: 'shared-laptop',
+        leaseVersion: 1,
+      });
+
+    // User A gets host_revoked -> persisted under User A
+    await syncAccountHostConfigs(testUser);
+    expect(
+      await syncCurrentHostRelayLease({ force: true, automatic: true })
+    ).toBe(false);
+
+    // Switching to User B is unaffected and clears User A's tombstone
+    await syncAccountHostConfigs(secondUser);
+    expect(issueLeaseSpy).toHaveBeenCalledTimes(2);
+
+    // Revoking User B then signing out clears User B's tombstone so signing back in succeeds
+    issueLeaseSpy.mockRejectedValueOnce(new AccountError('host_revoked'));
+    await syncCurrentHostRelayLease();
+    expect(
+      await syncCurrentHostRelayLease({ force: true, automatic: true })
+    ).toBe(false);
+    await syncAccountHostConfigs(null);
+    expect(
+      await syncCurrentHostRelayLease({
+        force: true,
+        automatic: true,
+        accountKey: 'bob',
+      })
+    ).toBe(true);
   });
 });

@@ -142,8 +142,6 @@ pub const SYSTEM_BUNDLE_PLUGIN_MANIFESTS: &[SystemBundlePluginManifest] = &[
             "conversation_check_rollback_safety",
             "conversation_rate_limit_update_auto_resume",
             "conversation_rate_limit_cancel_wait",
-            "conversation_side_chat_send",
-            "conversation_side_chat_abort",
             "conversation_search",
             "conversation_export_markdown",
             "conversation_export_html",

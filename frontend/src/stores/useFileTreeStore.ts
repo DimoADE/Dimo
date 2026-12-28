@@ -55,6 +55,7 @@ interface FileTreeState {
   collapseDir: (path: string) => void;
   setDiffFilePath: (path: string | null) => void;
   revealInTree: (path: string, nodeType: FileTreeNodeType) => void;
+  clearRevealTarget: (requestId?: number) => void;
 }
 
 let nextRevealRequestId = 1;
@@ -217,5 +218,19 @@ export const useFileTreeStore = create<FileTreeState>()((set, get) => ({
         requestId: nextRevealRequestId++,
       },
       selectedFilePath: nodeType === 'file' ? path : null,
+    }),
+
+  clearRevealTarget: (requestId) =>
+    set((state) => {
+      if (!state.revealTarget) {
+        return state;
+      }
+      if (
+        requestId !== undefined &&
+        state.revealTarget.requestId !== requestId
+      ) {
+        return state;
+      }
+      return { revealTarget: null };
     }),
 }));

@@ -3,6 +3,7 @@ import type { TurnRenderItem } from '@/components/NormalizedConversation/message
 import {
   assistantBlockSlices,
   buildTimelineVirtualEntries,
+  clearStatusSeededAssistantRowKeysForTests,
   virtualRowFoldEdge,
 } from './assistantVirtualSlices';
 
@@ -259,6 +260,123 @@ describe('buildTimelineVirtualEntries keys', () => {
       itemIndices: [0, 1],
     });
     expect(oneTool[0]?.key).toBe(twoTools[0]?.key);
+  });
+
+  it('keeps slice 0 key stable when a pending :status row receives its first streamed thinking, text, or fold (Issue #150)', () => {
+    clearStatusSeededAssistantRowKeysForTests();
+    const build = (
+      blocks: Array<Record<string, unknown>>,
+      phase: 'streaming' | 'settled' = 'streaming',
+      collapseProcess = true
+    ) =>
+      buildTimelineVirtualEntries({
+        items: [
+          {
+            kind: 'message',
+            revision: 1n,
+            item: {
+              key: 'conversation-opt-pi:assistant',
+              phase,
+              revision: 1n,
+              turn: {
+                id: 'turn-pi:assistant',
+                role: 'assistant',
+                blocks,
+                timestamp: '',
+              },
+            },
+          },
+        ] as never,
+        collapseProcess,
+        hideThinking: false,
+        processExpanded: () => false,
+        isContextCompact: () => false,
+      });
+
+    // Empty pending streaming row -> :status
+    const pending = build([], 'streaming', true);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.slice).toEqual({ kind: 'status' });
+    expect(pending[0]?.key).toBe('turn:conversation-opt-pi:assistant:status');
+
+    // First streamed thinking chunk updates slice 0 in place (no key churn)
+    const firstThinking = build(
+      [{ type: 'thinking', text: 'Checking files...' }],
+      'streaming',
+      true
+    );
+    expect(firstThinking).toHaveLength(1);
+    expect(firstThinking[0]?.slice).toEqual({ kind: 'block', itemIndex: 0 });
+    expect(firstThinking[0]?.key).toBe(pending[0]?.key);
+
+    // First text arrives after thinking: slice 0 folds in place, prose appends as slice 1
+    const withProse = build(
+      [
+        { type: 'thinking', text: 'Checking files...' },
+        { type: 'text', text: 'Here is the answer.' },
+      ],
+      'streaming',
+      true
+    );
+    expect(withProse).toHaveLength(2);
+    expect(withProse[0]?.slice).toEqual({
+      kind: 'process-fold',
+      count: 1,
+      startIndex: 0,
+    });
+    expect(withProse[0]?.key).toBe(pending[0]?.key);
+    expect(withProse[1]?.key).toBe('turn:conversation-opt-pi:assistant:md:0');
+
+    // Settled turn retains exact same keys
+    const settled = build(
+      [
+        { type: 'thinking', text: 'Checking files...' },
+        { type: 'text', text: 'Here is the answer.' },
+      ],
+      'settled',
+      true
+    );
+    expect(settled.map((entry) => entry.key)).toEqual(
+      withProse.map((entry) => entry.key)
+    );
+  });
+
+  it('keeps slice 0 key stable when a pending :status row receives pure text directly', () => {
+    clearStatusSeededAssistantRowKeysForTests();
+    const build = (
+      blocks: Array<Record<string, unknown>>,
+      phase: 'streaming' | 'settled' = 'streaming'
+    ) =>
+      buildTimelineVirtualEntries({
+        items: [
+          {
+            kind: 'message',
+            revision: 1n,
+            item: {
+              key: 'conversation-opt-text:assistant',
+              phase,
+              revision: 1n,
+              turn: {
+                id: 'turn-text:assistant',
+                role: 'assistant',
+                blocks,
+                timestamp: '',
+              },
+            },
+          },
+        ] as never,
+        collapseProcess: true,
+        hideThinking: false,
+        processExpanded: () => false,
+        isContextCompact: () => false,
+      });
+
+    const pending = build([], 'streaming');
+    const firstChunk = build([{ type: 'text', text: 'Hi' }], 'streaming');
+    const settled = build([{ type: 'text', text: 'Hi there!' }], 'settled');
+
+    expect(firstChunk[0]?.key).toBe(pending[0]?.key);
+    expect(settled[0]?.key).toBe(pending[0]?.key);
   });
 });
 

@@ -178,8 +178,18 @@ pub(super) async fn probe_profile_dependencies(
 pub(super) const OPENCLAW_DEFAULT_GATEWAY_PORT: u16 = 18789;
 #[cfg(test)]
 pub(super) const OPENCLAW_DEFAULT_GATEWAY_ENDPOINT: &str = "127.0.0.1:18789";
-pub(super) const OPENCLAW_LOCAL_GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
-pub(super) const OPENCLAW_REMOTE_GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+pub(super) const OPENCLAW_GATEWAY_TROUBLESHOOTING_URL: &str =
+    "https://docs.openclaw.ai/gateway/troubleshooting";
+pub(super) const OPENCLAW_LOCAL_GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
+pub(super) const OPENCLAW_REMOTE_GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
+pub(super) const OPENCLAW_GATEWAY_PROBE_MAX_ATTEMPTS: usize = 3;
+pub(super) const OPENCLAW_GATEWAY_PROBE_RETRY_BACKOFF_MS: [u64; 2] = [250, 500];
+const OPENCLAW_GATEWAY_START_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const OPENCLAW_GATEWAY_START_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const OPENCLAW_GATEWAY_START_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
+
+#[cfg(windows)]
+const OPENCLAW_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CandidateProbeFailure {
@@ -501,16 +511,12 @@ fn openclaw_probe_targets(endpoint: &OpenClawGatewayEndpoint) -> Vec<String> {
     targets
 }
 
-pub(super) async fn probe_openclaw_gateway_endpoint(
-    endpoint: OpenClawGatewayEndpoint,
-) -> OpenClawGatewayProbe {
-    let timeout = if endpoint.is_local {
-        OPENCLAW_LOCAL_GATEWAY_PROBE_TIMEOUT
-    } else {
-        OPENCLAW_REMOTE_GATEWAY_PROBE_TIMEOUT
-    };
+async fn probe_openclaw_gateway_endpoint_once(
+    endpoint: &OpenClawGatewayEndpoint,
+    timeout: Duration,
+) -> Result<(), String> {
     let mut set = tokio::task::JoinSet::new();
-    for target in openclaw_probe_targets(&endpoint) {
+    for target in openclaw_probe_targets(endpoint) {
         set.spawn(async move {
             match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&target)).await {
                 Ok(Ok(_stream)) => Ok(()),
@@ -529,11 +535,7 @@ pub(super) async fn probe_openclaw_gateway_endpoint(
         match result {
             Ok(Ok(())) => {
                 set.abort_all();
-                return OpenClawGatewayProbe {
-                    endpoint,
-                    reachable: true,
-                    error: None,
-                };
+                return Ok(());
             }
             Ok(Err((is_timeout, message))) => {
                 if !is_timeout && first_non_timeout_error.is_none() {
@@ -551,11 +553,66 @@ pub(super) async fn probe_openclaw_gateway_endpoint(
         }
     }
 
+    Err(first_non_timeout_error
+        .or(first_error)
+        .unwrap_or_else(|| "connection refused".to_string()))
+}
+
+pub(super) async fn probe_openclaw_gateway_endpoint_with_retry(
+    endpoint: OpenClawGatewayEndpoint,
+    max_attempts: usize,
+    backoff_ms: &[u64],
+    timeout: Duration,
+) -> OpenClawGatewayProbe {
+    let attempts = max_attempts.max(1);
+    let mut last_error: Option<String> = None;
+    for attempt in 0..attempts {
+        match probe_openclaw_gateway_endpoint_once(&endpoint, timeout).await {
+            Ok(()) => {
+                return OpenClawGatewayProbe {
+                    endpoint,
+                    reachable: true,
+                    error: None,
+                };
+            }
+            Err(error) => {
+                last_error = Some(error);
+                if attempt + 1 < attempts {
+                    let delay_ms = backoff_ms
+                        .get(attempt)
+                        .or_else(|| backoff_ms.last())
+                        .copied()
+                        .unwrap_or(250);
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+            }
+        }
+    }
+
     OpenClawGatewayProbe {
         endpoint,
         reachable: false,
-        error: first_non_timeout_error.or(first_error),
+        error: last_error,
     }
+}
+
+pub(super) async fn probe_openclaw_gateway_endpoint(
+    endpoint: OpenClawGatewayEndpoint,
+) -> OpenClawGatewayProbe {
+    let timeout = if endpoint.is_local {
+        OPENCLAW_LOCAL_GATEWAY_PROBE_TIMEOUT
+    } else {
+        OPENCLAW_REMOTE_GATEWAY_PROBE_TIMEOUT
+    };
+    probe_openclaw_gateway_endpoint_with_retry(
+        endpoint,
+        OPENCLAW_GATEWAY_PROBE_MAX_ATTEMPTS,
+        &OPENCLAW_GATEWAY_PROBE_RETRY_BACKOFF_MS,
+        timeout,
+    )
+    .await
 }
 
 pub(super) async fn probe_openclaw_gateway(
@@ -564,6 +621,159 @@ pub(super) async fn probe_openclaw_gateway(
 ) -> OpenClawGatewayProbe {
     let endpoint = resolve_openclaw_gateway_endpoint(home, environment).await;
     probe_openclaw_gateway_endpoint(endpoint).await
+}
+
+pub(super) fn build_openclaw_gateway_preflight_item(
+    gateway: OpenClawGatewayProbe,
+) -> AgentPreflightItemView {
+    let repairable = !gateway.reachable && gateway.endpoint.is_local;
+    let detail = if gateway.reachable {
+        format!("Gateway 已就绪 ({})", gateway.endpoint.display)
+    } else if gateway.endpoint.is_local {
+        format!(
+            "本地 OpenClaw Gateway ({}) 未启动或无法连接；点击「启动 Gateway」或运行 `openclaw gateway start`（未安装后台服务时请运行 `openclaw onboard` 或 `openclaw gateway run`），排查指南：{} ({})",
+            gateway.endpoint.display,
+            OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
+            gateway.error.as_deref().unwrap_or("connection refused")
+        )
+    } else {
+        format!(
+            "无法连接远程 OpenClaw Gateway ({})；请检查网络与 gateway.remote.url 配置，排查指南：{} ({})",
+            gateway.endpoint.display,
+            OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
+            gateway.error.as_deref().unwrap_or("connection refused")
+        )
+    };
+    AgentPreflightItemView {
+        id: "openclaw.gateway".to_string(),
+        label: "OpenClaw Gateway".to_string(),
+        status: if gateway.reachable { "pass" } else { "warning" }.to_string(),
+        detail,
+        version: None,
+        path: Some(gateway.endpoint.display),
+        source: None,
+        repairable,
+        update_available: false,
+        available_version: None,
+        update_group: None,
+    }
+}
+
+fn spawn_detached_openclaw_gateway_program(
+    program: &ResolvedManagementProgram,
+    environment: &HashMap<String, String>,
+) -> std::io::Result<()> {
+    let mut command = utils::process::new_hidden_tokio_command(&program.path, &program.args);
+    command
+        .kill_on_drop(false)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    utils::process::scrub_host_secret_env_tokio(&mut command);
+
+    #[cfg(windows)]
+    let child = {
+        use utils::process::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP};
+        command.creation_flags(
+            OPENCLAW_CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+        );
+        match command.spawn() {
+            Ok(child) => child,
+            Err(err) if err.raw_os_error() == Some(5) => {
+                command.creation_flags(OPENCLAW_CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+                command.spawn()?
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    #[cfg(not(windows))]
+    let child = command.spawn()?;
+
+    tokio::spawn(async move {
+        let mut child = child;
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
+pub(super) async fn start_openclaw_local_gateway(
+    home: Option<&Path>,
+    environment: &HashMap<String, String>,
+    action: &agents::ProfileManagementAction,
+    resolved_program: Option<ResolvedManagementProgram>,
+) -> Result<(), ApplicationError> {
+    let endpoint = resolve_openclaw_gateway_endpoint(home, environment).await;
+    let program = resolved_program.ok_or_else(|| {
+        ApplicationError::bad_request(format!(
+            "未找到 {}；请重新安装或修复此 Agent。",
+            management_program_names(action)
+        ))
+    })?;
+    start_openclaw_local_gateway_with(
+        endpoint,
+        OPENCLAW_GATEWAY_START_READY_TIMEOUT,
+        OPENCLAW_GATEWAY_START_POLL_INTERVAL,
+        || {
+            let env = environment.clone();
+            async move { spawn_detached_openclaw_gateway_program(&program, &env) }
+        },
+    )
+    .await
+}
+
+async fn start_openclaw_local_gateway_with<F, Fut>(
+    endpoint: OpenClawGatewayEndpoint,
+    readiness_timeout: Duration,
+    poll_interval: Duration,
+    spawn_start: F,
+) -> Result<(), ApplicationError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<()>>,
+{
+    if !endpoint.is_local {
+        return Err(ApplicationError::bad_request(format!(
+            "当前配置指向远程 OpenClaw Gateway ({})，无法从本机启动远程服务。排查指南：{}",
+            endpoint.display, OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
+        )));
+    }
+    if probe_openclaw_gateway_endpoint_once(&endpoint, OPENCLAW_GATEWAY_START_PROBE_TIMEOUT)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    spawn_start().await.map_err(|error| {
+        ApplicationError::bad_request(format!(
+            "启动本地 OpenClaw Gateway ({}) 失败：{}；请运行 `openclaw onboard` 或 `openclaw gateway run`。排查指南：{}",
+            endpoint.display, error, OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
+        ))
+    })?;
+
+    let deadline = tokio::time::Instant::now() + readiness_timeout;
+    loop {
+        if probe_openclaw_gateway_endpoint_once(&endpoint, OPENCLAW_GATEWAY_START_PROBE_TIMEOUT)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep(poll_interval.min(deadline - now)).await;
+    }
+
+    Err(ApplicationError::bad_request(format!(
+        "本地 OpenClaw Gateway ({}) 未能在 {} 秒内启动就绪；请确认已运行 `openclaw onboard`（安装后台服务）或手动执行 `openclaw gateway run`。排查指南：{}",
+        endpoint.display,
+        readiness_timeout.as_secs().max(1),
+        OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
+    )))
 }
 
 pub(super) async fn probe_candidate_executable_health(

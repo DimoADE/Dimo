@@ -5,11 +5,12 @@ import {
   writeDesktopSharedPreferenceSection,
 } from '@/lib/frontendPreferences';
 import type { RouterOverview } from './account';
-import type { AccountHostKind } from './hostIdentity';
+import { isSameHostId, type AccountHostKind } from './hostIdentity';
 
 export const ACCOUNT_HOST_CONFIGS_STORAGE_KEY = 'dimo.account.hostConfigs.v1';
 export const DESKTOP_SHARED_HOST_CONFIGS_KEY = '__account_host_configs_v1';
 export const ACCOUNT_HOST_CONFIGS_EVENT = 'dimo:account-host-configs-changed';
+export const ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY = '__active_token__';
 export const AUTO_SYNC_DEBOUNCE_MS = 800;
 /** Leases last 30 days; renewing on a timer keeps the relay up without relying on window focus. */
 export const RELAY_LEASE_RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -93,9 +94,15 @@ export type UnsyncedHostRecord = {
   updatedAt: string;
 };
 
+export type RevokedHostTombstone = {
+  revokedAt: string;
+  reason: string;
+};
+
 export type AccountBucket = {
   hosts: Record<string, AccountHostConfigSnapshot>;
   deleted: Record<string, string>;
+  revokedHosts?: Record<string, RevokedHostTombstone>;
 };
 
 export type StoredHostConfigsEnvelope = {
@@ -410,7 +417,37 @@ function parseEnvelope(raw: unknown): StoredHostConfigsEnvelope {
         }
       }
     }
-    accounts[accountKey] = { hosts, deleted };
+    const revokedHosts: Record<string, RevokedHostTombstone> = {};
+    if (bucketObj.revokedHosts && typeof bucketObj.revokedHosts === 'object') {
+      for (const [hostId, rawTombstone] of Object.entries(
+        bucketObj.revokedHosts
+      )) {
+        const trimmedHostId = hostId.trim();
+        if (
+          !trimmedHostId ||
+          !rawTombstone ||
+          typeof rawTombstone !== 'object'
+        ) {
+          continue;
+        }
+        const candidate = rawTombstone as Partial<RevokedHostTombstone>;
+        const revokedAt =
+          typeof candidate.revokedAt === 'string' && candidate.revokedAt.trim()
+            ? candidate.revokedAt.trim()
+            : '';
+        const reason =
+          typeof candidate.reason === 'string' && candidate.reason.trim()
+            ? candidate.reason.trim()
+            : 'host_revoked';
+        if (revokedAt) {
+          revokedHosts[trimmedHostId] = { revokedAt, reason };
+        }
+      }
+    }
+    accounts[accountKey] =
+      Object.keys(revokedHosts).length > 0
+        ? { hosts, deleted, revokedHosts }
+        : { hosts, deleted };
   }
   return { version: 1, accounts };
 }
@@ -479,7 +516,32 @@ export function mergeAccountBuckets(
     }
   }
 
-  return { hosts, deleted };
+  const revokedHosts: Record<string, RevokedHostTombstone> = {};
+  for (const source of [
+    left?.revokedHosts ?? {},
+    right?.revokedHosts ?? {},
+  ]) {
+    for (const [hostId, tombstone] of Object.entries(source)) {
+      const existingKey = Object.keys(revokedHosts).find((key) =>
+        isSameHostId(key, hostId)
+      );
+      if (!existingKey) {
+        revokedHosts[hostId] = tombstone;
+      } else if (
+        compareIsoTimestamps(
+          tombstone.revokedAt,
+          revokedHosts[existingKey].revokedAt
+        ) > 0
+      ) {
+        delete revokedHosts[existingKey];
+        revokedHosts[hostId] = tombstone;
+      }
+    }
+  }
+
+  return Object.keys(revokedHosts).length > 0
+    ? { hosts, deleted, revokedHosts }
+    : { hosts, deleted };
 }
 
 function mergeEnvelopes(
@@ -519,5 +581,290 @@ export async function persistCombinedEnvelope(
     DESKTOP_SHARED_HOST_CONFIGS_KEY,
     envelope as unknown as JsonValue
   );
+}
+
+export function findMatchingRevokedHostTombstone(
+  revokedHosts: Record<string, RevokedHostTombstone> | undefined,
+  hostId: string
+): { hostId: string; tombstone: RevokedHostTombstone } | null {
+  if (!revokedHosts) return null;
+  if (revokedHosts[hostId]) {
+    return { hostId, tombstone: revokedHosts[hostId] };
+  }
+  for (const [key, tombstone] of Object.entries(revokedHosts)) {
+    if (isSameHostId(key, hostId)) {
+      return { hostId: key, tombstone };
+    }
+  }
+  return null;
+}
+
+export function removeMatchingRevokedHostTombstones(
+  revokedHosts: Record<string, RevokedHostTombstone>,
+  hostId: string
+): boolean {
+  let removed = false;
+  for (const key of Object.keys(revokedHosts)) {
+    if (isSameHostId(key, hostId)) {
+      delete revokedHosts[key];
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+export function findPersistedRevokedHostTombstone(
+  envelope: StoredHostConfigsEnvelope,
+  accountKey: string | null,
+  hostId: string
+): RevokedHostTombstone | null {
+  const normalizedAccount =
+    accountKey && accountKey !== ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY
+      ? accountKey.trim().toLowerCase()
+      : null;
+  if (normalizedAccount) {
+    return (
+      findMatchingRevokedHostTombstone(
+        envelope.accounts[normalizedAccount]?.revokedHosts,
+        hostId
+      )?.tombstone ?? null
+    );
+  }
+  for (const bucket of Object.values(envelope.accounts)) {
+    const match = findMatchingRevokedHostTombstone(bucket.revokedHosts, hostId);
+    if (match) {
+      return match.tombstone;
+    }
+  }
+  return null;
+}
+
+export function readLocalStorageRevokedHosts(
+  accountKey: string
+): Record<string, RevokedHostTombstone> {
+  const normalizedAccount = accountKey.trim().toLowerCase();
+  if (!normalizedAccount) return {};
+  return {
+    ...(readLocalStorageEnvelope().accounts[normalizedAccount]?.revokedHosts ??
+      {}),
+  };
+}
+
+export function reconcileRevokedHostsForSync(params: {
+  accountKey: string;
+  bucketRevokedHosts: Record<string, RevokedHostTombstone> | undefined;
+  hostId: string;
+  isSyntheticCurrent: boolean;
+  cloudListLoaded: boolean;
+  cloudHasCurrent: boolean;
+  currentDeletedOnCloud: boolean;
+  inMemoryHostRevoked: boolean;
+}): {
+  nextRevokedHosts: Record<string, RevokedHostTombstone>;
+  currentTombstone: RevokedHostTombstone | null;
+  liftedByCloud: boolean;
+} {
+  const nextRevokedHosts: Record<string, RevokedHostTombstone> = {
+    ...(params.bucketRevokedHosts ?? {}),
+  };
+  let liftedByCloud = false;
+  if (!params.isSyntheticCurrent) {
+    const latestLocal = findMatchingRevokedHostTombstone(
+      readLocalStorageRevokedHosts(params.accountKey),
+      params.hostId
+    );
+    if (latestLocal) {
+      nextRevokedHosts[latestLocal.hostId] = latestLocal.tombstone;
+    }
+
+    if (params.cloudListLoaded && params.cloudHasCurrent) {
+      liftedByCloud = removeMatchingRevokedHostTombstones(
+        nextRevokedHosts,
+        params.hostId
+      );
+    } else if (params.currentDeletedOnCloud) {
+      const existing = findMatchingRevokedHostTombstone(
+        nextRevokedHosts,
+        params.hostId
+      );
+      if (!existing) {
+        nextRevokedHosts[params.hostId] = {
+          revokedAt: new Date().toISOString(),
+          reason: 'deleted_on_cloud',
+        };
+      }
+    } else if (params.inMemoryHostRevoked) {
+      const existing = findMatchingRevokedHostTombstone(
+        nextRevokedHosts,
+        params.hostId
+      );
+      if (existing?.tombstone.reason !== 'host_revoked') {
+        if (existing && existing.hostId !== params.hostId) {
+          delete nextRevokedHosts[existing.hostId];
+        }
+        nextRevokedHosts[params.hostId] = {
+          revokedAt: new Date().toISOString(),
+          reason: 'host_revoked',
+        };
+      }
+    }
+  }
+
+  const currentTombstone = params.isSyntheticCurrent
+    ? null
+    : (findMatchingRevokedHostTombstone(nextRevokedHosts, params.hostId)
+        ?.tombstone ?? null);
+  return { nextRevokedHosts, currentTombstone, liftedByCloud };
+}
+
+export async function persistRevokedHostTombstone(
+  accountKey: string | null,
+  hostId: string,
+  reason: string
+): Promise<void> {
+  const trimmedHostId = hostId.trim();
+  if (!trimmedHostId) return;
+  const envelope = await readCombinedEnvelope();
+  let targetAccountKey =
+    accountKey && accountKey !== ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY
+      ? accountKey.trim().toLowerCase()
+      : null;
+  if (!targetAccountKey) {
+    targetAccountKey =
+      Object.entries(envelope.accounts).find(
+        ([key, bucket]) =>
+          key !== ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY &&
+          Object.keys(bucket.hosts).some((keyHostId) =>
+            isSameHostId(keyHostId, trimmedHostId)
+          )
+      )?.[0] ?? ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY;
+  }
+
+  const existingBucket = envelope.accounts[targetAccountKey] ?? {
+    hosts: {},
+    deleted: {},
+  };
+  const nextRevokedHosts: Record<string, RevokedHostTombstone> = {
+    ...(existingBucket.revokedHosts ?? {}),
+  };
+  const existingMatch = findMatchingRevokedHostTombstone(
+    nextRevokedHosts,
+    trimmedHostId
+  );
+  if (
+    existingMatch &&
+    (existingMatch.tombstone.reason === reason ||
+      (existingMatch.tombstone.reason === 'host_revoked' &&
+        reason === 'deleted_on_cloud'))
+  ) {
+    return;
+  }
+
+  if (existingMatch && existingMatch.hostId !== trimmedHostId) {
+    delete nextRevokedHosts[existingMatch.hostId];
+  }
+  nextRevokedHosts[trimmedHostId] = {
+    revokedAt: new Date().toISOString(),
+    reason,
+  };
+  const nextBucket: AccountBucket = {
+    hosts: existingBucket.hosts,
+    deleted: existingBucket.deleted,
+    revokedHosts: nextRevokedHosts,
+  };
+  await persistCombinedEnvelope({
+    version: 1,
+    accounts: {
+      ...envelope.accounts,
+      [targetAccountKey]: nextBucket,
+    },
+  });
+}
+
+export async function clearPersistedRevokedHostTombstone(
+  accountKey: string | null,
+  hostId: string
+): Promise<void> {
+  const trimmedHostId = hostId.trim();
+  if (!trimmedHostId) return;
+  const envelope = await readCombinedEnvelope();
+  const normalizedAccount =
+    accountKey && accountKey !== ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY
+      ? accountKey.trim().toLowerCase()
+      : null;
+  const targetKeys = normalizedAccount
+    ? [normalizedAccount, ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY]
+    : Object.keys(envelope.accounts);
+
+  let changed = false;
+  const nextAccounts: Record<string, AccountBucket> = { ...envelope.accounts };
+  for (const key of targetKeys) {
+    const bucket = nextAccounts[key];
+    if (!bucket?.revokedHosts) continue;
+    const nextRevokedHosts = { ...bucket.revokedHosts };
+    if (!removeMatchingRevokedHostTombstones(nextRevokedHosts, trimmedHostId)) {
+      continue;
+    }
+    changed = true;
+    const hasRevoked = Object.keys(nextRevokedHosts).length > 0;
+    if (
+      key === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY &&
+      !hasRevoked &&
+      Object.keys(bucket.hosts).length === 0 &&
+      Object.keys(bucket.deleted).length === 0
+    ) {
+      delete nextAccounts[key];
+    } else {
+      nextAccounts[key] = hasRevoked
+        ? {
+            hosts: bucket.hosts,
+            deleted: bucket.deleted,
+            revokedHosts: nextRevokedHosts,
+          }
+        : { hosts: bucket.hosts, deleted: bucket.deleted };
+    }
+  }
+  if (!changed) return;
+  await persistCombinedEnvelope({
+    version: 1,
+    accounts: nextAccounts,
+  });
+}
+
+export async function clearAccountRevokedHostTombstones(
+  accountKey: string | null
+): Promise<void> {
+  const normalizedAccount =
+    accountKey && accountKey !== ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY
+      ? accountKey.trim().toLowerCase()
+      : null;
+  const targetKeys = normalizedAccount
+    ? [normalizedAccount, ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY]
+    : [ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY];
+
+  const envelope = await readCombinedEnvelope();
+  let changed = false;
+  const nextAccounts: Record<string, AccountBucket> = { ...envelope.accounts };
+  for (const key of targetKeys) {
+    const bucket = nextAccounts[key];
+    if (!bucket?.revokedHosts || Object.keys(bucket.revokedHosts).length === 0) {
+      continue;
+    }
+    changed = true;
+    if (
+      key === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY &&
+      Object.keys(bucket.hosts).length === 0 &&
+      Object.keys(bucket.deleted).length === 0
+    ) {
+      delete nextAccounts[key];
+    } else {
+      nextAccounts[key] = { hosts: bucket.hosts, deleted: bucket.deleted };
+    }
+  }
+  if (!changed) return;
+  await persistCombinedEnvelope({
+    version: 1,
+    accounts: nextAccounts,
+  });
 }
 

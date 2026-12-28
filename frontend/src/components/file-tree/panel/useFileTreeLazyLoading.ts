@@ -87,6 +87,9 @@ export function useFileTreeLazyLoading({
   const setLazyListingForRoot = useFileTreeStore(
     (state) => state.setLazyListing
   );
+  const clearRevealTarget = useFileTreeStore(
+    (state) => state.clearRevealTarget
+  );
   const setLazyListing = useCallback(
     (
       update:
@@ -111,10 +114,12 @@ export function useFileTreeLazyLoading({
   const inflightLazyDirectoryLoadsRef = useRef(
     new Map<string, Promise<LoadLazyDirectoryChildrenResult>>()
   );
+  const lazyLoadGenerationRef = useRef(new Map<string, number>());
   const folderPathsRef = useRef<Set<string>>(new Set());
   const expandAllGenerationRef = useRef(0);
   const expandAllSessionRef = useRef<FileTreeExpandAllSession | null>(null);
   const previousRefreshTokenRef = useRef(refreshToken);
+  const lastHandledRevealRequestIdRef = useRef<number | null>(null);
 
   const {
     mergedFiles,
@@ -202,6 +207,8 @@ export function useFileTreeLazyLoading({
     loadedLazyDirectoriesRef.current = new Set();
     loadingLazyDirectoriesRef.current = new Set();
     inflightLazyDirectoryLoadsRef.current = new Map();
+    lazyLoadGenerationRef.current = new Map();
+    lastHandledRevealRequestIdRef.current = null;
     expandAllGenerationRef.current += 1;
     expandAllSessionRef.current = null;
     setIsExpandingAll(false);
@@ -225,6 +232,9 @@ export function useFileTreeLazyLoading({
           return { status: 'skipped' };
         }
       }
+
+      const generation = (lazyLoadGenerationRef.current.get(path) ?? 0) + 1;
+      lazyLoadGenerationRef.current.set(path, generation);
 
       const run = (async (): Promise<LoadLazyDirectoryChildrenResult> => {
         if (options?.force) {
@@ -251,6 +261,9 @@ export function useFileTreeLazyLoading({
           const response = normalizeDirectoryChildrenResponse(
             await fileTreeApi.listDirectoryChildren(workspacePath, path)
           );
+          if (lazyLoadGenerationRef.current.get(path) !== generation) {
+            return { status: 'skipped' };
+          }
           setLazyListing((current) => {
             const next = replaceFileTreeDirectoryListing({
               parentPath: path,
@@ -262,6 +275,9 @@ export function useFileTreeLazyLoading({
           });
           return { status: 'loaded', directories: response.directories };
         } catch (error) {
+          if (lazyLoadGenerationRef.current.get(path) !== generation) {
+            return { status: 'skipped' };
+          }
           const message =
             error instanceof Error ? error.message : String(error);
           setLazyDirectoryLoadErrors((prev) => {
@@ -271,10 +287,12 @@ export function useFileTreeLazyLoading({
           });
           return { status: 'error', message };
         } finally {
-          const nextLoading = new Set(loadingLazyDirectoriesRef.current);
-          nextLoading.delete(path);
-          loadingLazyDirectoriesRef.current = nextLoading;
-          setLoadingLazyDirectories(nextLoading);
+          if (lazyLoadGenerationRef.current.get(path) === generation) {
+            const nextLoading = new Set(loadingLazyDirectoriesRef.current);
+            nextLoading.delete(path);
+            loadingLazyDirectoriesRef.current = nextLoading;
+            setLoadingLazyDirectories(nextLoading);
+          }
         }
       })();
 
@@ -282,7 +300,9 @@ export function useFileTreeLazyLoading({
       try {
         return await run;
       } finally {
-        inflightLazyDirectoryLoadsRef.current.delete(path);
+        if (inflightLazyDirectoryLoadsRef.current.get(path) === run) {
+          inflightLazyDirectoryLoadsRef.current.delete(path);
+        }
       }
     },
     [setLazyListing, workspacePath]
@@ -301,9 +321,9 @@ export function useFileTreeLazyLoading({
     }
     previousRefreshTokenRef.current = refreshToken;
 
-    const expandedLazyDirectories = Array.from(
-      loadedLazyDirectoriesRef.current
-    ).filter((path) => expandedFolders.has(path));
+    const expandedDirectoriesToRefresh = Array.from(expandedFolders).filter(
+      Boolean
+    );
 
     setLazyListing((current) => {
       const nextLoaded = new Set(
@@ -318,7 +338,7 @@ export function useFileTreeLazyLoading({
       };
     });
 
-    expandedLazyDirectories.forEach((path) => {
+    expandedDirectoriesToRefresh.forEach((path) => {
       void loadLazyDirectoryChildren(path, { force: true });
     });
   }, [
@@ -332,6 +352,10 @@ export function useFileTreeLazyLoading({
     if (!revealTarget) {
       return;
     }
+    if (lastHandledRevealRequestIdRef.current === revealTarget.requestId) {
+      return;
+    }
+    lastHandledRevealRequestIdRef.current = revealTarget.requestId;
 
     setExpandedFolders((prev) =>
       expandFileTreeFoldersForSelection(
@@ -348,7 +372,10 @@ export function useFileTreeLazyLoading({
     )) {
       void loadLazyDirectoryChildren(expansionPath);
     }
+
+    clearRevealTarget(revealTarget.requestId);
   }, [
+    clearRevealTarget,
     loadLazyDirectoryChildren,
     onRevealSelect,
     revealTarget,

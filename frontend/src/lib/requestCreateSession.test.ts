@@ -119,14 +119,14 @@ describe('requestCreateSessionInExecutionArea', () => {
     }
   });
 
-  it('reveals the kanban execution column and asks it to create', () => {
+  it('reveals the kanban execution column and asks it to create without mutating workspace right panel visibility', () => {
     const setSearchParams = vi.fn();
     requestCreateSessionInExecutionArea(
       setSearchParams,
       new URLSearchParams('view=hub')
     );
 
-    expect(layout.setRightPanelVisible).toHaveBeenCalledWith(true);
+    expect(layout.setRightPanelVisible).not.toHaveBeenCalled();
     expect(layout.setKanbanSessionVisible).toHaveBeenCalledWith(true);
     expect(setSearchParams).toHaveBeenCalledWith(expect.any(URLSearchParams), {
       replace: true,
@@ -134,6 +134,16 @@ describe('requestCreateSessionInExecutionArea', () => {
     const next = setSearchParams.mock.calls[0]?.[0] as URLSearchParams;
     expect(next.get('newSession')).toBe('1');
     expect(next.get('view')).toBe('hub');
+  });
+
+  it('reveals only the kanban session sidebar when overlay or agent creation is triggered on kanban', () => {
+    layout.activeTab = 'kanban';
+    requestWorkspaceCreateSessionOverlay(null);
+    requestCreateAgentSessionInExecutionArea('CODEX');
+
+    expect(layout.setKanbanSessionVisible).toHaveBeenCalledTimes(2);
+    expect(layout.setKanbanSessionVisible).toHaveBeenCalledWith(true);
+    expect(layout.setRightPanelVisible).not.toHaveBeenCalled();
   });
 
   it('dispatches CREATE_AGENT_SESSION_EVENT without mutating workspace panel widths', () => {

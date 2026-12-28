@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use super::{
     config_io::{json_agents::*, structured::*},
     local_servers::*,
+    marketplace::{merge_official_search_results, snapshot_matches_official_server_id},
     official_registry::*,
     paths::*,
     spec::*,
@@ -955,6 +956,191 @@ fn official_remote_substitutes_variables_and_requires_headers() {
             .and_then(Value::as_str),
         Some("Bearer token")
     );
+}
+
+#[test]
+fn official_registry_handles_optional_secrets_scoped_npm_and_dual_transports() {
+    let response: OfficialServerResponse = serde_json::from_value(json!({
+        "server": {
+            "name": "ai.keenable/web-search",
+            "title": "Keenable Web Search",
+            "description": "Live web search and clean-markdown page fetch over the Keenable web index.",
+            "version": "0.4.0",
+            "websiteUrl": "https://docs.keenable.ai/mcp-server",
+            "packages": [{
+                "registryType": "npm",
+                "identifier": "@keenable/mcp",
+                "version": "0.1.4",
+                "transport": { "type": "stdio" },
+                "environmentVariables": [{
+                    "name": "KEENABLE_API_KEY",
+                    "description": "Optional Keenable API key. Keyless by default.",
+                    "isSecret": true
+                }]
+            }],
+            "remotes": [{
+                "type": "streamable-http",
+                "url": "https://api.keenable.ai/mcp-public?keenable_title=mcp-registry",
+                "headers": [{
+                    "name": "X-API-Key",
+                    "description": "Optional Keenable API key.",
+                    "isSecret": true
+                }]
+            }]
+        },
+        "_meta": {
+            "io.modelcontextprotocol.registry/official": { "status": "active" }
+        }
+    }))
+    .expect("keenable official response");
+
+    let item = official_entry_to_item(&response);
+    assert_eq!(item.server_id, "ai.keenable/web-search");
+    assert_eq!(item.namespace.as_deref(), Some("ai.keenable"));
+    assert!(item.verified);
+    assert!(item.remote);
+    assert_eq!(item.protocols, vec!["http", "stdio"]);
+    assert_eq!(
+        item.default_spec
+            .as_ref()
+            .and_then(|spec| spec.get("command"))
+            .and_then(Value::as_str),
+        Some("npx")
+    );
+
+    let options = build_official_install_options(&response.server).expect("install options");
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].label, "stdio (npx)");
+    assert_eq!(options[1].label, "http (remote)");
+
+    // Optional inputs omitting `isRequired` must not block keyless installation.
+    assert!(
+        options[0]
+            .parameters
+            .iter()
+            .any(|p| p.key == "env.KEENABLE_API_KEY" && p.secret && !p.required)
+    );
+    assert!(
+        options[1]
+            .parameters
+            .iter()
+            .any(|p| p.key == "headers.X-API-Key" && p.secret && !p.required)
+    );
+
+    let stdio_keyless =
+        resolve_official_install_spec(&response.server, &Some(options[0].id.clone()), &Map::new())
+            .expect("keyless stdio install");
+    assert_eq!(
+        stdio_keyless.get("command").and_then(Value::as_str),
+        Some("npx")
+    );
+    assert_eq!(
+        stdio_keyless
+            .get("args")
+            .and_then(Value::as_array)
+            .expect("args")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>(),
+        vec!["-y", "@keenable/mcp@0.1.4"]
+    );
+
+    let http_keyless =
+        resolve_official_install_spec(&response.server, &Some(options[1].id.clone()), &Map::new())
+            .expect("keyless http install");
+    assert_eq!(
+        http_keyless.get("type").and_then(Value::as_str),
+        Some("http")
+    );
+    assert_eq!(
+        http_keyless.get("url").and_then(Value::as_str),
+        Some("https://api.keenable.ai/mcp-public?keenable_title=mcp-registry")
+    );
+
+    let with_key = Map::from_iter([(
+        "headers.X-API-Key".to_string(),
+        Value::String("kn_live_123".to_string()),
+    )]);
+    let http_with_key =
+        resolve_official_install_spec(&response.server, &Some(options[1].id.clone()), &with_key)
+            .expect("http install with optional api key");
+    assert_eq!(
+        http_with_key
+            .pointer("/headers/X-API-Key")
+            .and_then(Value::as_str),
+        Some("kn_live_123")
+    );
+}
+
+#[test]
+fn official_search_merge_preserves_live_results_deduplicates_and_guards_snapshot_ids() {
+    let make_item = |server_id: &str, category: &str| McpMarketplaceItem {
+        provider_id: MARKETPLACE_OFFICIAL.to_string(),
+        server_id: server_id.to_string(),
+        name: server_id.to_string(),
+        description: "desc".to_string(),
+        homepage: None,
+        remote: true,
+        verified: true,
+        icon_url: None,
+        latest_version: None,
+        protocols: vec!["http".to_string()],
+        owner: None,
+        namespace: None,
+        downloads: None,
+        score: None,
+        is_deployed: None,
+        category: Some(category.to_string()),
+        kind: Some("mcp".to_string()),
+        status: None,
+        default_spec: None,
+    };
+
+    let online = vec![
+        make_item("ai.keenable/web-search", "model_context_protocol"),
+        make_item("io.example/duplicate", "developer_tools"),
+    ];
+    let snapshot = vec![
+        make_item("IO.EXAMPLE/DUPLICATE", "developer_tools"),
+        make_item("snapshot-1", "developer_tools"),
+        make_item("snapshot-2", "developer_tools"),
+    ];
+    let installed = BTreeSet::from(["ai.keenable/web-search".to_string()]);
+
+    // Even with max_items == 3 (same as snapshot.len()), live results are kept first and deduped.
+    let merged = merge_official_search_results(online.clone(), snapshot.clone(), None, 3, &installed);
+    let ids = merged
+        .iter()
+        .map(|item| item.server_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        vec!["ai.keenable/web-search", "io.example/duplicate", "snapshot-1"]
+    );
+    assert_eq!(merged[0].status.as_deref(), Some("connected"));
+    assert_eq!(merged[1].status.as_deref(), Some("available"));
+
+    // Category filter applies to online items as well.
+    let mcp_only = merge_official_search_results(
+        online,
+        vec![],
+        Some("model_context_protocol"),
+        10,
+        &installed,
+    );
+    assert_eq!(mcp_only.len(), 1);
+    assert_eq!(mcp_only[0].server_id, "ai.keenable/web-search");
+
+    // Reverse-DNS IDs must only match exact snapshot server_ids, never short fuzzy slugs.
+    assert!(snapshot_matches_official_server_id("github", "github"));
+    assert!(snapshot_matches_official_server_id(
+        "ac.inference.sh/mcp",
+        "AC.INFERENCE.SH/MCP"
+    ));
+    assert!(!snapshot_matches_official_server_id(
+        "github",
+        "io.custom/github"
+    ));
 }
 
 #[test]

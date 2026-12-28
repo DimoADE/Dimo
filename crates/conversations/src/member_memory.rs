@@ -748,7 +748,10 @@ pub fn parse_memory_markdown(
         if in_index && trimmed.starts_with("## ") {
             in_index = false;
         }
-        if in_index || trimmed == "_暂无核心记忆条目_" {
+        if in_index
+            || trimmed == "_暂无核心记忆条目_"
+            || trimmed == "_No core memory entries yet_"
+        {
             continue;
         }
         if let Some(fact) =
@@ -800,7 +803,10 @@ fn render_memory_markdown_with_index(
         if in_index && trimmed.starts_with("## ") {
             in_index = false;
         }
-        if in_index || trimmed == "_暂无核心记忆条目_" {
+        if in_index
+            || trimmed == "_暂无核心记忆条目_"
+            || trimmed == "_No core memory entries yet_"
+        {
             continue;
         }
         kept_lines.push(line.clone());
@@ -880,7 +886,7 @@ fn check_content(content: &str) -> Result<String, CollaborationError> {
         return Err(CollaborationError::new(
             "secret_rejected",
             format!(
-                "记忆写入被安全策略拦截（{reason}）：请勿将密码、API 密钥、Token 或敏感证件号存入长期记忆"
+                "Memory write blocked by security policy ({reason}): do not store passwords, API keys, tokens, or sensitive ID numbers in long-term memory"
             ),
         ));
     }
