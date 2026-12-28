@@ -8,7 +8,42 @@ use super::{
     workflow_source::enforce_single_unnamed_draft,
     workspace_git::map_push_workspace_error,
 };
-use crate::domains::{parse, serialize};
+use crate::{
+    domains::{parse, serialize},
+    dto::AttentionDismissArgs,
+};
+
+#[test]
+fn attention_dismiss_rejects_batches_containing_blockers_or_local_notices() {
+    let session = uuid::Uuid::new_v4();
+    for kind in [
+        "PENDING_PERMISSION",
+        "PENDING_QUESTION",
+        "TURN_COMPLETED",
+        "SESSION_NOTICE",
+    ] {
+        let error = parse::<AttentionDismissArgs>(json!({"items": [
+            {"kind": "TURN_FAILED", "sessionId": session, "happenedAtMs": null},
+            {"kind": kind, "sessionId": session, "happenedAtMs": 3}
+        ]}))
+        .unwrap_err();
+        assert_eq!(
+            error.envelope().code,
+            remote_protocol::ErrorCode::BadRequest
+        );
+    }
+}
+
+#[test]
+fn attention_dismiss_accepts_interrupted_turns_without_a_timestamp() {
+    let session = uuid::Uuid::new_v4();
+    let args = parse::<AttentionDismissArgs>(json!({"items": [
+        {"kind": "TURN_INTERRUPTED", "sessionId": session, "happenedAtMs": null}
+    ]}))
+    .unwrap();
+    assert_eq!(args.items[0].session_id, session);
+    assert_eq!(args.items[0].happened_at_ms, None);
+}
 
 #[tokio::test]
 async fn unsupported_agent_returns_typed_unavailable_not_null() {

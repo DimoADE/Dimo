@@ -75,6 +75,7 @@ impl ServerApplicationDomains {
                 Box::pin(self.change_workspace_target_branch(args))
             }
             DomainCommand::AttentionInboxList => Box::pin(self.attention_inbox()),
+            DomainCommand::AttentionInboxDismiss => Box::pin(self.attention_inbox_dismiss(args)),
             DomainCommand::GetProjectSummaries => {
                 Box::pin(crate::host::project_summary_stream::get_project_summaries(self))
             }

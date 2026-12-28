@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::parse_payload_or_value;
-use crate::domains::{ServerApplicationDomains, internal_error, parse, serialize};
+use crate::{
+    domains::{ServerApplicationDomains, internal_error, parse, serialize},
+    dto::AttentionDismissArgs,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,7 +100,7 @@ impl ServerApplicationDomains {
         let pending_ids: Vec<Uuid> = pending.iter().map(|(id, _)| *id).collect();
         let sources = self
             .workspace_host_store()
-            .load_attention_inbox_sources(&pending_ids)
+            .load_attention_inbox_sources(&pending_ids, attention_model::AttentionScope::Inbox)
             .await
             .map_err(internal_error)?;
         let pending_contexts = sources.pending_contexts;
@@ -145,6 +148,22 @@ impl ServerApplicationDomains {
             "items": items,
             "blockingCount": blocking_count,
         }))
+    }
+
+    pub(super) async fn attention_inbox_dismiss(
+        &self,
+        args: Value,
+    ) -> Result<Value, ApplicationError> {
+        let args: AttentionDismissArgs = parse(args)?;
+        if self
+            .workspace_host_store()
+            .dismiss_attention_items(&args.items)
+            .await
+            .map_err(internal_error)?
+        {
+            self.events.emit("attention-inbox-changed", ());
+        }
+        Ok(Value::Null)
     }
 
     pub(super) async fn scratch_get(&self, args: Value) -> Result<Value, ApplicationError> {

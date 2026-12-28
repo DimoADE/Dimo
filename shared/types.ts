@@ -2927,3 +2927,7 @@ export type SessionHandToBotResult = { worker: BotWorkerRunRecord, item: BotItem
 export type WorkerTransferResult = { worker: BotWorkerRunRecord, item: BotItemRecord, fromBotId: string, toBotId: string, };
 
 export type AgentToolingMode = "hybrid_cli_first" | "mcp_legacy" | "cli_only_internal";
+
+export type AttentionDismissArgs = { items: Array<AttentionDismissal>, };
+
+export type AttentionDismissal = { kind: "TURN_FAILED" | "TURN_INTERRUPTED" | "IN_REVIEW", sessionId: string, happenedAtMs: number | null, };

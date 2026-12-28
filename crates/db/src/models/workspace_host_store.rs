@@ -12,7 +12,7 @@ use crate::{
         agent_management::{
             AgentManagementRepositoryError, SessionDefaultRecord, SessionDefaultRepository,
         },
-        attention::{self, AttentionSessionRow},
+        attention::{self, AttentionDismissal, AttentionScope, AttentionSessionRow},
         conversation::{ConversationAgentBindingRecord, DbConversationSummary},
         conversation_event::ConversationEventRecord,
         conversation_turn::ConversationTurnRecord,
@@ -384,17 +384,46 @@ impl WorkspaceHostStore {
     pub async fn load_attention_inbox_sources(
         &self,
         pending_session_ids: &[Uuid],
+        scope: AttentionScope,
     ) -> Result<AttentionInboxSources, sqlx::Error> {
         let (pending_contexts, failed_last_turns, sessions_in_review) = tokio::try_join!(
             attention::session_contexts(&self.pool, pending_session_ids),
-            attention::failed_last_turns(&self.pool),
-            attention::sessions_in_review(&self.pool),
+            attention::failed_last_turns(&self.pool, scope),
+            attention::sessions_in_review(&self.pool, scope),
         )?;
         Ok(AttentionInboxSources {
             pending_contexts,
             failed_last_turns,
             sessions_in_review,
         })
+    }
+
+    /// A stale window may submit an older occurrence or a deleted session.
+    /// Only advance a watermark, and only while its session still exists.
+    pub async fn dismiss_attention_items(
+        &self,
+        items: &[AttentionDismissal],
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let mut changed = false;
+        for item in items {
+            let result = sqlx::query(
+                r#"INSERT INTO attention_dismissals (session_id, kind, happened_at_ms)
+                   SELECT id, ?, ? FROM sessions WHERE id = ? AND deleted_at IS NULL
+                   ON CONFLICT (session_id, kind) DO UPDATE SET happened_at_ms = excluded.happened_at_ms
+                   WHERE excluded.happened_at_ms IS NOT NULL
+                     AND (attention_dismissals.happened_at_ms IS NULL
+                          OR excluded.happened_at_ms > attention_dismissals.happened_at_ms)"#,
+            )
+            .bind(item.kind)
+            .bind(item.happened_at_ms)
+            .bind(item.session_id)
+            .execute(&mut *tx)
+            .await?;
+            changed |= result.rows_affected() > 0;
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     // ── Conversation, Turns, Bindings, Events, Usage & Defaults ────────────
