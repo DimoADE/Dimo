@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { CANVAS_DROP_IGNORE_SELECTOR } from '@/components/kanban/session-hub/sessionListDrag';
+import { collectFloatingLayers } from '@/lib/floatingLayer';
 import { DRAG_HANDLE_SELECTOR } from './canvasModel';
 
 const MIDDLE_BUTTON = 1;
@@ -101,6 +102,9 @@ export function useCanvasRightDragPan(
       hasPending: boolean;
       rafId: number | null;
     } | null = null;
+    // True while the current right-button press was consumed by closing a
+    // floating layer; cleared on release, blur, unmount, or a fresh pointerdown.
+    let rightPressDismissedLayer = false;
 
     const onContextMenu = (event: MouseEvent) => {
       if (isSessionListEventTarget(event.target)) return;
@@ -243,10 +247,30 @@ export function useCanvasRightDragPan(
 
     const beginRight = (event: PointerEvent | MouseEvent) => {
       if (event.button !== RIGHT_BUTTON) return;
+      // A fresh pointerdown starts a new press even if the previous press's
+      // release was lost, e.g. swallowed by a native context menu.
+      if (event.type === 'pointerdown') rightPressDismissedLayer = false;
+      if (rightPressDismissedLayer) return;
       if (!isRightPanTarget(surface, event.target)) return;
+      if (rightSession) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      // Right-drag pan runs in window capture and stops propagation, which
+      // would starve an open popover/menu of the outside pointerdown it needs
+      // to dismiss itself. Closed layers stay in the DOM, so use the shared
+      // active-layer check.
+      const layers = collectFloatingLayers(document);
+      if (layers.hide || layers.rects.length > 0) {
+        // The press that closes the layer must not also start a pan: once the
+        // layer is gone the paired mousedown would find no layer and claim the
+        // gesture. Suppress the rest of this press until the button is up.
+        rightPressDismissedLayer = true;
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      if (rightSession) return;
       rightGestureId += 1;
       rightSession = {
         inputKind: event.type.startsWith('pointer') ? 'pointer' : 'mouse',
@@ -300,9 +324,8 @@ export function useCanvasRightDragPan(
 
     const finishRight = (event: PointerEvent | MouseEvent) => {
       const session = rightSession;
-      if (!session) return;
       if (
-        session.inputKind === 'pointer' &&
+        session?.inputKind === 'pointer' &&
         event.type === 'pointerup' &&
         'pointerId' in event &&
         session.activePointerId != null &&
@@ -313,8 +336,17 @@ export function useCanvasRightDragPan(
       if (event.type !== 'pointercancel' && event.button !== RIGHT_BUTTON) {
         return;
       }
+      // A layer-dismissing press has no rightSession, so release its
+      // suppression before the early return below.
+      rightPressDismissedLayer = false;
+      if (!session) return;
       event.preventDefault();
       event.stopPropagation();
+      endRight();
+    };
+
+    const onWindowBlur = () => {
+      rightPressDismissedLayer = false;
       endRight();
     };
 
@@ -331,9 +363,10 @@ export function useCanvasRightDragPan(
     window.addEventListener('pointerup', finishRight, true);
     window.addEventListener('mouseup', finishRight, true);
     window.addEventListener('pointercancel', finishRight, true);
-    window.addEventListener('blur', endRight);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       endRight();
+      rightPressDismissedLayer = false;
       surface.removeEventListener('contextmenu', onContextMenu, true);
       window.removeEventListener('pointerdown', beginMiddle, true);
       window.removeEventListener('mousedown', beginMiddle, true);
@@ -347,7 +380,7 @@ export function useCanvasRightDragPan(
       window.removeEventListener('pointerup', finishRight, true);
       window.removeEventListener('mouseup', finishRight, true);
       window.removeEventListener('pointercancel', finishRight, true);
-      window.removeEventListener('blur', endRight);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [surfaceRef]);
 }

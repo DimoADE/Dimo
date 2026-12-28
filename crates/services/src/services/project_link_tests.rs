@@ -451,12 +451,24 @@ async fn workspaceless_session_resolves_none_and_falls_back_to_session_override(
     fs::create_dir_all(&extra_dir).unwrap();
 
     let (session_id, missing_ws_id) = (Uuid::new_v4(), Uuid::new_v4());
+    // Foreign keys reject a session whose workspace is missing, so turn them
+    // off on this connection to insert one.
+    let mut conn = db.pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .expect("fk off");
     sqlx::query("INSERT INTO sessions (id, workspace_id) VALUES (?, ?)")
         .bind(session_id)
         .bind(missing_ws_id)
-        .execute(&db.pool)
+        .execute(&mut *conn)
         .await
         .expect("insert detached session");
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("fk on");
+    drop(conn);
 
     assert_eq!(
         ProjectLinkService::resolve_project_id_for_session(&db.pool, session_id)

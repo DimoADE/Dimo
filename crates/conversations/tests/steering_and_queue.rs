@@ -999,15 +999,26 @@ async fn editing_head_queued_input_blocks_dispatch_and_trailing_items_until_edit
         .service
         .dispatch_next_queued_input(fx.conversation)
         .await
-        .expect("dispatch after edit finished")
-        .expect("msg1 must dispatch once edit finishes");
-    assert_ne!(dispatched_turn.turn_id, first_turn.turn_id);
+        .expect("dispatch after edit finished");
 
+    // A background dispatcher may have claimed msg1 first.
     let after_msg1 = fx
         .inputs
         .find(fx.conversation, updated.id)
         .await
         .expect("find msg1");
+    let turn_id = after_msg1
+        .turn_id
+        .expect("msg1 must dispatch once edit finishes");
+    assert_ne!(turn_id, first_turn.turn_id);
+    if let Some(turn) = dispatched_turn {
+        assert_eq!(turn.turn_id, turn_id);
+    }
+    let turn = ConversationTurnRecord::find_by_id(&fx.ctx.deployment.db().pool, turn_id)
+        .await
+        .expect("query msg1 turn")
+        .expect("msg1 turn exists");
+    assert_eq!(turn.text_preview.as_deref(), Some("queued msg 1 edited"));
     let after_msg2 = fx
         .inputs
         .find(fx.conversation, msg2.id)

@@ -7,11 +7,17 @@ import {
   Inbox,
   MessageCircleQuestion,
   ShieldQuestion,
+  X,
   XCircle,
   ZapOff,
   type LucideIcon,
 } from 'lucide-react';
-import { AttentionItemKind, type AttentionItem } from 'shared/types';
+import {
+  AttentionItemKind,
+  type AttentionDismissal,
+  type AttentionInbox,
+  type AttentionItem,
+} from 'shared/types';
 import {
   Popover,
   PopoverContent,
@@ -25,6 +31,7 @@ import { attentionApi } from '@/lib/api/attention';
 import { useOpenProjectSession } from '@/hooks/useOpenProjectSession';
 import { usePulseDeckSnapshot } from '@/hooks/usePulseDeckSnapshot';
 import { backendListen } from '@/lib/backendTransport';
+import { getInvokeErrorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
 import { useWindowVisible } from '@/stores/windowFocusStore';
 
@@ -45,9 +52,16 @@ type SessionAttentionPayload = {
   message?: string | null;
 };
 
-type OverlayItem = AttentionItem & { overlay: true };
-
 const POLL_MS = 15_000;
+const inboxQueryKey = ['attention-inbox'] as const;
+
+function occurrenceKey({
+  kind,
+  sessionId,
+  happenedAtMs,
+}: AttentionItem | AttentionDismissal) {
+  return `${kind}:${sessionId}:${happenedAtMs}`;
+}
 
 const KIND_PRESENTATION: Record<
   AttentionItemKind,
@@ -123,63 +137,82 @@ function useRelativeTime() {
 function AttentionItemRow({
   item,
   onOpen,
+  onDismiss,
 }: {
   item: AttentionItem;
   onOpen: (item: AttentionItem) => void;
+  onDismiss: (item: AttentionItem) => void;
 }) {
   const { t } = useTranslation('statusbar');
   const relativeTime = useRelativeTime();
   const presentation = KIND_PRESENTATION[item.kind];
   const Icon = presentation.icon;
+  const dismissLabel = t('attentionInbox.dismissItem', {
+    defaultValue: 'Dismiss',
+  });
   const title =
     item.sessionName ??
     item.agentType ??
     t('attentionInbox.unnamedSession', { defaultValue: 'Untitled session' });
 
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(item)}
-      className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted"
-    >
-      <Icon
-        className={cn(
-          'mt-0.5 h-4 w-4 shrink-0',
-          presentation.tone === 'blocking'
-            ? 'text-warning'
-            : presentation.tone === 'error'
-              ? 'text-destructive'
-              : 'text-muted-foreground'
-        )}
-      />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-xs font-medium text-foreground">
-            {title}
+    <div className="group flex w-full items-start gap-1 rounded-md transition-colors hover:bg-muted">
+      <button
+        type="button"
+        onClick={() => onOpen(item)}
+        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-sm px-2 py-1.5 text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <Icon
+          className={cn(
+            'mt-0.5 size-4 shrink-0',
+            presentation.tone === 'blocking'
+              ? 'text-warning'
+              : presentation.tone === 'error'
+                ? 'text-destructive'
+                : 'text-muted-foreground'
+          )}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline justify-between gap-2">
+            <span className="truncate text-xs font-medium text-foreground">
+              {title}
+            </span>
+            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+              {relativeTime(item.happenedAtMs)}
+            </span>
           </span>
-          <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-            {relativeTime(item.happenedAtMs)}
+          <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                presentation.tone === 'blocking' && 'text-warning',
+                presentation.tone === 'error' && 'text-destructive'
+              )}
+            >
+              {t(presentation.labelKey)}
+            </span>
+            <span className="opacity-50">·</span>
+            <span className="truncate">{item.projectName}</span>
           </span>
+          {item.detail ? (
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground/80">
+              {item.detail}
+            </span>
+          ) : null}
         </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span
-            className={cn(
-              presentation.tone === 'blocking' && 'text-warning',
-              presentation.tone === 'error' && 'text-destructive'
-            )}
-          >
-            {t(presentation.labelKey)}
-          </span>
-          <span className="opacity-50">·</span>
-          <span className="truncate">{item.projectName}</span>
-        </span>
-        {item.detail ? (
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground/80">
-            {item.detail}
-          </span>
-        ) : null}
-      </span>
-    </button>
+      </button>
+      {presentation.tone !== 'blocking' ? (
+        <button
+          type="button"
+          data-testid="attention-item-dismiss"
+          onClick={() => onDismiss(item)}
+          title={dismissLabel}
+          aria-label={`${dismissLabel}: ${title}`}
+          className="mt-1.5 mr-1 shrink-0 rounded-sm p-1 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-muted-foreground/15 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="size-3.5" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -191,7 +224,10 @@ function AttentionItemRow({
 export function AttentionInboxBadge() {
   const { t } = useTranslation('statusbar');
   const [open, setOpen] = useState(false);
-  const [overlay, setOverlay] = useState<OverlayItem[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [overlay, setOverlay] = useState<AttentionItem[]>([]);
+  const [pending, setPending] = useState<Set<string>>(() => new Set());
+  const [dismissError, setDismissError] = useState<string | null>(null);
   const [resolvedPulseIds, setResolvedPulseIds] = useState<Set<string>>(
     () => new Set()
   );
@@ -201,7 +237,7 @@ export function AttentionInboxBadge() {
   const queryClient = useQueryClient();
 
   const { data } = useQuery({
-    queryKey: ['attention-inbox'],
+    queryKey: inboxQueryKey,
     queryFn: () => attentionApi.list(),
     refetchInterval: !pushSubscribed && windowVisible ? POLL_MS : false,
     refetchOnWindowFocus: true,
@@ -235,16 +271,31 @@ export function AttentionInboxBadge() {
   }, [pulseSnapshot?.pendingInteractions]);
 
   useEffect(() => {
-    let unlistenAttention: (() => void) | undefined;
-    let unlistenSessions: (() => void) | undefined;
+    const disposers: Array<() => void> = [];
     let cancelled = false;
-    void backendListen<SessionAttentionPayload>(
+    let pushFailed = false;
+    const refresh = () => {
+      void queryClient.invalidateQueries({ queryKey: inboxQueryKey });
+    };
+    const listen = async <T,>(event: string, handler: (payload: T) => void) => {
+      try {
+        const dispose = await backendListen(event, handler);
+        if (cancelled) dispose();
+        else disposers.push(dispose);
+      } catch {
+        // A partial subscription must not disable the polling fallback.
+        pushFailed = true;
+        if (!cancelled) setPushSubscribed(false);
+      }
+    };
+    void listen('workspace-sessions-changed', refresh);
+    void listen('attention-inbox-changed', refresh);
+    void listen<SessionAttentionPayload>(
       'desktop-session-attention',
       (payload) => {
-        if (!cancelled) {
-          setPushSubscribed(true);
-        }
-        void queryClient.invalidateQueries({ queryKey: ['attention-inbox'] });
+        if (cancelled) return;
+        if (!pushFailed) setPushSubscribed(true);
+        refresh();
         if (
           payload.kind === 'permission' ||
           payload.kind === 'question' ||
@@ -258,7 +309,6 @@ export function AttentionInboxBadge() {
             : AttentionItemKind.SESSION_NOTICE;
         setOverlay((current) => [
           {
-            overlay: true,
             kind,
             sessionId: payload.sessionId,
             workspaceId: payload.workspaceId,
@@ -270,40 +320,16 @@ export function AttentionInboxBadge() {
             detail: payload.message ?? payload.title ?? null,
             happenedAtMs: Date.now(),
           },
-          ...current.filter((item) => item.sessionId !== payload.sessionId),
+          ...current.filter(
+            (item) => item.sessionId !== payload.sessionId || item.kind !== kind
+          ),
         ]);
       }
-    ).then(
-      (dispose) => {
-        if (cancelled) {
-          dispose();
-        } else {
-          unlistenAttention = dispose;
-        }
-      },
-      () => {
-        if (!cancelled) {
-          setPushSubscribed(false);
-        }
-      }
-    );
-    void backendListen('workspace-sessions-changed', () => {
-      void queryClient.invalidateQueries({ queryKey: ['attention-inbox'] });
-    }).then(
-      (dispose) => {
-        if (cancelled) {
-          dispose();
-        } else {
-          unlistenSessions = dispose;
-        }
-      },
-      () => undefined
     );
     return () => {
       cancelled = true;
       setPushSubscribed(false);
-      unlistenAttention?.();
-      unlistenSessions?.();
+      disposers.forEach((dispose) => dispose());
     };
   }, [queryClient]);
 
@@ -342,7 +368,9 @@ export function AttentionInboxBadge() {
     [t]
   );
 
-  const serverItems = data?.items ?? [];
+  const serverItems = pending.size
+    ? (data?.items.filter((item) => !pending.has(occurrenceKey(item))) ?? [])
+    : (data?.items ?? []);
   const items = [
     ...overlay.filter(
       (extra) => !serverItems.some((item) => item.sessionId === extra.sessionId)
@@ -354,12 +382,15 @@ export function AttentionInboxBadge() {
   ).length;
   const blockingCount = (data?.blockingCount ?? 0) + pulseBlockingCount;
   const totalCount = items.length + pendingPulseInteractions.length;
+  const dismissible = items.filter(
+    (item) => KIND_PRESENTATION[item.kind].tone !== 'blocking'
+  );
+  const dismissibleCount = dismissible.length;
 
   const handleOpen = (item: AttentionItem) => {
     setOpen(false);
-    setOverlay((current) =>
-      current.filter((extra) => extra.sessionId !== item.sessionId)
-    );
+    setConfirmClear(false);
+    setOverlay((current) => current.filter((extra) => extra !== item));
     openProjectSession({
       projectId: item.projectId,
       workspaceId: item.workspaceId,
@@ -376,8 +407,61 @@ export function AttentionInboxBadge() {
     void invalidateSnapshot();
   };
 
+  const dismiss = async (targets: AttentionItem[]) => {
+    setConfirmClear(false);
+    setDismissError(null);
+    // A new push for the same session must survive this click.
+    if (overlay.length) {
+      const selected = new Set(targets);
+      setOverlay((current) => current.filter((extra) => !selected.has(extra)));
+    }
+    const batch: AttentionDismissal[] = [];
+    for (const { kind, sessionId, happenedAtMs } of targets) {
+      if (
+        kind === AttentionItemKind.TURN_FAILED ||
+        kind === AttentionItemKind.TURN_INTERRUPTED ||
+        kind === AttentionItemKind.IN_REVIEW
+      ) {
+        batch.push({ kind, sessionId, happenedAtMs });
+      }
+    }
+    if (!batch.length) return;
+
+    const keys = new Set(batch.map(occurrenceKey));
+    setPending((current) => new Set([...current, ...keys]));
+    try {
+      await attentionApi.dismiss({ items: batch });
+      queryClient.setQueryData<AttentionInbox>(
+        inboxQueryKey,
+        (current) =>
+          current && {
+            ...current,
+            items: current.items.filter(
+              (item) => !keys.has(occurrenceKey(item))
+            ),
+          }
+      );
+    } catch (error) {
+      setDismissError(getInvokeErrorMessage(error));
+    } finally {
+      // Do not restore a stale snapshot over newer events or concurrent dismissals.
+      setPending((current) => {
+        const next = new Set(current);
+        keys.forEach((key) => next.delete(key));
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: inboxQueryKey });
+    }
+  };
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setConfirmClear(false);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -404,21 +488,72 @@ export function AttentionInboxBadge() {
         className="w-96 border border-border bg-popover p-2"
         sideOffset={6}
       >
-        <div className="mb-1 flex items-center justify-between px-2 pt-1">
+        <div className="mb-1 flex items-center justify-between gap-2 px-2 pt-1">
           <span className="text-xs font-semibold text-foreground">
             {t('attentionInbox.title', {
               defaultValue: 'Needs your attention',
             })}
           </span>
-          {blockingCount > 0 ? (
-            <span className="text-[10px] text-warning tabular-nums">
-              {t('attentionInbox.blockingCount', {
-                count: blockingCount,
-                defaultValue: `${blockingCount} blocking an agent`,
-              })}
-            </span>
-          ) : null}
+          <span className="flex items-center gap-2">
+            {blockingCount > 0 ? (
+              <span className="text-2xs text-warning tabular-nums">
+                {t('attentionInbox.blockingCount', {
+                  count: blockingCount,
+                  defaultValue: `${blockingCount} blocking an agent`,
+                })}
+              </span>
+            ) : null}
+            {dismissibleCount > 0 ? (
+              confirmClear ? (
+                <span className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="attention-clear-confirm"
+                    onClick={() => void dismiss(dismissible)}
+                    className="rounded-sm px-1.5 py-0.5 text-xs font-medium text-destructive tabular-nums transition-colors hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {t('attentionInbox.clearConfirm', {
+                      count: dismissibleCount,
+                      defaultValue: `Clear ${dismissibleCount}`,
+                    })}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="attention-clear-cancel"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {t('attentionInbox.clearCancel', {
+                      defaultValue: 'Cancel',
+                    })}
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="attention-clear-all"
+                  onClick={() => setConfirmClear(true)}
+                  className="shrink-0 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t('attentionInbox.clearAll', {
+                    defaultValue: 'Clear all',
+                  })}
+                </button>
+              )
+            ) : null}
+          </span>
         </div>
+        {dismissError !== null ? (
+          <p
+            role="alert"
+            className="break-words px-2 py-1 text-xs text-destructive"
+          >
+            {t('attentionInbox.dismissFailed', {
+              message: dismissError,
+              defaultValue: `Couldn't dismiss items. Try again. ${dismissError}`,
+            })}
+          </p>
+        ) : null}
         {totalCount === 0 ? (
           <div className="px-2 py-4 text-center text-xs text-muted-foreground">
             {t('attentionInbox.empty', {
@@ -441,6 +576,7 @@ export function AttentionInboxBadge() {
                 key={`${item.kind}:${item.sessionId}`}
                 item={item}
                 onOpen={handleOpen}
+                onDismiss={(target) => void dismiss([target])}
               />
             ))}
           </div>

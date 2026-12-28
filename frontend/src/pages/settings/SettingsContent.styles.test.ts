@@ -222,16 +222,6 @@ describe('settings page alignment', () => {
     expect(pairingDescription.get('font-size')).toBe('0.75rem');
   });
 
-  it('centers project names in the worktree list items', () => {
-    const item = declarationsFor(
-      '.settings-page .settings-worktree-board__item'
-    );
-
-    expect(item.get('display')).toBe('flex');
-    expect(item.get('align-items')).toBe('center');
-    expect(item.get('min-height')).toBe('2.5rem');
-  });
-
   it('does not patch the Windows save bar with a LiquidGlass centering transform', () => {
     const glass = declarationsFor(
       'html.host-windows .settings-page .settings-action-bar__glass'

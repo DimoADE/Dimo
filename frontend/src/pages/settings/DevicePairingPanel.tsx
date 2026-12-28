@@ -832,8 +832,8 @@ export function DevicePairingPanel({
                   className={cn(
                     'h-2 w-2 shrink-0 rounded-full',
                     screenPerms.screenRecordingGranted
-                      ? 'bg-emerald-500'
-                      : 'bg-amber-500'
+                      ? 'bg-success'
+                      : 'bg-warning'
                   )}
                 />
                 <span className="text-xs font-medium text-foreground">
@@ -844,7 +844,7 @@ export function DevicePairingPanel({
                 </span>
               </div>
               {screenPerms.screenRecordingGranted ? (
-                <span className="shrink-0 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <span className="shrink-0 text-xs font-medium text-[var(--status-success-text)]">
                   已授权
                 </span>
               ) : (
@@ -868,8 +868,8 @@ export function DevicePairingPanel({
                   className={cn(
                     'h-2 w-2 shrink-0 rounded-full',
                     screenPerms.accessibilityGranted
-                      ? 'bg-emerald-500'
-                      : 'bg-amber-500'
+                      ? 'bg-success'
+                      : 'bg-warning'
                   )}
                 />
                 <span className="text-xs font-medium text-foreground">
@@ -880,7 +880,7 @@ export function DevicePairingPanel({
                 </span>
               </div>
               {screenPerms.accessibilityGranted ? (
-                <span className="shrink-0 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <span className="shrink-0 text-xs font-medium text-[var(--status-success-text)]">
                   已授权
                 </span>
               ) : (

@@ -74,6 +74,7 @@ vi.mock('@/lib/api', () => ({
 }));
 
 vi.mock('@/lib/api/plugins', () => ({
+  createPluginControlApi: () => ({}),
   pluginControlApi: {
     catalog: mocks.pluginCatalog,
     configureAgents: mocks.configurePluginAgents,

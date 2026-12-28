@@ -291,11 +291,13 @@ describe('WorkspaceDockviewTab', () => {
   });
 
   it('renders small round color marker dot and session title text without Agent icon on session tabs', () => {
+    // A session gets a random slot when it opens.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     const { props } = tabProps({
       component: PANEL_IDS.AI_CHAT,
-      id: 'ai-chat:session-1',
+      id: 'ai-chat:session-marker',
       params: {
-        sessionId: 'session-1',
+        sessionId: 'session-marker',
         workspaceId: 'ws-1',
         agentId: 'claude_code',
       },
@@ -303,6 +305,7 @@ describe('WorkspaceDockviewTab', () => {
     });
 
     render(<WorkspaceDockviewTab {...props} />);
+    random.mockRestore();
 
     const marker = screen.getByTestId('workspace-session-tab-marker');
     expect(marker).toHaveAttribute('data-tab-icon', 'session-marker');

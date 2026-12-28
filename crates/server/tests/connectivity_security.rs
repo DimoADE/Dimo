@@ -871,7 +871,7 @@ async fn single_ws_mux_e2ee_v2_and_ws_ticket_end_to_end() {
             }),
             "win-mux",
             "profile-mux",
-            "projects-changed".to_string(),
+            "projects-stream".to_string(),
             Uuid::new_v4(),
         )
         .await

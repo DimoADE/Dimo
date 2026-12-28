@@ -52,11 +52,11 @@ pub use delivery::{
     finalize_space_turn_deliveries, has_space_turn_provision_activity, interrupt_space_member_turn,
     list_message_receipts, list_message_receipts_batch, list_space_messages,
     list_space_messages_window, mark_space_turn_tool_started, notify_space_turn_streaming,
-    on_space_turn_tool_call, post_direct_message, post_direct_message_with, post_to_space,
-    post_to_space_with, prepare_steer, record_space_turn_provision_bot,
-    record_space_turn_provision_group, redeliver_deferred, reset_space_turn_streaming_step,
-    send_session_input, send_session_input_with, send_user_text_to_conversation,
-    space_turn_streaming_step,
+    on_space_turn_tool_call, post_direct_message, post_direct_message_with,
+    post_direct_message_with_mentions, post_to_space, post_to_space_with, prepare_steer,
+    record_space_turn_provision_bot, record_space_turn_provision_group, redeliver_deferred,
+    reset_space_turn_streaming_step, send_session_input, send_session_input_with,
+    send_user_text_to_conversation, space_turn_streaming_step,
 };
 pub(crate) use delivery::{
     accept_space_replay, decode_replay, deliver_payload, deliver_text, digest_text,
@@ -129,9 +129,10 @@ pub use routing::{
 };
 pub(crate) use routing::{
     actor_display_name, env_i64, hold_over_wake_cap, is_bot_space, is_group_space, is_pass_token,
-    is_person_ref, mentioned_local_bot_nicknames, recipient_display_name, reserve_wake,
-    resolve_targets, session_is_asleep, strip_own_nickname_prefix, strip_stray_pass_tokens,
-    touch_session_activity, wake_turn_in_flight, wake_turn_key, workspace_direct_peers,
+    is_person_ref, mentioned_local_bot_nicknames, notify_delivery_sweep, recipient_display_name,
+    reserve_wake, resolve_targets, retry_after_turn, session_is_asleep, strip_own_nickname_prefix,
+    strip_stray_pass_tokens, touch_session_activity, wake_turn_in_flight, wake_turn_key,
+    workspace_direct_peers,
 };
 pub use scheduled::{
     ScheduledSpaceMessage, cancel_space_scheduled_message, list_space_scheduled_messages,

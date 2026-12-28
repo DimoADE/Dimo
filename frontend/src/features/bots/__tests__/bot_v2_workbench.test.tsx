@@ -1009,7 +1009,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       renderWithProviders(
         <WorkerTimelineDrawer
           conversationId="conv-worker-live"
-          targetEnvironmentId="env-local"
+          targetEnvironmentId="local"
           targetProjectId="proj-dimo"
           onClose={vi.fn()}
           onOpenInWorkspace={onOpenInWorkspace}

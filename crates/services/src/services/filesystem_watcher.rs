@@ -1309,8 +1309,10 @@ mod tests {
         let gi = build_gitignore_set(&canonical_root).expect("gitignore");
 
         // Deleted file inside `.git/` with Windows extended-length prefix (does not exist on disk).
-        let extended_git_lock =
-            PathBuf::from(format!(r"\\?\{}\.git\index.lock", canonical_root.display()));
+        let extended_git_lock = PathBuf::from(format!(
+            r"\\?\{}",
+            canonical_root.join(".git").join("index.lock").display()
+        ));
         assert!(
             !path_allowed(
                 &extended_git_lock,

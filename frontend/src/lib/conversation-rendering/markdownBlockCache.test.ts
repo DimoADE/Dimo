@@ -118,39 +118,53 @@ describe('MarkdownBlockCache & streaming performance', () => {
     const fullDoc = buildSyntheticDocument(10_500);
     expect(fullDoc.length).toBeGreaterThanOrEqual(10_000);
 
-    const blockCache = new MarkdownBlockCache<string>(MAX_CACHED_CHARS);
     const stepSize = 128;
-    const frameTimesMs: number[] = [];
 
     // Warm up JIT once
     const warm = preprocessForBlockSplit(fullDoc.slice(0, 512));
     splitIntoBlocks(warm.body, warm.mathSpans, true);
 
-    for (let cursor = stepSize; cursor <= fullDoc.length; cursor += stepSize) {
-      const slice = fullDoc.slice(0, cursor);
-      const t0 = performance.now();
-      const { body, mathSpans } = preprocessForBlockSplit(slice);
-      const blocks = splitIntoBlocks(body, mathSpans, true);
-      for (const block of blocks) {
-        if (block.closed) {
-          const hit = blockCache.hit(block.hash, block.text);
-          if (!hit) {
-            blockCache.set(
-              block.hash,
-              block.text,
-              prepareSingleMarkdownBlock(block.text)
-            );
+    const streamDocument = () => {
+      const blockCache = new MarkdownBlockCache<string>(MAX_CACHED_CHARS);
+      const frameTimesMs: number[] = [];
+      for (
+        let cursor = stepSize;
+        cursor <= fullDoc.length;
+        cursor += stepSize
+      ) {
+        const slice = fullDoc.slice(0, cursor);
+        const t0 = performance.now();
+        const { body, mathSpans } = preprocessForBlockSplit(slice);
+        const blocks = splitIntoBlocks(body, mathSpans, true);
+        for (const block of blocks) {
+          if (block.closed) {
+            const hit = blockCache.hit(block.hash, block.text);
+            if (!hit) {
+              blockCache.set(
+                block.hash,
+                block.text,
+                prepareSingleMarkdownBlock(block.text)
+              );
+            }
+          } else {
+            prepareSingleMarkdownBlock(block.text);
           }
-        } else {
-          prepareSingleMarkdownBlock(block.text);
         }
+        frameTimesMs.push(performance.now() - t0);
       }
-      frameTimesMs.push(performance.now() - t0);
-    }
+      return { stats: blockCache.stats(), frameTimesMs };
+    };
 
-    const stats = blockCache.stats();
+    // With fewer than 100 steps, P99 is the slowest one, so a single pause of the
+    // machine would fail the test. Use the median P99 of five complete streams.
+    const runs = Array.from({ length: 5 }, streamDocument);
+    const p99s = runs
+      .map((run) => percentile99(run.frameTimesMs))
+      .sort((left, right) => left - right);
+
+    const { stats } = runs[0];
     const hitRate = stats.hits / (stats.hits + stats.misses);
-    const p99 = percentile99(frameTimesMs);
+    const p99 = p99s[2];
 
     expect(hitRate).toBeGreaterThan(0.9);
     expect(p99).toBeLessThan(8);

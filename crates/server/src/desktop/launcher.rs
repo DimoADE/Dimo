@@ -861,21 +861,26 @@ mod tests {
         workspace.agent_working_dir = Some("frontend".to_string());
         let repo = sample_repo("app-main", Some("frontend"));
 
+        let worktree = tempfile::tempdir().unwrap();
+        let root = worktree.path();
+        std::fs::write(
+            root.join(".git"),
+            "gitdir: ../repo/.git/worktrees/app-feature-b\n",
+        )
+        .unwrap();
+        let container_ref = root.to_str().unwrap();
+
         assert_eq!(
-            resolve_workspace_repo_root(
-                &workspace,
-                "C:/worktrees/app-feature-b",
-                std::slice::from_ref(&repo),
-            ),
-            PathBuf::from("C:/worktrees/app-feature-b")
+            resolve_workspace_repo_root(&workspace, container_ref, std::slice::from_ref(&repo)),
+            root
         );
         assert_eq!(
             resolve_workspace_default_open_path(
                 &workspace,
-                "C:/worktrees/app-feature-b",
+                container_ref,
                 std::slice::from_ref(&repo),
             ),
-            PathBuf::from("C:/worktrees/app-feature-b/frontend")
+            root.join("frontend")
         );
     }
 }

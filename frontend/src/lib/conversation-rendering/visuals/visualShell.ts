@@ -122,7 +122,7 @@ export function buildVisualThemeCss(theme: VisualThemeTokens): string {
     `  --accent: ${v(theme.accent, 'Highlight')};`,
     `  --accent-foreground: ${v(theme.accentForeground, 'HighlightText')};`,
     `  --destructive: ${v(theme.destructive, 'LinkText')};`,
-    `  --radius: ${v(theme.radius, '0.625rem')};`,
+    `  --radius: ${v(theme.radius, DEFAULT_VISUAL_THEME.radius)};`,
     `  --font-sans: ${v(theme.fontSans, DEFAULT_VISUAL_THEME.fontSans)};`,
     `  --font-mono: ${v(theme.fontMono, DEFAULT_VISUAL_THEME.fontMono)};`,
     `  --chart-1: ${v(theme.chart1, 'Highlight')};`,

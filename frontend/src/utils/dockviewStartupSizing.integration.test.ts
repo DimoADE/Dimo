@@ -115,7 +115,27 @@ describe('new workspace Dockview sizing', () => {
     const api = createApi(1400);
     const { fileTree, session } = buildWorkspaceGroups(api);
     fileTree.element?.setAttribute('data-left-dock', 'true');
+    settleDockviewGroupWidths([
+      { group: fileTree, width: 280 },
+      { group: session, width: 434 },
+    ]);
 
+    layoutDockviewPreservingGroupWidths(
+      api,
+      [fileTree, session],
+      1000,
+      700,
+      true
+    );
+
+    expect(fileTree.api.width).toBeLessThan(280);
+    expect(fileTree.api.width).toBeGreaterThan(200);
+    expect(session.api.width).toBeCloseTo(434, 0);
+    expect(
+      Math.round(api.width - fileTree.api.width - session.api.width)
+    ).toBeGreaterThanOrEqual(320);
+
+    // Below that, the dock stops at its 200px minimum.
     layoutDockviewPreservingGroupWidths(
       api,
       [fileTree, session],
@@ -124,11 +144,8 @@ describe('new workspace Dockview sizing', () => {
       true
     );
 
-    expect(fileTree.api.width).toBeLessThan(200);
+    expect(Math.round(fileTree.api.width)).toBe(200);
     expect(session.api.width).toBeCloseTo(434, 0);
-    expect(
-      api.width - fileTree.api.width - session.api.width
-    ).toBeGreaterThanOrEqual(320);
     api.dispose();
   });
 });

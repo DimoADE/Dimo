@@ -303,6 +303,7 @@ impl ServerApplicationDomains {
             | DomainCommand::WorkspaceChangeTargetBranch
             | DomainCommand::AutomationUpdateWorkflow
             | DomainCommand::AttentionInboxList
+            | DomainCommand::AttentionInboxDismiss
             | DomainCommand::GetProjectSummaries
             | DomainCommand::SubscribeProjectSummaries
             | DomainCommand::ScratchGet

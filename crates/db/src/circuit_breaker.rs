@@ -489,10 +489,10 @@ mod tests {
 
     #[test]
     fn half_open_guard_enforces_single_probe_backoff_and_cancel_safety() {
-        let breaker = WriteCircuitBreaker::with_cooldown(
-            Duration::from_millis(25),
-            Duration::from_millis(80),
-        );
+        let breaker =
+            WriteCircuitBreaker::with_cooldown(Duration::from_secs(25), Duration::from_secs(80));
+        // Expire the cooldown directly so the test does not depend on timing.
+        let elapse_cooldown = || breaker.next_probe_at_ms.store(0, Ordering::Release);
         assert!(!breaker.is_open());
 
         breaker.trip_disk_full("disk full #1");
@@ -503,7 +503,7 @@ mod tests {
             "probe must not start before cooldown elapses"
         );
 
-        std::thread::sleep(Duration::from_millis(35));
+        elapse_cooldown();
         let guard = breaker
             .try_begin_probe()
             .expect("single probe slot must open after cooldown");
@@ -520,8 +520,8 @@ mod tests {
         assert!(breaker.is_open());
         assert_eq!(breaker.consecutive_trips(), 1);
 
-        // After cooldown, mark_failed must double backoff (25ms -> 50ms -> capped 80ms).
-        std::thread::sleep(Duration::from_millis(35));
+        // After cooldown, mark_failed must double backoff (25s -> 50s -> capped 80s).
+        elapse_cooldown();
         let guard2 = breaker
             .try_begin_probe()
             .expect("probe slot available again after cancelled probe");
@@ -533,12 +533,12 @@ mod tests {
             .cooldown_remaining()
             .expect("cooldown remaining after failed probe");
         assert!(
-            rem > Duration::from_millis(25),
-            "backoff must exceed base 25ms on second trip, got {rem:?}"
+            rem > Duration::from_secs(25),
+            "backoff must exceed base 25s on second trip, got {rem:?}"
         );
 
         // After backed-off cooldown, mark_succeeded closes the breaker and resets trip count.
-        std::thread::sleep(Duration::from_millis(60));
+        elapse_cooldown();
         let guard3 = breaker
             .try_begin_probe()
             .expect("probe slot opens after backed-off cooldown");

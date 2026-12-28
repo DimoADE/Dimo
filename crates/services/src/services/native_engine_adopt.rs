@@ -6,7 +6,6 @@ use agents::{
     engine::EngineRuntimePreference, launch_program_is_legacy_acp_shim,
 };
 use chrono::Utc;
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
@@ -131,7 +130,7 @@ pub async fn adopt_native_engine_if_needed(
 
     let sha256 = match sha256.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => value.to_string(),
-        None => format!("{:x}", Sha256::digest(tokio::fs::read(&executable).await?)),
+        None => agents::file_sha256(&executable).await?,
     };
 
     let (distribution_kind, distribution_kind_str, resolved_source, command_name) =

@@ -517,6 +517,20 @@ pub enum LaunchGateError {
     },
 }
 
+/// Hex SHA-256 of a file. Agent executables can exceed 300 MB, so the read and
+/// the digest both run on the blocking pool, never on an async runtime thread.
+pub async fn file_sha256(path: &Path) -> std::io::Result<String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::open(path)?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher)?;
+        Ok(format!("{:x}", hasher.finalize()))
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 pub struct LaunchGate;
 
 impl LaunchGate {
@@ -552,8 +566,8 @@ impl LaunchGate {
                     component_kind: component.component_kind.clone(),
                 });
             }
-            let bytes = match tokio::fs::read(&component.absolute_path).await {
-                Ok(bytes) => bytes,
+            let actual = match file_sha256(&component.absolute_path).await {
+                Ok(digest) => digest,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Err(LaunchGateError::Missing {
                         component_kind: component.component_kind.clone(),
@@ -568,7 +582,6 @@ impl LaunchGate {
                     });
                 }
             };
-            let actual = format!("{:x}", Sha256::digest(bytes));
             let expected = component.expected_sha256.to_ascii_lowercase();
             if actual != expected {
                 return Err(LaunchGateError::HashMismatch {
@@ -923,6 +936,55 @@ mod tests {
         assert_eq!(
             lines_after, 2,
             "modified executable size/mtime must invalidate version probe cache"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn file_sha256_keeps_the_runtime_responsive() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+
+        let start = Instant::now();
+        let mut last = start;
+        let mut longest_gap = Duration::ZERO;
+
+        let digest = tokio::select! {
+            result = super::file_sha256(&path) => result.unwrap(),
+            _ = async {
+                loop {
+                    tokio::task::yield_now().await;
+                    let now = Instant::now();
+                    longest_gap = longest_gap.max(now - last);
+                    last = now;
+                }
+            } => unreachable!(),
+        };
+
+        // An inline digest stalls between the last heartbeat and completion.
+        let end = Instant::now();
+        let elapsed = end - start;
+        longest_gap = longest_gap.max(end - last);
+
+        assert_eq!(
+            digest,
+            "3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351"
+        );
+        assert_eq!(
+            super::file_sha256(&dir.path().join("missing"))
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(
+            longest_gap < elapsed / 2,
+            "runtime stalled for {longest_gap:?} during a {elapsed:?} checksum"
         );
     }
 }

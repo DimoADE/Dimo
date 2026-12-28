@@ -1422,6 +1422,36 @@ async fn authed_post(router: &axum::Router, uri: &str, body: Option<Value>) -> (
     .await
 }
 
+async fn wait_for_callback_attempts(router: &axum::Router, rule_ids: &[&str]) -> Value {
+    // The background worker can claim callbacks before the manual tick drains
+    // them. Task status is persisted after delivery and the outbox update.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (st, deck) = send_json(
+                router.clone(),
+                Method::GET,
+                "/api/pulse/deck",
+                Some(TEST_TOKEN),
+                &[],
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rules = deck["rules"].as_array().expect("rules");
+            if rule_ids.iter().all(|id| {
+                rules.iter().any(|rule| {
+                    rule["id"] == *id && rule["spec"]["taskMeta"]["lastRunStatus"].is_string()
+                })
+            }) {
+                break deck;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for callback results for {rule_ids:?}"))
+}
+
 async fn pulse_http_source_test_secret_preservation_poller_and_callbacks_impl() {
     use std::sync::{
         Arc, Mutex,
@@ -1598,6 +1628,7 @@ async fn pulse_http_source_test_secret_preservation_poller_and_callbacks_impl() 
         }
     })).await;
     assert_eq!(bridged, 1);
+    wait_for_callback_attempts(&router, &["rule-fs-bridge"]).await;
 
     // 3. GitHub poll test + background poller + FastTask callbacks (Feishu ok/err + GitHub comment)
     authed_post(&router, "/api/pulse/sources", Some(json!({
@@ -1654,6 +1685,8 @@ async fn pulse_http_source_test_secret_preservation_poller_and_callbacks_impl() 
     gh_phase.store(1, Ordering::SeqCst);
     assert!(server::trigger_pulse_poll_for_source("src-gh-poll").await);
 
+    let deck =
+        wait_for_callback_attempts(&router, &["rule-fs-ok", "rule-fs-err", "rule-gh-cmt"]).await;
     let fs_payloads = feishu_received.lock().unwrap().clone();
     assert_eq!(fs_payloads.len(), 2);
     assert_eq!(fs_payloads[0]["content"]["text"], "Echo: deploy prod");
@@ -1665,18 +1698,9 @@ async fn pulse_http_source_test_secret_preservation_poller_and_callbacks_impl() 
         (Some("text"), Some("[CI Alert] CI=failure on main"))
     );
     let gh_payloads = gh_comments_received.lock().unwrap().clone();
+    assert_eq!(gh_payloads.len(), 1);
     assert_eq!(gh_payloads[0]["body"], "[PR Commenter] CI=failure on main");
 
-    let (st, deck) = send_json(
-        router,
-        Method::GET,
-        "/api/pulse/deck",
-        Some(TEST_TOKEN),
-        &[],
-        Vec::new(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
     let outbox = deck["recentOutbox"].as_array().expect("recentOutbox");
     assert!(
         outbox

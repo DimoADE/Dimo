@@ -83,14 +83,12 @@ async fn main() -> std::io::Result<()> {
                 if fork_enabled {
                     agent_capabilities["sessionCapabilities"]["fork"] = json!({});
                 }
-                match rebind_mode.as_deref() {
-                    Some("resume") => {
-                        agent_capabilities["sessionCapabilities"]["resume"] = json!({});
-                    }
-                    Some("load") => {
-                        agent_capabilities["loadSession"] = json!(true);
-                    }
-                    _ => {}
+                // In fail mode advertise both methods, then reject both RPCs.
+                if matches!(rebind_mode.as_deref(), Some("resume" | "fail")) {
+                    agent_capabilities["sessionCapabilities"]["resume"] = json!({});
+                }
+                if matches!(rebind_mode.as_deref(), Some("load" | "fail")) {
+                    agent_capabilities["loadSession"] = json!(true);
                 }
                 if mcp_http_mode.as_deref() == Some("advertised") {
                     agent_capabilities["mcpCapabilities"] = json!({"http": true});

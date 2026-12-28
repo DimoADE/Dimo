@@ -451,7 +451,7 @@ fn from_installed_plugins_excludes_disabled_plugins() {
 }
 
 #[test]
-fn computer_use_dogfood_package_inspects_and_resolves_all_19_commands() {
+fn computer_use_dogfood_package_inspects_and_resolves_all_18_commands() {
     let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/computer-use");
     let package = PluginPackage::inspect(&plugin_root, PluginSourceKind::Snapshot)
         .expect("plugins/computer-use must pass Rust package inspection");
@@ -459,7 +459,7 @@ fn computer_use_dogfood_package_inspects_and_resolves_all_19_commands() {
     let contribution = &package.app.cli_commands[0];
     assert_eq!(contribution.id, "computer-cli");
     assert_eq!(contribution.namespace, "computer");
-    assert_eq!(contribution.commands.len(), 19);
+    assert_eq!(contribution.commands.len(), 18);
 
     let entries = CliExtensionEntry::from_package(&package);
     assert_eq!(entries.len(), 1);
@@ -476,7 +476,6 @@ fn computer_use_dogfood_package_inspects_and_resolves_all_19_commands() {
     let expected_commands = [
         "apps",
         "windows",
-        "request-control",
         "snapshot",
         "screenshot",
         "verify",
@@ -507,14 +506,11 @@ fn computer_use_dogfood_package_inspects_and_resolves_all_19_commands() {
             .unwrap_or_else(|err| panic!("canonical `{name}` should resolve: {err}"));
         assert!(via_canon.via_canonical);
         assert_eq!(via_ns.command.binding, via_canon.command.binding);
-        if name == "request-control" {
-            assert_eq!(
-                via_ns.command.binding,
-                CliExtensionBinding::Worker {
-                    handler: "cli.requestControl".to_owned(),
-                }
-            );
-            assert_eq!(via_ns.command.timeout_seconds, Some(195));
-        }
     }
+    assert!(
+        registry
+            .resolve_invocation(CliExtensionTarget::namespace("computer"), "request-control")
+            .is_err(),
+        "per-window request-control was removed"
+    );
 }

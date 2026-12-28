@@ -771,6 +771,14 @@ impl ConversationInputControl {
             return Err(ConversationInputControlError::OperationConflict { operation_id });
         }
         if record.id == event_id {
+            if matches!(
+                event,
+                ConversationEvent::ConversationInput {
+                    event: ConversationInputEvent::Cancelled { .. }
+                }
+            ) {
+                crate::collaboration::notify_delivery_sweep(&self.pool);
+            }
             self.publish(&record).await;
         }
         self.find(conversation_id, input_id).await
@@ -1015,7 +1023,6 @@ impl TryFrom<ConversationInputRecord> for ConversationInputView {
         })
     }
 }
-
 
 mod delayed_and_queue;
 pub use delayed_and_queue::*;
