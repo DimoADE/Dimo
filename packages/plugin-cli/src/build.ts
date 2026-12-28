@@ -216,7 +216,7 @@ async function buildProtocol2App(
         "@dimoai/plugin-sdk/worker",
       ],
       sourcemap: false,
-      minifyWhitespace: true,
+      minifyWhitespace: false,
       legalComments: "none",
       logLevel: "silent",
     });

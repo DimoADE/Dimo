@@ -39,9 +39,12 @@ function stripInlineTypeSpecifiers(braceClause: string): string {
 export function rewriteSharedBareImports(code: string): string {
   const sharedKeys = new Set(Object.keys(SHARED_HOST_MODULES));
   return code
-    .replace(/^\s*import\s+type\s+[\s\S]*?\s+from\s+['"][^'"]+['"]\s*;?/gm, '')
     .replace(
-      /^\s*import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;?/gm,
+      /(?:^|(?<=;))\s*import\s+type\s+[\s\S]*?\s+from\s*['"][^'"]+['"]/gm,
+      ''
+    )
+    .replace(
+      /(?:^|(?<=;))\s*import(?:\s+|(?=[{*]))([\s\S]*?)(?:\s+|(?<=[}]))from\s*['"]([^'"]+)['"]/gm,
       (fullMatch, rawClause: string, specifier: string) => {
         const trimmedSpec = specifier.trim();
         if (!sharedKeys.has(trimmedSpec)) {
@@ -362,26 +365,26 @@ export function evaluateSingleFileEsmModule(
 ): Record<string, unknown> {
   const transformed = rewriteTopLevelExportLists(rewriteSharedBareImports(code))
     .replace(
-      /^\s*export\s+default\s+async\s+function(?:\s+([A-Za-z0-9_$]+))?\s*\(/gm,
+      /(?:^|(?<=;))\s*export\s+default\s+async\s+function(?:\s+([A-Za-z0-9_$]+))?\s*\(/gm,
       (_m, name: string | undefined) =>
         `__exports.default = async function ${name ?? 'activate'}(`
     )
     .replace(
-      /^\s*export\s+default\s+function(?:\s+([A-Za-z0-9_$]+))?\s*\(/gm,
+      /(?:^|(?<=;))\s*export\s+default\s+function(?:\s+([A-Za-z0-9_$]+))?\s*\(/gm,
       (_m, name: string | undefined) =>
         `__exports.default = function ${name ?? 'activate'}(`
     )
-    .replace(/^\s*export\s+default\s+/gm, '__exports.default = ')
+    .replace(/(?:^|(?<=;))\s*export\s+default\s+/gm, '__exports.default = ')
     .replace(
-      /^\s*export\s+async\s+function\s+([A-Za-z0-9_$]+)\s*\(/gm,
+      /(?:^|(?<=;))\s*export\s+async\s+function\s+([A-Za-z0-9_$]+)\s*\(/gm,
       (_m, name: string) => `__exports.${name} = async function ${name}(`
     )
     .replace(
-      /^\s*export\s+function\s+([A-Za-z0-9_$]+)\s*\(/gm,
+      /(?:^|(?<=;))\s*export\s+function\s+([A-Za-z0-9_$]+)\s*\(/gm,
       (_m, name: string) => `__exports.${name} = function ${name}(`
     )
     .replace(
-      /^\s*export\s+(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=/gm,
+      /(?:^|(?<=;))\s*export\s+(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=/gm,
       (_m, name: string) => `const ${name} = __exports.${name} =`
     );
 

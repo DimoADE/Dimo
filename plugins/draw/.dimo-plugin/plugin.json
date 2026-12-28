@@ -1,0 +1,137 @@
+{
+  "$schema": "https://schemas.vibex.dev/plugin/v4/plugin.schema.json",
+  "manifestVersion": 4,
+  "apiVersion": "2.0",
+  "id": "dimo.draw",
+  "publisher": "dimo",
+  "name": "AI 绘图",
+  "version": "0.1.0",
+  "description": "看板独立 AI 绘图工作台：左侧对话与右侧无限画布、局部标注一键改图、私域绘图技能、批量生图/改图、主流全模型 API 配置与 dimo x draw CLI 联动。",
+  "readme": "README.md",
+  "interface": {
+    "icon": "assets/icon.svg"
+  },
+  "engines": {
+    "dimo": ">=0.1.3 <1.0.0",
+    "pluginSdk": "^2.0.0"
+  },
+  "content": {
+    "root": "contents",
+    "index": ".dimo-plugin/content.index.json"
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "defaultGenerateProfileId": {
+          "type": "string",
+          "default": ""
+        },
+        "defaultGenerateModelId": {
+          "type": "string",
+          "default": ""
+        },
+        "defaultEditProfileId": {
+          "type": "string",
+          "default": ""
+        },
+        "defaultEditModelId": {
+          "type": "string",
+          "default": ""
+        },
+        "defaultUpscaleProfileId": {
+          "type": "string",
+          "default": ""
+        },
+        "defaultUpscaleModelId": {
+          "type": "string",
+          "default": ""
+        },
+        "maxConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 3
+        },
+        "requestTimeoutSec": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 600,
+          "default": 120
+        },
+        "autoSaveSnapshotMs": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 10000,
+          "default": 1500
+        },
+        "defaultExportDir": {
+          "type": "string",
+          "default": "assets/images"
+        },
+        "providerProfiles": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  },
+  "entrypoints": {
+    "app": {
+      "entry": "app/main.js",
+      "protocol": "2.0"
+    },
+    "worker": {
+      "path": "dist/worker.mjs",
+      "runtime": "node",
+      "protocol": "1.1",
+      "maxFrameMiB": 64
+    }
+  },
+  "integrations": [
+    {
+      "id": "draw-studio",
+      "kind": "app.kanban.view",
+      "label": "绘图",
+      "title": "绘图",
+      "icon": "sparkles",
+      "hidesBottomDock": true
+    },
+    {
+      "id": "draw-settings",
+      "kind": "app.settings.page",
+      "title": "AI 绘图与模型 API",
+      "icon": "settings",
+      "handler": "surface.createSession"
+    },
+    {
+      "id": "draw-cli",
+      "kind": "cli.command",
+      "namespace": "draw",
+      "resource": "contents/cli/draw.json"
+    },
+    {
+      "id": "draw-agent-skill",
+      "kind": "content.skill",
+      "resource": "contents/skills/draw"
+    },
+    {
+      "id": "dimo.draw.open",
+      "kind": "app.command",
+      "title": "打开 AI 绘图画室",
+      "label": "打开 AI 绘图画室",
+      "icon": "sparkles"
+    },
+    {
+      "id": "dimo.draw.new-record",
+      "kind": "app.command",
+      "title": "新建绘画记录",
+      "label": "新建绘画记录",
+      "icon": "layers"
+    }
+  ]
+}

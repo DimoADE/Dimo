@@ -1,0 +1,8325 @@
+// plugins/draw/runtime/app.tsx
+import { defineDimoPlugin } from "@dimoai/plugin-sdk";
+
+// plugins/draw/src/components/DrawRoot.tsx
+import { useCallback as useCallback4, useEffect as useEffect6, useMemo as useMemo9, useRef as useRef6, useState as useState10 } from "react";
+
+// plugins/draw/shared/contracts.mjs
+var ASPECT_RATIOS = Object.freeze([
+  "1:1",
+  "16:9",
+  "4:3",
+  "3:4",
+  "9:16",
+  "3:2",
+  "2:3",
+  "21:9"
+]);
+var RESOLUTIONS = Object.freeze(["1K", "2K", "4K"]);
+var DEFAULT_DRAW_CONFIG = Object.freeze({
+  defaultGenerateProfileId: "",
+  defaultGenerateModelId: "",
+  defaultEditProfileId: "",
+  defaultEditModelId: "",
+  defaultUpscaleProfileId: "",
+  defaultUpscaleModelId: "",
+  maxConcurrency: 3,
+  requestTimeoutSec: 120,
+  autoSaveSnapshotMs: 1500,
+  defaultExportDir: "assets/images",
+  providerProfiles: Object.freeze([])
+});
+var DEFAULT_COMPOSER_PARAMS = Object.freeze({
+  profileId: "",
+  modelId: "",
+  ratio: "16:9",
+  resolution: "2K",
+  count: 2,
+  transparentBg: false,
+  lockSeed: false,
+  seed: null,
+  editStrength: 0.75
+});
+var DEFAULT_PRIVATE_SKILLS = Object.freeze([
+  Object.freeze({
+    id: "sk-swiss-grid",
+    name: "\u6781\u7B80\u745E\u58EB\u6784\u56FE",
+    category: "\u6784\u56FE",
+    summary: "\u4E25\u683C\u975E\u5BF9\u79F0\u7F51\u683C\u3001\u5145\u8DB3\u547C\u5438\u7559\u767D\u4E0E\u514B\u5236\u51E0\u4F55\u79E9\u5E8F\u3002",
+    tags: Object.freeze(["\u745E\u58EB\u8BBE\u8BA1", "\u7F51\u683C", "\u7559\u767D", "\u6781\u7B80"]),
+    rules: [
+      "- \u91C7\u7528 12 \u5217\u9690\u5F0F\u745E\u58EB\u56FD\u9645\u4E3B\u4E49\u7F51\u683C\u5BF9\u9F50\u4E3B\u4F53\u4E0E\u89C6\u89C9\u951A\u70B9\uFF0C\u4FDD\u6301\u660E\u786E\u4E3B\u6B21\u5C42\u7EA7\u3002",
+      "- \u753B\u5E45\u81F3\u5C11\u4FDD\u7559 35% \u7EAF\u51C0\u8D1F\u7A7A\u95F4\uFF0C\u7981\u6B62\u65E0\u610F\u4E49\u7684\u88C5\u9970\u7EBF\u6761\u3001\u6E10\u53D8\u5149\u6591\u6216\u5806\u780C\u5143\u7D20\u3002",
+      "- \u4E3B\u4F53\u8FB9\u7F18\u5229\u843D\u6E05\u6670\uFF0C\u89C6\u89D2\u4F18\u5148\u6B63\u4EA4\u6216\u8F7B\u5FAE 15\xB0 \u5DE5\u4E1A\u8BBE\u8BA1\u4E09\u89C6\u56FE\u89D2\u5EA6\u3002"
+    ].join("\n"),
+    promptFragment: "Swiss international typographic grid composition, clean geometric balance, generous negative space (35%+), crisp silhouettes, zero decorative clutter",
+    builtin: true
+  }),
+  Object.freeze({
+    id: "sk-industrial-grey",
+    name: "\u4F4E\u9971\u548C\u5DE5\u4E1A\u7070\u8C03",
+    category: "\u8272\u8C03",
+    summary: "\u51B7\u9759\u4E2D\u6027\u7070\u9636\u642D\u914D\u5355\u4E00\u514B\u5236\u4E3B\u8272\uFF0C\u675C\u7EDD\u9713\u8679\u8FC7\u66DD\u4E0E\u9AD8\u9971\u548C\u7CD6\u679C\u8272\u3002",
+    tags: Object.freeze(["\u4F4E\u9971\u548C", "\u4E2D\u6027\u7070", "\u5DE5\u4E1A\u98CE", "Tahoe"]),
+    rules: [
+      "- \u6574\u4F53\u8272\u57DF\u9501\u5B9A\u4E2D\u6027\u51B7\u7070\u4E0E\u6696\u77F3\u9636\u68AF\uFF08#F4F4F4 \u81F3 #1B1B1B\uFF09\uFF0C\u9971\u548C\u5EA6\u63A7\u5236\u5728 15% \u4EE5\u4E0B\u3002",
+      "- \u5168\u753B\u5E45\u6700\u591A\u5141\u8BB8 1 \u5904\u4F4E\u9971\u548C\u5F3A\u8C03\u8272\uFF08\u5982\u94B4\u84DD\u3001\u9676\u571F\u6A59\u6216\u9F20\u5C3E\u8349\u7EFF\uFF09\uFF0C\u5360\u6BD4\u4E0D\u8D85\u8FC7 8%\u3002",
+      "- \u4FDD\u6301\u6697\u90E8\u5C42\u6B21\u901A\u900F\u3001\u9AD8\u5149\u4E0D\u8FC7\u66DD\uFF0C\u5448\u73B0\u54D1\u5149\u9633\u6781\u6C27\u5316\u94DD\u3001\u9676\u74F7\u4E0E\u7EB8\u9762\u89E6\u611F\u3002"
+    ].join("\n"),
+    promptFragment: "muted industrial neutral grey color palette, restrained tonal gradation from matte off-white to deep charcoal, at most one subtle muted accent (<8%), no neon or oversaturated colors",
+    builtin: true
+  }),
+  Object.freeze({
+    id: "sk-three-layer-depth",
+    name: "\u4E09\u5C42\u666F\u6DF1\u56FE\u5C42\u5212\u5206",
+    category: "\u56FE\u5C42",
+    summary: "\u524D\u666F\u906E\u6321\u951A\u70B9\u3001\u4E2D\u666F\u9510\u5229\u6838\u5FC3\u4E3B\u4F53\u3001\u8FDC\u666F\u67D4\u548C\u5927\u6C14\u900F\u89C6\u5206\u79BB\u3002",
+    tags: Object.freeze(["\u666F\u6DF1", "\u524D\u666F\u4E2D\u666F\u8FDC\u666F", "\u7A7A\u95F4\u5C42\u6B21"]),
+    rules: [
+      "- \u4E25\u683C\u533A\u5206\u4E09\u5C42\u7A7A\u95F4\uFF1A\u524D\u666F\uFF08\u8F7B\u5EA6\u67D4\u7126\u7684\u51E0\u4F55\u8FB9\u7F18\u6216\u6750\u8D28\u5207\u9762\uFF09\u3001\u4E2D\u666F\uFF08\u6838\u5FC3\u7126\u70B9\u4E3B\u4F53\uFF0C\u9510\u5EA6\u6700\u9AD8\uFF09\u3001\u8FDC\u666F\uFF08\u4F4E\u5BF9\u6BD4\u5927\u6C14\u9000\u6655\u80CC\u666F\uFF09\u3002",
+      "- \u4E09\u5C42\u4E4B\u95F4\u901A\u8FC7\u660E\u5EA6\u5DEE\u4E0E\u5FAE\u5F31\u7A7A\u6C14\u900F\u89C6\u5EFA\u7ACB\u5206\u79BB\u611F\uFF0C\u786E\u4FDD\u4E3B\u4F53\u4E00\u773C\u53EF\u8BFB\u4E14\u6613\u4E8E\u540E\u7EED\u5C40\u90E8\u62A0\u56FE\u6216\u6807\u6CE8\u4FEE\u6539\u3002",
+      "- \u907F\u514D\u524D\u666F\u906E\u6321\u4E3B\u4F53\u5173\u952E\u8BC6\u522B\u7279\u5F81\uFF0C\u8FDC\u666F\u4E0D\u51FA\u73B0\u62A2\u593A\u7126\u70B9\u7684\u6742\u4E71\u6587\u5B57\u6216\u9AD8\u9891\u7EB9\u7406\u3002"
+    ].join("\n"),
+    promptFragment: "distinct three-plane spatial depth separation: subtle soft-focus foreground framing, tack-sharp hero subject in midground, clean low-contrast atmospheric background",
+    builtin: true
+  }),
+  Object.freeze({
+    id: "sk-macro-softbox",
+    name: "\u5FAE\u8DDD\u67D4\u5149\u7BB1\u5E03\u5149",
+    category: "\u5E03\u5149",
+    summary: "\u9876\u4FA7\u5927\u578B\u67D4\u5149\u7BB1\u6F2B\u53CD\u5C04\u4E3B\u5149\u3001\u5E73\u6ED1\u6750\u8D28\u9AD8\u5149\u8FC7\u6E21\u4E0E\u5E72\u51C0\u63A5\u89E6\u9634\u5F71\u3002",
+    tags: Object.freeze(["\u5F71\u68DA\u5E03\u5149", "\u67D4\u5149\u7BB1", "\u4EA7\u54C1\u6444\u5F71", "\u5FAE\u8DDD"]),
+    rules: [
+      "- \u4F7F\u7528 45\xB0 \u9876\u4FA7\u5927\u578B\u67D4\u5149\u7BB1\u4F5C\u4E3A\u4E3B\u5149\uFF0C\u8F85\u4EE5\u5BF9\u4FA7\u5FAE\u5F31\u767D\u8272\u53CD\u5149\u677F\u8865\u5149\uFF0C\u5F62\u6210\u5E73\u6ED1\u6E10\u53D8\u7684\u9AD8\u5149\u5E26\u3002",
+      "- \u7269\u4F53\u5E95\u90E8\u4FDD\u7559\u7EC6\u817B\u771F\u5B9E\u7684\u63A5\u89E6\u9634\u5F71\uFF08ambient occlusion\uFF09\uFF0C\u65E0\u751F\u786C\u591A\u5411\u91CD\u5F71\u3002",
+      "- \u8FD8\u539F\u5FAE\u7C73\u7EA7\u8868\u9762\u808C\u7406\uFF08\u55B7\u7802\u91D1\u5C5E\u3001\u78E8\u7802\u73BB\u7483\u3001\u7EC7\u7269\u7ECF\u7EAC\uFF09\uFF0C\u7B49\u6548 85mm\u2013100mm \u5FAE\u8DDD\u955C\u5934\u65E0\u5E7F\u89D2\u7578\u53D8\u3002"
+    ].join("\n"),
+    promptFragment: "studio macro softbox lighting, large overhead diffused key light at 45 degrees, gentle white bounce fill, crisp natural contact shadows, realistic micro-surface textures, 90mm macro lens with zero distortion",
+    builtin: true
+  })
+]);
+var DEFAULT_TEMPLATES = Object.freeze([
+  Object.freeze({
+    id: "tpl-product-hero",
+    name: "\u4EA7\u54C1\u53D1\u5E03\u4E3B\u89C6\u89C9",
+    category: "\u4EA7\u54C1\u89C6\u89C9",
+    summary: "\u9002\u5408\u5B98\u7F51 Hero\u3001Release Note \u5C01\u9762\u4E0E\u786C\u4EF6/\u8F6F\u4EF6\u4E3B\u89C6\u89C9\u5C55\u793A\u3002",
+    prompt: "\u4E3A {{\u4EA7\u54C1\u540D\u79F0}} \u62CD\u6444\u4E00\u5F20\u9AD8\u7AEF\u4EA7\u54C1\u4E3B\u89C6\u89C9\u6E32\u67D3\u56FE\uFF0C\u4E3B\u4F53\u91C7\u7528 {{\u6838\u5FC3\u6750\u8D28}} \u5DE5\u827A\u7EC6\u8282\uFF0C\u7F6E\u8EAB\u4E8E {{\u80CC\u666F\u6C1B\u56F4}} \u73AF\u5883\u4E2D\uFF0C\u6784\u56FE\u514B\u5236\u5229\u843D\uFF0C\u5177\u5907\u771F\u5B9E\u5F71\u68DA\u8D28\u611F\u3002",
+    variables: Object.freeze([
+      Object.freeze({
+        key: "\u4EA7\u54C1\u540D\u79F0",
+        label: "\u4EA7\u54C1\u540D\u79F0",
+        placeholder: "\u4F8B\u5982\uFF1A\u6A21\u5757\u5316\u684C\u9762\u58F0\u5361",
+        defaultValue: "\u6781\u7B80\u684C\u9762\u63A7\u5236\u5668"
+      }),
+      Object.freeze({
+        key: "\u6838\u5FC3\u6750\u8D28",
+        label: "\u6838\u5FC3\u6750\u8D28",
+        placeholder: "\u4F8B\u5982\uFF1A\u55B7\u7802\u9633\u6781\u6C27\u5316\u94DD\u4E0E\u78E8\u7802\u73BB\u7483",
+        defaultValue: "\u55B7\u7802\u9633\u6781\u6C27\u5316\u94DD\u4E0E\u54D1\u5149\u9676\u74F7"
+      }),
+      Object.freeze({
+        key: "\u80CC\u666F\u6C1B\u56F4",
+        label: "\u80CC\u666F\u6C1B\u56F4",
+        placeholder: "\u4F8B\u5982\uFF1A\u6D45\u7070\u77F3\u6750\u53F0\u9762\u4E0E\u67D4\u548C\u6F2B\u5C04\u65E5\u5149",
+        defaultValue: "\u6D45\u7070\u6781\u7B80\u5EFA\u7B51\u53F0\u9762\u4E0E\u67D4\u5149\u9634\u5F71"
+      })
+    ]),
+    ratio: "16:9",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-swiss-grid", "sk-macro-softbox"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-ui-icon-pack",
+    name: "\u6781\u7B80\u684C\u9762\u5E94\u7528\u56FE\u6807",
+    category: "\u56FE\u6807\u8D44\u4EA7",
+    summary: "\u751F\u6210\u7EDF\u4E00\u900F\u89C6\u3001\u6750\u8D28\u4E0E\u900F\u660E\u5E95\u7684\u9AD8\u6E05 UI / \u63D2\u4EF6\u56FE\u6807\u3002",
+    prompt: "\u8BBE\u8BA1\u4E00\u679A\u73B0\u4EE3\u684C\u9762\u7AEF\u5E94\u7528\u56FE\u6807\uFF0C\u6838\u5FC3\u89C6\u89C9\u7B26\u53F7\u4E3A {{\u4E3B\u4F53\u7B26\u53F7}}\uFF0C\u4E3B\u8272\u8C03\u91C7\u7528 {{\u4E3B\u8272\u8C03}}\uFF0C\u8868\u9762\u5448\u73B0 {{\u6750\u8D28\u98CE\u683C}} \u7EC6\u817B\u8D28\u611F\uFF0C\u5C45\u4E2D\u5BF9\u79F0\uFF0C\u8FB9\u7F18\u9510\u5229\u5E72\u51C0\uFF0C\u65E0\u6587\u5B57\u6C34\u5370\u3002",
+    variables: Object.freeze([
+      Object.freeze({
+        key: "\u4E3B\u4F53\u7B26\u53F7",
+        label: "\u4E3B\u4F53\u7B26\u53F7",
+        placeholder: "\u4F8B\u5982\uFF1A\u7CBE\u5BC6\u673A\u68B0\u5FEB\u95E8\u6216\u6298\u7EB8\u68F1\u955C",
+        defaultValue: "\u51E0\u4F55\u753B\u7B14\u4E0E\u5FAE\u8DDD\u53D6\u666F\u6846"
+      }),
+      Object.freeze({
+        key: "\u4E3B\u8272\u8C03",
+        label: "\u4E3B\u8272\u8C03",
+        placeholder: "\u4F8B\u5982\uFF1A\u77F3\u58A8\u9ED1\u914D\u514B\u5236\u94B4\u84DD",
+        defaultValue: "\u77F3\u58A8\u7070\u914D\u73CD\u73E0\u767D\u9AD8\u5149"
+      }),
+      Object.freeze({
+        key: "\u6750\u8D28\u98CE\u683C",
+        label: "\u6750\u8D28\u98CE\u683C",
+        placeholder: "\u4F8B\u5982\uFF1A\u534A\u54D1\u5149\u78E8\u7802\u6811\u8102\u4E0E\u62C9\u4E1D\u91D1\u5C5E",
+        defaultValue: "\u7EC6\u817B\u54D1\u5149\u9676\u74F7\u4E0E\u9633\u6781\u91D1\u5C5E\u5207\u8FB9"
+      })
+    ]),
+    ratio: "1:1",
+    resolution: "2K",
+    count: 2,
+    transparentBg: true,
+    skillIds: Object.freeze(["sk-swiss-grid", "sk-industrial-grey"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-editorial-poster",
+    name: "\u79D1\u6280\u4E13\u9898\u7AD6\u7248\u6D77\u62A5",
+    category: "\u6D77\u62A5\u6392\u7248",
+    summary: "\u9762\u5411\u53D1\u5E03\u4F1A\u3001\u6280\u672F\u5206\u4EAB\u4E0E\u4E13\u680F\u5C01\u9762\u7684\u4E09\u5C42\u666F\u6DF1\u7AD6\u7248\u6D77\u62A5\u3002",
+    prompt: "\u521B\u4F5C\u4E00\u5F20\u4E3B\u9898\u4E3A\u300C{{\u4E3B\u6807\u9898}}\u300D\u7684\u73B0\u4EE3\u79D1\u6280\u4E13\u9898\u6D77\u62A5\uFF0C\u4EE5 {{\u89C6\u89C9\u9690\u55BB}} \u4F5C\u4E3A\u4E2D\u666F\u6838\u5FC3\u610F\u8C61\uFF0C\u6574\u4F53\u5448\u73B0 {{\u753B\u5E45\u6C1B\u56F4}}\uFF0C\u4E0A\u65B9\u9884\u7559\u7B80\u6D01\u6807\u9898\u7559\u767D\u533A\u57DF\uFF0C\u753B\u9762\u7CBE\u81F4\u4E14\u5C42\u6B21\u5206\u660E\u3002",
+    variables: Object.freeze([
+      Object.freeze({
+        key: "\u4E3B\u6807\u9898",
+        label: "\u4E3B\u6807\u9898",
+        placeholder: "\u4F8B\u5982\uFF1ADesign Systems 2026",
+        defaultValue: "AI Craftsmanship"
+      }),
+      Object.freeze({
+        key: "\u89C6\u89C9\u9690\u55BB",
+        label: "\u89C6\u89C9\u9690\u55BB",
+        placeholder: "\u4F8B\u5982\uFF1A\u60AC\u6D6E\u7684\u900F\u660E\u5149\u5B66\u68F1\u955C\u9635\u5217",
+        defaultValue: "\u7CBE\u5BC6\u60AC\u6D6E\u7684\u5149\u5B66\u73BB\u7483\u4E0E\u91D1\u5C5E\u523B\u5EA6\u5C3A"
+      }),
+      Object.freeze({
+        key: "\u753B\u5E45\u6C1B\u56F4",
+        label: "\u753B\u5E45\u6C1B\u56F4",
+        placeholder: "\u4F8B\u5982\uFF1A\u9759\u8C27\u6668\u5149\u7F8E\u672F\u9986\u611F",
+        defaultValue: "\u51B7\u9759\u9759\u8C27\u7684\u73B0\u4EE3\u5DE5\u4E1A\u5C55\u5385\u5149\u5F71"
+      })
+    ]),
+    ratio: "3:4",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-three-layer-depth", "sk-industrial-grey"]),
+    builtin: true
+  })
+]);
+function clampInt(value, fallback, min, max) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+function asTrimmedString(value, fallback = "") {
+  return typeof value === "string" ? value.trim() : fallback;
+}
+function normalizeDrawConfig(raw) {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const defaultExportDir = asTrimmedString(source.defaultExportDir, DEFAULT_DRAW_CONFIG.defaultExportDir) || DEFAULT_DRAW_CONFIG.defaultExportDir;
+  const providerProfiles = Array.isArray(source.providerProfiles) ? source.providerProfiles.filter((item) => item && typeof item === "object" && !Array.isArray(item)).map((profile) => ({
+    ...profile,
+    models: Array.isArray(profile.models) ? profile.models.filter((m) => m && typeof m === "object" && !Array.isArray(m)).map((m) => ({ ...m })) : []
+  })) : [];
+  return {
+    defaultGenerateProfileId: asTrimmedString(source.defaultGenerateProfileId),
+    defaultGenerateModelId: asTrimmedString(source.defaultGenerateModelId),
+    defaultEditProfileId: asTrimmedString(source.defaultEditProfileId),
+    defaultEditModelId: asTrimmedString(source.defaultEditModelId),
+    defaultUpscaleProfileId: asTrimmedString(source.defaultUpscaleProfileId),
+    defaultUpscaleModelId: asTrimmedString(source.defaultUpscaleModelId),
+    maxConcurrency: clampInt(source.maxConcurrency, DEFAULT_DRAW_CONFIG.maxConcurrency, 1, 8),
+    requestTimeoutSec: clampInt(
+      source.requestTimeoutSec,
+      DEFAULT_DRAW_CONFIG.requestTimeoutSec,
+      15,
+      600
+    ),
+    autoSaveSnapshotMs: clampInt(
+      source.autoSaveSnapshotMs,
+      DEFAULT_DRAW_CONFIG.autoSaveSnapshotMs,
+      500,
+      1e4
+    ),
+    defaultExportDir,
+    providerProfiles
+  };
+}
+function interpolateTemplatePrompt(template, vars = {}) {
+  const source = typeof template === "string" ? template : template && typeof template === "object" && typeof template.prompt === "string" ? template.prompt : "";
+  if (!source) return "";
+  const map = vars && typeof vars === "object" && !Array.isArray(vars) ? vars : {};
+  return source.replace(/\{\{\s*([^{}]+?)\s*\}\}/gu, (fullMatch, rawKey) => {
+    const key = rawKey.trim();
+    if (!Object.prototype.hasOwnProperty.call(map, key)) {
+      return fullMatch;
+    }
+    const val = map[key];
+    if (val === void 0 || val === null) {
+      return fullMatch;
+    }
+    return String(val);
+  });
+}
+
+// plugins/draw/src/components/GalleryView.tsx
+import { useMemo, useRef, useState } from "react";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+function getItemSrc(item) {
+  const candidate = item;
+  return candidate.thumbDataUrl || candidate.dataUrl || candidate.thumbUrl || candidate.imageUrl || candidate.url || null;
+}
+function GalleryView({
+  items,
+  records,
+  initialTab = "outputs",
+  onUploadAsset,
+  onToggleStar,
+  onReferenceAsset,
+  onOpenContextMenu,
+  onOpenRecordForImage,
+  onDeleteItem
+}) {
+  const [tab, setTab] = useState(initialTab);
+  const [query, setQuery] = useState("");
+  const [starredOnly, setStarredOnly] = useState(false);
+  const [selectedTag, setSelectedTag] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef(null);
+  const recordTitleById = useMemo(() => {
+    const map = {};
+    for (const rec of records) {
+      map[rec.id] = rec.title || "\u672A\u547D\u540D\u753B\u5BA4";
+    }
+    return map;
+  }, [records]);
+  const { outputs, assets } = useMemo(() => {
+    const out = [];
+    const ast = [];
+    for (const item of items) {
+      if (item.kind === "asset") ast.push(item);
+      else out.push(item);
+    }
+    return { outputs: out, assets: ast };
+  }, [items]);
+  const assetTags = useMemo(() => {
+    const tagCounts = /* @__PURE__ */ new Map();
+    for (const asset of assets) {
+      for (const tag of asset.tags ?? []) {
+        const clean = String(tag).trim();
+        if (!clean) continue;
+        tagCounts.set(clean, (tagCounts.get(clean) ?? 0) + 1);
+      }
+    }
+    return Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [assets]);
+  const visibleItems = useMemo(() => {
+    const base = tab === "outputs" ? outputs : assets;
+    const q = query.trim().toLowerCase();
+    return base.filter((item) => {
+      if (tab === "outputs" && starredOnly && !item.starred) return false;
+      if (tab === "assets" && selectedTag && !(item.tags ?? []).includes(selectedTag)) {
+        return false;
+      }
+      if (!q) return true;
+      const inTitle = (item.title || "").toLowerCase().includes(q);
+      const inTags = (item.tags ?? []).some((t) => t.toLowerCase().includes(q));
+      const inModel = (item.provenance?.modelId || "").toLowerCase().includes(q);
+      const inPrompt = (item.provenance?.prompt || "").toLowerCase().includes(q);
+      return inTitle || inTags || inModel || inPrompt;
+    });
+  }, [tab, outputs, assets, query, starredOnly, selectedTag]);
+  const handleFileChange = async (e) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = "";
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      for (const file of files) {
+        await onUploadAsset(file);
+      }
+      setTab("assets");
+    } finally {
+      setUploading(false);
+    }
+  };
+  return /* @__PURE__ */ jsxs(
+    "div",
+    {
+      className: "dimo-draw-page-scroll",
+      style: {
+        flex: 1,
+        overflowY: "auto",
+        padding: "20px 24px",
+        background: "var(--surface-page, var(--background))",
+        color: "var(--text-strong, var(--foreground))"
+      },
+      children: [
+        /* @__PURE__ */ jsx(
+          "input",
+          {
+            ref: fileInputRef,
+            type: "file",
+            accept: "image/*",
+            multiple: true,
+            onChange: (e) => void handleFileChange(e),
+            style: { display: "none" }
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+              marginBottom: "14px"
+            },
+            children: [
+              /* @__PURE__ */ jsxs("div", { children: [
+                /* @__PURE__ */ jsx("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u56FE\u7247\u5E93" }),
+                /* @__PURE__ */ jsx(
+                  "div",
+                  {
+                    style: {
+                      fontSize: "12px",
+                      color: "var(--text-muted, var(--muted-foreground))",
+                      marginTop: "2px"
+                    },
+                    children: "\u4E25\u683C\u533A\u5206\u300C\u4EA7\u7269\u300D\u4E0E\u300C\u7D20\u6750\u300D\uFF1B\u4EA7\u7269\u53F3\u952E\u6216\u70B9 \u22EF \u53EF\u76F4\u63A5\u6EAF\u6E90\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55"
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
+                /* @__PURE__ */ jsxs(
+                  "div",
+                  {
+                    role: "tablist",
+                    "aria-label": "\u56FE\u7247\u5E93\u5206\u533A",
+                    style: {
+                      display: "inline-flex",
+                      padding: "2px",
+                      borderRadius: "8px",
+                      background: "var(--surface-control, rgba(128,128,128,0.1))",
+                      gap: "2px"
+                    },
+                    children: [
+                      /* @__PURE__ */ jsxs(
+                        "button",
+                        {
+                          type: "button",
+                          role: "tab",
+                          "aria-selected": tab === "outputs",
+                          onClick: () => setTab("outputs"),
+                          style: {
+                            height: "26px",
+                            padding: "0 11px",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            fontWeight: 500,
+                            fontVariantNumeric: "tabular-nums",
+                            cursor: "pointer",
+                            background: tab === "outputs" ? "var(--surface-raised, var(--card))" : "transparent",
+                            color: tab === "outputs" ? "var(--text-strong, var(--foreground))" : "var(--text-muted, var(--muted-foreground))",
+                            boxShadow: tab === "outputs" ? "0 1px 2px rgba(0,0,0,0.08)" : "none"
+                          },
+                          children: [
+                            "\u4EA7\u7269 (",
+                            outputs.length,
+                            ")"
+                          ]
+                        }
+                      ),
+                      /* @__PURE__ */ jsxs(
+                        "button",
+                        {
+                          type: "button",
+                          role: "tab",
+                          "aria-selected": tab === "assets",
+                          onClick: () => setTab("assets"),
+                          style: {
+                            height: "26px",
+                            padding: "0 11px",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            fontWeight: 500,
+                            fontVariantNumeric: "tabular-nums",
+                            cursor: "pointer",
+                            background: tab === "assets" ? "var(--surface-raised, var(--card))" : "transparent",
+                            color: tab === "assets" ? "var(--text-strong, var(--foreground))" : "var(--text-muted, var(--muted-foreground))",
+                            boxShadow: tab === "assets" ? "0 1px 2px rgba(0,0,0,0.08)" : "none"
+                          },
+                          children: [
+                            "\u7D20\u6750 (",
+                            assets.length,
+                            ")"
+                          ]
+                        }
+                      )
+                    ]
+                  }
+                ),
+                /* @__PURE__ */ jsx(
+                  "input",
+                  {
+                    type: "search",
+                    value: query,
+                    onChange: (e) => setQuery(e.target.value),
+                    placeholder: tab === "outputs" ? "\u641C\u7D22\u4EA7\u7269\u3001\u6A21\u578B\u6216\u63D0\u793A\u8BCD\u2026" : "\u641C\u7D22\u7D20\u6750\u540D\u79F0\u6216\u6807\u7B7E\u2026",
+                    "aria-label": "\u641C\u7D22\u56FE\u7247\u5E93",
+                    style: {
+                      height: "30px",
+                      width: "190px",
+                      padding: "0 10px",
+                      borderRadius: "10px",
+                      border: "1px solid var(--border-subtle, var(--border))",
+                      background: "var(--surface-raised, var(--card))",
+                      color: "var(--text-strong, var(--foreground))",
+                      fontSize: "12px",
+                      outline: "none"
+                    }
+                  }
+                ),
+                tab === "outputs" ? /* @__PURE__ */ jsx(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => setStarredOnly((v) => !v),
+                    style: {
+                      height: "30px",
+                      padding: "0 10px",
+                      borderRadius: "10px",
+                      border: starredOnly ? "1px solid var(--ink-primary, var(--primary))" : "1px solid var(--border-subtle, var(--border))",
+                      background: starredOnly ? "var(--ink-primary, var(--primary))" : "var(--surface-raised, var(--card))",
+                      color: starredOnly ? "var(--ink-primary-fg, var(--primary-foreground))" : "var(--text-strong, var(--foreground))",
+                      fontSize: "12px",
+                      fontWeight: 500,
+                      cursor: "pointer"
+                    },
+                    children: starredOnly ? "\u2605 \u4EC5\u6536\u85CF" : "\u2606 \u4EC5\u6536\u85CF"
+                  }
+                ) : null,
+                /* @__PURE__ */ jsx(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: uploading,
+                    onClick: () => fileInputRef.current?.click(),
+                    style: {
+                      height: "30px",
+                      padding: "0 12px",
+                      borderRadius: "10px",
+                      border: "1px solid var(--border-subtle, var(--border))",
+                      background: "var(--surface-raised, var(--card))",
+                      color: "var(--text-strong, var(--foreground))",
+                      fontSize: "12px",
+                      fontWeight: 500,
+                      cursor: uploading ? "wait" : "pointer"
+                    },
+                    children: uploading ? "\u5BFC\u5165\u4E2D\u2026" : "+ \u5BFC\u5165\u672C\u5730\u7D20\u6750"
+                  }
+                )
+              ] })
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          "div",
+          {
+            style: {
+              padding: "8px 12px",
+              borderRadius: "10px",
+              background: "var(--surface-frame, var(--muted, #f4f4f4))",
+              fontSize: "12px",
+              color: "var(--text-muted, var(--muted-foreground))",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "10px",
+              marginBottom: "14px"
+            },
+            children: [
+              /* @__PURE__ */ jsx("span", { children: tab === "outputs" ? "\u5728\u4EFB\u610F\u4EA7\u7269\u5361\u7247\u4E0A\u53F3\u952E\uFF08\u6216\u70B9\u51FB\u53F3\u4E0A\u89D2 \u22EF\uFF09\uFF0C\u53EF\u6253\u5F00\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55\u3001\u8FDB\u5165\u6807\u6CE8\u4FEE\u6539\u3001\u8F6C\u5B58\u4E3A\u7D20\u6750\u53C2\u8003\u3001\u590D\u7528\u63D0\u793A\u8BCD\u53C2\u6570\u6216\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55\u3002" : "\u70B9\u51FB\u7D20\u6750\u5361\u7247\u6216\u300C+ \u5F15\u7528\u300D\uFF0C\u7ACB\u5373\u88C5\u5165\u5DE6\u4FA7 Composer \u72EC\u7ACB\u9644\u4EF6 Drawer \u5E76\u5207\u56DE\u753B\u5BA4\u3002" }),
+              /* @__PURE__ */ jsxs("span", { style: { fontVariantNumeric: "tabular-nums", flexShrink: 0 }, children: [
+                "\u5171 ",
+                visibleItems.length,
+                " \u9879"
+              ] })
+            ]
+          }
+        ),
+        tab === "assets" && assetTags.length > 0 ? /* @__PURE__ */ jsxs(
+          "div",
+          {
+            style: {
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "6px",
+              marginBottom: "14px"
+            },
+            children: [
+              /* @__PURE__ */ jsx(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => setSelectedTag(null),
+                  style: {
+                    height: "24px",
+                    padding: "0 10px",
+                    borderRadius: "9999px",
+                    border: "1px solid var(--border-subtle, var(--border))",
+                    background: selectedTag === null ? "var(--ink-primary, var(--primary))" : "var(--surface-raised, var(--card))",
+                    color: selectedTag === null ? "var(--ink-primary-fg, var(--primary-foreground))" : "var(--text-muted, var(--muted-foreground))",
+                    fontSize: "11px",
+                    fontWeight: 500,
+                    cursor: "pointer"
+                  },
+                  children: "\u5168\u90E8\u6807\u7B7E"
+                }
+              ),
+              assetTags.map(([tag, count]) => {
+                const active = selectedTag === tag;
+                return /* @__PURE__ */ jsxs(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => setSelectedTag(active ? null : tag),
+                    style: {
+                      height: "24px",
+                      padding: "0 10px",
+                      borderRadius: "9999px",
+                      border: "1px solid var(--border-subtle, var(--border))",
+                      background: active ? "var(--ink-primary, var(--primary))" : "var(--surface-raised, var(--card))",
+                      color: active ? "var(--ink-primary-fg, var(--primary-foreground))" : "var(--text-muted, var(--muted-foreground))",
+                      fontSize: "11px",
+                      fontWeight: 500,
+                      fontVariantNumeric: "tabular-nums",
+                      cursor: "pointer"
+                    },
+                    children: [
+                      "#",
+                      tag,
+                      " (",
+                      count,
+                      ")"
+                    ]
+                  },
+                  tag
+                );
+              })
+            ]
+          }
+        ) : null,
+        visibleItems.length === 0 ? /* @__PURE__ */ jsxs(
+          "div",
+          {
+            style: {
+              padding: "44px 20px",
+              borderRadius: "12px",
+              border: "1px solid var(--border-subtle, var(--border))",
+              background: "var(--surface-card, var(--card))",
+              textAlign: "center",
+              color: "var(--text-muted, var(--muted-foreground))",
+              fontSize: "13px"
+            },
+            children: [
+              /* @__PURE__ */ jsx("div", { children: tab === "outputs" ? "\u6682\u65E0\u751F\u6210\u4EA7\u7269\uFF0C\u56DE\u5230\u753B\u5BA4\u751F\u6210\u56FE\u7247\u6216\u901A\u8FC7 dimo x draw \u521B\u5EFA" : "\u6682\u65E0\u53C2\u8003\u7D20\u6750\uFF0C\u70B9\u51FB\u4E0A\u65B9\u300C+ \u5BFC\u5165\u672C\u5730\u7D20\u6750\u300D\u6216\u4ECE\u4EA7\u7269\u8F6C\u5B58" }),
+              tab === "assets" ? /* @__PURE__ */ jsx(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => fileInputRef.current?.click(),
+                  style: {
+                    marginTop: "12px",
+                    height: "30px",
+                    padding: "0 12px",
+                    borderRadius: "10px",
+                    border: "1px solid var(--border-subtle, var(--border))",
+                    background: "var(--surface-raised, var(--card))",
+                    color: "var(--text-strong, var(--foreground))",
+                    fontSize: "12px",
+                    fontWeight: 500,
+                    cursor: "pointer"
+                  },
+                  children: "\u9009\u62E9\u672C\u5730\u56FE\u7247\u5BFC\u5165"
+                }
+              ) : null
+            ]
+          }
+        ) : /* @__PURE__ */ jsx(
+          "div",
+          {
+            className: "dimo-draw-grid-4",
+            style: {
+              display: "grid",
+              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              gap: "12px"
+            },
+            children: visibleItems.map((item) => {
+              const src = getItemSrc(item);
+              const sourceRecordTitle = item.provenance?.recordId ? recordTitleById[item.provenance.recordId] : void 0;
+              return /* @__PURE__ */ jsxs(
+                "div",
+                {
+                  onContextMenu: item.kind === "output" ? (e) => {
+                    e.preventDefault();
+                    onOpenContextMenu(e, item.id);
+                  } : void 0,
+                  onClick: () => {
+                    if (item.kind === "asset") {
+                      onReferenceAsset(item);
+                    }
+                  },
+                  onDoubleClick: () => {
+                    if (item.kind === "output" && onOpenRecordForImage) {
+                      onOpenRecordForImage(item.id);
+                    }
+                  },
+                  className: "dimo-draw-surface-card",
+                  style: {
+                    background: "var(--surface-card, var(--card))",
+                    border: "1px solid var(--border-subtle, var(--border))",
+                    borderRadius: "12px",
+                    overflow: "hidden",
+                    display: "flex",
+                    flexDirection: "column",
+                    cursor: item.kind === "asset" ? "pointer" : "default",
+                    transition: "border-color 140ms ease-out"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs(
+                      "div",
+                      {
+                        style: {
+                          position: "relative",
+                          aspectRatio: "16 / 10",
+                          background: "var(--surface-frame, var(--muted, #f4f4f4))",
+                          overflow: "hidden"
+                        },
+                        children: [
+                          src ? /* @__PURE__ */ jsx(
+                            "img",
+                            {
+                              src,
+                              alt: item.title,
+                              loading: "lazy",
+                              style: {
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                display: "block"
+                              }
+                            }
+                          ) : /* @__PURE__ */ jsx(
+                            "div",
+                            {
+                              style: {
+                                width: "100%",
+                                height: "100%",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                fontSize: "11px",
+                                color: "var(--text-subtle, var(--muted-foreground))"
+                              },
+                              children: item.ratio || "1:1"
+                            }
+                          ),
+                          /* @__PURE__ */ jsx(
+                            "div",
+                            {
+                              style: {
+                                position: "absolute",
+                                top: "7px",
+                                right: "7px",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "4px"
+                              },
+                              onClick: (e) => e.stopPropagation(),
+                              children: item.kind === "output" ? /* @__PURE__ */ jsxs(Fragment, { children: [
+                                /* @__PURE__ */ jsx(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    onClick: () => void onToggleStar(item.id),
+                                    title: item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF\u4EA7\u7269",
+                                    "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF\u4EA7\u7269",
+                                    style: {
+                                      width: "26px",
+                                      height: "26px",
+                                      borderRadius: "7px",
+                                      border: "1px solid rgba(255,255,255,0.2)",
+                                      background: "rgba(18,18,18,0.72)",
+                                      color: item.starred ? "#f2ae49" : "#ffffff",
+                                      fontSize: "12px",
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center"
+                                    },
+                                    children: item.starred ? "\u2605" : "\u2606"
+                                  }
+                                ),
+                                /* @__PURE__ */ jsx(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    onClick: (e) => {
+                                      e.stopPropagation();
+                                      onOpenContextMenu(e, item.id);
+                                    },
+                                    title: "\u66F4\u591A\u64CD\u4F5C\uFF08\u6EAF\u6E90\u8BB0\u5F55 / \u6807\u6CE8 / \u5BFC\u51FA\uFF09",
+                                    "aria-label": "\u66F4\u591A\u64CD\u4F5C",
+                                    style: {
+                                      width: "26px",
+                                      height: "26px",
+                                      borderRadius: "7px",
+                                      border: "1px solid rgba(255,255,255,0.2)",
+                                      background: "rgba(18,18,18,0.72)",
+                                      color: "#ffffff",
+                                      fontSize: "14px",
+                                      lineHeight: 1,
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center"
+                                    },
+                                    children: "\u22EF"
+                                  }
+                                )
+                              ] }) : /* @__PURE__ */ jsxs(Fragment, { children: [
+                                /* @__PURE__ */ jsx(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    onClick: () => onReferenceAsset(item),
+                                    style: {
+                                      height: "26px",
+                                      padding: "0 9px",
+                                      borderRadius: "7px",
+                                      border: "1px solid rgba(255,255,255,0.2)",
+                                      background: "rgba(18,18,18,0.78)",
+                                      color: "#ffffff",
+                                      fontSize: "11px",
+                                      fontWeight: 500,
+                                      cursor: "pointer"
+                                    },
+                                    children: "+ \u5F15\u7528"
+                                  }
+                                ),
+                                onDeleteItem ? /* @__PURE__ */ jsx(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    onClick: () => void onDeleteItem(item.id),
+                                    title: "\u5220\u9664\u7D20\u6750",
+                                    "aria-label": "\u5220\u9664\u7D20\u6750",
+                                    style: {
+                                      width: "26px",
+                                      height: "26px",
+                                      borderRadius: "7px",
+                                      border: "1px solid rgba(255,255,255,0.2)",
+                                      background: "rgba(18,18,18,0.72)",
+                                      color: "#ffffff",
+                                      fontSize: "12px",
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center"
+                                    },
+                                    children: "\xD7"
+                                  }
+                                ) : null
+                              ] })
+                            }
+                          )
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ jsxs(
+                      "div",
+                      {
+                        style: {
+                          padding: "10px 11px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "6px",
+                          flex: 1
+                        },
+                        children: [
+                          /* @__PURE__ */ jsxs(
+                            "div",
+                            {
+                              style: {
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "6px"
+                              },
+                              children: [
+                                /* @__PURE__ */ jsx(
+                                  "div",
+                                  {
+                                    style: {
+                                      fontSize: "12px",
+                                      fontWeight: 600,
+                                      whiteSpace: "nowrap",
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis"
+                                    },
+                                    title: item.title,
+                                    children: item.title
+                                  }
+                                ),
+                                /* @__PURE__ */ jsxs(
+                                  "span",
+                                  {
+                                    style: {
+                                      fontSize: "10px",
+                                      color: "var(--text-subtle, var(--muted-foreground))",
+                                      fontVariantNumeric: "tabular-nums",
+                                      flexShrink: 0
+                                    },
+                                    children: [
+                                      item.ratio,
+                                      item.provenance?.resolution ? ` \xB7 ${item.provenance.resolution}` : ""
+                                    ]
+                                  }
+                                )
+                              ]
+                            }
+                          ),
+                          item.kind === "output" ? /* @__PURE__ */ jsxs(
+                            "div",
+                            {
+                              style: {
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "6px",
+                                fontSize: "11px",
+                                color: "var(--text-muted, var(--muted-foreground))"
+                              },
+                              children: [
+                                /* @__PURE__ */ jsx(
+                                  "span",
+                                  {
+                                    style: {
+                                      whiteSpace: "nowrap",
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis"
+                                    },
+                                    title: sourceRecordTitle || item.provenance?.modelId || "",
+                                    children: sourceRecordTitle ? `\u8BB0\u5F55\uFF1A${sourceRecordTitle}` : item.provenance?.modelId || "\u751F\u6210\u4EA7\u7269"
+                                  }
+                                ),
+                                item.width > 0 && item.height > 0 ? /* @__PURE__ */ jsxs(
+                                  "span",
+                                  {
+                                    style: {
+                                      fontSize: "10px",
+                                      fontVariantNumeric: "tabular-nums",
+                                      flexShrink: 0,
+                                      opacity: 0.78
+                                    },
+                                    children: [
+                                      item.width,
+                                      "\xD7",
+                                      item.height
+                                    ]
+                                  }
+                                ) : null
+                              ]
+                            }
+                          ) : /* @__PURE__ */ jsx("div", { style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "auto" }, children: (item.tags ?? []).length > 0 ? item.tags.map((tag) => /* @__PURE__ */ jsxs(
+                            "span",
+                            {
+                              style: {
+                                height: "18px",
+                                padding: "0 6px",
+                                borderRadius: "9999px",
+                                background: "var(--surface-control, rgba(128,128,128,0.1))",
+                                color: "var(--text-muted, var(--muted-foreground))",
+                                fontSize: "10px",
+                                display: "inline-flex",
+                                alignItems: "center"
+                              },
+                              children: [
+                                "#",
+                                tag
+                              ]
+                            },
+                            tag
+                          )) : /* @__PURE__ */ jsx(
+                            "span",
+                            {
+                              style: {
+                                fontSize: "11px",
+                                color: "var(--text-subtle, var(--muted-foreground))"
+                              },
+                              children: "\u70B9\u51FB\u88C5\u5165\u9644\u4EF6 Drawer"
+                            }
+                          ) })
+                        ]
+                      }
+                    )
+                  ]
+                },
+                item.id
+              );
+            })
+          }
+        )
+      ]
+    }
+  );
+}
+
+// plugins/draw/src/components/RecordsView.tsx
+import { useMemo as useMemo2, useState as useState2 } from "react";
+import { Fragment as Fragment2, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+function resolveImageSrc(item) {
+  if (!item) return null;
+  const candidate = item;
+  return candidate.thumbDataUrl || candidate.dataUrl || candidate.thumbUrl || candidate.imageUrl || candidate.url || null;
+}
+function formatUpdatedAt(iso) {
+  if (!iso) return "\u521A\u521A";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const diffMs = Date.now() - date.getTime();
+  if (diffMs < 6e4) return "\u521A\u521A";
+  if (diffMs < 36e5) return `${Math.max(1, Math.floor(diffMs / 6e4))} \u5206\u949F\u524D`;
+  if (diffMs < 864e5) return `${Math.floor(diffMs / 36e5)} \u5C0F\u65F6\u524D`;
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hour = String(date.getHours()).padStart(2, "0");
+  const min = String(date.getMinutes()).padStart(2, "0");
+  return `${month}-${day} ${hour}:${min}`;
+}
+function MosaicSlot({ src, label }) {
+  if (src) {
+    return /* @__PURE__ */ jsx2(
+      "div",
+      {
+        className: "dimo-draw-mosaic-cell",
+        style: {
+          position: "relative",
+          overflow: "hidden",
+          background: "var(--surface-frame, var(--muted, #f4f4f4))"
+        },
+        children: /* @__PURE__ */ jsx2(
+          "img",
+          {
+            src,
+            alt: label,
+            loading: "lazy",
+            style: {
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block"
+            }
+          }
+        )
+      }
+    );
+  }
+  return /* @__PURE__ */ jsx2(
+    "div",
+    {
+      className: "dimo-draw-mosaic-cell",
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "var(--surface-frame, var(--muted, #f4f4f4))",
+        color: "var(--text-faint, var(--muted-foreground, #a3a3a3))"
+      },
+      "aria-hidden": "true",
+      children: /* @__PURE__ */ jsxs2(
+        "svg",
+        {
+          width: "18",
+          height: "18",
+          viewBox: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: "1.5",
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          style: { opacity: 0.45 },
+          children: [
+            /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+            /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "9", r: "1.8" }),
+            /* @__PURE__ */ jsx2("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
+          ]
+        }
+      )
+    }
+  );
+}
+function RecordsView({
+  records,
+  activeRecordId,
+  imageMap,
+  onOpenRecord,
+  onCreateRecord,
+  onRenameRecord,
+  onDeleteRecord
+}) {
+  const [originFilter, setOriginFilter] = useState2("all");
+  const [query, setQuery] = useState2("");
+  const [editingId, setEditingId] = useState2(null);
+  const [editingTitle, setEditingTitle] = useState2("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState2(null);
+  const [pendingActionId, setPendingActionId] = useState2(null);
+  const counts = useMemo2(() => {
+    let studio = 0;
+    let cli = 0;
+    for (const rec of records) {
+      if (rec.origin === "cli") cli += 1;
+      else studio += 1;
+    }
+    return { all: records.length, studio, cli };
+  }, [records]);
+  const filteredRecords = useMemo2(() => {
+    const q = query.trim().toLowerCase();
+    return records.filter((rec) => {
+      if (originFilter !== "all" && rec.origin !== originFilter) return false;
+      if (!q) return true;
+      const titleMatch = (rec.title || "").toLowerCase().includes(q);
+      const modelMatch = (rec.params?.modelId || "").toLowerCase().includes(q);
+      return titleMatch || modelMatch;
+    });
+  }, [records, originFilter, query]);
+  const startRename = (rec, e) => {
+    e.stopPropagation();
+    setConfirmDeleteId(null);
+    setEditingId(rec.id);
+    setEditingTitle(rec.title || "");
+  };
+  const commitRename = async (recordId) => {
+    const next = editingTitle.trim();
+    setEditingId(null);
+    if (!next) return;
+    setPendingActionId(recordId);
+    try {
+      await onRenameRecord(recordId, next);
+    } finally {
+      setPendingActionId(null);
+    }
+  };
+  const commitDelete = async (recordId, e) => {
+    e.stopPropagation();
+    setPendingActionId(recordId);
+    try {
+      await onDeleteRecord(recordId);
+    } finally {
+      setConfirmDeleteId(null);
+      setPendingActionId(null);
+    }
+  };
+  return /* @__PURE__ */ jsxs2(
+    "div",
+    {
+      className: "dimo-draw-page-scroll",
+      style: {
+        flex: 1,
+        overflowY: "auto",
+        padding: "20px 24px",
+        background: "var(--surface-page, var(--background))",
+        color: "var(--text-strong, var(--foreground))"
+      },
+      children: [
+        /* @__PURE__ */ jsxs2(
+          "div",
+          {
+            className: "dimo-draw-page-header",
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+              marginBottom: "16px"
+            },
+            children: [
+              /* @__PURE__ */ jsxs2("div", { children: [
+                /* @__PURE__ */ jsx2("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u753B\u8BB0\u5F55" }),
+                /* @__PURE__ */ jsx2(
+                  "div",
+                  {
+                    style: {
+                      fontSize: "12px",
+                      color: "var(--text-muted, var(--muted-foreground))",
+                      marginTop: "2px"
+                    },
+                    children: "\u5B8C\u6574\u4FDD\u5B58\u5DE6\u4FA7\u5BF9\u8BDD\u3001\u53C2\u6570\u3001\u753B\u5E03\u8282\u70B9\u6392\u5E03\u4E0E\u89C6\u53E3\u7F29\u653E\uFF1BCLI \u5B50\u4EE3\u7406\u751F\u56FE\u81EA\u52A8\u5F52\u6863\u4E8E\u6B64"
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxs2("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
+                /* @__PURE__ */ jsx2(
+                  "div",
+                  {
+                    role: "tablist",
+                    "aria-label": "\u6765\u6E90\u7B5B\u9009",
+                    style: {
+                      display: "inline-flex",
+                      padding: "2px",
+                      borderRadius: "8px",
+                      background: "var(--surface-control, rgba(128,128,128,0.1))",
+                      gap: "2px"
+                    },
+                    children: [
+                      ["all", `\u5168\u90E8 (${counts.all})`],
+                      ["studio", `\u753B\u5BA4 (${counts.studio})`],
+                      ["cli", `CLI \u5B50\u4EE3\u7406 (${counts.cli})`]
+                    ].map(([key, label]) => {
+                      const active = originFilter === key;
+                      return /* @__PURE__ */ jsx2(
+                        "button",
+                        {
+                          type: "button",
+                          role: "tab",
+                          "aria-selected": active,
+                          onClick: () => setOriginFilter(key),
+                          style: {
+                            height: "26px",
+                            padding: "0 9px",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontSize: "11px",
+                            fontWeight: 500,
+                            fontVariantNumeric: "tabular-nums",
+                            cursor: "pointer",
+                            background: active ? "var(--surface-raised, var(--card))" : "transparent",
+                            color: active ? "var(--text-strong, var(--foreground))" : "var(--text-muted, var(--muted-foreground))",
+                            boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none"
+                          },
+                          children: label
+                        },
+                        key
+                      );
+                    })
+                  }
+                ),
+                /* @__PURE__ */ jsx2(
+                  "input",
+                  {
+                    type: "search",
+                    value: query,
+                    onChange: (e) => setQuery(e.target.value),
+                    placeholder: "\u641C\u7D22\u8BB0\u5F55\u6807\u9898\u6216\u6A21\u578B\u2026",
+                    "aria-label": "\u641C\u7D22\u7ED8\u753B\u8BB0\u5F55",
+                    style: {
+                      height: "30px",
+                      width: "188px",
+                      padding: "0 10px",
+                      borderRadius: "10px",
+                      border: "1px solid var(--border-subtle, var(--border))",
+                      background: "var(--surface-raised, var(--card))",
+                      color: "var(--text-strong, var(--foreground))",
+                      fontSize: "12px",
+                      outline: "none"
+                    }
+                  }
+                ),
+                /* @__PURE__ */ jsx2(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-primary",
+                    onClick: onCreateRecord,
+                    style: {
+                      height: "30px",
+                      padding: "0 12px",
+                      borderRadius: "10px",
+                      border: "1px solid transparent",
+                      background: "var(--ink-primary, var(--primary, #1B1B1B))",
+                      color: "var(--ink-primary-fg, var(--primary-foreground, #ffffff))",
+                      fontSize: "12px",
+                      fontWeight: 500,
+                      cursor: "pointer"
+                    },
+                    children: "+ \u65B0\u5EFA\u7ED8\u753B\u8BB0\u5F55"
+                  }
+                )
+              ] })
+            ]
+          }
+        ),
+        filteredRecords.length === 0 ? /* @__PURE__ */ jsxs2(
+          "div",
+          {
+            style: {
+              padding: "44px 20px",
+              borderRadius: "12px",
+              border: "1px solid var(--border-subtle, var(--border))",
+              background: "var(--surface-card, var(--card))",
+              textAlign: "center",
+              color: "var(--text-muted, var(--muted-foreground))",
+              fontSize: "13px"
+            },
+            children: [
+              /* @__PURE__ */ jsx2("div", { children: query.trim() ? "\u6CA1\u6709\u5339\u914D\u7684\u7ED8\u753B\u8BB0\u5F55" : "\u6682\u65E0\u7ED8\u753B\u8BB0\u5F55" }),
+              /* @__PURE__ */ jsx2(
+                "button",
+                {
+                  type: "button",
+                  onClick: onCreateRecord,
+                  style: {
+                    marginTop: "12px",
+                    height: "30px",
+                    padding: "0 12px",
+                    borderRadius: "10px",
+                    border: "1px solid var(--border-subtle, var(--border))",
+                    background: "var(--surface-raised, var(--card))",
+                    color: "var(--text-strong, var(--foreground))",
+                    fontSize: "12px",
+                    fontWeight: 500,
+                    cursor: "pointer"
+                  },
+                  children: "+ \u521B\u5EFA\u9996\u6761\u753B\u5BA4\u8BB0\u5F55"
+                }
+              )
+            ]
+          }
+        ) : /* @__PURE__ */ jsx2(
+          "div",
+          {
+            className: "dimo-draw-grid-3",
+            style: {
+              display: "grid",
+              gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+              gap: "14px"
+            },
+            children: filteredRecords.map((rec) => {
+              const isActive = rec.id === activeRecordId;
+              const isEditing = editingId === rec.id;
+              const isConfirmingDelete = confirmDeleteId === rec.id;
+              const isBusy = pendingActionId === rec.id;
+              const nodes = Array.isArray(rec.nodes) ? rec.nodes : [];
+              const messages = Array.isArray(rec.messages) ? rec.messages : [];
+              const zoomPct = Math.round((rec.viewport?.zoom ?? 1) * 100);
+              const previewItems = nodes.slice(-3).reverse().map((node) => imageMap[node.imageId]);
+              const slot0 = resolveImageSrc(previewItems[0]);
+              const slot1 = resolveImageSrc(previewItems[1]);
+              const slot2 = resolveImageSrc(previewItems[2]);
+              return /* @__PURE__ */ jsxs2(
+                "div",
+                {
+                  role: "button",
+                  tabIndex: 0,
+                  onClick: () => {
+                    if (!isEditing && !isConfirmingDelete) {
+                      onOpenRecord(rec.id);
+                    }
+                  },
+                  onKeyDown: (e) => {
+                    if ((e.key === "Enter" || e.key === " ") && !isEditing && !isConfirmingDelete) {
+                      e.preventDefault();
+                      onOpenRecord(rec.id);
+                    }
+                  },
+                  className: "dimo-draw-surface-card",
+                  style: {
+                    background: "var(--surface-card, var(--card))",
+                    border: isActive ? "1.5px solid var(--ink-primary, var(--primary, #1B1B1B))" : "1px solid var(--border-subtle, var(--border))",
+                    borderRadius: "12px",
+                    overflow: "hidden",
+                    display: "flex",
+                    flexDirection: "column",
+                    cursor: "pointer",
+                    opacity: isBusy ? 0.65 : 1,
+                    transition: "border-color 140ms ease-out"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs2(
+                      "div",
+                      {
+                        style: {
+                          height: "126px",
+                          display: "grid",
+                          gridTemplateColumns: "1.45fr 1fr",
+                          gap: "2px",
+                          background: "var(--border-subtle, rgba(128,128,128,0.12))"
+                        },
+                        children: [
+                          /* @__PURE__ */ jsx2(MosaicSlot, { src: slot0, label: `${rec.title} \u9884\u89C8 1` }),
+                          /* @__PURE__ */ jsxs2(
+                            "div",
+                            {
+                              style: {
+                                display: "grid",
+                                gridTemplateRows: "1fr 1fr",
+                                gap: "2px"
+                              },
+                              children: [
+                                /* @__PURE__ */ jsx2(MosaicSlot, { src: slot1, label: `${rec.title} \u9884\u89C8 2` }),
+                                /* @__PURE__ */ jsx2(MosaicSlot, { src: slot2, label: `${rec.title} \u9884\u89C8 3` })
+                              ]
+                            }
+                          )
+                        ]
+                      }
+                    ),
+                    /* @__PURE__ */ jsxs2(
+                      "div",
+                      {
+                        style: {
+                          padding: "12px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "8px",
+                          flex: 1
+                        },
+                        children: [
+                          /* @__PURE__ */ jsxs2(
+                            "div",
+                            {
+                              style: {
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "8px"
+                              },
+                              children: [
+                                isEditing ? /* @__PURE__ */ jsx2(
+                                  "input",
+                                  {
+                                    type: "text",
+                                    value: editingTitle,
+                                    autoFocus: true,
+                                    onClick: (e) => e.stopPropagation(),
+                                    onChange: (e) => setEditingTitle(e.target.value),
+                                    onBlur: () => void commitRename(rec.id),
+                                    onKeyDown: (e) => {
+                                      e.stopPropagation();
+                                      if (e.key === "Enter") {
+                                        void commitRename(rec.id);
+                                      } else if (e.key === "Escape") {
+                                        setEditingId(null);
+                                      }
+                                    },
+                                    style: {
+                                      flex: 1,
+                                      minWidth: 0,
+                                      height: "26px",
+                                      padding: "0 7px",
+                                      borderRadius: "6px",
+                                      border: "1px solid var(--ink-primary, var(--primary))",
+                                      background: "var(--surface-raised, var(--card))",
+                                      color: "var(--text-strong, var(--foreground))",
+                                      fontSize: "12px",
+                                      fontWeight: 600,
+                                      outline: "none"
+                                    }
+                                  }
+                                ) : /* @__PURE__ */ jsx2(
+                                  "div",
+                                  {
+                                    style: {
+                                      fontSize: "13px",
+                                      fontWeight: 600,
+                                      whiteSpace: "nowrap",
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis",
+                                      minWidth: 0
+                                    },
+                                    title: rec.title,
+                                    children: rec.title || "\u672A\u547D\u540D\u753B\u5BA4"
+                                  }
+                                ),
+                                /* @__PURE__ */ jsx2(
+                                  "span",
+                                  {
+                                    style: {
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      height: "20px",
+                                      padding: "0 7px",
+                                      borderRadius: "9999px",
+                                      fontSize: "10px",
+                                      fontWeight: 500,
+                                      flexShrink: 0,
+                                      background: rec.origin === "cli" ? "var(--status-info-bg, rgba(59,130,246,0.12))" : "var(--surface-control, rgba(128,128,128,0.1))",
+                                      color: rec.origin === "cli" ? "var(--status-info-text, #2563eb)" : "var(--text-muted, var(--muted-foreground))"
+                                    },
+                                    children: rec.origin === "cli" ? "CLI \u5B50\u4EE3\u7406" : "\u753B\u5BA4"
+                                  }
+                                )
+                              ]
+                            }
+                          ),
+                          /* @__PURE__ */ jsxs2(
+                            "div",
+                            {
+                              style: {
+                                fontSize: "11px",
+                                color: "var(--text-muted, var(--muted-foreground))",
+                                fontVariantNumeric: "tabular-nums"
+                              },
+                              children: [
+                                "\u5BF9\u8BDD ",
+                                messages.length,
+                                " \u6761 \xB7 \u753B\u5E03 ",
+                                nodes.length,
+                                " \u5F20 \xB7 \u89C6\u53E3 ",
+                                zoomPct,
+                                "%"
+                              ]
+                            }
+                          ),
+                          /* @__PURE__ */ jsxs2("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
+                            rec.params?.modelId ? /* @__PURE__ */ jsx2(
+                              "span",
+                              {
+                                style: {
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  height: "20px",
+                                  padding: "0 7px",
+                                  borderRadius: "6px",
+                                  fontSize: "10px",
+                                  fontWeight: 500,
+                                  background: "var(--surface-control, rgba(128,128,128,0.08))",
+                                  color: "var(--text-muted, var(--muted-foreground))",
+                                  maxWidth: "170px",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap"
+                                },
+                                title: rec.params.modelId,
+                                children: rec.params.modelId
+                              }
+                            ) : null,
+                            /* @__PURE__ */ jsxs2(
+                              "span",
+                              {
+                                style: {
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  height: "20px",
+                                  padding: "0 7px",
+                                  borderRadius: "6px",
+                                  fontSize: "10px",
+                                  fontWeight: 500,
+                                  fontVariantNumeric: "tabular-nums",
+                                  background: "var(--surface-control, rgba(128,128,128,0.08))",
+                                  color: "var(--text-muted, var(--muted-foreground))"
+                                },
+                                children: [
+                                  rec.params?.ratio || "16:9",
+                                  " \xB7 ",
+                                  rec.params?.resolution || "2K"
+                                ]
+                              }
+                            ),
+                            isActive ? /* @__PURE__ */ jsx2(
+                              "span",
+                              {
+                                style: {
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  height: "20px",
+                                  padding: "0 7px",
+                                  borderRadius: "6px",
+                                  fontSize: "10px",
+                                  fontWeight: 500,
+                                  background: "var(--status-success-bg, rgba(134,179,0,0.14))",
+                                  color: "var(--status-success-text, #445c00)"
+                                },
+                                children: "\u5F53\u524D\u753B\u5BA4"
+                              }
+                            ) : null
+                          ] }),
+                          /* @__PURE__ */ jsxs2(
+                            "div",
+                            {
+                              style: {
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "8px",
+                                marginTop: "auto",
+                                paddingTop: "4px"
+                              },
+                              children: [
+                                /* @__PURE__ */ jsxs2(
+                                  "span",
+                                  {
+                                    style: {
+                                      fontSize: "11px",
+                                      color: "var(--text-subtle, var(--muted-foreground))",
+                                      fontVariantNumeric: "tabular-nums"
+                                    },
+                                    children: [
+                                      "\u66F4\u65B0\u4E8E ",
+                                      formatUpdatedAt(rec.updatedAt)
+                                    ]
+                                  }
+                                ),
+                                /* @__PURE__ */ jsx2(
+                                  "div",
+                                  {
+                                    style: { display: "flex", alignItems: "center", gap: "4px" },
+                                    onClick: (e) => e.stopPropagation(),
+                                    children: isConfirmingDelete ? /* @__PURE__ */ jsxs2(Fragment2, { children: [
+                                      /* @__PURE__ */ jsx2(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          onClick: (e) => void commitDelete(rec.id, e),
+                                          style: {
+                                            height: "24px",
+                                            padding: "0 8px",
+                                            borderRadius: "6px",
+                                            border: "none",
+                                            background: "rgba(245, 24, 24, 0.14)",
+                                            color: "var(--status-danger, #dc2626)",
+                                            fontSize: "11px",
+                                            fontWeight: 500,
+                                            cursor: "pointer"
+                                          },
+                                          children: "\u786E\u8BA4\u5220\u9664"
+                                        }
+                                      ),
+                                      /* @__PURE__ */ jsx2(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          onClick: (e) => {
+                                            e.stopPropagation();
+                                            setConfirmDeleteId(null);
+                                          },
+                                          style: {
+                                            height: "24px",
+                                            padding: "0 7px",
+                                            borderRadius: "6px",
+                                            border: "none",
+                                            background: "transparent",
+                                            color: "var(--text-muted, var(--muted-foreground))",
+                                            fontSize: "11px",
+                                            cursor: "pointer"
+                                          },
+                                          children: "\u53D6\u6D88"
+                                        }
+                                      )
+                                    ] }) : /* @__PURE__ */ jsxs2(Fragment2, { children: [
+                                      /* @__PURE__ */ jsx2(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          onClick: (e) => startRename(rec, e),
+                                          title: "\u91CD\u547D\u540D\u8BB0\u5F55",
+                                          style: {
+                                            height: "24px",
+                                            padding: "0 7px",
+                                            borderRadius: "6px",
+                                            border: "none",
+                                            background: "transparent",
+                                            color: "var(--text-muted, var(--muted-foreground))",
+                                            fontSize: "11px",
+                                            cursor: "pointer"
+                                          },
+                                          children: "\u91CD\u547D\u540D"
+                                        }
+                                      ),
+                                      /* @__PURE__ */ jsx2(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          onClick: (e) => {
+                                            e.stopPropagation();
+                                            setEditingId(null);
+                                            setConfirmDeleteId(rec.id);
+                                          },
+                                          title: "\u5220\u9664\u8BB0\u5F55",
+                                          style: {
+                                            height: "24px",
+                                            padding: "0 7px",
+                                            borderRadius: "6px",
+                                            border: "none",
+                                            background: "transparent",
+                                            color: "var(--text-muted, var(--muted-foreground))",
+                                            fontSize: "11px",
+                                            cursor: "pointer"
+                                          },
+                                          children: "\u5220\u9664"
+                                        }
+                                      )
+                                    ] })
+                                  }
+                                )
+                              ]
+                            }
+                          )
+                        ]
+                      }
+                    )
+                  ]
+                },
+                rec.id
+              );
+            })
+          }
+        )
+      ]
+    }
+  );
+}
+
+// plugins/draw/src/components/SettingsPage.tsx
+import { useCallback, useEffect, useMemo as useMemo3, useState as useState3 } from "react";
+
+// plugins/draw/worker/providers/catalog.mjs
+var SUPPORTED_RESOLUTIONS = Object.freeze(["1K", "2K", "4K"]);
+var STANDARD_RATIOS = Object.freeze([
+  "1:1",
+  "16:9",
+  "9:16",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
+  "21:9"
+]);
+var WIDE_RATIOS = Object.freeze(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]);
+var CORE_RATIOS = Object.freeze(["1:1", "16:9", "9:16", "4:3", "3:4"]);
+var OPENAI_RATIOS = Object.freeze(["1:1", "3:2", "2:3", "16:9", "9:16"]);
+function makeCaps({
+  textToImage = true,
+  imageEdit = false,
+  maskInpaint = false,
+  upscale = false,
+  transparentBg = false,
+  vectorSvg = false,
+  supportsSeed = false,
+  maxReferenceImages = 0,
+  maxBatchCount = 1,
+  supportedRatios = CORE_RATIOS,
+  supportedResolutions = ["1K", "2K"]
+} = {}) {
+  return Object.freeze({
+    textToImage,
+    imageEdit,
+    maskInpaint,
+    upscale,
+    transparentBg,
+    vectorSvg,
+    supportsSeed,
+    maxReferenceImages,
+    maxBatchCount,
+    supportedRatios: Object.freeze([...supportedRatios]),
+    supportedResolutions: Object.freeze([...supportedResolutions])
+  });
+}
+function makeModel(id, label, caps, { enabled = true, extraBody } = {}) {
+  const model = { id, label, enabled, capabilities: makeCaps(caps) };
+  if (extraBody && Object.keys(extraBody).length > 0) {
+    model.extraBody = Object.freeze({ ...extraBody });
+  }
+  return Object.freeze(model);
+}
+var PROVIDER_PRESETS = Object.freeze([
+  Object.freeze({
+    protocol: "openai-images",
+    name: "OpenAI \u5B98\u65B9",
+    description: "GPT Image \u4E0E DALL\xB7E \u5B98\u65B9\u751F\u56FE/\u5C40\u90E8\u7F16\u8F91\u63A5\u53E3\uFF0C\u652F\u6301\u539F\u751F\u900F\u660E\u5E95\u4E0E\u591A\u53C2\u8003\u56FE\u3002",
+    baseUrl: "https://api.openai.com/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["OPENAI_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("gpt-image-1.5", "GPT Image 1.5", {
+        imageEdit: true,
+        maskInpaint: true,
+        transparentBg: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: OPENAI_RATIOS
+      }),
+      makeModel("gpt-image-1", "GPT Image 1", {
+        imageEdit: true,
+        maskInpaint: true,
+        transparentBg: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: OPENAI_RATIOS
+      }),
+      makeModel("gpt-image-1-mini", "GPT Image 1 Mini", {
+        imageEdit: true,
+        maskInpaint: true,
+        transparentBg: true,
+        maxReferenceImages: 4,
+        maxBatchCount: 4,
+        supportedRatios: ["1:1", "3:2", "2:3"],
+        supportedResolutions: ["1K"]
+      }),
+      makeModel("dall-e-3", "DALL\xB7E 3", {
+        supportedRatios: ["1:1", "16:9", "9:16"]
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "google-gemini-image",
+    name: "Google Gemini / Imagen",
+    description: "Nano Banana Pro \u591A\u6A21\u6001\u751F\u56FE\u6539\u56FE\u4E0E Imagen 4 \u9AD8\u4FDD\u771F\u6444\u5F71\u751F\u56FE\u3002",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    authType: "api-key-header",
+    authHeader: "x-goog-api-key",
+    envVars: Object.freeze(["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("gemini-3-pro-image-preview", "Nano Banana Pro (Gemini 3 Pro Image)", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("gemini-2.5-flash-image", "Gemini 2.5 Flash Image", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 6,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("imagen-4.0-ultra-generate-001", "Imagen 4 Ultra", {
+        supportsSeed: true,
+        maxBatchCount: 1,
+        supportedRatios: CORE_RATIOS
+      }),
+      makeModel("imagen-4.0-generate-001", "Imagen 4", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: CORE_RATIOS
+      }),
+      makeModel("imagen-3.0-generate-002", "Imagen 3", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: CORE_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "bfl-flux",
+    name: "Black Forest Labs FLUX",
+    description: "FLUX Kontext \u6307\u4EE4\u6539\u56FE\u3001FLUX 1.1 Pro Ultra \u6444\u5F71\u8D28\u611F\u4E0E Fill \u5C40\u90E8\u91CD\u7ED8\u3002",
+    baseUrl: "https://api.bfl.ai/v1",
+    authType: "api-key-header",
+    authHeader: "x-key",
+    envVars: Object.freeze(["BFL_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("flux-kontext-max", "FLUX Kontext Max", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("flux-kontext-pro", "FLUX Kontext Pro", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("flux-pro-1.1-ultra", "FLUX 1.1 Pro Ultra", {
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["2K", "4K"]
+      }),
+      makeModel("flux-pro-1.1", "FLUX 1.1 Pro", {
+        supportsSeed: true,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("flux-pro-1.0-fill", "FLUX 1.0 Pro Fill", {
+        textToImage: false,
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: WIDE_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "volcengine-ark",
+    name: "\u5B57\u8282\u706B\u5C71\u65B9\u821F / Seedream",
+    description: "\u5373\u68A6 Seedream 4.0/3.0 \u4E0E SeedEdit\uFF0C\u4E2D\u6587\u5BA1\u7F8E\u4E0E\u9AD8\u901F\u51FA\u56FE\u3002",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    authType: "bearer",
+    envVars: Object.freeze(["ARK_API_KEY", "VOLCENGINE_ARK_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("doubao-seedream-4-0", "Seedream 4.0", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 6,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }, { extraBody: { watermark: false } }),
+      makeModel("doubao-seedream-3-0-t2i", "Seedream 3.0 T2I", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }, { extraBody: { watermark: false } }),
+      makeModel("doubao-seededit-3-0-i2i", "SeedEdit 3.0 I2I", {
+        textToImage: false,
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: WIDE_RATIOS
+      }, { extraBody: { watermark: false } })
+    ])
+  }),
+  Object.freeze({
+    protocol: "dashscope-wanx",
+    name: "\u963F\u91CC\u767E\u70BC / Qwen-Image & \u4E07\u76F8",
+    description: "\u901A\u4E49\u5343\u95EE\u751F\u56FE\u4E0E\u901A\u4E49\u4E07\u76F8\u5F02\u6B65\u4EFB\u52A1\u63A5\u53E3\uFF0C\u64C5\u957F\u4E2D\u6587\u6D77\u62A5\u4E0E\u6587\u5B57\u6392\u7248\u3002",
+    baseUrl: "https://dashscope.aliyuncs.com/api/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["DASHSCOPE_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("qwen-image", "Qwen-Image", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("qwen-image-edit", "Qwen-Image Edit", {
+        textToImage: false,
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 3,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("wan2.6-t2i", "\u4E07\u76F8 Wan 2.6 T2I", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("wanx2.1-t2i-plus", "\u4E07\u76F8 Wanx 2.1 Plus", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("wanx2.1-imageedit", "\u4E07\u76F8 Wanx 2.1 ImageEdit", {
+        textToImage: false,
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 2,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "xai-imagine",
+    name: "xAI Grok Imagine",
+    description: "xAI Grok \u56FE\u50CF\u751F\u6210\u63A5\u53E3\uFF0C\u517C\u5BB9 OpenAI \u98CE\u683C\u4E14\u54CD\u5E94\u8FC5\u901F\u3002",
+    baseUrl: "https://api.x.ai/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["XAI_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("grok-2-image-1212", "Grok 2 Image", {
+        maxBatchCount: 4,
+        supportedRatios: CORE_RATIOS,
+        supportedResolutions: ["1K"]
+      }),
+      makeModel("grok-imagine", "Grok Imagine", {
+        imageEdit: true,
+        maxReferenceImages: 2,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "ideogram",
+    name: "Ideogram",
+    description: "\u4E13\u4E1A\u5E73\u9762\u8BBE\u8BA1\u3001Logo \u4E0E\u6587\u5B57\u6392\u7248\u6E32\u67D3\uFF0C\u652F\u6301\u98CE\u683C\u53C2\u8003\u56FE\u4E0E Mask Edit\u3002",
+    baseUrl: "https://api.ideogram.net/v1/ideogram-v3",
+    authType: "api-key-header",
+    authHeader: "Api-Key",
+    envVars: Object.freeze(["IDEOGRAM_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("V_3", "Ideogram v3", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 3,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("V_3_QUALITY", "Ideogram v3 Quality", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 3,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("V_3_TURBO", "Ideogram v3 Turbo", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 3,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "recraft",
+    name: "Recraft",
+    description: "\u652F\u6301\u54C1\u724C\u98CE\u683C\u590D\u7528\u4E0E\u539F\u751F\u77E2\u91CF SVG \u8F93\u51FA\uFF0C\u9002\u5408\u56FE\u6807\u4E0E UI \u8BBE\u8BA1\u7D20\u6750\u3002",
+    baseUrl: "https://external.api.recraft.ai/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["RECRAFT_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("recraftv3", "Recraft v3", {
+        imageEdit: true,
+        maskInpaint: true,
+        maxReferenceImages: 1,
+        maxBatchCount: 2,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("recraftv3_svg", "Recraft v3 SVG (\u77E2\u91CF)", {
+        transparentBg: true,
+        vectorSvg: true,
+        maxBatchCount: 2,
+        supportedRatios: WIDE_RATIOS,
+        supportedResolutions: ["1K"]
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "stability-v2",
+    name: "Stability AI v2",
+    description: "SD 3.5 \u4E0E Stable Image Ultra/Core\uFF0C\u81EA\u5E26\u5C40\u90E8\u91CD\u7ED8\u4E0E\u9AD8\u6E05\u653E\u5927\u7AEF\u70B9\u3002",
+    baseUrl: "https://api.stability.ai/v2beta/stable-image",
+    authType: "bearer",
+    envVars: Object.freeze(["STABILITY_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("sd3.5-large", "Stable Diffusion 3.5 Large", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("sd3.5-large-turbo", "Stable Diffusion 3.5 Large Turbo", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("stable-image-ultra", "Stable Image Ultra", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("stable-image-core", "Stable Image Core", {
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        supportedRatios: STANDARD_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "fal-ai",
+    name: "fal.ai \u805A\u5408\u961F\u5217",
+    description: "\u4E00\u7AD9\u5F0F\u5F02\u6B65\u961F\u5217\u8C03\u7528 FLUX Kontext\u3001Ideogram v3\u3001Recraft v3 \u4E0E Seedream\u3002",
+    baseUrl: "https://queue.fal.run",
+    authType: "api-key-header",
+    authHeader: "Authorization",
+    authPrefix: "Key ",
+    envVars: Object.freeze(["FAL_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("fal-ai/flux-pro/kontext/max", "FLUX Pro Kontext Max (fal)", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("fal-ai/flux-pro/v1.1-ultra", "FLUX Pro 1.1 Ultra (fal)", {
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["2K", "4K"]
+      }),
+      makeModel("fal-ai/ideogram/v3", "Ideogram v3 (fal)", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 3,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("fal-ai/recraft/v3/text-to-image", "Recraft v3 (fal)", {
+        maxBatchCount: 2,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("fal-ai/bytedance/seedream/v3/text-to-image", "Seedream v3 (fal)", {
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "replicate",
+    name: "Replicate",
+    description: "Prediction API\uFF0C\u8986\u76D6\u5B98\u65B9\u4E0E\u793E\u533A\u5168\u90E8\u5F00\u6E90\u751F\u56FE\u548C LoRA \u6A21\u578B\u3002",
+    baseUrl: "https://api.replicate.com/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["REPLICATE_API_TOKEN"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("black-forest-labs/flux-kontext-pro", "FLUX Kontext Pro (Replicate)", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 2,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("black-forest-labs/flux-1.1-pro-ultra", "FLUX 1.1 Pro Ultra (Replicate)", {
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["2K", "4K"]
+      }),
+      makeModel("ideogram-ai/ideogram-v3-turbo", "Ideogram v3 Turbo (Replicate)", {
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 2,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("recraft-ai/recraft-v3", "Recraft v3 (Replicate)", {
+        supportedRatios: WIDE_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "openrouter-image",
+    name: "OpenRouter \u591A\u6A21\u6001\u751F\u56FE",
+    description: '\u901A\u8FC7 Chat Completions modalities:["image","text"] \u7EDF\u4E00\u8DEF\u7531\u591A\u6A21\u6001\u7ED8\u56FE\u6A21\u578B\u3002',
+    baseUrl: "https://openrouter.ai/api/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["OPENROUTER_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("google/gemini-2.5-flash-image-preview", "Gemini 2.5 Flash Image (OpenRouter)", {
+        imageEdit: true,
+        maskInpaint: true,
+        maxReferenceImages: 6,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("openai/gpt-image-1", "GPT Image 1 (OpenRouter)", {
+        imageEdit: true,
+        maskInpaint: true,
+        transparentBg: true,
+        maxReferenceImages: 6,
+        supportedRatios: OPENAI_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "comfyui-local",
+    name: "\u672C\u5730 ComfyUI",
+    description: "\u8FDE\u63A5\u672C\u673A ComfyUI API\uFF08\u9ED8\u8BA4 127.0.0.1:8188\uFF09\uFF0C\u652F\u6301\u5185\u7F6E\u6216\u81EA\u5B9A\u4E49 Workflow JSON\u3002",
+    baseUrl: "http://127.0.0.1:8188",
+    authType: "none",
+    envVars: Object.freeze([]),
+    isLocal: true,
+    models: Object.freeze([
+      makeModel("flux1-dev.safetensors", "FLUX.1 Dev (ComfyUI)", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 2,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      }),
+      makeModel("sdxl-base-1.0.safetensors", "SDXL Base 1.0 (ComfyUI)", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 2,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "sd-webui-local",
+    name: "\u672C\u5730 SD WebUI / Forge",
+    description: "\u8FDE\u63A5\u672C\u673A Automatic1111 / Forge API\uFF08\u9ED8\u8BA4 127.0.0.1:7860\uFF09\uFF0C\u652F\u6301 txt2img \u4E0E img2img/inpaint\u3002",
+    baseUrl: "http://127.0.0.1:7860",
+    authType: "none",
+    envVars: Object.freeze([]),
+    isLocal: true,
+    models: Object.freeze([
+      makeModel("default-checkpoint", "\u5F53\u524D\u52A0\u8F7D Checkpoint", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 1,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      })
+    ])
+  }),
+  Object.freeze({
+    protocol: "openai-compatible",
+    name: "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u7F51\u5173",
+    description: "\u4EFB\u610F OneAPI / NewAPI / LiteLLM / \u7845\u57FA\u6D41\u52A8 / \u81EA\u5EFA\u4E2D\u8F6C\u670D\u52A1\u3002",
+    baseUrl: "https://api.openai.com/v1",
+    authType: "bearer",
+    envVars: Object.freeze(["OPENAI_API_KEY", "DIMO_DRAW_API_KEY"]),
+    isLocal: false,
+    models: Object.freeze([
+      makeModel("gpt-image-1", "GPT Image 1 (\u517C\u5BB9\u7F51\u5173)", {
+        imageEdit: true,
+        maskInpaint: true,
+        transparentBg: true,
+        maxReferenceImages: 6,
+        maxBatchCount: 4,
+        supportedRatios: OPENAI_RATIOS
+      }),
+      makeModel("flux-pro", "FLUX Pro (\u517C\u5BB9\u7F51\u5173)", {
+        imageEdit: true,
+        supportsSeed: true,
+        maxReferenceImages: 2,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS
+      })
+    ])
+  })
+]);
+var PRESET_BY_PROTOCOL = new Map(PROVIDER_PRESETS.map((preset) => [preset.protocol, preset]));
+function getPresetByProtocol(protocol) {
+  if (typeof protocol !== "string") return null;
+  return PRESET_BY_PROTOCOL.get(protocol) ?? null;
+}
+function cloneModel(model) {
+  const caps = model.capabilities ?? {};
+  const cloned = {
+    id: model.id,
+    label: model.label,
+    enabled: model.enabled !== false,
+    capabilities: {
+      textToImage: Boolean(caps.textToImage),
+      imageEdit: Boolean(caps.imageEdit),
+      maskInpaint: Boolean(caps.maskInpaint),
+      upscale: Boolean(caps.upscale),
+      transparentBg: Boolean(caps.transparentBg),
+      vectorSvg: Boolean(caps.vectorSvg),
+      supportsSeed: Boolean(caps.supportsSeed),
+      maxReferenceImages: Number.isFinite(caps.maxReferenceImages) ? caps.maxReferenceImages : 0,
+      maxBatchCount: Number.isFinite(caps.maxBatchCount) ? caps.maxBatchCount : 1,
+      supportedRatios: Array.isArray(caps.supportedRatios) ? [...caps.supportedRatios] : ["1:1"],
+      supportedResolutions: Array.isArray(caps.supportedResolutions) ? [...caps.supportedResolutions] : ["1K"]
+    }
+  };
+  if (model.extraBody && typeof model.extraBody === "object") {
+    cloned.extraBody = { ...model.extraBody };
+  }
+  return cloned;
+}
+function createProfileFromPreset(protocol, overrides = {}) {
+  const preset = getPresetByProtocol(protocol);
+  if (!preset) {
+    throw new Error(`Unknown image provider protocol: "${String(protocol)}"`);
+  }
+  const id = typeof overrides.id === "string" && overrides.id.trim() ? overrides.id.trim() : `${preset.protocol}-default`;
+  const secretRef = typeof overrides.secretRef === "string" ? overrides.secretRef : preset.isLocal ? "" : `provider:${id}:apiKey`;
+  const profile = {
+    id,
+    name: typeof overrides.name === "string" && overrides.name.trim() ? overrides.name.trim() : preset.name,
+    protocol: preset.protocol,
+    enabled: overrides.enabled !== void 0 ? Boolean(overrides.enabled) : true,
+    baseUrl: typeof overrides.baseUrl === "string" && overrides.baseUrl.trim() ? overrides.baseUrl.trim().replace(/\/+$/, "") : preset.baseUrl,
+    secretRef,
+    authType: overrides.authType ?? preset.authType,
+    models: Array.isArray(overrides.models) ? overrides.models.map(cloneModel) : preset.models.map(cloneModel)
+  };
+  if (overrides.extraHeaders && typeof overrides.extraHeaders === "object") {
+    profile.extraHeaders = { ...overrides.extraHeaders };
+  }
+  if (overrides.timeoutSec !== void 0) profile.timeoutSec = overrides.timeoutSec;
+  if (overrides.maxConcurrency !== void 0) profile.maxConcurrency = overrides.maxConcurrency;
+  if (overrides.comfyWorkflowTemplate !== void 0) {
+    profile.comfyWorkflowTemplate = overrides.comfyWorkflowTemplate;
+  }
+  return profile;
+}
+function isValidHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+var VALID_AUTH_TYPES = /* @__PURE__ */ new Set(["bearer", "api-key-header", "query", "none"]);
+function validateProviderProfiles(profiles) {
+  const issues = [];
+  const addIssue = (profileIndex, profileId, field, code, message, severity = "error") => {
+    issues.push({ profileIndex, profileId, field, severity, code, message });
+  };
+  if (!Array.isArray(profiles)) {
+    addIssue(-1, "", "providerProfiles", "INVALID_PROFILES_LIST", "providerProfiles must be an array.");
+    return { valid: false, issues };
+  }
+  const seenProfileIds = /* @__PURE__ */ new Map();
+  profiles.forEach((profile, idx) => {
+    const pid = typeof profile?.id === "string" ? profile.id.trim() : "";
+    if (!profile || typeof profile !== "object" || Array.isArray(profile)) {
+      addIssue(idx, "", `providerProfiles[${idx}]`, "INVALID_PROFILE_OBJECT", `Profile at index ${idx} must be an object.`);
+      return;
+    }
+    if (!pid) {
+      addIssue(idx, "", "id", "MISSING_PROFILE_ID", `Profile at index ${idx} is missing a non-empty id.`);
+    } else if (seenProfileIds.has(pid)) {
+      addIssue(idx, pid, "id", "DUPLICATE_PROFILE_ID", `Duplicate profile id "${pid}" (first seen at index ${seenProfileIds.get(pid)}).`);
+    } else {
+      seenProfileIds.set(pid, idx);
+    }
+    if (typeof profile.name !== "string" || !profile.name.trim()) {
+      addIssue(idx, pid, "name", "MISSING_PROFILE_NAME", `Profile "${pid || idx}" is missing a display name.`);
+    }
+    const isMock = profile.protocol === "mock-demo";
+    const preset = getPresetByProtocol(profile.protocol);
+    if (!preset && !isMock) {
+      addIssue(idx, pid, "protocol", "UNKNOWN_PROTOCOL", `Unsupported protocol "${String(profile.protocol)}".`);
+    }
+    if (!isMock && !isValidHttpUrl(profile.baseUrl)) {
+      addIssue(idx, pid, "baseUrl", "INVALID_BASE_URL", `Profile "${pid || idx}" has invalid baseUrl "${String(profile.baseUrl ?? "")}". Expected http(s) URL.`);
+    }
+    if (profile.authType !== void 0 && !VALID_AUTH_TYPES.has(profile.authType)) {
+      addIssue(idx, pid, "authType", "INVALID_AUTH_TYPE", `Invalid authType "${String(profile.authType)}".`);
+    }
+    const requiresSecret = !isMock && !preset?.isLocal && profile.authType !== "none";
+    if (requiresSecret && (typeof profile.secretRef !== "string" || !profile.secretRef.trim())) {
+      addIssue(idx, pid, "secretRef", "MISSING_SECRET_REF", `Profile "${pid || idx}" has no secretRef configured (will rely on environment variable fallback if set).`, "warning");
+    }
+    if (profile.timeoutSec !== void 0 && (typeof profile.timeoutSec !== "number" || !Number.isFinite(profile.timeoutSec) || profile.timeoutSec < 5 || profile.timeoutSec > 600)) {
+      addIssue(idx, pid, "timeoutSec", "INVALID_TIMEOUT", `timeoutSec must be a number between 5 and 600 (got ${String(profile.timeoutSec)}).`);
+    }
+    if (profile.maxConcurrency !== void 0 && (!Number.isInteger(profile.maxConcurrency) || profile.maxConcurrency < 1 || profile.maxConcurrency > 16)) {
+      addIssue(idx, pid, "maxConcurrency", "INVALID_CONCURRENCY", `maxConcurrency must be an integer between 1 and 16 (got ${String(profile.maxConcurrency)}).`);
+    }
+    if (profile.extraHeaders !== void 0) {
+      if (!profile.extraHeaders || typeof profile.extraHeaders !== "object" || Array.isArray(profile.extraHeaders)) {
+        addIssue(idx, pid, "extraHeaders", "INVALID_EXTRA_HEADERS", "extraHeaders must be a plain key-value object of strings.");
+      } else {
+        for (const [k, v] of Object.entries(profile.extraHeaders)) {
+          if (typeof v !== "string") {
+            addIssue(idx, pid, `extraHeaders.${k}`, "INVALID_HEADER_VALUE", `Header "${k}" value must be a string.`);
+          }
+        }
+      }
+    }
+    if (typeof profile.comfyWorkflowTemplate === "string" && profile.comfyWorkflowTemplate.trim()) {
+      try {
+        const parsed = JSON.parse(profile.comfyWorkflowTemplate);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          addIssue(idx, pid, "comfyWorkflowTemplate", "INVALID_COMFY_WORKFLOW", "comfyWorkflowTemplate must be a JSON object.");
+        }
+      } catch (err) {
+        addIssue(idx, pid, "comfyWorkflowTemplate", "INVALID_COMFY_WORKFLOW_JSON", `comfyWorkflowTemplate is not valid JSON: ${err.message}`);
+      }
+    }
+    if (!Array.isArray(profile.models)) {
+      addIssue(idx, pid, "models", "INVALID_MODELS_LIST", `Profile "${pid || idx}" models must be an array.`);
+      return;
+    }
+    if (profile.models.length === 0) {
+      addIssue(idx, pid, "models", "EMPTY_MODELS_LIST", `Profile "${pid || idx}" must configure at least one model.`);
+      return;
+    }
+    const seenModelIds = /* @__PURE__ */ new Set();
+    profile.models.forEach((model, mIdx) => {
+      const mField = `models[${mIdx}]`;
+      if (!model || typeof model !== "object" || Array.isArray(model)) {
+        addIssue(idx, pid, mField, "INVALID_MODEL_OBJECT", `Model at index ${mIdx} must be an object.`);
+        return;
+      }
+      const mid = typeof model.id === "string" ? model.id.trim() : "";
+      if (!mid) {
+        addIssue(idx, pid, `${mField}.id`, "MISSING_MODEL_ID", `Model at index ${mIdx} is missing a non-empty id.`);
+      } else if (seenModelIds.has(mid)) {
+        addIssue(idx, pid, `${mField}.id`, "DUPLICATE_MODEL_ID", `Duplicate model id "${mid}" in profile "${pid || idx}".`);
+      } else {
+        seenModelIds.add(mid);
+      }
+      if (typeof model.label !== "string" || !model.label.trim()) {
+        addIssue(idx, pid, `${mField}.label`, "MISSING_MODEL_LABEL", `Model "${mid || mIdx}" is missing a display label.`);
+      }
+      const caps = model.capabilities;
+      if (!caps || typeof caps !== "object" || Array.isArray(caps)) {
+        addIssue(idx, pid, `${mField}.capabilities`, "MISSING_MODEL_CAPABILITIES", `Model "${mid || mIdx}" is missing a capabilities object.`);
+        return;
+      }
+      if (!Array.isArray(caps.supportedRatios) || caps.supportedRatios.length === 0) {
+        addIssue(idx, pid, `${mField}.capabilities.supportedRatios`, "INVALID_SUPPORTED_RATIOS", `Model "${mid || mIdx}" must declare at least one supported ratio.`);
+      }
+      if (!Array.isArray(caps.supportedResolutions) || caps.supportedResolutions.length === 0 || caps.supportedResolutions.some((r) => !SUPPORTED_RESOLUTIONS.includes(r))) {
+        addIssue(idx, pid, `${mField}.capabilities.supportedResolutions`, "INVALID_SUPPORTED_RESOLUTIONS", `Model "${mid || mIdx}" supportedResolutions must be a non-empty subset of ['1K', '2K', '4K'].`);
+      }
+      if (!Number.isInteger(caps.maxBatchCount) || caps.maxBatchCount < 1) {
+        addIssue(idx, pid, `${mField}.capabilities.maxBatchCount`, "INVALID_MAX_BATCH_COUNT", `Model "${mid || mIdx}" maxBatchCount must be an integer >= 1.`);
+      }
+      if (!Number.isInteger(caps.maxReferenceImages) || caps.maxReferenceImages < 0) {
+        addIssue(idx, pid, `${mField}.capabilities.maxReferenceImages`, "INVALID_MAX_REFERENCE_IMAGES", `Model "${mid || mIdx}" maxReferenceImages must be an integer >= 0.`);
+      }
+    });
+  });
+  return {
+    valid: issues.every((issue) => issue.severity !== "error"),
+    issues
+  };
+}
+
+// plugins/draw/src/components/SettingsPage.tsx
+import { Fragment as Fragment3, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+var EMPTY_CUSTOM_MODEL = {
+  id: "",
+  label: "",
+  textToImage: true,
+  imageEdit: false,
+  maskInpaint: false,
+  upscale: false,
+  transparentBg: false,
+  vectorSvg: false
+};
+var CAP_LABELS = [
+  ["textToImage", "\u6587\u751F\u56FE"],
+  ["imageEdit", "\u6307\u4EE4\u6539\u56FE"],
+  ["maskInpaint", "\u8499\u7248\u91CD\u7ED8"],
+  ["upscale", "4K\u653E\u5927"],
+  ["transparentBg", "\u900F\u660E\u5E95"],
+  ["vectorSvg", "\u77E2\u91CFSVG"]
+];
+var S = {
+  page: {
+    flex: 1,
+    overflowY: "auto",
+    padding: "20px 24px 36px",
+    background: "var(--draw-surface-page, var(--surface-page, var(--background)))",
+    color: "var(--draw-text-strong, var(--text-strong, var(--foreground)))"
+  },
+  group: {
+    background: "var(--draw-surface-card, var(--card))",
+    border: "1px solid var(--draw-border-subtle, var(--border))",
+    borderRadius: "12px",
+    overflow: "hidden"
+  },
+  input: {
+    height: "32px",
+    padding: "0 10px",
+    borderRadius: "8px",
+    border: "1px solid var(--draw-border-subtle, var(--border))",
+    background: "var(--draw-surface-raised, var(--card))",
+    color: "var(--draw-text-strong, var(--foreground))",
+    fontSize: "12px",
+    outline: "none"
+  },
+  mono: { fontFamily: "var(--draw-font-mono, ui-monospace, monospace)" },
+  label: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px",
+    fontSize: "11px",
+    color: "var(--draw-text-muted, var(--muted-foreground))"
+  },
+  btnPrimary: {
+    height: "30px",
+    padding: "0 13px",
+    borderRadius: "9px",
+    border: "none",
+    background: "var(--draw-ink-primary, var(--primary, #1B1B1B))",
+    color: "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))",
+    fontSize: "12px",
+    fontWeight: 500,
+    cursor: "pointer"
+  },
+  btnSecondary: {
+    height: "28px",
+    padding: "0 10px",
+    borderRadius: "8px",
+    border: "1px solid var(--draw-border-subtle, var(--border))",
+    background: "var(--draw-surface-raised, var(--card))",
+    color: "var(--draw-text-strong, var(--foreground))",
+    fontSize: "11px",
+    fontWeight: 500,
+    cursor: "pointer"
+  },
+  btnGhost: {
+    height: "28px",
+    padding: "0 8px",
+    borderRadius: "8px",
+    border: "none",
+    background: "transparent",
+    color: "var(--draw-text-muted, var(--muted-foreground))",
+    fontSize: "11px",
+    cursor: "pointer"
+  },
+  pill: {
+    height: "19px",
+    padding: "0 7px",
+    borderRadius: "6px",
+    fontSize: "10px",
+    background: "var(--draw-surface-control, rgba(128,128,128,0.1))",
+    color: "var(--draw-text-muted, var(--muted-foreground))",
+    display: "inline-flex",
+    alignItems: "center"
+  }
+};
+var makeModelValue = (pid, mid) => pid && mid ? `${pid}::${mid}` : "";
+var parseModelValue = (raw) => {
+  const sep = raw.indexOf("::");
+  return sep <= 0 ? { profileId: "", modelId: "" } : { profileId: raw.slice(0, sep), modelId: raw.slice(sep + 2) };
+};
+var isLocalProtocol = (protocol) => Boolean(getPresetByProtocol(protocol)?.isLocal);
+function normalizeSecretStatus(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "boolean") out[k] = { configured: v, source: v ? "secret" : "none" };
+    else if (v && typeof v === "object") {
+      const obj = v;
+      out[k] = { configured: Boolean(obj.configured), source: obj.source, secretRef: obj.secretRef };
+    }
+  }
+  return out;
+}
+function collectAllConfigIssues(config, extra = []) {
+  const issues = [...extra];
+  if (!Number.isInteger(config.maxConcurrency) || config.maxConcurrency < 1 || config.maxConcurrency > 8) {
+    issues.push({ field: "maxConcurrency", severity: "error", message: `\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570\u5FC5\u987B\u5728 1..8 \u4E4B\u95F4\uFF08\u5F53\u524D\uFF1A${String(config.maxConcurrency)}\uFF09\u3002` });
+  }
+  if (!Number.isFinite(config.requestTimeoutSec) || config.requestTimeoutSec < 15 || config.requestTimeoutSec > 600) {
+    issues.push({ field: "requestTimeoutSec", severity: "error", message: `\u8BF7\u6C42\u8D85\u65F6\u65F6\u95F4\u5FC5\u987B\u5728 15..600 \u79D2\u4E4B\u95F4\uFF08\u5F53\u524D\uFF1A${String(config.requestTimeoutSec)}\uFF09\u3002` });
+  }
+  if (!config.defaultExportDir.trim()) {
+    issues.push({ field: "defaultExportDir", severity: "warning", message: "\u672A\u8BBE\u7F6E\u9ED8\u8BA4\u5DE5\u4F5C\u533A\u5BFC\u51FA\u76EE\u5F55\uFF0C\u5C06\u56DE\u9000\u5230 assets/images\u3002" });
+  }
+  const check = validateProviderProfiles(config.providerProfiles);
+  for (const issue of check.issues) {
+    issues.push({
+      field: issue.profileId ? `${issue.profileId}.${issue.field}` : issue.field,
+      severity: issue.severity === "warning" ? "warning" : "error",
+      message: issue.message
+    });
+  }
+  return issues;
+}
+function SettingsPage({ invoke, onSaved, onBack }) {
+  const [config, setConfig] = useState3(
+    () => normalizeDrawConfig(DEFAULT_DRAW_CONFIG)
+  );
+  const [secretStatus, setSecretStatus] = useState3({});
+  const [loading, setLoading] = useState3(true);
+  const [saving, setSaving] = useState3(false);
+  const [notice, setNotice] = useState3(null);
+  const [presetPickerOpen, setPresetPickerOpen] = useState3(false);
+  const [editingProfileId, setEditingProfileId] = useState3(null);
+  const [draftProfile, setDraftProfile] = useState3(null);
+  const [draftApiKey, setDraftApiKey] = useState3("");
+  const [draftHeadersText, setDraftHeadersText] = useState3("");
+  const [draftComfyText, setDraftComfyText] = useState3("");
+  const [draftJsonIssues, setDraftJsonIssues] = useState3([]);
+  const [customModel, setCustomModel] = useState3(EMPTY_CUSTOM_MODEL);
+  const [connectivity, setConnectivity] = useState3({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState3(null);
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await invoke("draw.config.get", {}) ?? {};
+      setConfig(normalizeDrawConfig(res.config ?? res));
+      setSecretStatus(normalizeSecretStatus(res.secretStatus));
+    } catch (err) {
+      setNotice({ kind: "error", text: `\u52A0\u8F7D\u914D\u7F6E\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setLoading(false);
+    }
+  }, [invoke]);
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+  const allIssues = useMemo3(() => collectAllConfigIssues(config, draftJsonIssues), [config, draftJsonIssues]);
+  const errorCount = useMemo3(() => allIssues.filter((i) => i.severity === "error").length, [allIssues]);
+  const modelRouteGroups = useMemo3(() => {
+    const enabled = config.providerProfiles.filter((p) => p.enabled !== false);
+    const groupBy = (pred) => enabled.map((profile) => ({ profile, models: (profile.models ?? []).filter((m) => m.enabled !== false && pred(m)) })).filter((g) => g.models.length > 0);
+    return {
+      generate: groupBy((m) => m.capabilities?.textToImage !== false),
+      edit: groupBy((m) => Boolean(m.capabilities?.maskInpaint || m.capabilities?.imageEdit)),
+      upscale: groupBy((m) => Boolean(m.capabilities?.upscale || (m.capabilities?.supportedResolutions ?? []).includes("4K")))
+    };
+  }, [config.providerProfiles]);
+  const persistConfig = async (nextConfig, secretUpdates, deleteSecrets) => {
+    const issues = collectAllConfigIssues(nextConfig, draftJsonIssues);
+    if (issues.some((i) => i.severity === "error")) {
+      setNotice({ kind: "error", text: `\u914D\u7F6E\u5B58\u5728 ${issues.filter((i) => i.severity === "error").length} \u5904\u9519\u8BEF\uFF0C\u8BF7\u4FEE\u6B63\u540E\u518D\u4FDD\u5B58\u3002` });
+      return false;
+    }
+    setSaving(true);
+    setNotice(null);
+    try {
+      const payload = { config: nextConfig };
+      if (secretUpdates && Object.keys(secretUpdates).length > 0) payload.secrets = secretUpdates;
+      if (deleteSecrets && deleteSecrets.length > 0) payload.deleteSecrets = deleteSecrets;
+      const res = await invoke("draw.config.save", payload) ?? {};
+      if (res.ok === false) {
+        setNotice({ kind: "error", text: "\u914D\u7F6E\u6821\u9A8C\u672A\u901A\u8FC7\uFF0C\u8BF7\u67E5\u770B\u4E0A\u65B9\u9519\u8BEF\u63D0\u793A\u3002" });
+        return false;
+      }
+      const saved = normalizeDrawConfig(res.config ?? nextConfig);
+      setConfig(saved);
+      if (res.secretStatus) setSecretStatus(normalizeSecretStatus(res.secretStatus));
+      setNotice({ kind: "ok", text: "\u6A21\u578B\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5E76\u5B9E\u65F6\u540C\u6B65\u5230\u753B\u5BA4" });
+      onSaved?.(saved);
+      return true;
+    } catch (err) {
+      setNotice({ kind: "error", text: `\u4FDD\u5B58\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+  const openEditor = (profile) => {
+    setEditingProfileId(profile.id);
+    setDraftProfile({ ...profile, models: (profile.models ?? []).map((m) => ({ ...m, capabilities: { ...m.capabilities } })) });
+    setDraftApiKey("");
+    setDraftHeadersText(profile.extraHeaders && Object.keys(profile.extraHeaders).length > 0 ? JSON.stringify(profile.extraHeaders, null, 2) : "");
+    setDraftComfyText(profile.comfyWorkflowTemplate ?? "");
+    setDraftJsonIssues([]);
+    setCustomModel(EMPTY_CUSTOM_MODEL);
+    setPresetPickerOpen(false);
+  };
+  const handleAddPreset = (protocol) => {
+    const existing = new Set(config.providerProfiles.map((p) => p.id));
+    let id = `${protocol}-main`;
+    for (let n = 2; existing.has(id); n += 1) id = `${protocol}-${n}`;
+    const created = createProfileFromPreset(protocol, { id });
+    const nextConfig = {
+      ...config,
+      providerProfiles: [...config.providerProfiles, created],
+      defaultGenerateProfileId: config.defaultGenerateProfileId || created.id,
+      defaultGenerateModelId: config.defaultGenerateModelId || created.models[0]?.id || ""
+    };
+    setConfig(nextConfig);
+    setPresetPickerOpen(false);
+    openEditor(created);
+  };
+  const handleApplyProfileEditor = async () => {
+    if (!draftProfile) return;
+    const jsonIssues = [];
+    let parsedHeaders;
+    if (draftHeadersText.trim()) {
+      try {
+        const raw = JSON.parse(draftHeadersText);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          jsonIssues.push({ field: `${draftProfile.id}.extraHeaders`, severity: "error", message: "\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934\u5FC5\u987B\u662F JSON \u952E\u503C\u5BF9\u5BF9\u8C61\u3002" });
+        } else {
+          parsedHeaders = {};
+          for (const [k, v] of Object.entries(raw)) {
+            if (typeof v !== "string") jsonIssues.push({ field: `${draftProfile.id}.extraHeaders.${k}`, severity: "error", message: `\u8BF7\u6C42\u5934 "${k}" \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u3002` });
+            else parsedHeaders[k] = v;
+          }
+        }
+      } catch (err) {
+        jsonIssues.push({ field: `${draftProfile.id}.extraHeaders`, severity: "error", message: `\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934 JSON \u683C\u5F0F\u9519\u8BEF\uFF1A${err instanceof Error ? err.message : String(err)}` });
+      }
+    }
+    let comfyWorkflow;
+    if (draftProfile.protocol === "comfyui-local" && draftComfyText.trim()) {
+      try {
+        const parsed = JSON.parse(draftComfyText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          jsonIssues.push({ field: `${draftProfile.id}.comfyWorkflowTemplate`, severity: "error", message: "ComfyUI Workflow \u6A21\u677F\u5FC5\u987B\u662F JSON \u5BF9\u8C61\u3002" });
+        } else comfyWorkflow = draftComfyText.trim();
+      } catch (err) {
+        jsonIssues.push({ field: `${draftProfile.id}.comfyWorkflowTemplate`, severity: "error", message: `ComfyUI Workflow JSON \u683C\u5F0F\u9519\u8BEF\uFF1A${err instanceof Error ? err.message : String(err)}` });
+      }
+    }
+    setDraftJsonIssues(jsonIssues);
+    if (jsonIssues.length > 0) return;
+    const updated = {
+      ...draftProfile,
+      name: draftProfile.name.trim(),
+      baseUrl: draftProfile.baseUrl.trim().replace(/\/+$/, ""),
+      secretRef: isLocalProtocol(draftProfile.protocol) ? "" : draftProfile.secretRef || `provider:${draftProfile.id}:apiKey`,
+      extraHeaders: parsedHeaders,
+      ...draftProfile.protocol === "comfyui-local" ? { comfyWorkflowTemplate: comfyWorkflow } : {}
+    };
+    const nextConfig = {
+      ...config,
+      providerProfiles: config.providerProfiles.map((p) => p.id === updated.id ? updated : p)
+    };
+    const secretUpdates = {};
+    if (draftApiKey.trim() && updated.secretRef) secretUpdates[updated.secretRef] = draftApiKey.trim();
+    setConfig(nextConfig);
+    if (await persistConfig(nextConfig, secretUpdates)) {
+      setDraftApiKey("");
+      setEditingProfileId(null);
+      setDraftProfile(null);
+    }
+  };
+  const handleTestConnectivity = async (profileId) => {
+    setConnectivity((prev) => ({ ...prev, [profileId]: { status: "testing" } }));
+    try {
+      const res = await invoke("draw.providers.test", { profileId }) ?? {};
+      setConnectivity((prev) => ({
+        ...prev,
+        [profileId]: {
+          status: res.ok ? "ok" : "error",
+          latencyMs: typeof res.latencyMs === "number" ? Math.round(res.latencyMs) : void 0,
+          message: res.message || res.error || (res.ok ? "\u8FDE\u901A\u6B63\u5E38" : "\u8FDE\u63A5\u5931\u8D25")
+        }
+      }));
+    } catch (err) {
+      setConnectivity((prev) => ({ ...prev, [profileId]: { status: "error", message: err instanceof Error ? err.message : String(err) } }));
+    }
+  };
+  const handleDeleteProfile = async (profileId) => {
+    const target = config.providerProfiles.find((p) => p.id === profileId);
+    const nextConfig = {
+      ...config,
+      providerProfiles: config.providerProfiles.filter((p) => p.id !== profileId),
+      defaultGenerateProfileId: config.defaultGenerateProfileId === profileId ? "" : config.defaultGenerateProfileId,
+      defaultGenerateModelId: config.defaultGenerateProfileId === profileId ? "" : config.defaultGenerateModelId,
+      defaultEditProfileId: config.defaultEditProfileId === profileId ? "" : config.defaultEditProfileId,
+      defaultEditModelId: config.defaultEditProfileId === profileId ? "" : config.defaultEditModelId,
+      defaultUpscaleProfileId: config.defaultUpscaleProfileId === profileId ? "" : config.defaultUpscaleProfileId,
+      defaultUpscaleModelId: config.defaultUpscaleProfileId === profileId ? "" : config.defaultUpscaleModelId
+    };
+    setConfirmDeleteId(null);
+    if (editingProfileId === profileId) {
+      setEditingProfileId(null);
+      setDraftProfile(null);
+    }
+    setConfig(nextConfig);
+    await persistConfig(nextConfig, void 0, target?.secretRef ? [target.secretRef] : void 0);
+  };
+  const handleAddCustomModel = () => {
+    if (!draftProfile || !customModel.id.trim()) return;
+    const id = customModel.id.trim();
+    const capabilities = {
+      textToImage: customModel.textToImage,
+      imageEdit: customModel.imageEdit,
+      maskInpaint: customModel.maskInpaint,
+      upscale: customModel.upscale,
+      transparentBg: customModel.transparentBg,
+      vectorSvg: customModel.vectorSvg,
+      supportsSeed: true,
+      maxReferenceImages: customModel.imageEdit || customModel.maskInpaint ? 4 : 0,
+      maxBatchCount: 4,
+      supportedRatios: [...STANDARD_RATIOS],
+      supportedResolutions: customModel.upscale ? ["1K", "2K", "4K"] : ["1K", "2K"]
+    };
+    setDraftProfile({
+      ...draftProfile,
+      models: [...draftProfile.models, { id, label: customModel.label.trim() || id, enabled: true, capabilities }]
+    });
+    setCustomModel(EMPTY_CUSTOM_MODEL);
+  };
+  const renderModelSelect = (value, groups, emptyLabel, onChange) => /* @__PURE__ */ jsxs3(
+    "select",
+    {
+      value,
+      onChange: (e) => {
+        const parsed = parseModelValue(e.target.value);
+        onChange(parsed.profileId, parsed.modelId);
+      },
+      style: { ...S.input, minWidth: "240px", borderRadius: "10px" },
+      children: [
+        /* @__PURE__ */ jsx3("option", { value: "", children: groups.length === 0 ? emptyLabel : "\u81EA\u52A8\u9009\u62E9\u9996\u4E2A\u53EF\u7528\u6A21\u578B" }),
+        groups.map((g) => /* @__PURE__ */ jsx3("optgroup", { label: `${g.profile.name} (${g.profile.protocol})`, children: g.models.map((m) => /* @__PURE__ */ jsxs3("option", { value: makeModelValue(g.profile.id, m.id), children: [
+          m.label,
+          " (",
+          m.id,
+          ")"
+        ] }, m.id)) }, g.profile.id))
+      ]
+    }
+  );
+  return /* @__PURE__ */ jsx3("div", { className: "dimo-draw-root settings-surface dimo-draw-page-scroll", style: S.page, children: /* @__PURE__ */ jsxs3("div", { style: { maxWidth: "920px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "18px" }, children: [
+    /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "10px" }, children: [
+        onBack ? /* @__PURE__ */ jsx3("button", { type: "button", onClick: onBack, style: S.btnSecondary, children: "\u2190 \u8FD4\u56DE\u753B\u5BA4" }) : null,
+        /* @__PURE__ */ jsxs3("div", { children: [
+          /* @__PURE__ */ jsx3("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "AI \u7ED8\u56FE\u4E0E\u6A21\u578B API" }),
+          /* @__PURE__ */ jsx3("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: "\u7BA1\u7406 15 \u79CD\u4E3B\u6D41\u4E91\u7AEF\u4E0E\u672C\u5730\u751F\u56FE\u670D\u52A1\u5546\uFF1BAPI Key \u52A0\u5BC6\u5B58\u653E\u5728\u7CFB\u7EDF\u5BC6\u94A5\u94FE\uFF0C\u4E0D\u843D\u76D8\u660E\u6587" })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsx3(
+        "button",
+        {
+          type: "button",
+          disabled: saving || loading || errorCount > 0,
+          onClick: () => void persistConfig(config),
+          style: { ...S.btnPrimary, height: "32px", opacity: saving || errorCount > 0 ? 0.55 : 1 },
+          children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u5168\u90E8\u8BBE\u7F6E"
+        }
+      )
+    ] }),
+    notice ? /* @__PURE__ */ jsx3(
+      "div",
+      {
+        role: "status",
+        style: {
+          padding: "9px 13px",
+          borderRadius: "10px",
+          fontSize: "12px",
+          background: notice.kind === "ok" ? "var(--draw-status-success-bg, rgba(134,179,0,0.13))" : "rgba(245,24,24,0.1)",
+          color: notice.kind === "ok" ? "var(--draw-status-success-text, #445c00)" : "var(--draw-status-danger, #dc2626)"
+        },
+        children: notice.text
+      }
+    ) : null,
+    allIssues.length > 0 ? /* @__PURE__ */ jsxs3(
+      "div",
+      {
+        role: "alert",
+        style: {
+          padding: "12px 14px",
+          borderRadius: "12px",
+          border: errorCount > 0 ? "1px solid rgba(245,24,24,0.35)" : "1px solid rgba(242,174,73,0.45)",
+          background: errorCount > 0 ? "rgba(245,24,24,0.06)" : "rgba(242,174,73,0.08)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "6px"
+        },
+        children: [
+          /* @__PURE__ */ jsxs3("div", { style: { fontSize: "12px", fontWeight: 600, fontVariantNumeric: "tabular-nums" }, children: [
+            "\u914D\u7F6E\u68C0\u67E5\u53D1\u73B0 ",
+            allIssues.length,
+            " \u9879\u63D0\u793A\uFF08\u9519\u8BEF ",
+            errorCount,
+            " \xB7 \u63D0\u9192 ",
+            allIssues.length - errorCount,
+            "\uFF09"
+          ] }),
+          /* @__PURE__ */ jsx3("ul", { style: { margin: 0, paddingLeft: "18px", fontSize: "11px", lineHeight: 1.55 }, children: allIssues.map((issue, idx) => /* @__PURE__ */ jsxs3("li", { style: { color: issue.severity === "error" ? "var(--draw-status-danger, #dc2626)" : "var(--draw-text-muted, var(--muted-foreground))" }, children: [
+            /* @__PURE__ */ jsx3("code", { style: { marginRight: "6px", opacity: 0.8 }, children: issue.field }),
+            issue.message
+          ] }, `${issue.field}-${idx}`)) })
+        ]
+      }
+    ) : null,
+    /* @__PURE__ */ jsxs3("section", { style: { display: "flex", flexDirection: "column", gap: "8px" }, children: [
+      /* @__PURE__ */ jsx3("div", { style: { fontSize: "13px", fontWeight: 600 }, children: "\u573A\u666F\u9ED8\u8BA4\u8DEF\u7531\u4E0E\u8FD0\u884C\u53C2\u6570" }),
+      /* @__PURE__ */ jsx3("div", { className: "dimo-draw-inset-group", style: S.group, children: [
+        {
+          title: "\u9ED8\u8BA4\u6587\u751F\u56FE\u6A21\u578B",
+          desc: "\u753B\u5BA4\u65B0\u5EFA\u5BF9\u8BDD\u4E0E dimo x draw generate \u9ED8\u8BA4\u4F7F\u7528",
+          control: renderModelSelect(
+            makeModelValue(config.defaultGenerateProfileId, config.defaultGenerateModelId),
+            modelRouteGroups.generate,
+            "\u8BF7\u5148\u5728\u4E0B\u65B9\u6DFB\u52A0\u670D\u52A1\u5546",
+            (defaultGenerateProfileId, defaultGenerateModelId) => setConfig((p) => ({ ...p, defaultGenerateProfileId, defaultGenerateModelId }))
+          )
+        },
+        {
+          title: "\u9ED8\u8BA4\u5C40\u90E8\u6807\u6CE8\u6539\u56FE\u6A21\u578B",
+          desc: "\u4EC5\u7B5B\u9009\u652F\u6301\u6307\u4EE4\u6539\u56FE\u6216\u8499\u7248\u91CD\u7ED8\uFF08Inpaint\uFF09\u7684\u6A21\u578B",
+          control: renderModelSelect(
+            makeModelValue(config.defaultEditProfileId, config.defaultEditModelId),
+            modelRouteGroups.edit,
+            "\u6682\u65E0\u652F\u6301\u6539\u56FE/\u91CD\u7ED8\u7684\u6A21\u578B",
+            (defaultEditProfileId, defaultEditModelId) => setConfig((p) => ({ ...p, defaultEditProfileId, defaultEditModelId }))
+          )
+        },
+        {
+          title: "\u9ED8\u8BA4 4K \u653E\u5927\u6A21\u578B",
+          desc: "\u753B\u5E03\u4E00\u952E 4K \u653E\u5927\u4E0E\u9AD8\u6E05\u91CD\u7ED8\u9ED8\u8BA4\u4F7F\u7528",
+          control: renderModelSelect(
+            makeModelValue(config.defaultUpscaleProfileId, config.defaultUpscaleModelId),
+            modelRouteGroups.upscale,
+            "\u6682\u65E0\u652F\u6301 4K/\u653E\u5927\u7684\u6A21\u578B",
+            (defaultUpscaleProfileId, defaultUpscaleModelId) => setConfig((p) => ({ ...p, defaultUpscaleProfileId, defaultUpscaleModelId }))
+          )
+        },
+        {
+          title: "\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570",
+          desc: "\u6279\u91CF\u751F\u56FE\u4E0E\u6539\u56FE\u961F\u5217\u7684\u5E76\u53D1\u4E0A\u9650\uFF081\u20138\uFF09",
+          control: /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "8px" }, children: [
+            /* @__PURE__ */ jsx3("input", { type: "range", min: 1, max: 8, value: config.maxConcurrency, onChange: (e) => setConfig((p) => ({ ...p, maxConcurrency: Number(e.target.value) })), "aria-label": "\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570" }),
+            /* @__PURE__ */ jsx3("span", { style: { width: "24px", textAlign: "right", fontSize: "12px", fontWeight: 600, fontVariantNumeric: "tabular-nums" }, children: config.maxConcurrency })
+          ] })
+        },
+        {
+          title: "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\uFF08\u79D2\uFF09",
+          desc: "\u5F02\u6B65\u961F\u5217\u8F6E\u8BE2\u4E0E 4K \u5927\u56FE\u4E0B\u8F7D\u8D85\u65F6\u9608\u503C\uFF0815\u2013600\uFF09",
+          control: /* @__PURE__ */ jsx3("input", { type: "number", min: 15, max: 600, value: config.requestTimeoutSec, onChange: (e) => setConfig((p) => ({ ...p, requestTimeoutSec: Number(e.target.value) })), style: { ...S.input, width: "108px", fontVariantNumeric: "tabular-nums" } })
+        },
+        {
+          title: "\u9ED8\u8BA4\u5DE5\u4F5C\u533A\u5BFC\u51FA\u76EE\u5F55",
+          desc: "\u4EA7\u7269\u4E00\u952E\u5BFC\u51FA\u81F3\u5F53\u524D\u9879\u76EE\u65F6\u7684\u76F8\u5BF9\u76EE\u5F55",
+          control: /* @__PURE__ */ jsx3("input", { type: "text", value: config.defaultExportDir, onChange: (e) => setConfig((p) => ({ ...p, defaultExportDir: e.target.value })), placeholder: "assets/images", style: { ...S.input, ...S.mono, width: "220px" } })
+        }
+      ].map((row, idx) => /* @__PURE__ */ jsxs3("div", { style: { padding: "12px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", borderTop: idx > 0 ? "1px solid var(--draw-border-subtle, rgba(128,128,128,0.12))" : "none" }, children: [
+        /* @__PURE__ */ jsxs3("div", { children: [
+          /* @__PURE__ */ jsx3("div", { style: { fontSize: "13px", fontWeight: 500 }, children: row.title }),
+          /* @__PURE__ */ jsx3("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: row.desc })
+        ] }),
+        row.control
+      ] }, row.title)) })
+    ] }),
+    /* @__PURE__ */ jsxs3("section", { style: { display: "flex", flexDirection: "column", gap: "10px" }, children: [
+      /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }, children: [
+        /* @__PURE__ */ jsxs3("div", { style: { fontSize: "13px", fontWeight: 600 }, children: [
+          "\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\uFF08Providers\uFF09",
+          /* @__PURE__ */ jsxs3("span", { style: { marginLeft: "8px", fontSize: "11px", fontWeight: 400, fontVariantNumeric: "tabular-nums", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
+            "\u5DF2\u914D\u7F6E ",
+            config.providerProfiles.length,
+            " \u4E2A \xB7 \u9884\u8BBE\u5E93 ",
+            PROVIDER_PRESETS.length,
+            " \u79CD"
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => setPresetPickerOpen((v) => !v), style: S.btnPrimary, children: presetPickerOpen ? "\u6536\u8D77\u9884\u8BBE\u5E93" : "+ \u6DFB\u52A0\u670D\u52A1\u5546" })
+      ] }),
+      presetPickerOpen ? /* @__PURE__ */ jsxs3("div", { style: { padding: "14px", borderRadius: "12px", border: "1px solid var(--draw-border-strong, var(--border))", background: "var(--draw-surface-card, var(--card))", display: "flex", flexDirection: "column", gap: "10px" }, children: [
+        /* @__PURE__ */ jsxs3("div", { style: { fontSize: "12px", fontWeight: 600 }, children: [
+          "\u9009\u62E9\u751F\u56FE\u534F\u8BAE\u9884\u8BBE\uFF08\u5168\u90E8 ",
+          PROVIDER_PRESETS.length,
+          " \u79CD\u4E3B\u6D41\u4E91\u7AEF\u4E0E\u672C\u5730\u5F15\u64CE\uFF09"
+        ] }),
+        /* @__PURE__ */ jsx3("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }, children: PROVIDER_PRESETS.map((preset) => /* @__PURE__ */ jsxs3(
+          "button",
+          {
+            type: "button",
+            onClick: () => handleAddPreset(preset.protocol),
+            style: { textAlign: "left", padding: "10px 11px", borderRadius: "10px", border: "1px solid var(--draw-border-subtle, var(--border))", background: "var(--draw-surface-raised, var(--card))", color: "var(--draw-text-strong, var(--foreground))", cursor: "pointer", display: "flex", flexDirection: "column", gap: "4px" },
+            children: [
+              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }, children: [
+                /* @__PURE__ */ jsx3("span", { style: { fontSize: "12px", fontWeight: 600 }, children: preset.name }),
+                /* @__PURE__ */ jsx3("span", { style: { ...S.pill, borderRadius: "9999px", fontSize: "9px" }, children: preset.isLocal ? "\u672C\u5730" : `${preset.models.length} \u6A21\u578B` })
+              ] }),
+              /* @__PURE__ */ jsx3("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.4 }, children: preset.description })
+            ]
+          },
+          preset.protocol
+        )) })
+      ] }) : null,
+      /* @__PURE__ */ jsx3("div", { className: "dimo-draw-inset-group", style: S.group, children: config.providerProfiles.length === 0 ? /* @__PURE__ */ jsx3("div", { style: { padding: "28px 16px", textAlign: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u5C1A\u672A\u914D\u7F6E\u4EFB\u4F55\u751F\u56FE\u670D\u52A1\u5546\u3002\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C+ \u6DFB\u52A0\u670D\u52A1\u5546\u300D\u4ECE 15 \u79CD\u4E3B\u6D41\u9884\u8BBE\u5FEB\u901F\u521B\u5EFA\u3002" }) : config.providerProfiles.map((profile, idx) => {
+        const isLocal = isLocalProtocol(profile.protocol);
+        const statusInfo = secretStatus[profile.id] ?? (profile.secretRef ? secretStatus[profile.secretRef] : void 0);
+        const hasKey = Boolean(statusInfo?.configured);
+        const keyText = isLocal ? "\u672C\u5730\u514D\u5BC6\u94A5" : statusInfo?.source === "env" ? "\u73AF\u5883\u53D8\u91CF\u5BC6\u94A5" : hasKey ? "\u5DF2\u914D\u7F6E\u5BC6\u94A5" : "\u672A\u914D\u7F6E";
+        const enabledCount = (profile.models ?? []).filter((m) => m.enabled !== false).length;
+        const conn = connectivity[profile.id];
+        const isEditing = editingProfileId === profile.id && draftProfile?.id === profile.id;
+        return /* @__PURE__ */ jsxs3("div", { style: { borderTop: idx > 0 ? "1px solid var(--draw-border-subtle, rgba(128,128,128,0.12))" : "none" }, children: [
+          /* @__PURE__ */ jsxs3("div", { style: { padding: "13px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }, children: [
+            /* @__PURE__ */ jsxs3("div", { style: { minWidth: 0, flex: 1 }, children: [
+              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }, children: [
+                /* @__PURE__ */ jsx3("span", { style: { fontSize: "13px", fontWeight: 600 }, children: profile.name }),
+                /* @__PURE__ */ jsx3("span", { style: { ...S.pill, ...S.mono }, children: profile.protocol }),
+                /* @__PURE__ */ jsx3(
+                  "span",
+                  {
+                    style: {
+                      ...S.pill,
+                      borderRadius: "9999px",
+                      fontWeight: 500,
+                      background: isLocal ? "var(--draw-status-info-bg, rgba(59,130,246,0.12))" : hasKey ? "var(--draw-status-success-bg, rgba(134,179,0,0.13))" : "rgba(242,174,73,0.16)",
+                      color: isLocal ? "var(--draw-status-info-text, #2563eb)" : hasKey ? "var(--draw-status-success-text, #445c00)" : "#b45309"
+                    },
+                    children: keyText
+                  }
+                ),
+                /* @__PURE__ */ jsxs3("span", { style: { fontSize: "11px", color: "var(--draw-text-subtle, var(--muted-foreground))", fontVariantNumeric: "tabular-nums" }, children: [
+                  enabledCount,
+                  " \u4E2A\u542F\u7528\u6A21\u578B"
+                ] })
+              ] }),
+              /* @__PURE__ */ jsx3("div", { style: { ...S.mono, marginTop: "3px", fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: profile.baseUrl }),
+              conn && conn.status !== "idle" ? /* @__PURE__ */ jsx3("div", { style: { marginTop: "5px", fontSize: "11px", fontVariantNumeric: "tabular-nums", color: conn.status === "ok" ? "var(--draw-status-success-text, #445c00)" : conn.status === "error" ? "var(--draw-status-danger, #dc2626)" : "var(--draw-text-muted, var(--muted-foreground))" }, children: conn.status === "testing" ? "\u6B63\u5728\u6D4B\u8BD5\u8FDE\u901A\u6027\u2026" : `${conn.status === "ok" ? "\u2713" : "\u2715"} ${conn.message || ""}${conn.latencyMs !== void 0 ? ` \xB7 ${conn.latencyMs} ms` : ""}` }) : null
+            ] }),
+            /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }, children: [
+              /* @__PURE__ */ jsxs3("label", { style: { display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", cursor: "pointer", marginRight: "4px" }, children: [
+                /* @__PURE__ */ jsx3(
+                  "input",
+                  {
+                    type: "checkbox",
+                    checked: profile.enabled !== false,
+                    onChange: () => {
+                      const nextCfg = { ...config, providerProfiles: config.providerProfiles.map((p) => p.id === profile.id ? { ...p, enabled: !p.enabled } : p) };
+                      setConfig(nextCfg);
+                      void persistConfig(nextCfg);
+                    }
+                  }
+                ),
+                "\u542F\u7528"
+              ] }),
+              /* @__PURE__ */ jsx3("button", { type: "button", disabled: conn?.status === "testing", onClick: () => void handleTestConnectivity(profile.id), style: S.btnSecondary, children: conn?.status === "testing" ? "\u6D4B\u8BD5\u4E2D\u2026" : "\u6D4B\u8BD5\u8FDE\u901A\u6027" }),
+              /* @__PURE__ */ jsx3(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => isEditing ? (setEditingProfileId(null), setDraftProfile(null)) : openEditor(profile),
+                  style: isEditing ? { ...S.btnPrimary, height: "28px", padding: "0 10px", fontSize: "11px" } : S.btnSecondary,
+                  children: isEditing ? "\u6536\u8D77" : "\u7F16\u8F91"
+                }
+              ),
+              confirmDeleteId === profile.id ? /* @__PURE__ */ jsxs3(Fragment3, { children: [
+                /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => void handleDeleteProfile(profile.id), style: { ...S.btnGhost, background: "rgba(245,24,24,0.14)", color: "var(--draw-status-danger, #dc2626)", fontWeight: 500 }, children: "\u786E\u8BA4\u5220\u9664" }),
+                /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: S.btnGhost, children: "\u53D6\u6D88" })
+              ] }) : /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => setConfirmDeleteId(profile.id), style: S.btnGhost, children: "\u5220\u9664" })
+            ] })
+          ] }),
+          isEditing && draftProfile ? /* @__PURE__ */ jsxs3("div", { style: { padding: "14px 16px 16px", background: "var(--draw-surface-frame, var(--muted))", display: "flex", flexDirection: "column", gap: "12px" }, children: [
+            /* @__PURE__ */ jsxs3("div", { style: { display: "grid", gridTemplateColumns: "1fr 1.6fr", gap: "10px" }, children: [
+              /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
+                "\u670D\u52A1\u5546\u540D\u79F0",
+                /* @__PURE__ */ jsx3("input", { type: "text", value: draftProfile.name, onChange: (e) => setDraftProfile({ ...draftProfile, name: e.target.value }), style: S.input })
+              ] }),
+              /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
+                "Base URL\uFF08\u652F\u6301\u4E2D\u8F6C\u7F51\u5173\u6216\u672C\u673A\u5730\u5740\uFF09",
+                /* @__PURE__ */ jsx3("input", { type: "url", value: draftProfile.baseUrl, onChange: (e) => setDraftProfile({ ...draftProfile, baseUrl: e.target.value }), style: { ...S.input, ...S.mono } })
+              ] })
+            ] }),
+            !isLocal ? /* @__PURE__ */ jsxs3("div", { style: S.label, children: [
+              /* @__PURE__ */ jsx3("span", { children: "API Key\uFF08\u901A\u8FC7 Worker \u52A0\u5BC6\u4FDD\u5B58\uFF0C\u4FDD\u5B58\u540E\u4E0D\u518D\u56DE\u663E\u660E\u6587\uFF09" }),
+              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx3(
+                  "input",
+                  {
+                    type: "password",
+                    autoComplete: "new-password",
+                    value: draftApiKey,
+                    onChange: (e) => setDraftApiKey(e.target.value),
+                    placeholder: hasKey ? "\u5DF2\u52A0\u5BC6\u4FDD\u5B58\u4E8E\u5BC6\u94A5\u5E93\uFF08\u7559\u7A7A\u5219\u4FDD\u6301\u4E0D\u53D8\uFF09" : "\u8F93\u5165\u65B0\u7684 API Key / Bearer Token\u2026",
+                    style: { ...S.input, ...S.mono, flex: 1 }
+                  }
+                ),
+                hasKey ? /* @__PURE__ */ jsx3(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => void persistConfig(config, void 0, draftProfile.secretRef ? [draftProfile.secretRef] : void 0),
+                    style: { ...S.btnSecondary, height: "32px", color: "var(--draw-status-danger, #dc2626)" },
+                    children: "\u6E05\u9664\u5BC6\u94A5"
+                  }
+                ) : null
+              ] })
+            ] }) : null,
+            /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
+              "\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934 JSON\uFF08\u53EF\u9009\uFF09",
+              /* @__PURE__ */ jsx3("textarea", { rows: 2, value: draftHeadersText, onChange: (e) => setDraftHeadersText(e.target.value), placeholder: '{"HTTP-Referer": "https://dimo.ai"}', style: { ...S.input, ...S.mono, height: "auto", padding: "7px 10px", fontSize: "11px" } })
+            ] }),
+            draftProfile.protocol === "comfyui-local" ? /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
+              "ComfyUI Workflow API \u6A21\u677F JSON\uFF08\u53EF\u9009\uFF0C\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u7CBE\u7B80\u5DE5\u4F5C\u6D41\uFF09",
+              /* @__PURE__ */ jsx3("textarea", { rows: 4, value: draftComfyText, onChange: (e) => setDraftComfyText(e.target.value), placeholder: '{"3":{"class_type":"KSampler","inputs":{...}}}', style: { ...S.input, ...S.mono, height: "auto", padding: "7px 10px", fontSize: "11px" } })
+            ] }) : null,
+            /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: "6px" }, children: [
+              /* @__PURE__ */ jsxs3("div", { style: { fontSize: "11px", fontWeight: 600, color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
+                "\u6A21\u578B\u5217\u8868\u4E0E\u80FD\u529B\u77E9\u9635\uFF08",
+                draftProfile.models.length,
+                "\uFF09"
+              ] }),
+              /* @__PURE__ */ jsx3("div", { style: S.group, children: draftProfile.models.map((m, mIdx) => /* @__PURE__ */ jsxs3("div", { style: { padding: "8px 11px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", borderTop: mIdx > 0 ? "1px solid var(--draw-border-subtle, rgba(128,128,128,0.12))" : "none" }, children: [
+                /* @__PURE__ */ jsxs3("label", { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, cursor: "pointer" }, children: [
+                  /* @__PURE__ */ jsx3(
+                    "input",
+                    {
+                      type: "checkbox",
+                      checked: m.enabled !== false,
+                      onChange: () => setDraftProfile({
+                        ...draftProfile,
+                        models: draftProfile.models.map((item, i) => i === mIdx ? { ...item, enabled: item.enabled === false } : item)
+                      })
+                    }
+                  ),
+                  /* @__PURE__ */ jsx3("span", { style: { fontSize: "12px", fontWeight: 500 }, children: m.label }),
+                  /* @__PURE__ */ jsx3("code", { style: { fontSize: "10px", color: "var(--draw-text-subtle, var(--muted-foreground))" }, children: m.id })
+                ] }),
+                /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }, children: [
+                  CAP_LABELS.filter(([k]) => Boolean(m.capabilities?.[k])).map(([, tag]) => /* @__PURE__ */ jsx3("span", { style: S.pill, children: tag }, tag)),
+                  draftProfile.models.length > 1 ? /* @__PURE__ */ jsx3(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: () => setDraftProfile({ ...draftProfile, models: draftProfile.models.filter((_, i) => i !== mIdx) }),
+                      title: "\u79FB\u9664\u6A21\u578B",
+                      style: { ...S.btnGhost, height: "20px", padding: "0 4px" },
+                      children: "\xD7"
+                    }
+                  ) : null
+                ] })
+              ] }, `${m.id}-${mIdx}`)) })
+            ] }),
+            /* @__PURE__ */ jsxs3("div", { style: { padding: "10px 12px", borderRadius: "10px", border: "1px dashed var(--draw-border-strong, var(--border))", display: "flex", flexDirection: "column", gap: "8px" }, children: [
+              /* @__PURE__ */ jsx3("div", { style: { fontSize: "11px", fontWeight: 600 }, children: "+ \u6DFB\u52A0\u81EA\u5B9A\u4E49\u6A21\u578B ID" }),
+              /* @__PURE__ */ jsxs3("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx3("input", { type: "text", value: customModel.id, onChange: (e) => setCustomModel((p) => ({ ...p, id: e.target.value })), placeholder: "\u4E0A\u6E38 Model ID\uFF08\u5982 flux-2-pro\uFF09", style: { ...S.input, ...S.mono, height: "30px" } }),
+                /* @__PURE__ */ jsx3("input", { type: "text", value: customModel.label, onChange: (e) => setCustomModel((p) => ({ ...p, label: e.target.value })), placeholder: "\u663E\u793A\u540D\u79F0\uFF08\u53EF\u9009\uFF09", style: { ...S.input, height: "30px" } }),
+                /* @__PURE__ */ jsx3("button", { type: "button", disabled: !customModel.id.trim(), onClick: handleAddCustomModel, style: { ...S.btnSecondary, height: "30px", opacity: customModel.id.trim() ? 1 : 0.5 }, children: "\u6DFB\u52A0\u6A21\u578B" })
+              ] }),
+              /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexWrap: "wrap", gap: "12px", fontSize: "11px" }, children: CAP_LABELS.map(([key, label]) => /* @__PURE__ */ jsxs3("label", { style: { display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
+                /* @__PURE__ */ jsx3("input", { type: "checkbox", checked: customModel[key], onChange: (e) => setCustomModel((p) => ({ ...p, [key]: e.target.checked })) }),
+                label
+              ] }, key)) })
+            ] }),
+            /* @__PURE__ */ jsxs3("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+              /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => {
+                setEditingProfileId(null);
+                setDraftProfile(null);
+                setDraftJsonIssues([]);
+              }, style: S.btnSecondary, children: "\u53D6\u6D88" }),
+              /* @__PURE__ */ jsx3("button", { type: "button", disabled: saving, onClick: () => void handleApplyProfileEditor(), style: S.btnPrimary, children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6B64\u670D\u52A1\u5546" })
+            ] })
+          ] }) : null
+        ] }, profile.id);
+      }) })
+    ] })
+  ] }) });
+}
+
+// plugins/draw/src/components/SkillsView.tsx
+import { useMemo as useMemo4, useState as useState4 } from "react";
+import { Fragment as Fragment4, jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+var SKILL_CATEGORIES = [
+  "\u6784\u56FE\u89C4\u5219",
+  "\u8272\u8C03\u89C4\u8303",
+  "\u56FE\u5C42\u89C4\u5219",
+  "\u5149\u5F71\u6750\u8D28",
+  "\u98CE\u683C\u89C4\u8303"
+];
+function getSkillRuleBody(skill) {
+  return String(skill.rule ?? skill.rules ?? skill.summary ?? "").trim();
+}
+function normalizeCategoryBucket(rawCategory) {
+  const c = (rawCategory || "").trim();
+  if (c.includes("\u6784\u56FE")) return "\u6784\u56FE\u89C4\u5219";
+  if (c.includes("\u8272") || c.includes("\u8C03")) return "\u8272\u8C03\u89C4\u8303";
+  if (c.includes("\u56FE\u5C42") || c.includes("\u666F\u6DF1")) return "\u56FE\u5C42\u89C4\u5219";
+  if (c.includes("\u5149") || c.includes("\u6750\u8D28")) return "\u5149\u5F71\u6750\u8D28";
+  return "\u98CE\u683C\u89C4\u8303";
+}
+function SkillsView({
+  skills,
+  activeDraftSkillIds = [],
+  onSaveSkill,
+  onDeleteSkill,
+  onInsertSkillToSession
+}) {
+  const [categoryFilter, setCategoryFilter] = useState4("\u5168\u90E8");
+  const [editorMode, setEditorMode] = useState4("closed");
+  const [editingId, setEditingId] = useState4(void 0);
+  const [nameInput, setNameInput] = useState4("");
+  const [categoryInput, setCategoryInput] = useState4("\u6784\u56FE\u89C4\u5219");
+  const [ruleInput, setRuleInput] = useState4("");
+  const [saving, setSaving] = useState4(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState4(null);
+  const visibleSkills = useMemo4(() => {
+    if (categoryFilter === "\u5168\u90E8") return skills;
+    return skills.filter(
+      (sk) => sk.category === categoryFilter || normalizeCategoryBucket(sk.category) === categoryFilter
+    );
+  }, [skills, categoryFilter]);
+  const openCreate = () => {
+    setEditingId(void 0);
+    setNameInput("");
+    setCategoryInput("\u6784\u56FE\u89C4\u5219");
+    setRuleInput("");
+    setEditorMode("create");
+  };
+  const openEdit = (sk) => {
+    setEditingId(sk.id);
+    setNameInput(sk.name);
+    setCategoryInput(
+      SKILL_CATEGORIES.includes(sk.category) ? sk.category : normalizeCategoryBucket(sk.category)
+    );
+    setRuleInput(getSkillRuleBody(sk));
+    setEditorMode("edit");
+  };
+  const handleSave = async () => {
+    const name = nameInput.trim();
+    const rule = ruleInput.trim();
+    if (!name || !rule) return;
+    setSaving(true);
+    try {
+      await onSaveSkill({
+        id: editingId,
+        name,
+        category: categoryInput,
+        rule
+      });
+      setEditorMode("closed");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return /* @__PURE__ */ jsxs4(
+    "div",
+    {
+      className: "dimo-draw-page-scroll",
+      style: {
+        flex: 1,
+        overflowY: "auto",
+        padding: "20px 24px",
+        background: "var(--surface-page, var(--background))",
+        color: "var(--text-strong, var(--foreground))"
+      },
+      children: [
+        /* @__PURE__ */ jsxs4(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+              marginBottom: "14px"
+            },
+            children: [
+              /* @__PURE__ */ jsxs4("div", { children: [
+                /* @__PURE__ */ jsx4("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u56FE\u6280\u80FD\u5E93" }),
+                /* @__PURE__ */ jsx4(
+                  "div",
+                  {
+                    style: {
+                      fontSize: "12px",
+                      color: "var(--text-muted, var(--muted-foreground))",
+                      marginTop: "2px"
+                    },
+                    children: "\u7BA1\u7406\u6784\u56FE\u3001\u8272\u8C03\u3001\u56FE\u5C42\u4E0E\u5E03\u5149\u89C4\u5219\uFF0C\u5728\u753B\u5BA4\u4F1A\u8BDD\u4E2D\u4EE5 $\u6280\u80FD\u540D Token \u6309\u9700\u6CE8\u5165"
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsx4(
+                "button",
+                {
+                  type: "button",
+                  onClick: openCreate,
+                  style: {
+                    height: "30px",
+                    padding: "0 12px",
+                    borderRadius: "10px",
+                    border: "none",
+                    background: "var(--ink-primary, var(--primary, #1B1B1B))",
+                    color: "var(--ink-primary-fg, var(--primary-foreground, #ffffff))",
+                    fontSize: "12px",
+                    fontWeight: 500,
+                    cursor: "pointer"
+                  },
+                  children: "+ \u65B0\u5EFA\u7ED8\u56FE\u6280\u80FD"
+                }
+              )
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsxs4(
+          "div",
+          {
+            style: {
+              padding: "9px 13px",
+              borderRadius: "10px",
+              background: "var(--surface-frame, var(--muted, #f4f4f4))",
+              fontSize: "12px",
+              color: "var(--text-muted, var(--muted-foreground))",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "10px",
+              flexWrap: "wrap",
+              marginBottom: "14px"
+            },
+            children: [
+              /* @__PURE__ */ jsxs4("span", { children: [
+                "\u9694\u79BB\u4F5C\u7528\u57DF\uFF1A",
+                /* @__PURE__ */ jsx4(
+                  "code",
+                  {
+                    style: {
+                      fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                      fontWeight: 600,
+                      color: "var(--text-strong, var(--foreground))",
+                      marginLeft: "4px"
+                    },
+                    children: "plugin-private://dimo.draw/skills/"
+                  }
+                ),
+                /* @__PURE__ */ jsx4("span", { style: { marginLeft: "6px" }, children: "\xB7 \u4EC5\u5BF9\u7ED8\u56FE\u63D2\u4EF6\u4F1A\u8BDD\u53EF\u89C1\uFF0C\u4E0D\u5199\u5165\u5168\u5C40 Skill \u76EE\u5F55" })
+              ] }),
+              /* @__PURE__ */ jsx4(
+                "span",
+                {
+                  style: {
+                    height: "20px",
+                    padding: "0 8px",
+                    borderRadius: "9999px",
+                    fontSize: "10px",
+                    fontWeight: 500,
+                    background: "var(--status-success-bg, rgba(134,179,0,0.14))",
+                    color: "var(--status-success-text, #445c00)",
+                    display: "inline-flex",
+                    alignItems: "center"
+                  },
+                  children: "\u4E0E\u5168\u5C40 Skill \u5B8C\u5168\u9694\u79BB"
+                }
+              )
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsx4("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "14px" }, children: ["\u5168\u90E8", ...SKILL_CATEGORIES].map((cat) => {
+          const active = categoryFilter === cat;
+          return /* @__PURE__ */ jsx4(
+            "button",
+            {
+              type: "button",
+              onClick: () => setCategoryFilter(cat),
+              style: {
+                height: "26px",
+                padding: "0 10px",
+                borderRadius: "9999px",
+                border: "1px solid var(--border-subtle, var(--border))",
+                background: active ? "var(--ink-primary, var(--primary, #1B1B1B))" : "var(--surface-raised, var(--card))",
+                color: active ? "var(--ink-primary-fg, var(--primary-foreground, #ffffff))" : "var(--text-muted, var(--muted-foreground))",
+                fontSize: "11px",
+                fontWeight: 500,
+                cursor: "pointer"
+              },
+              children: cat
+            },
+            cat
+          );
+        }) }),
+        editorMode !== "closed" ? /* @__PURE__ */ jsxs4(
+          "div",
+          {
+            style: {
+              marginBottom: "16px",
+              padding: "16px",
+              borderRadius: "12px",
+              border: "1px solid var(--border-strong, var(--border))",
+              background: "var(--surface-card, var(--card))",
+              display: "flex",
+              flexDirection: "column",
+              gap: "11px"
+            },
+            children: [
+              /* @__PURE__ */ jsxs4("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+                /* @__PURE__ */ jsx4("span", { style: { fontSize: "13px", fontWeight: 600 }, children: editorMode === "create" ? "\u65B0\u5EFA\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" : "\u7F16\u8F91\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" }),
+                nameInput.trim() ? /* @__PURE__ */ jsxs4(
+                  "span",
+                  {
+                    style: {
+                      height: "20px",
+                      padding: "0 7px",
+                      borderRadius: "6px",
+                      background: "var(--token-skill-bg, rgba(22,163,74,0.11))",
+                      border: "1px solid var(--token-skill-border, rgba(22,163,74,0.24))",
+                      color: "var(--token-skill-fg, #15803d)",
+                      fontSize: "11px",
+                      fontWeight: 500,
+                      display: "inline-flex",
+                      alignItems: "center"
+                    },
+                    children: [
+                      "$",
+                      nameInput.trim()
+                    ]
+                  }
+                ) : null
+              ] }),
+              /* @__PURE__ */ jsxs4("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }, children: [
+                /* @__PURE__ */ jsxs4("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+                  "\u6280\u80FD\u540D\u79F0\uFF08\u7528\u4F5C $Token \u6807\u8BC6\uFF09",
+                  /* @__PURE__ */ jsx4(
+                    "input",
+                    {
+                      type: "text",
+                      value: nameInput,
+                      onChange: (e) => setNameInput(e.target.value),
+                      placeholder: "\u4F8B\u5982\uFF1A\u6781\u7B80\u745E\u58EB\u6784\u56FE",
+                      style: {
+                        height: "32px",
+                        padding: "0 10px",
+                        borderRadius: "8px",
+                        border: "1px solid var(--border-subtle, var(--border))",
+                        background: "var(--surface-raised, var(--card))",
+                        color: "var(--text-strong, var(--foreground))",
+                        fontSize: "12px"
+                      }
+                    }
+                  )
+                ] }),
+                /* @__PURE__ */ jsxs4("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+                  "\u89C4\u5219\u5206\u7C7B",
+                  /* @__PURE__ */ jsx4(
+                    "select",
+                    {
+                      value: categoryInput,
+                      onChange: (e) => setCategoryInput(e.target.value),
+                      style: {
+                        height: "32px",
+                        padding: "0 8px",
+                        borderRadius: "8px",
+                        border: "1px solid var(--border-subtle, var(--border))",
+                        background: "var(--surface-raised, var(--card))",
+                        color: "var(--text-strong, var(--foreground))",
+                        fontSize: "12px"
+                      },
+                      children: SKILL_CATEGORIES.map((cat) => /* @__PURE__ */ jsx4("option", { value: cat, children: cat }, cat))
+                    }
+                  )
+                ] })
+              ] }),
+              /* @__PURE__ */ jsxs4("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+                "Markdown \u7ED8\u56FE\u89C4\u5219\u6B63\u6587\uFF08\u751F\u56FE\u65F6\u81EA\u52A8\u7F16\u8BD1\u6CE8\u5165\u63D0\u793A\u8BCD\uFF09",
+                /* @__PURE__ */ jsx4(
+                  "textarea",
+                  {
+                    value: ruleInput,
+                    onChange: (e) => setRuleInput(e.target.value),
+                    rows: 5,
+                    placeholder: "- \u91C7\u7528 12 \u5217\u745E\u58EB\u7F51\u683C\u5BF9\u9F50\u4E3B\u4F53\uFF0C\u4FDD\u7559\u81F3\u5C11 35% \u7559\u767D\n- \u675C\u7EDD\u9713\u8679\u5149\u6655\u548C\u591A\u4F59\u88C5\u9970\u5143\u7D20",
+                    style: {
+                      padding: "9px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle, var(--border))",
+                      background: "var(--surface-raised, var(--card))",
+                      color: "var(--text-strong, var(--foreground))",
+                      fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                      fontSize: "12px",
+                      lineHeight: 1.5,
+                      resize: "vertical"
+                    }
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxs4("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx4(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => setEditorMode("closed"),
+                    style: {
+                      height: "30px",
+                      padding: "0 12px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle, var(--border))",
+                      background: "transparent",
+                      color: "var(--text-muted, var(--muted-foreground))",
+                      fontSize: "12px",
+                      cursor: "pointer"
+                    },
+                    children: "\u53D6\u6D88"
+                  }
+                ),
+                /* @__PURE__ */ jsx4(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: saving || !nameInput.trim() || !ruleInput.trim(),
+                    onClick: () => void handleSave(),
+                    style: {
+                      height: "30px",
+                      padding: "0 14px",
+                      borderRadius: "8px",
+                      border: "none",
+                      background: "var(--ink-primary, var(--primary, #1B1B1B))",
+                      color: "var(--ink-primary-fg, var(--primary-foreground, #ffffff))",
+                      fontSize: "12px",
+                      fontWeight: 500,
+                      cursor: "pointer",
+                      opacity: saving || !nameInput.trim() || !ruleInput.trim() ? 0.55 : 1
+                    },
+                    children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6280\u80FD"
+                  }
+                )
+              ] })
+            ]
+          }
+        ) : null,
+        /* @__PURE__ */ jsx4(
+          "div",
+          {
+            className: "dimo-draw-inset-group",
+            style: {
+              background: "var(--surface-card, var(--card))",
+              border: "1px solid var(--border-subtle, var(--border))",
+              borderRadius: "12px",
+              overflow: "hidden"
+            },
+            children: visibleSkills.length === 0 ? /* @__PURE__ */ jsx4(
+              "div",
+              {
+                style: {
+                  padding: "32px 16px",
+                  textAlign: "center",
+                  fontSize: "12px",
+                  color: "var(--text-muted, var(--muted-foreground))"
+                },
+                children: "\u5F53\u524D\u5206\u7C7B\u4E0B\u6682\u65E0\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD"
+              }
+            ) : visibleSkills.map((rawSkill, index) => {
+              const sk = rawSkill;
+              const ruleBody = getSkillRuleBody(sk);
+              const isInDraft = activeDraftSkillIds.includes(sk.id);
+              const isConfirmDelete = confirmDeleteId === sk.id;
+              return /* @__PURE__ */ jsxs4(
+                "div",
+                {
+                  className: "dimo-draw-inset-row",
+                  style: {
+                    padding: "14px 16px",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    justifyContent: "space-between",
+                    gap: "16px",
+                    position: "relative",
+                    borderTop: index > 0 ? "1px solid var(--border-subtle, rgba(128,128,128,0.12))" : "none"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs4("div", { style: { flex: 1, minWidth: 0 }, children: [
+                      /* @__PURE__ */ jsxs4("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
+                        /* @__PURE__ */ jsxs4(
+                          "span",
+                          {
+                            style: {
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              height: "22px",
+                              padding: "0 7px",
+                              borderRadius: "6px",
+                              background: "var(--token-skill-bg, rgba(22,163,74,0.11))",
+                              border: "1px solid var(--token-skill-border, rgba(22,163,74,0.24))",
+                              color: "var(--token-skill-fg, #15803d)",
+                              fontSize: "12px",
+                              fontWeight: 500
+                            },
+                            children: [
+                              /* @__PURE__ */ jsx4(
+                                "svg",
+                                {
+                                  width: "11",
+                                  height: "11",
+                                  viewBox: "0 0 24 24",
+                                  fill: "none",
+                                  stroke: "currentColor",
+                                  strokeWidth: "2",
+                                  strokeLinecap: "round",
+                                  strokeLinejoin: "round",
+                                  children: /* @__PURE__ */ jsx4("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" })
+                                }
+                              ),
+                              "$",
+                              sk.name
+                            ]
+                          }
+                        ),
+                        /* @__PURE__ */ jsx4(
+                          "span",
+                          {
+                            style: {
+                              height: "20px",
+                              padding: "0 7px",
+                              borderRadius: "9999px",
+                              background: "var(--surface-control, rgba(128,128,128,0.1))",
+                              color: "var(--text-muted, var(--muted-foreground))",
+                              fontSize: "10px",
+                              fontWeight: 500,
+                              display: "inline-flex",
+                              alignItems: "center"
+                            },
+                            children: sk.category
+                          }
+                        ),
+                        /* @__PURE__ */ jsx4(
+                          "code",
+                          {
+                            style: {
+                              fontSize: "10px",
+                              color: "var(--text-subtle, var(--muted-foreground))",
+                              fontFamily: "var(--font-mono, ui-monospace, monospace)"
+                            },
+                            children: sk.id
+                          }
+                        )
+                      ] }),
+                      /* @__PURE__ */ jsx4(
+                        "div",
+                        {
+                          className: "dimo-draw-skill-rule-box",
+                          style: {
+                            marginTop: "8px",
+                            padding: "8px 10px",
+                            borderLeft: "2px solid var(--border-strong, var(--border))",
+                            background: "var(--surface-frame, var(--muted, #f4f4f4))",
+                            borderRadius: "0 6px 6px 0",
+                            fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                            fontSize: "11px",
+                            color: "var(--text-muted, var(--muted-foreground))",
+                            lineHeight: 1.55,
+                            whiteSpace: "pre-wrap",
+                            wordBreak: "break-word"
+                          },
+                          children: ruleBody
+                        }
+                      )
+                    ] }),
+                    /* @__PURE__ */ jsxs4(
+                      "div",
+                      {
+                        style: {
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          flexShrink: 0
+                        },
+                        children: [
+                          /* @__PURE__ */ jsx4(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: () => onInsertSkillToSession(sk),
+                              style: {
+                                height: "28px",
+                                padding: "0 10px",
+                                borderRadius: "8px",
+                                border: isInDraft ? "1px solid var(--token-skill-border, rgba(22,163,74,0.35))" : "1px solid var(--border-subtle, var(--border))",
+                                background: isInDraft ? "var(--token-skill-bg, rgba(22,163,74,0.11))" : "var(--surface-raised, var(--card))",
+                                color: isInDraft ? "var(--token-skill-fg, #15803d)" : "var(--text-strong, var(--foreground))",
+                                fontSize: "11px",
+                                fontWeight: 500,
+                                cursor: "pointer"
+                              },
+                              children: isInDraft ? "\u2713 \u5DF2\u63D2\u5165\u4F1A\u8BDD" : "+ \u63D2\u5165\u5230\u5F53\u524D\u4F1A\u8BDD"
+                            }
+                          ),
+                          /* @__PURE__ */ jsx4(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: () => openEdit(sk),
+                              style: {
+                                height: "28px",
+                                padding: "0 9px",
+                                borderRadius: "8px",
+                                border: "none",
+                                background: "transparent",
+                                color: "var(--text-muted, var(--muted-foreground))",
+                                fontSize: "11px",
+                                cursor: "pointer"
+                              },
+                              children: "\u7F16\u8F91"
+                            }
+                          ),
+                          isConfirmDelete ? /* @__PURE__ */ jsxs4(Fragment4, { children: [
+                            /* @__PURE__ */ jsx4(
+                              "button",
+                              {
+                                type: "button",
+                                onClick: () => {
+                                  setConfirmDeleteId(null);
+                                  void onDeleteSkill(sk.id);
+                                },
+                                style: {
+                                  height: "26px",
+                                  padding: "0 8px",
+                                  borderRadius: "6px",
+                                  border: "none",
+                                  background: "rgba(245, 24, 24, 0.14)",
+                                  color: "var(--status-danger, #dc2626)",
+                                  fontSize: "11px",
+                                  fontWeight: 500,
+                                  cursor: "pointer"
+                                },
+                                children: "\u786E\u8BA4"
+                              }
+                            ),
+                            /* @__PURE__ */ jsx4(
+                              "button",
+                              {
+                                type: "button",
+                                onClick: () => setConfirmDeleteId(null),
+                                style: {
+                                  height: "26px",
+                                  padding: "0 6px",
+                                  borderRadius: "6px",
+                                  border: "none",
+                                  background: "transparent",
+                                  color: "var(--text-muted, var(--muted-foreground))",
+                                  fontSize: "11px",
+                                  cursor: "pointer"
+                                },
+                                children: "\u53D6\u6D88"
+                              }
+                            )
+                          ] }) : /* @__PURE__ */ jsx4(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: () => setConfirmDeleteId(sk.id),
+                              style: {
+                                height: "28px",
+                                padding: "0 8px",
+                                borderRadius: "8px",
+                                border: "none",
+                                background: "transparent",
+                                color: "var(--text-muted, var(--muted-foreground))",
+                                fontSize: "11px",
+                                cursor: "pointer"
+                              },
+                              children: "\u5220\u9664"
+                            }
+                          )
+                        ]
+                      }
+                    )
+                  ]
+                },
+                sk.id
+              );
+            })
+          }
+        )
+      ]
+    }
+  );
+}
+
+// plugins/draw/src/components/StudioView.tsx
+import React8, { useEffect as useEffect5, useMemo as useMemo7, useRef as useRef5, useState as useState8 } from "react";
+
+// plugins/draw/src/components/AnnotationOverlay.tsx
+import { useCallback as useCallback2, useEffect as useEffect2, useRef as useRef2, useState as useState5 } from "react";
+
+// plugins/draw/src/components/Icons.tsx
+import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
+function SvgIcon({
+  size = 14,
+  strokeWidth = 1.75,
+  className,
+  title,
+  children
+}) {
+  return /* @__PURE__ */ jsxs5(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      className: className ? `dimo-draw-ic ${className}` : "dimo-draw-ic",
+      "aria-hidden": title ? void 0 : true,
+      children: [
+        title ? /* @__PURE__ */ jsx5("title", { children: title }) : null,
+        children
+      ]
+    }
+  );
+}
+function SparklesIcon(props) {
+  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" }) });
+}
+function SlidersIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
+    /* @__PURE__ */ jsx5("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
+    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
+    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
+    /* @__PURE__ */ jsx5("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
+    /* @__PURE__ */ jsx5("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
+    /* @__PURE__ */ jsx5("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
+    /* @__PURE__ */ jsx5("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
+    /* @__PURE__ */ jsx5("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
+  ] });
+}
+function PlusIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M12 5v14" }),
+    /* @__PURE__ */ jsx5("path", { d: "M5 12h14" })
+  ] });
+}
+function SendIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M5 12h14" }),
+    /* @__PURE__ */ jsx5("path", { d: "m13 6 6 6-6 6" })
+  ] });
+}
+function GridIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx5("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx5("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx5("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1.5" })
+  ] });
+}
+function ZoomInIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "5", x2: "12", y2: "19" }),
+    /* @__PURE__ */ jsx5("line", { x1: "5", y1: "12", x2: "19", y2: "12" })
+  ] });
+}
+function ZoomOutIcon(props) {
+  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5("line", { x1: "5", y1: "12", x2: "19", y2: "12" }) });
+}
+function FitIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M15 3h6v6" }),
+    /* @__PURE__ */ jsx5("path", { d: "M9 21H3v-6" }),
+    /* @__PURE__ */ jsx5("path", { d: "M21 3l-7 7" }),
+    /* @__PURE__ */ jsx5("path", { d: "M3 21l7-7" })
+  ] });
+}
+function CompareIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M12 3v18" }),
+    /* @__PURE__ */ jsx5("path", { d: "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3" }),
+    /* @__PURE__ */ jsx5("path", { d: "M16 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" })
+  ] });
+}
+function BatchCheckIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("polyline", { points: "9 11 12 14 22 4" }),
+    /* @__PURE__ */ jsx5("path", { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" })
+  ] });
+}
+function AnnotateIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M12 20h9" }),
+    /* @__PURE__ */ jsx5("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" })
+  ] });
+}
+function StarIcon({ filled, ...props }) {
+  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5(
+    "polygon",
+    {
+      points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2",
+      fill: filled ? "currentColor" : "none"
+    }
+  ) });
+}
+function UploadIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
+    /* @__PURE__ */ jsx5("polyline", { points: "17 8 12 3 7 8" }),
+    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "3", x2: "12", y2: "15" })
+  ] });
+}
+function SettingsIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("circle", { cx: "12", cy: "12", r: "3" }),
+    /* @__PURE__ */ jsx5("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" })
+  ] });
+}
+function TrashIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("polyline", { points: "3 6 5 6 21 6" }),
+    /* @__PURE__ */ jsx5("path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" })
+  ] });
+}
+function CheckIcon(props) {
+  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5("polyline", { points: "20 6 9 17 4 12" }) });
+}
+function XIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("line", { x1: "18", y1: "6", x2: "6", y2: "18" }),
+    /* @__PURE__ */ jsx5("line", { x1: "6", y1: "6", x2: "18", y2: "18" })
+  ] });
+}
+function RefreshIcon(props) {
+  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx5("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
+    /* @__PURE__ */ jsx5("path", { d: "M3 3v5h5" }),
+    /* @__PURE__ */ jsx5("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
+    /* @__PURE__ */ jsx5("path", { d: "M16 16h5v5" })
+  ] });
+}
+
+// plugins/draw/src/components/AnnotationOverlay.tsx
+import { jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
+var BRUSH_RATIO_BY_SIZE = {
+  S: 0.018,
+  M: 0.032,
+  L: 0.055
+};
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+function round6(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+function drawPinBadge(ctx, x, y, num, scale = 1) {
+  const radius = 10 * scale;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = "#f51818";
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.8 * scale;
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `600 ${Math.round(11 * scale)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(num), x, y + 0.5 * scale);
+  ctx.restore();
+}
+function renderAnnotationGraphic(ctx, item, width, height, num, pinScale = 1) {
+  ctx.save();
+  if (item.kind === "rect" && item.rect) {
+    const rx = item.rect.x * width;
+    const ry = item.rect.y * height;
+    const rw = item.rect.w * width;
+    const rh = item.rect.h * height;
+    ctx.fillStyle = "rgba(245, 24, 24, 0.14)";
+    ctx.strokeStyle = "#f51818";
+    ctx.lineWidth = Math.max(2, 2 * pinScale);
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeRect(rx, ry, rw, rh);
+    if (num !== null) drawPinBadge(ctx, rx, ry, num, pinScale);
+  } else if (item.kind === "brush" && item.brushPath && item.brushPath.length > 0) {
+    const brushPx = Math.max(6, (item.brushRadius ?? BRUSH_RATIO_BY_SIZE.M) * width * 2);
+    ctx.strokeStyle = "rgba(242, 174, 73, 0.56)";
+    ctx.lineWidth = brushPx;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(item.brushPath[0][0] * width, item.brushPath[0][1] * height);
+    for (let i = 1; i < item.brushPath.length; i += 1) {
+      ctx.lineTo(item.brushPath[i][0] * width, item.brushPath[i][1] * height);
+    }
+    if (item.brushPath.length === 1) {
+      ctx.lineTo(item.brushPath[0][0] * width + 0.5, item.brushPath[0][1] * height + 0.5);
+    }
+    ctx.stroke();
+    if (num !== null) {
+      drawPinBadge(
+        ctx,
+        item.brushPath[0][0] * width,
+        item.brushPath[0][1] * height,
+        num,
+        pinScale
+      );
+    }
+  } else if (item.kind === "pin" && item.point && num !== null) {
+    drawPinBadge(ctx, item.point.x * width, item.point.y * height, num, pinScale);
+  }
+  ctx.restore();
+}
+function hydrateInitial(initial) {
+  if (!initial || initial.length === 0) return [];
+  return initial.map((ann, idx) => ({
+    id: `ann_init_${idx}_${ann.index}`,
+    kind: ann.kind,
+    rect: ann.rect ? { ...ann.rect } : void 0,
+    brushPath: ann.brushPath ? ann.brushPath.map((p) => [p[0], p[1]]) : void 0,
+    brushRadius: ann.brushRadius,
+    point: ann.point ? { ...ann.point } : void 0,
+    note: ann.note || ""
+  }));
+}
+function AnnotationOverlay({
+  image,
+  imageUrl,
+  initialAnnotations,
+  onClose,
+  onSendAnnotations
+}) {
+  const [tool, setTool] = useState5("rect");
+  const [brushSize, setBrushSize] = useState5("M");
+  const [items, setItems] = useState5(() => hydrateInitial(initialAnnotations));
+  const [canvasDims, setCanvasDims] = useState5({
+    w: image.width > 0 ? image.width : 960,
+    h: image.height > 0 ? image.height : 600
+  });
+  const canvasRef = useRef2(null);
+  const imgRef = useRef2(null);
+  const drawingRef = useRef2({
+    active: false,
+    start: [0, 0],
+    brushPts: [],
+    preview: null
+  });
+  const redraw = useCallback2(
+    (preview = null) => {
+      const cv = canvasRef.current;
+      if (!cv) return;
+      const ctx = cv.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      const scale = Math.max(1, cv.width / 640);
+      items.forEach((item, idx) => {
+        renderAnnotationGraphic(ctx, item, cv.width, cv.height, idx + 1, scale);
+      });
+      if (preview) {
+        renderAnnotationGraphic(ctx, preview, cv.width, cv.height, null, scale);
+      }
+    },
+    [items]
+  );
+  useEffect2(() => {
+    redraw(drawingRef.current.preview);
+  }, [redraw, canvasDims]);
+  const toNormalized = (e) => {
+    const cv = canvasRef.current;
+    if (!cv) return [0, 0];
+    const rect = cv.getBoundingClientRect();
+    const nx = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
+    const ny = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0;
+    return [clamp01(nx), clamp01(ny)];
+  };
+  const handlePointerDown = (e) => {
+    if (e.button !== 0) return;
+    const pt = toNormalized(e);
+    if (tool === "pin") {
+      setItems((prev) => [
+        ...prev,
+        {
+          id: `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "pin",
+          point: { x: round6(pt[0]), y: round6(pt[1]) },
+          note: ""
+        }
+      ]);
+      return;
+    }
+    drawingRef.current = {
+      active: true,
+      start: pt,
+      brushPts: [pt],
+      preview: tool === "brush" ? { kind: "brush", brushPath: [pt], brushRadius: BRUSH_RATIO_BY_SIZE[brushSize] } : null
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    redraw(drawingRef.current.preview);
+  };
+  const handlePointerMove = (e) => {
+    if (!drawingRef.current.active) return;
+    const pt = toNormalized(e);
+    if (tool === "rect") {
+      const [sx, sy] = drawingRef.current.start;
+      const preview = {
+        kind: "rect",
+        rect: {
+          x: Math.min(sx, pt[0]),
+          y: Math.min(sy, pt[1]),
+          w: Math.abs(pt[0] - sx),
+          h: Math.abs(pt[1] - sy)
+        }
+      };
+      drawingRef.current.preview = preview;
+      redraw(preview);
+    } else if (tool === "brush") {
+      drawingRef.current.brushPts.push(pt);
+      const preview = {
+        kind: "brush",
+        brushPath: drawingRef.current.brushPts,
+        brushRadius: BRUSH_RATIO_BY_SIZE[brushSize]
+      };
+      drawingRef.current.preview = preview;
+      redraw(preview);
+    }
+  };
+  const handlePointerUp = (e) => {
+    if (!drawingRef.current.active) return;
+    drawingRef.current.active = false;
+    const pt = toNormalized(e);
+    const id = `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    if (tool === "rect") {
+      const [sx, sy] = drawingRef.current.start;
+      const x = clamp01(Math.min(sx, pt[0]));
+      const y = clamp01(Math.min(sy, pt[1]));
+      const w = clamp01(Math.min(1 - x, Math.abs(pt[0] - sx)));
+      const h = clamp01(Math.min(1 - y, Math.abs(pt[1] - sy)));
+      if (w >= 0.015 && h >= 0.015) {
+        setItems((prev) => [
+          ...prev,
+          {
+            id,
+            kind: "rect",
+            rect: { x: round6(x), y: round6(y), w: round6(w), h: round6(h) },
+            note: ""
+          }
+        ]);
+      }
+    } else if (tool === "brush") {
+      const pts = drawingRef.current.brushPts.map(
+        ([px, py]) => [round6(clamp01(px)), round6(clamp01(py))]
+      );
+      if (pts.length > 0) {
+        setItems((prev) => [
+          ...prev,
+          {
+            id,
+            kind: "brush",
+            brushPath: pts,
+            brushRadius: BRUSH_RATIO_BY_SIZE[brushSize],
+            note: ""
+          }
+        ]);
+      }
+    }
+    drawingRef.current.preview = null;
+    redraw(null);
+  };
+  const handleUndo = () => {
+    setItems((prev) => prev.slice(0, -1));
+  };
+  const handleClear = () => {
+    setItems([]);
+  };
+  const handleNoteChange = (id, note) => {
+    setItems((prev) => prev.map((it) => it.id === id ? { ...it, note } : it));
+  };
+  const handleRemoveItem = (id) => {
+    setItems((prev) => prev.filter((it) => it.id !== id));
+  };
+  const handleSend = () => {
+    if (items.length === 0) return;
+    const imgEl = imgRef.current;
+    const natW = imgEl?.naturalWidth || canvasDims.w || 1024;
+    const natH = imgEl?.naturalHeight || canvasDims.h || 640;
+    const maxEdge = 1536;
+    const ratio = Math.min(1, maxEdge / Math.max(natW, natH));
+    const outW = Math.max(64, Math.round(natW * ratio));
+    const outH = Math.max(64, Math.round(natH * ratio));
+    const normalized = items.map((item, idx) => {
+      const defaultNote = item.kind === "brush" ? "\u6D82\u62B9\u533A\u57DF\u5C40\u90E8\u91CD\u7ED8" : item.kind === "pin" ? "\u8C03\u6574\u6807\u8BB0\u70B9\u5C40\u90E8\u7EC6\u8282" : "\u6846\u9009\u533A\u57DF\u5C40\u90E8\u7CBE\u4FEE";
+      const base = {
+        index: idx + 1,
+        kind: item.kind,
+        note: item.note.trim() || defaultNote
+      };
+      if (item.kind === "rect" && item.rect) {
+        base.rect = {
+          x: round6(clamp01(item.rect.x)),
+          y: round6(clamp01(item.rect.y)),
+          w: round6(Math.max(1e-3, Math.min(1 - item.rect.x, item.rect.w))),
+          h: round6(Math.max(1e-3, Math.min(1 - item.rect.y, item.rect.h)))
+        };
+      } else if (item.kind === "brush" && item.brushPath) {
+        base.brushPath = item.brushPath;
+        base.brushRadius = item.brushRadius ?? BRUSH_RATIO_BY_SIZE.M;
+      } else if (item.kind === "pin" && item.point) {
+        base.point = item.point;
+      }
+      return base;
+    });
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = outW;
+    maskCanvas.height = outH;
+    const maskCtx = maskCanvas.getContext("2d");
+    if (maskCtx) {
+      maskCtx.fillStyle = "#000000";
+      maskCtx.fillRect(0, 0, outW, outH);
+      maskCtx.fillStyle = "#ffffff";
+      maskCtx.strokeStyle = "#ffffff";
+      maskCtx.lineCap = "round";
+      maskCtx.lineJoin = "round";
+      for (const ann of normalized) {
+        if (ann.kind === "rect" && ann.rect) {
+          maskCtx.fillRect(
+            ann.rect.x * outW,
+            ann.rect.y * outH,
+            ann.rect.w * outW,
+            ann.rect.h * outH
+          );
+        } else if (ann.kind === "brush" && ann.brushPath && ann.brushPath.length > 0) {
+          maskCtx.lineWidth = Math.max(8, (ann.brushRadius ?? BRUSH_RATIO_BY_SIZE.M) * outW * 2);
+          maskCtx.beginPath();
+          maskCtx.moveTo(ann.brushPath[0][0] * outW, ann.brushPath[0][1] * outH);
+          for (let i = 1; i < ann.brushPath.length; i += 1) {
+            maskCtx.lineTo(ann.brushPath[i][0] * outW, ann.brushPath[i][1] * outH);
+          }
+          if (ann.brushPath.length === 1) {
+            maskCtx.lineTo(ann.brushPath[0][0] * outW + 0.5, ann.brushPath[0][1] * outH + 0.5);
+          }
+          maskCtx.stroke();
+        } else if (ann.kind === "pin" && ann.point) {
+          const pinMaskRadius = Math.max(20, Math.round(outW * 0.04));
+          maskCtx.beginPath();
+          maskCtx.arc(ann.point.x * outW, ann.point.y * outH, pinMaskRadius, 0, Math.PI * 2);
+          maskCtx.fill();
+        }
+      }
+    }
+    const maskDataUrl = maskCanvas.toDataURL("image/png");
+    const previewCanvas = document.createElement("canvas");
+    previewCanvas.width = outW;
+    previewCanvas.height = outH;
+    const previewCtx = previewCanvas.getContext("2d");
+    if (previewCtx) {
+      previewCtx.fillStyle = "#111111";
+      previewCtx.fillRect(0, 0, outW, outH);
+      if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+        try {
+          previewCtx.drawImage(imgEl, 0, 0, outW, outH);
+        } catch {
+        }
+      }
+      const pinScale = Math.max(1, outW / 560);
+      normalized.forEach((ann) => {
+        renderAnnotationGraphic(previewCtx, ann, outW, outH, ann.index, pinScale);
+      });
+    }
+    let annotatedPreviewDataUrl = "";
+    try {
+      annotatedPreviewDataUrl = previewCanvas.toDataURL("image/png");
+    } catch {
+      annotatedPreviewDataUrl = imageUrl;
+    }
+    onSendAnnotations({
+      sourceImageId: image.id,
+      sourceTitle: image.title,
+      maskDataUrl,
+      annotatedPreviewDataUrl,
+      annotations: normalized
+    });
+  };
+  return /* @__PURE__ */ jsxs6(
+    "div",
+    {
+      className: "dimo-draw-anno-overlay",
+      role: "dialog",
+      "aria-label": `\u6807\u6CE8\u4FEE\u6539 ${image.title}`,
+      onPointerDown: (e) => e.stopPropagation(),
+      onWheel: (e) => e.stopPropagation(),
+      children: [
+        /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-topbar", children: [
+          /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", style: { minWidth: 0 }, children: [
+            /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                onClick: onClose,
+                children: "\u2190 \u8FD4\u56DE\u753B\u5E03"
+              }
+            ),
+            /* @__PURE__ */ jsxs6(
+              "span",
+              {
+                style: {
+                  fontSize: 12,
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis"
+                },
+                children: [
+                  "\u6807\u6CE8\u4FEE\u6539 \xB7 ",
+                  image.title
+                ]
+              }
+            )
+          ] }),
+          /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", children: [
+            /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u6807\u6CE8\u5DE5\u5177", children: [
+              /* @__PURE__ */ jsx6(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-seg-item ${tool === "rect" ? "active" : ""}`,
+                  onClick: () => setTool("rect"),
+                  children: "\u753B\u6846"
+                }
+              ),
+              /* @__PURE__ */ jsx6(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-seg-item ${tool === "brush" ? "active" : ""}`,
+                  onClick: () => setTool("brush"),
+                  children: "\u6D82\u62B9\u8499\u7248"
+                }
+              ),
+              /* @__PURE__ */ jsx6(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-seg-item ${tool === "pin" ? "active" : ""}`,
+                  onClick: () => setTool("pin"),
+                  children: "\u70B9\u9009\u6807\u8BB0"
+                }
+              )
+            ] }),
+            tool === "brush" ? /* @__PURE__ */ jsx6("div", { className: "dimo-draw-seg-control", "aria-label": "\u7B14\u5237\u7C97\u7EC6", children: ["S", "M", "L"].map((sz) => /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                className: `dimo-draw-seg-item ${brushSize === sz ? "active" : ""}`,
+                onClick: () => setBrushSize(sz),
+                children: sz
+              },
+              sz
+            )) }) : null
+          ] }),
+          /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", children: [
+            /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                disabled: items.length === 0,
+                onClick: handleUndo,
+                children: "\u64A4\u9500"
+              }
+            ),
+            /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                disabled: items.length === 0,
+                onClick: handleClear,
+                children: "\u6E05\u7A7A"
+              }
+            ),
+            /* @__PURE__ */ jsxs6(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                disabled: items.length === 0,
+                onClick: handleSend,
+                children: [
+                  "\u4E00\u952E\u53D1\u9001\u5230\u4F1A\u8BDD",
+                  /* @__PURE__ */ jsx6(SendIcon, { size: 12 })
+                ]
+              }
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-workspace", children: [
+          /* @__PURE__ */ jsx6("div", { className: "dimo-draw-anno-stage-wrap", children: /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-stage", children: [
+            /* @__PURE__ */ jsx6(
+              "img",
+              {
+                ref: imgRef,
+                src: imageUrl,
+                alt: image.title,
+                crossOrigin: "anonymous",
+                onLoad: (e) => {
+                  const el = e.currentTarget;
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    setCanvasDims({ w: el.naturalWidth, h: el.naturalHeight });
+                  }
+                }
+              }
+            ),
+            /* @__PURE__ */ jsx6(
+              "canvas",
+              {
+                ref: canvasRef,
+                className: "dimo-draw-anno-canvas",
+                width: canvasDims.w,
+                height: canvasDims.h,
+                onPointerDown: handlePointerDown,
+                onPointerMove: handlePointerMove,
+                onPointerUp: handlePointerUp,
+                onPointerCancel: handlePointerUp
+              }
+            )
+          ] }) }),
+          /* @__PURE__ */ jsxs6("aside", { className: "dimo-draw-anno-side", children: [
+            /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+              /* @__PURE__ */ jsx6("span", { style: { fontSize: 12, fontWeight: 600 }, children: "\u6587\u5B57\u6279\u6CE8\u5217\u8868" }),
+              /* @__PURE__ */ jsxs6("span", { className: "dimo-draw-badge dimo-draw-tnum", children: [
+                items.length,
+                " \u5904"
+              ] })
+            ] }),
+            /* @__PURE__ */ jsx6("div", { style: { fontSize: 11, color: "var(--draw-text-muted)" }, children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u6216\u70B9\u9009\uFF0C\u6BCF\u5904\u81EA\u52A8\u7F16\u53F7\u5E76\u586B\u5199\u4FEE\u6539\u610F\u89C1\u3002" }),
+            /* @__PURE__ */ jsx6("div", { className: "dimo-draw-anno-list", children: items.length > 0 ? items.map((item, idx) => /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-card", children: [
+              /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-card-head", children: [
+                /* @__PURE__ */ jsxs6("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 }, children: [
+                  /* @__PURE__ */ jsx6("span", { className: "dimo-draw-anno-num", children: idx + 1 }),
+                  /* @__PURE__ */ jsx6("span", { children: item.kind === "rect" ? "\u753B\u6846\u533A\u57DF" : item.kind === "brush" ? "\u6D82\u62B9\u8499\u7248" : "\u70B9\u9009\u4F4D\u7F6E" })
+                ] }),
+                /* @__PURE__ */ jsx6(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                    "aria-label": `\u5220\u9664\u6807\u6CE8 #${idx + 1}`,
+                    onClick: () => handleRemoveItem(item.id),
+                    children: /* @__PURE__ */ jsx6(TrashIcon, { size: 12 })
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsx6(
+                "input",
+                {
+                  type: "text",
+                  className: "dimo-draw-anno-input",
+                  value: item.note,
+                  placeholder: "\u8F93\u5165\u6B64\u533A\u57DF\u7684\u4FEE\u6539\u6279\u6CE8\u2026",
+                  onChange: (e) => handleNoteChange(item.id, e.target.value)
+                }
+              )
+            ] }, item.id)) : /* @__PURE__ */ jsx6(
+              "div",
+              {
+                style: {
+                  fontSize: 12,
+                  color: "var(--draw-text-subtle)",
+                  textAlign: "center",
+                  padding: "24px 8px"
+                },
+                children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u8499\u7248\u6216\u70B9\u9009\u6807\u8BB0\u6DFB\u52A0\u6279\u6CE8"
+              }
+            ) }),
+            /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-primary",
+                style: { width: "100%" },
+                disabled: items.length === 0,
+                onClick: handleSend,
+                children: "\u4E00\u952E\u53D1\u9001\u5230\u4F1A\u8BDD\u4FEE\u6539"
+              }
+            )
+          ] })
+        ] })
+      ]
+    }
+  );
+}
+
+// plugins/draw/src/components/ComposerPanel.tsx
+import { useEffect as useEffect3, useMemo as useMemo5, useRef as useRef3, useState as useState6 } from "react";
+import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
+var RATIO_OPTIONS = ["1:1", "16:9", "4:3", "3:4", "9:16", "3:2", "2:3", "21:9"];
+var RESOLUTION_OPTIONS = ["1K", "2K", "4K"];
+var COUNT_OPTIONS = [1, 2, 4, 8];
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("\u8BFB\u53D6\u56FE\u7247\u5931\u8D25"));
+    reader.readAsDataURL(file);
+  });
+}
+function findSelectedModel(profiles, profileId, modelId) {
+  const enabledProfiles = profiles.filter((p) => p.enabled);
+  const directProfile = enabledProfiles.find((p) => p.id === profileId) ?? null;
+  if (directProfile) {
+    const directModel = directProfile.models.find((m) => m.enabled && m.id === modelId) ?? directProfile.models.find((m) => m.enabled) ?? null;
+    if (directModel) return { profile: directProfile, model: directModel };
+  }
+  for (const p of enabledProfiles) {
+    const firstModel = p.models.find((m) => m.enabled);
+    if (firstModel) return { profile: p, model: firstModel };
+  }
+  return { profile: null, model: null };
+}
+function ComposerPanel({
+  text,
+  params,
+  providerProfiles,
+  skills,
+  assets,
+  draftSkillIds,
+  pendingAttachments,
+  isGenerating = false,
+  resolveImageUrl,
+  onTextChange,
+  onParamsChange,
+  onToggleDraftSkill,
+  onAddAttachment,
+  onRemoveAttachment,
+  onClearAttachments,
+  onSend,
+  onNavigateSkills,
+  onOpenSettings
+}) {
+  const [openPopover, setOpenPopover] = useState6(null);
+  const [batchOpen, setBatchOpen] = useState6(false);
+  const [batchText, setBatchText] = useState6("");
+  const [dragOver, setDragOver] = useState6(false);
+  const stackRef = useRef3(null);
+  const fileInputRef = useRef3(null);
+  const enabledGroups = useMemo5(
+    () => providerProfiles.filter((p) => p.enabled).map((p) => ({
+      profile: p,
+      models: p.models.filter((m) => m.enabled)
+    })).filter((g) => g.models.length > 0),
+    [providerProfiles]
+  );
+  const { profile: activeProfile, model: activeModel } = useMemo5(
+    () => findSelectedModel(providerProfiles, params.profileId, params.modelId),
+    [providerProfiles, params.profileId, params.modelId]
+  );
+  const capabilities = activeModel?.capabilities ?? null;
+  const batchLines = useMemo5(
+    () => batchText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+    [batchText]
+  );
+  const skillById = useMemo5(() => {
+    const map = /* @__PURE__ */ new Map();
+    for (const sk of skills) map.set(sk.id, sk);
+    return map;
+  }, [skills]);
+  useEffect3(() => {
+    if (!openPopover) return;
+    const handlePointerDown = (e) => {
+      if (stackRef.current && !stackRef.current.contains(e.target)) {
+        setOpenPopover(null);
+      }
+    };
+    const handleKeyDown2 = (e) => {
+      if (e.key === "Escape") setOpenPopover(null);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown2);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown2);
+    };
+  }, [openPopover]);
+  const togglePopover = (kind) => {
+    setOpenPopover((prev) => prev === kind ? null : kind);
+  };
+  const attachImageFiles = async (files) => {
+    const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    for (const file of list) {
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        if (!dataUrl) continue;
+        onAddAttachment({
+          id: `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          kind: "upload",
+          label: file.name || "\u7C98\u8D34\u56FE\u7247.png",
+          previewUrl: dataUrl,
+          dataUrl,
+          mimeType: file.type || "image/png"
+        });
+      } catch {
+      }
+    }
+  };
+  const handlePaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void attachImageFiles(imageFiles);
+    }
+  };
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (e.dataTransfer?.files?.length) {
+      void attachImageFiles(e.dataTransfer.files);
+    }
+  };
+  const handleModelSelect = (combined) => {
+    const sep = combined.indexOf("::");
+    if (sep === -1) return;
+    const nextProfileId = combined.slice(0, sep);
+    const nextModelId = combined.slice(sep + 2);
+    const { model } = findSelectedModel(providerProfiles, nextProfileId, nextModelId);
+    const patch = {
+      profileId: nextProfileId,
+      modelId: nextModelId
+    };
+    if (model?.capabilities) {
+      const caps = model.capabilities;
+      if (caps.supportedRatios.length > 0 && !caps.supportedRatios.includes(params.ratio)) {
+        patch.ratio = caps.supportedRatios[0];
+      }
+      if (caps.supportedResolutions.length > 0 && !caps.supportedResolutions.includes(params.resolution)) {
+        patch.resolution = caps.supportedResolutions[0];
+      }
+      if (!caps.transparentBg && params.transparentBg) {
+        patch.transparentBg = false;
+      }
+      if (!caps.supportsSeed && params.lockSeed) {
+        patch.lockSeed = false;
+        patch.seed = null;
+      }
+    }
+    onParamsChange(patch);
+  };
+  const handleSubmit = () => {
+    if (isGenerating) return;
+    const trimmed = text.trim();
+    const lines = batchOpen ? batchLines : void 0;
+    if (!trimmed && pendingAttachments.length === 0 && (!lines || lines.length === 0)) {
+      return;
+    }
+    setOpenPopover(null);
+    onSend({
+      text: trimmed,
+      batchLines: lines && lines.length > 0 ? lines : void 0
+    });
+    if (batchOpen && lines && lines.length > 0) {
+      setBatchOpen(false);
+    }
+  };
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+  const canSend = !isGenerating && (text.trim().length > 0 || pendingAttachments.length > 0 || batchOpen && batchLines.length > 0);
+  const lockSeedOn = Boolean(params.lockSeed || params.seed !== null && params.seed !== void 0);
+  const seedSupported = capabilities ? capabilities.supportsSeed : true;
+  const transparentSupported = capabilities ? capabilities.transparentBg : true;
+  const editSupported = capabilities ? capabilities.imageEdit || capabilities.maskInpaint : true;
+  const refUnsupported = pendingAttachments.length > 0 && capabilities !== null && capabilities.maxReferenceImages === 0;
+  return /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-composer-stack", ref: stackRef, children: [
+    /* @__PURE__ */ jsx7(
+      "input",
+      {
+        ref: fileInputRef,
+        type: "file",
+        accept: "image/*",
+        multiple: true,
+        style: { display: "none" },
+        onChange: (e) => {
+          if (e.target.files?.length) {
+            void attachImageFiles(e.target.files);
+            e.target.value = "";
+          }
+          setOpenPopover(null);
+        }
+      }
+    ),
+    openPopover === "params" ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u7ED8\u56FE\u53C2\u6570\u914D\u7F6E", children: [
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover-title", children: [
+        /* @__PURE__ */ jsx7("span", { children: "\u7ED8\u56FE\u53C2\u6570" }),
+        /* @__PURE__ */ jsx7(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+            onClick: () => setOpenPopover(null),
+            children: "\u5B8C\u6210"
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
+        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
+          /* @__PURE__ */ jsx7("span", { children: "\u751F\u56FE\u6A21\u578B" }),
+          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-mono", children: activeProfile?.protocol ?? "\u672A\u914D\u7F6E" })
+        ] }),
+        enabledGroups.length > 0 ? /* @__PURE__ */ jsx7(
+          "select",
+          {
+            className: "dimo-draw-select",
+            "aria-label": "\u9009\u62E9\u751F\u56FE\u6A21\u578B",
+            value: activeProfile && activeModel ? `${activeProfile.id}::${activeModel.id}` : "",
+            onChange: (e) => handleModelSelect(e.target.value),
+            children: enabledGroups.map(({ profile, models }) => /* @__PURE__ */ jsx7("optgroup", { label: profile.name, children: models.map((m) => /* @__PURE__ */ jsx7("option", { value: `${profile.id}::${m.id}`, children: m.label }, `${profile.id}::${m.id}`)) }, profile.id))
+          }
+        ) : /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-cta-box", children: [
+          /* @__PURE__ */ jsx7("span", { children: "\u5C1A\u672A\u914D\u7F6E\u53EF\u7528\u7684\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\u3002" }),
+          /* @__PURE__ */ jsxs7(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+              onClick: () => {
+                setOpenPopover(null);
+                onOpenSettings();
+              },
+              children: [
+                /* @__PURE__ */ jsx7(SettingsIcon, { size: 13 }),
+                "\u524D\u5F80\u63D2\u4EF6\u8BBE\u7F6E\u914D\u7F6E\u751F\u56FE\u6A21\u578B API"
+              ]
+            }
+          )
+        ] })
+      ] }),
+      refUnsupported ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u57AB\u56FE\u53C2\u8003\uFF08maxReferenceImages = 0\uFF09\uFF0C\u5EFA\u8BAE\u5207\u6362\u81F3\u652F\u6301\u56FE\u751F\u56FE\u7684\u6A21\u578B\u3002" }) : null,
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
+        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
+          /* @__PURE__ */ jsx7("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
+          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-tnum", children: params.ratio })
+        ] }),
+        /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-grid", children: RATIO_OPTIONS.map((r) => {
+          const supported = !capabilities || capabilities.supportedRatios.includes(r);
+          return /* @__PURE__ */ jsx7(
+            "button",
+            {
+              type: "button",
+              disabled: !supported,
+              title: supported ? `\u753B\u5E45 ${r}` : `\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u753B\u5E45 ${r}`,
+              className: `dimo-draw-seg-btn ${params.ratio === r ? "active" : ""}`,
+              onClick: () => onParamsChange({ ratio: r }),
+              children: r
+            },
+            r
+          );
+        }) })
+      ] }),
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
+        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
+          /* @__PURE__ */ jsx7("span", { children: "\u8F93\u51FA\u5206\u8FA8\u7387" }),
+          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-tnum", children: params.resolution })
+        ] }),
+        /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-grid cols-3", children: RESOLUTION_OPTIONS.map((res) => {
+          const supported = !capabilities || capabilities.supportedResolutions.includes(res);
+          return /* @__PURE__ */ jsx7(
+            "button",
+            {
+              type: "button",
+              disabled: !supported,
+              title: supported ? `\u5206\u8FA8\u7387 ${res}` : `\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301 ${res} \u5206\u8FA8\u7387`,
+              className: `dimo-draw-seg-btn ${params.resolution === res ? "active" : ""}`,
+              onClick: () => onParamsChange({ resolution: res }),
+              children: res
+            },
+            res
+          );
+        }) })
+      ] }),
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
+        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
+          /* @__PURE__ */ jsx7("span", { children: "\u5355\u6B21\u5F20\u6570" }),
+          /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+            params.count,
+            " \u5F20",
+            capabilities && params.count > capabilities.maxBatchCount ? `\uFF08\u81EA\u52A8\u62C6\u6279 \xB7 \u4E0A\u9650 ${capabilities.maxBatchCount}\uFF09` : ""
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-grid", children: COUNT_OPTIONS.map((c) => {
+          const exceeds = capabilities ? c > capabilities.maxBatchCount : false;
+          return /* @__PURE__ */ jsx7(
+            "button",
+            {
+              type: "button",
+              title: exceeds ? `\u5355\u6B21\u63A5\u53E3\u4E0A\u9650 ${capabilities?.maxBatchCount} \u5F20\uFF0CWorker \u5C06\u81EA\u52A8\u62C6\u6279\u5E76\u53D1` : `\u751F\u6210 ${c} \u5F20`,
+              className: `dimo-draw-seg-btn ${params.count === c ? "active" : ""}`,
+              onClick: () => onParamsChange({ count: c }),
+              children: c
+            },
+            c
+          );
+        }) })
+      ] }),
+      /* @__PURE__ */ jsxs7(
+        "div",
+        {
+          className: `dimo-draw-param-inline ${!transparentSupported ? "disabled" : ""}`,
+          title: transparentSupported ? "\u8F93\u51FA\u900F\u660E\u901A\u9053 PNG" : "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u539F\u751F\u900F\u660E\u80CC\u666F (PNG Alpha)",
+          children: [
+            /* @__PURE__ */ jsx7("span", { children: "\u900F\u660E\u80CC\u666F (PNG Alpha)" }),
+            /* @__PURE__ */ jsx7(
+              "button",
+              {
+                type: "button",
+                role: "switch",
+                "aria-checked": Boolean(params.transparentBg && transparentSupported),
+                "aria-label": "\u900F\u660E\u80CC\u666F",
+                disabled: !transparentSupported,
+                className: `dimo-draw-switch ${params.transparentBg && transparentSupported ? "on" : ""}`,
+                onClick: () => onParamsChange({ transparentBg: !params.transparentBg })
+              }
+            )
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
+        /* @__PURE__ */ jsxs7(
+          "div",
+          {
+            className: `dimo-draw-param-inline ${!seedSupported ? "disabled" : ""}`,
+            title: seedSupported ? "\u56FA\u5B9A\u968F\u673A\u79CD\u5B50\u4FBF\u4E8E\u590D\u73B0\u6784\u56FE" : "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u9501\u5B9A\u968F\u673A\u79CD\u5B50",
+            children: [
+              /* @__PURE__ */ jsx7("span", { children: "\u9501\u5B9A\u968F\u673A\u79CD\u5B50" }),
+              /* @__PURE__ */ jsx7(
+                "button",
+                {
+                  type: "button",
+                  role: "switch",
+                  "aria-checked": Boolean(lockSeedOn && seedSupported),
+                  "aria-label": "\u9501\u5B9A\u968F\u673A\u79CD\u5B50",
+                  disabled: !seedSupported,
+                  className: `dimo-draw-switch ${lockSeedOn && seedSupported ? "on" : ""}`,
+                  onClick: () => {
+                    if (lockSeedOn) {
+                      onParamsChange({ lockSeed: false, seed: null });
+                    } else {
+                      const nextSeed = params.seed ?? Math.floor(1e4 + Math.random() * 89999);
+                      onParamsChange({ lockSeed: true, seed: nextSeed });
+                    }
+                  }
+                }
+              )
+            ]
+          }
+        ),
+        lockSeedOn && seedSupported ? /* @__PURE__ */ jsx7(
+          "input",
+          {
+            type: "number",
+            className: "dimo-draw-input dimo-draw-mono dimo-draw-tnum",
+            "aria-label": "\u968F\u673A\u79CD\u5B50\u6570\u503C",
+            placeholder: "\u8F93\u5165\u6574\u6570\u79CD\u5B50\uFF0C\u4F8B\u5982 84291",
+            value: params.seed ?? "",
+            onChange: (e) => {
+              const val = e.target.value.trim();
+              const parsed = val === "" ? null : Math.floor(Number(val));
+              onParamsChange({
+                lockSeed: true,
+                seed: parsed !== null && Number.isFinite(parsed) ? parsed : null
+              });
+            }
+          }
+        ) : null
+      ] }),
+      /* @__PURE__ */ jsxs7(
+        "div",
+        {
+          className: "dimo-draw-param-row",
+          title: editSupported ? "\u63A7\u5236\u6539\u56FE\u4E0E\u5C40\u90E8\u91CD\u7ED8\u65F6\u7684\u753B\u9762\u4FEE\u6539\u5F3A\u5EA6" : "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u751F\u56FE / \u5C40\u90E8\u91CD\u7ED8",
+          children: [
+            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
+              /* @__PURE__ */ jsx7("span", { children: "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6 (Edit Strength)" }),
+              /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+                Math.round((params.editStrength ?? 0.7) * 100),
+                "%"
+              ] })
+            ] }),
+            /* @__PURE__ */ jsx7(
+              "input",
+              {
+                type: "range",
+                className: "dimo-draw-range",
+                min: 0.1,
+                max: 1,
+                step: 0.05,
+                disabled: !editSupported,
+                value: params.editStrength ?? 0.7,
+                onChange: (e) => onParamsChange({ editStrength: Number(e.target.value) }),
+                "aria-label": "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6"
+              }
+            )
+          ]
+        }
+      )
+    ] }) : null,
+    openPopover === "skills" ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u63D2\u5165\u7ED8\u56FE\u6280\u80FD Token", children: [
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover-title", children: [
+        /* @__PURE__ */ jsxs7("div", { children: [
+          /* @__PURE__ */ jsx7("div", { children: "\u7ED8\u56FE\u6280\u80FD" }),
+          /* @__PURE__ */ jsx7("div", { style: { fontSize: 10, fontWeight: 400, color: "var(--draw-text-subtle)" }, children: "\u4EC5\u7ED8\u56FE\u4F1A\u8BDD\u751F\u6548 \xB7 \u4EE5 $\u6280\u80FD Token \u6CE8\u5165\u672C\u8F6E" })
+        ] }),
+        /* @__PURE__ */ jsx7(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+            onClick: () => {
+              setOpenPopover(null);
+              onNavigateSkills();
+            },
+            children: "\u7BA1\u7406"
+          }
+        )
+      ] }),
+      skills.length > 0 ? /* @__PURE__ */ jsx7("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: skills.map((sk) => {
+        const active = draftSkillIds.includes(sk.id);
+        return /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-skill-row", children: [
+          /* @__PURE__ */ jsxs7("div", { style: { minWidth: 0 }, children: [
+            /* @__PURE__ */ jsxs7("div", { style: { fontSize: 12, fontWeight: 500 }, children: [
+              "$",
+              sk.name
+            ] }),
+            /* @__PURE__ */ jsxs7("div", { style: { fontSize: 10, color: "var(--draw-text-subtle)" }, children: [
+              sk.category,
+              " \xB7 \u4EC5\u7ED8\u56FE\u4F1A\u8BDD\u751F\u6548"
+            ] })
+          ] }),
+          /* @__PURE__ */ jsx7(
+            "button",
+            {
+              type: "button",
+              role: "switch",
+              "aria-checked": active,
+              "aria-label": `\u5207\u6362\u6280\u80FD ${sk.name}`,
+              className: `dimo-draw-switch ${active ? "on" : ""}`,
+              onClick: () => onToggleDraftSkill(sk.id)
+            }
+          )
+        ] }, sk.id);
+      }) }) : /* @__PURE__ */ jsx7("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "8px 2px" }, children: "\u6682\u65E0\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF0C\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u7BA1\u7406\u300D\u521B\u5EFA\u3002" })
+    ] }) : null,
+    openPopover === "assets" ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u9009\u62E9\u53C2\u8003\u7D20\u6750", children: [
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover-title", children: [
+        /* @__PURE__ */ jsx7("span", { children: "\u53C2\u8003\u7D20\u6750" }),
+        /* @__PURE__ */ jsxs7(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
+            onClick: () => fileInputRef.current?.click(),
+            children: [
+              /* @__PURE__ */ jsx7(UploadIcon, { size: 12 }),
+              "\u4E0A\u4F20\u672C\u5730\u56FE\u7247"
+            ]
+          }
+        )
+      ] }),
+      assets.length > 0 ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-asset-grid", children: assets.slice(0, 9).map((asset) => {
+        const src = resolveImageUrl?.(asset) || asset.thumbUrl || asset.imageUrl || "";
+        return /* @__PURE__ */ jsxs7(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-asset-pick",
+            title: `\u5F15\u7528\u7D20\u6750\uFF1A${asset.title}`,
+            onClick: () => {
+              onAddAttachment({
+                id: `att_${asset.id}`,
+                kind: "asset",
+                imageId: asset.id,
+                blobId: asset.blobId,
+                label: asset.title,
+                previewUrl: src
+              });
+              setOpenPopover(null);
+            },
+            children: [
+              src ? /* @__PURE__ */ jsx7("img", { src, alt: asset.title }) : /* @__PURE__ */ jsx7("div", { style: { aspectRatio: "16/10" } }),
+              /* @__PURE__ */ jsx7("span", { children: asset.title })
+            ]
+          },
+          asset.id
+        );
+      }) }) : /* @__PURE__ */ jsx7("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "6px 2px" }, children: "\u7D20\u6750\u5E93\u6682\u65E0\u56FE\u7247\uFF0C\u53EF\u76F4\u63A5\u4E0A\u4F20\u672C\u5730\u56FE\u7247\u6216\u5728\u8F93\u5165\u6846\u4E2D Ctrl/Cmd+V \u7C98\u8D34\u622A\u56FE\u3002" })
+    ] }) : null,
+    pendingAttachments.length > 0 ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-attachment-drawer", "aria-label": "\u5DF2\u5F15\u7528\u56FE\u7247\u9644\u4EF6", children: [
+      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-drawer-head", children: [
+        /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+          "\u53C2\u8003\u9644\u4EF6 \xB7 ",
+          pendingAttachments.length
+        ] }),
+        /* @__PURE__ */ jsx7(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+            onClick: onClearAttachments,
+            children: "\u6E05\u7A7A"
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsx7("div", { className: "dimo-draw-drawer-row", children: pendingAttachments.map((att) => {
+        const thumb = att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || "";
+        return /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-drawer-card", title: att.label, children: [
+          thumb ? /* @__PURE__ */ jsx7("img", { src: thumb, alt: att.label }) : null,
+          /* @__PURE__ */ jsx7(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-drawer-remove",
+              "aria-label": `\u79FB\u9664\u9644\u4EF6 ${att.label}`,
+              onClick: () => onRemoveAttachment(att.id),
+              children: /* @__PURE__ */ jsx7(XIcon, { size: 10 })
+            }
+          ),
+          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-drawer-badge", children: att.label })
+        ] }, att.id);
+      }) })
+    ] }) : null,
+    /* @__PURE__ */ jsxs7(
+      "div",
+      {
+        className: `dimo-draw-composer-box ${dragOver ? "drag-over" : ""}`,
+        onDragOver: (e) => {
+          e.preventDefault();
+          setDragOver(true);
+        },
+        onDragLeave: () => setDragOver(false),
+        onDrop: handleDrop,
+        children: [
+          batchOpen ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-batch-drawer", children: [
+            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-batch-head", children: [
+              /* @__PURE__ */ jsx7("span", { children: "\u6279\u91CF\u7ED8\u56FE\u6E05\u5355\uFF08\u6BCF\u884C\u4E00\u7EC4\u63D0\u793A\u8BCD\uFF09" }),
+              /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+                batchLines.length,
+                " \u7EC4\u5F85\u751F\u6210"
+              ] })
+            ] }),
+            /* @__PURE__ */ jsx7(
+              "textarea",
+              {
+                className: "dimo-draw-batch-lines",
+                placeholder: "\u51B7\u7070\u91D1\u5C5E\u673A\u8EAB\uFF0C\u6E05\u6668\u81EA\u7136\u4FA7\u5149\uFF0C\u6D45\u7070\u6C34\u6CE5\u53F0\u9762\n\u6696\u94F6\u9633\u6781\u6C27\u5316\u6750\u8D28\uFF0C\u9EC4\u660F\u7425\u73C0\u5149\u5F71\uFF0C\u80E1\u6843\u6728\u684C\u9762",
+                value: batchText,
+                onChange: (e) => setBatchText(e.target.value)
+              }
+            )
+          ] }) : null,
+          draftSkillIds.length > 0 ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-token-inline", children: draftSkillIds.map((sid) => {
+            const sk = skillById.get(sid);
+            if (!sk) return null;
+            return /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-skill-token", children: [
+              /* @__PURE__ */ jsx7(SparklesIcon, { size: 11 }),
+              /* @__PURE__ */ jsxs7("span", { children: [
+                "$",
+                sk.name
+              ] }),
+              /* @__PURE__ */ jsx7(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-token-x",
+                  "aria-label": `\u79FB\u9664\u6280\u80FD ${sk.name}`,
+                  onClick: () => onToggleDraftSkill(sid),
+                  children: /* @__PURE__ */ jsx7(XIcon, { size: 10 })
+                }
+              )
+            ] }, sid);
+          }) }) : null,
+          /* @__PURE__ */ jsx7(
+            "textarea",
+            {
+              className: "dimo-draw-textarea",
+              placeholder: "\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u652F\u6301\u7C98\u8D34\u53C2\u8003\u56FE\u6216\u70B9\u4E0B\u65B9\u300C\u6280\u80FD\u300D\u63D2\u5165 $\u7ED8\u56FE\u6280\u80FD Token\u2026",
+              value: text,
+              onChange: (e) => onTextChange(e.target.value),
+              onKeyDown: handleKeyDown,
+              onPaste: handlePaste
+            }
+          ),
+          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-composer-bar", children: [
+            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-composer-tools", children: [
+              /* @__PURE__ */ jsxs7(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-tool-trigger ${openPopover === "assets" ? "active" : ""}`,
+                  onClick: () => togglePopover("assets"),
+                  title: "\u4ECE\u7D20\u6750\u5E93\u9009\u62E9\u6216\u4E0A\u4F20\u672C\u5730\u53C2\u8003\u56FE",
+                  children: [
+                    /* @__PURE__ */ jsx7(PlusIcon, { size: 13 }),
+                    "\u7D20\u6750"
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsxs7(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-tool-trigger ${openPopover === "params" ? "active" : ""}`,
+                  onClick: () => togglePopover("params"),
+                  title: "\u914D\u7F6E\u6A21\u578B\u3001\u753B\u5E45\u3001\u5206\u8FA8\u7387\u3001\u79CD\u5B50\u7B49\u53C2\u6570",
+                  children: [
+                    /* @__PURE__ */ jsx7(SlidersIcon, { size: 13 }),
+                    /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+                      params.ratio,
+                      " \xB7 ",
+                      params.resolution
+                    ] })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsxs7(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-tool-trigger ${openPopover === "skills" ? "active" : ""}`,
+                  onClick: () => togglePopover("skills"),
+                  title: "\u63D2\u5165\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD Token",
+                  children: [
+                    /* @__PURE__ */ jsx7(SparklesIcon, { size: 13 }),
+                    "\u6280\u80FD"
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsxs7(
+                "button",
+                {
+                  type: "button",
+                  className: `dimo-draw-tool-trigger ${batchOpen ? "active" : ""}`,
+                  onClick: () => setBatchOpen((v) => !v),
+                  title: "\u5C55\u5F00\u6279\u91CF\u751F\u56FE\u6E05\u5355",
+                  children: [
+                    /* @__PURE__ */ jsx7(GridIcon, { size: 13 }),
+                    "\u6279\u91CF"
+                  ]
+                }
+              )
+            ] }),
+            /* @__PURE__ */ jsxs7(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                disabled: !canSend,
+                onClick: handleSubmit,
+                children: [
+                  isGenerating ? "\u751F\u6210\u4E2D\u2026" : "\u751F\u6210",
+                  /* @__PURE__ */ jsx7(SendIcon, { size: 13 })
+                ]
+              }
+            )
+          ] })
+        ]
+      }
+    )
+  ] });
+}
+
+// plugins/draw/src/components/InfiniteCanvas.tsx
+import { useCallback as useCallback3, useEffect as useEffect4, useMemo as useMemo6, useRef as useRef4, useState as useState7 } from "react";
+import { Fragment as Fragment5, jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
+var MIN_ZOOM = 0.4;
+var MAX_ZOOM = 2;
+var NODE_WIDTH = 316;
+var NODE_HEIGHT = 236;
+var GRID_COL_STEP = 356;
+var GRID_ROW_STEP = 266;
+function clampZoom(z) {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 1e3) / 1e3));
+}
+function InfiniteCanvas({
+  record,
+  galleryById,
+  resolveImageUrl,
+  focusImageId,
+  focusTrigger = 0,
+  onSnapshotChange,
+  onOpenAnnotator,
+  onToggleStar,
+  onOpenContextMenu,
+  onBatchAction,
+  children
+}) {
+  const [viewport, setViewport] = useState7(record.viewport);
+  const [nodes, setNodes] = useState7(record.nodes);
+  const [filter, setFilter] = useState7(record.canvasFilter ?? "all");
+  const [batchSelectMode, setBatchSelectMode] = useState7(false);
+  const [selectedIds, setSelectedIds] = useState7(() => /* @__PURE__ */ new Set());
+  const [compareOpen, setCompareOpen] = useState7(false);
+  const [compareSplit, setCompareSplit] = useState7(50);
+  const [highlightId, setHighlightId] = useState7(null);
+  const [isPanning, setIsPanning] = useState7(false);
+  const [draggingNodeId, setDraggingNodeId] = useState7(null);
+  const canvasRef = useRef4(null);
+  const viewportRef = useRef4(viewport);
+  const nodesRef = useRef4(nodes);
+  const persistTimerRef = useRef4(null);
+  const pulseTimerRef = useRef4(null);
+  const panStateRef = useRef4({ active: false, startX: 0, startY: 0, origVx: 0, origVy: 0 });
+  const dragNodeRef = useRef4({
+    active: false,
+    nodeId: "",
+    imageId: "",
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+    moved: false
+  });
+  viewportRef.current = viewport;
+  nodesRef.current = nodes;
+  useEffect4(() => {
+    setViewport(record.viewport);
+    setNodes(record.nodes);
+    setFilter(record.canvasFilter ?? "all");
+    setSelectedIds(/* @__PURE__ */ new Set());
+    setBatchSelectMode(false);
+    setCompareOpen(false);
+  }, [record.id]);
+  useEffect4(() => {
+    if (!dragNodeRef.current.active) {
+      setNodes(record.nodes);
+    }
+  }, [record.nodes]);
+  useEffect4(() => {
+    setFilter(record.canvasFilter ?? "all");
+  }, [record.canvasFilter]);
+  useEffect4(() => {
+    return () => {
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
+  const schedulePersist = useCallback3(
+    (patch, immediate = false) => {
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      if (immediate) {
+        onSnapshotChange(patch);
+        return;
+      }
+      persistTimerRef.current = setTimeout(() => {
+        onSnapshotChange(patch);
+      }, 320);
+    },
+    [onSnapshotChange]
+  );
+  const visibleNodes = useMemo6(() => {
+    return nodes.filter((node) => {
+      if (node.hidden) return false;
+      const item = galleryById[node.imageId];
+      if (!item) return false;
+      if (filter === "starred") return item.starred;
+      return true;
+    });
+  }, [nodes, galleryById, filter]);
+  const comparePair = useMemo6(() => {
+    const selectedItems = Array.from(selectedIds).map((id) => galleryById[id]).filter((x) => Boolean(x));
+    if (selectedItems.length >= 2) {
+      return [selectedItems[0], selectedItems[1]];
+    }
+    const ordered = visibleNodes.map((n) => galleryById[n.imageId]).filter((x) => Boolean(x));
+    if (ordered.length >= 2) {
+      return [ordered[ordered.length - 2], ordered[ordered.length - 1]];
+    }
+    return null;
+  }, [selectedIds, visibleNodes, galleryById]);
+  const panToNode = useCallback3(
+    (imageId) => {
+      const target = nodesRef.current.find((n) => n.imageId === imageId);
+      const container = canvasRef.current;
+      if (!target || !container) return;
+      const rect = container.getBoundingClientRect();
+      const z = viewportRef.current.zoom;
+      const w = target.width || NODE_WIDTH;
+      const h = target.height || NODE_HEIGHT;
+      const nextVp = {
+        x: Math.round(rect.width / 2 - (target.x + w / 2) * z),
+        y: Math.round(rect.height / 2 - (target.y + h / 2) * z),
+        zoom: z
+      };
+      setViewport(nextVp);
+      schedulePersist({ viewport: nextVp });
+      setHighlightId(imageId);
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+      pulseTimerRef.current = setTimeout(() => setHighlightId(null), 1400);
+    },
+    [schedulePersist]
+  );
+  useEffect4(() => {
+    if (!focusImageId) return;
+    panToNode(focusImageId);
+  }, [focusImageId, focusTrigger, panToNode]);
+  useEffect4(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheel = (e) => {
+      const target = e.target;
+      if (target?.closest(".dimo-draw-anno-overlay, .dimo-draw-compare-float")) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const current = viewportRef.current;
+      const factor = e.deltaY < 0 ? 1.09 : 0.92;
+      const nextZoom = clampZoom(current.zoom * factor);
+      const nextVp = {
+        x: Math.round(mx - (mx - current.x) / current.zoom * nextZoom),
+        y: Math.round(my - (my - current.y) / current.zoom * nextZoom),
+        zoom: nextZoom
+      };
+      setViewport(nextVp);
+      schedulePersist({ viewport: nextVp });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [schedulePersist]);
+  const toggleSelect = (imageId) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(imageId)) next.delete(imageId);
+      else next.add(imageId);
+      return next;
+    });
+  };
+  const handlePointerDown = (e) => {
+    if (e.button !== 0) return;
+    const target = e.target;
+    if (target?.closest(
+      ".dimo-draw-dock, .dimo-draw-hud-tl, .dimo-draw-compare-float, .dimo-draw-anno-overlay, button"
+    )) {
+      return;
+    }
+    const nodeEl = target?.closest("[data-draw-node-id]");
+    if (nodeEl) {
+      const nodeId = nodeEl.dataset.drawNodeId || "";
+      const found = nodesRef.current.find((n) => n.nodeId === nodeId);
+      if (!found) return;
+      dragNodeRef.current = {
+        active: true,
+        nodeId: found.nodeId,
+        imageId: found.imageId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: found.x,
+        origY: found.y,
+        moved: false
+      };
+      setDraggingNodeId(found.nodeId);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    panStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origVx: viewportRef.current.x,
+      origVy: viewportRef.current.y
+    };
+    setIsPanning(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const handlePointerMove = (e) => {
+    if (dragNodeRef.current.active) {
+      const d = dragNodeRef.current;
+      const z = viewportRef.current.zoom;
+      const dx = (e.clientX - d.startX) / z;
+      const dy = (e.clientY - d.startY) / z;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        d.moved = true;
+      }
+      const nextX = Math.round(d.origX + dx);
+      const nextY = Math.round(d.origY + dy);
+      setNodes(
+        (prev) => prev.map((n) => n.nodeId === d.nodeId ? { ...n, x: nextX, y: nextY } : n)
+      );
+      return;
+    }
+    if (panStateRef.current.active) {
+      const p = panStateRef.current;
+      setViewport((prev) => ({
+        ...prev,
+        x: Math.round(p.origVx + (e.clientX - p.startX)),
+        y: Math.round(p.origVy + (e.clientY - p.startY))
+      }));
+    }
+  };
+  const handlePointerUp = () => {
+    if (dragNodeRef.current.active) {
+      const d = dragNodeRef.current;
+      dragNodeRef.current.active = false;
+      setDraggingNodeId(null);
+      if (d.moved) {
+        schedulePersist({ nodes: nodesRef.current }, true);
+      } else if (batchSelectMode) {
+        toggleSelect(d.imageId);
+      } else {
+        onOpenAnnotator(d.imageId);
+      }
+    }
+    if (panStateRef.current.active) {
+      panStateRef.current.active = false;
+      setIsPanning(false);
+      schedulePersist({ viewport: viewportRef.current });
+    }
+  };
+  const zoomBy = (delta) => {
+    const el = canvasRef.current;
+    const current = viewportRef.current;
+    const nextZoom = clampZoom(current.zoom + delta);
+    if (!el) {
+      const nextVp2 = { ...current, zoom: nextZoom };
+      setViewport(nextVp2);
+      schedulePersist({ viewport: nextVp2 });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    const nextVp = {
+      x: Math.round(cx - (cx - current.x) / current.zoom * nextZoom),
+      y: Math.round(cy - (cy - current.y) / current.zoom * nextZoom),
+      zoom: nextZoom
+    };
+    setViewport(nextVp);
+    schedulePersist({ viewport: nextVp });
+  };
+  const resetZoom = () => {
+    const nextVp = { ...viewportRef.current, zoom: 1 };
+    setViewport(nextVp);
+    schedulePersist({ viewport: nextVp });
+  };
+  const fitView = useCallback3(
+    (targetNodes = visibleNodes) => {
+      const el = canvasRef.current;
+      if (!el || targetNodes.length === 0) return;
+      const rect = el.getBoundingClientRect();
+      const minX = Math.min(...targetNodes.map((n) => n.x));
+      const minY = Math.min(...targetNodes.map((n) => n.y));
+      const maxX = Math.max(...targetNodes.map((n) => n.x + (n.width || NODE_WIDTH)));
+      const maxY = Math.max(...targetNodes.map((n) => n.y + (n.height || NODE_HEIGHT)));
+      const bw = Math.max(NODE_WIDTH, maxX - minX);
+      const bh = Math.max(NODE_HEIGHT, maxY - minY);
+      const zoom = clampZoom(
+        Math.min(1.1, Math.min((rect.width - 100) / bw, (rect.height - 150) / bh))
+      );
+      const nextVp = {
+        x: Math.round((rect.width - bw * zoom) / 2 - minX * zoom),
+        y: Math.round((rect.height - bh * zoom) / 2 - minY * zoom),
+        zoom
+      };
+      setViewport(nextVp);
+      schedulePersist({ viewport: nextVp });
+    },
+    [visibleNodes, schedulePersist]
+  );
+  const autoArrange = () => {
+    const arranged = nodesRef.current.map((n, idx) => ({
+      ...n,
+      x: idx % 2 * GRID_COL_STEP,
+      y: Math.floor(idx / 2) * GRID_ROW_STEP
+    }));
+    setNodes(arranged);
+    schedulePersist({ nodes: arranged }, true);
+    fitView(arranged);
+  };
+  const handleFilterChange = (nextFilter) => {
+    setFilter(nextFilter);
+    schedulePersist({ canvasFilter: nextFilter }, true);
+  };
+  const handleClearSelection = () => {
+    setSelectedIds(/* @__PURE__ */ new Set());
+    setBatchSelectMode(false);
+  };
+  const dotGap = Math.max(10, 22 * viewport.zoom);
+  const selectedList = Array.from(selectedIds);
+  const showBatchDock = selectedList.length > 0;
+  return /* @__PURE__ */ jsxs8(
+    "section",
+    {
+      ref: canvasRef,
+      className: `dimo-draw-canvas ${isPanning ? "panning" : ""} ${batchSelectMode ? "batch-mode" : ""}`,
+      onPointerDown: handlePointerDown,
+      onPointerMove: handlePointerMove,
+      onPointerUp: handlePointerUp,
+      onPointerCancel: handlePointerUp,
+      "aria-label": "\u65E0\u9650\u753B\u5E03",
+      children: [
+        /* @__PURE__ */ jsx8(
+          "div",
+          {
+            className: "dimo-draw-canvas-dots",
+            style: {
+              backgroundSize: `${dotGap}px ${dotGap}px`,
+              backgroundPosition: `${viewport.x}px ${viewport.y}px`
+            }
+          }
+        ),
+        /* @__PURE__ */ jsx8("div", { className: "dimo-draw-hud-tl", children: /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-hud-pill", children: [
+          /* @__PURE__ */ jsxs8(
+            "span",
+            {
+              className: "dimo-draw-tnum",
+              style: { fontWeight: 600, color: "var(--draw-text-strong)" },
+              children: [
+                visibleNodes.length,
+                " \u5F20"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: `dimo-draw-hud-filter ${filter === "all" ? "active" : ""}`,
+              onClick: () => handleFilterChange("all"),
+              children: "\u5168\u90E8"
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: `dimo-draw-hud-filter ${filter === "starred" ? "active" : ""}`,
+              onClick: () => handleFilterChange("starred"),
+              children: "\u5DF2\u6536\u85CF"
+            }
+          )
+        ] }) }),
+        visibleNodes.length === 0 ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-canvas-empty", children: [
+          /* @__PURE__ */ jsx8("div", { style: { fontWeight: 500, color: "var(--draw-text-strong)" }, children: filter === "starred" ? "\u6682\u65E0\u5DF2\u6536\u85CF\u56FE\u7247" : "\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA" }),
+          /* @__PURE__ */ jsx8("div", { children: filter === "starred" ? "\u53EF\u5207\u6362\u56DE\u300C\u5168\u90E8\u300D\u67E5\u770B\u672C\u8BB0\u5F55\u6240\u6709\u751F\u6210\u4EA7\u7269" : "\u5728\u5DE6\u4FA7\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u751F\u6210\u7684\u56FE\u7247\u5C06\u5E73\u94FA\u4E8E\u6B64\uFF0C\u652F\u6301\u81EA\u7531\u62D6\u62FD\u3001\u7F29\u653E\u4E0E\u5C40\u90E8\u6807\u6CE8" })
+        ] }) : null,
+        /* @__PURE__ */ jsx8(
+          "div",
+          {
+            className: "dimo-draw-canvas-world",
+            style: {
+              transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`
+            },
+            children: visibleNodes.map((node) => {
+              const item = galleryById[node.imageId];
+              if (!item) return null;
+              const selected = selectedIds.has(item.id);
+              const isHighlight = highlightId === item.id;
+              const isDragging = draggingNodeId === node.nodeId;
+              const imgUrl = resolveImageUrl(item);
+              return /* @__PURE__ */ jsxs8(
+                "article",
+                {
+                  "data-draw-node-id": node.nodeId,
+                  "data-image-id": item.id,
+                  className: `dimo-draw-node ${selected ? "selected" : ""} ${isHighlight ? "highlight-pulse" : ""} ${isDragging ? "dragging" : ""}`,
+                  style: {
+                    left: `${node.x}px`,
+                    top: `${node.y}px`,
+                    width: `${node.width || NODE_WIDTH}px`
+                  },
+                  onContextMenu: (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenContextMenu(e, item.id);
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-node-media", children: [
+                      imgUrl ? /* @__PURE__ */ jsx8("img", { src: imgUrl, alt: item.title, draggable: false }) : null,
+                      /* @__PURE__ */ jsx8(
+                        "button",
+                        {
+                          type: "button",
+                          className: "dimo-draw-node-check",
+                          "aria-label": selected ? `\u53D6\u6D88\u9009\u4E2D ${item.title}` : `\u9009\u4E2D ${item.title}`,
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            toggleSelect(item.id);
+                          },
+                          children: selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                        }
+                      ),
+                      /* @__PURE__ */ jsxs8(
+                        "div",
+                        {
+                          className: "dimo-draw-node-actions",
+                          onClick: (e) => e.stopPropagation(),
+                          children: [
+                            /* @__PURE__ */ jsxs8(
+                              "button",
+                              {
+                                type: "button",
+                                className: "dimo-draw-overlay-pill",
+                                onClick: () => onOpenAnnotator(item.id),
+                                children: [
+                                  /* @__PURE__ */ jsx8(AnnotateIcon, { size: 12 }),
+                                  "\u6807\u6CE8\u4FEE\u6539"
+                                ]
+                              }
+                            ),
+                            /* @__PURE__ */ jsx8(
+                              "button",
+                              {
+                                type: "button",
+                                className: "dimo-draw-overlay-pill",
+                                "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
+                                onClick: () => onToggleStar(item.id),
+                                children: /* @__PURE__ */ jsx8(StarIcon, { size: 12, filled: item.starred })
+                              }
+                            )
+                          ]
+                        }
+                      )
+                    ] }),
+                    /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-node-foot", children: [
+                      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-tile-title", children: item.title }),
+                      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-tile-meta dimo-draw-tnum", children: /* @__PURE__ */ jsxs8("span", { children: [
+                        item.ratio,
+                        item.provenance?.resolution ? ` \xB7 ${item.provenance.resolution}` : ""
+                      ] }) })
+                    ] })
+                  ]
+                },
+                node.nodeId
+              );
+            })
+          }
+        ),
+        compareOpen ? /* @__PURE__ */ jsxs8(
+          "div",
+          {
+            className: "dimo-draw-compare-float",
+            role: "dialog",
+            "aria-label": "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4",
+            onPointerDown: (e) => e.stopPropagation(),
+            children: [
+              /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-compare-head", children: [
+                /* @__PURE__ */ jsxs8("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: [
+                  /* @__PURE__ */ jsx8("strong", { children: "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4" }),
+                  " ",
+                  /* @__PURE__ */ jsx8("span", { style: { color: "var(--draw-text-muted)" }, children: comparePair ? `${comparePair[0].title} \u2194 ${comparePair[1].title}` : "\u753B\u5E03\u81F3\u5C11\u9700\u8981 2 \u5F20\u56FE\u7247\uFF08\u6216\u52FE\u9009 2 \u5F20\uFF09" })
+                ] }),
+                /* @__PURE__ */ jsx8(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                    onClick: () => setCompareOpen(false),
+                    children: "\u5173\u95ED"
+                  }
+                )
+              ] }),
+              comparePair ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-compare-box", children: [
+                /* @__PURE__ */ jsx8(
+                  "img",
+                  {
+                    src: resolveImageUrl(comparePair[0]),
+                    alt: comparePair[0].title,
+                    className: "dimo-draw-compare-img"
+                  }
+                ),
+                /* @__PURE__ */ jsx8(
+                  "div",
+                  {
+                    className: "dimo-draw-compare-after",
+                    style: { clipPath: `inset(0 0 0 ${compareSplit}%)` },
+                    children: /* @__PURE__ */ jsx8(
+                      "img",
+                      {
+                        src: resolveImageUrl(comparePair[1]),
+                        alt: comparePair[1].title,
+                        className: "dimo-draw-compare-img"
+                      }
+                    )
+                  }
+                ),
+                /* @__PURE__ */ jsx8("div", { className: "dimo-draw-compare-line", style: { left: `${compareSplit}%` } }),
+                /* @__PURE__ */ jsx8(
+                  "input",
+                  {
+                    type: "range",
+                    className: "dimo-draw-compare-range",
+                    min: 5,
+                    max: 95,
+                    value: compareSplit,
+                    "aria-label": "\u5BF9\u6BD4\u5206\u5272\u4F4D\u7F6E",
+                    onChange: (e) => setCompareSplit(Number(e.target.value))
+                  }
+                )
+              ] }) : null
+            ]
+          }
+        ) : null,
+        /* @__PURE__ */ jsx8("div", { className: "dimo-draw-dock", onPointerDown: (e) => e.stopPropagation(), children: !showBatchDock ? /* @__PURE__ */ jsxs8(Fragment5, { children: [
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn dimo-draw-dock-icon",
+              title: "\u7F29\u5C0F",
+              "aria-label": "\u7F29\u5C0F",
+              onClick: () => zoomBy(-0.15),
+              children: /* @__PURE__ */ jsx8(ZoomOutIcon, { size: 14 })
+            }
+          ),
+          /* @__PURE__ */ jsxs8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn dimo-draw-tnum",
+              title: "\u91CD\u7F6E\u4E3A 100%",
+              onClick: resetZoom,
+              children: [
+                Math.round(viewport.zoom * 100),
+                "%"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn dimo-draw-dock-icon",
+              title: "\u653E\u5927",
+              "aria-label": "\u653E\u5927",
+              onClick: () => zoomBy(0.15),
+              children: /* @__PURE__ */ jsx8(ZoomInIcon, { size: 14 })
+            }
+          ),
+          /* @__PURE__ */ jsx8("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn",
+              title: "\u9002\u5E94\u5168\u90E8\u56FE\u7247",
+              onClick: () => fitView(),
+              children: [
+                /* @__PURE__ */ jsx8(FitIcon, { size: 13 }),
+                "\u9002\u5E94\u89C6\u56FE"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsxs8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn",
+              title: "\u81EA\u52A8\u7F51\u683C\u6574\u7406\u753B\u5E03",
+              onClick: autoArrange,
+              children: [
+                /* @__PURE__ */ jsx8(GridIcon, { size: 13 }),
+                "\u81EA\u52A8\u6574\u7406"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx8("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs8(
+            "button",
+            {
+              type: "button",
+              className: `dimo-draw-dock-btn ${compareOpen ? "active" : ""}`,
+              title: "\u5BF9\u6BD4\u4E24\u5F20\u56FE\u7247",
+              onClick: () => setCompareOpen((v) => !v),
+              children: [
+                /* @__PURE__ */ jsx8(CompareIcon, { size: 13 }),
+                "\u5BF9\u6BD4"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsxs8(
+            "button",
+            {
+              type: "button",
+              className: `dimo-draw-dock-btn ${batchSelectMode ? "active" : ""}`,
+              title: "\u591A\u9009\u753B\u5E03\u56FE\u7247\u6279\u91CF\u64CD\u4F5C",
+              onClick: () => {
+                setBatchSelectMode((prev) => {
+                  if (prev) setSelectedIds(/* @__PURE__ */ new Set());
+                  return !prev;
+                });
+              },
+              children: [
+                /* @__PURE__ */ jsx8(BatchCheckIcon, { size: 13 }),
+                "\u6279\u91CF\u6539\u56FE"
+              ]
+            }
+          )
+        ] }) : /* @__PURE__ */ jsxs8(Fragment5, { children: [
+          /* @__PURE__ */ jsxs8(
+            "span",
+            {
+              className: "dimo-draw-tnum",
+              style: { fontSize: 12, fontWeight: 600, padding: "0 8px" },
+              children: [
+                "\u5DF2\u9009 ",
+                selectedList.length,
+                " \u5F20"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+              style: { borderRadius: 9999 },
+              onClick: () => {
+                onBatchAction("batch-edit", selectedList);
+                handleClearSelection();
+              },
+              children: "\u88C5\u5165\u9644\u4EF6 Drawer \u6539\u56FE"
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn",
+              onClick: () => {
+                onBatchAction("upscale", selectedList);
+                handleClearSelection();
+              },
+              children: "4K \u653E\u5927"
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn",
+              onClick: () => {
+                onBatchAction("export", selectedList);
+                handleClearSelection();
+              },
+              children: "\u5BFC\u51FA\u5230\u5DE5\u4F5C\u533A"
+            }
+          ),
+          /* @__PURE__ */ jsx8(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn",
+              onClick: handleClearSelection,
+              children: "\u53D6\u6D88"
+            }
+          )
+        ] }) }),
+        children
+      ]
+    }
+  );
+}
+
+// plugins/draw/src/components/StudioView.tsx
+import { jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
+var INLINE_SKILL_TOKEN_REGEX = /(\$[\p{L}_][\p{L}\p{N}_-]*)/gu;
+function renderMessageTextWithTokens(text) {
+  if (!text) return null;
+  const parts = text.split(INLINE_SKILL_TOKEN_REGEX);
+  return parts.map((part, idx) => {
+    if (part.startsWith("$") && part.length > 1) {
+      return /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-skill-token", children: [
+        /* @__PURE__ */ jsx9(SparklesIcon, { size: 11 }),
+        /* @__PURE__ */ jsx9("span", { children: part })
+      ] }, idx);
+    }
+    return /* @__PURE__ */ jsx9(React8.Fragment, { children: part }, idx);
+  });
+}
+function formatMessageTime(iso) {
+  if (!iso) return "\u521A\u521A";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const hh = String(dt.getHours()).padStart(2, "0");
+  const mm = String(dt.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+function collectMessageAnnotations(msg) {
+  if (!msg.attachments || msg.attachments.length === 0) return [];
+  const all = [];
+  for (const att of msg.attachments) {
+    if (Array.isArray(att.annotations)) {
+      all.push(...att.annotations);
+    }
+  }
+  return all;
+}
+function StudioView({
+  record,
+  config,
+  gallery,
+  skills,
+  pendingAttachments,
+  draftSkillIds,
+  composerText,
+  isGenerating = false,
+  focusImageId,
+  focusTrigger = 0,
+  annotatingImageId,
+  resolveImageUrl,
+  onRenameRecord,
+  onCreateRecord,
+  onOpenRecords,
+  onOpenSkills,
+  onOpenSettings,
+  onUpdateParams,
+  onSnapshotChange,
+  onComposerTextChange,
+  onToggleDraftSkill,
+  onAddAttachment,
+  onRemoveAttachment,
+  onClearAttachments,
+  onSend,
+  onOpenAnnotator,
+  onSendAnnotations,
+  onToggleStar,
+  onOpenContextMenu,
+  onReuseMessageParams,
+  onRetryBatchItem,
+  onBatchCanvasAction
+}) {
+  const [editingTitle, setEditingTitle] = useState8(false);
+  const [titleDraft, setTitleDraft] = useState8(record.title);
+  const [localFocus, setLocalFocus] = useState8({
+    id: null,
+    trigger: 0
+  });
+  const streamRef = useRef5(null);
+  useEffect5(() => {
+    setTitleDraft(record.title);
+    setEditingTitle(false);
+  }, [record.id, record.title]);
+  useEffect5(() => {
+    if (focusImageId) {
+      setLocalFocus({ id: focusImageId, trigger: focusTrigger + 1 });
+    }
+  }, [focusImageId, focusTrigger]);
+  useEffect5(() => {
+    const el = streamRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [record.id, record.messages.length]);
+  const galleryById = useMemo7(() => {
+    const map = {};
+    for (const item of gallery) map[item.id] = item;
+    return map;
+  }, [gallery]);
+  const assets = useMemo7(() => gallery.filter((g) => g.kind === "asset"), [gallery]);
+  const annotatingItem = annotatingImageId ? galleryById[annotatingImageId] ?? null : null;
+  const commitTitle = () => {
+    const trimmed = titleDraft.trim();
+    setEditingTitle(false);
+    if (trimmed && trimmed !== record.title) {
+      onRenameRecord(trimmed);
+    } else {
+      setTitleDraft(record.title);
+    }
+  };
+  const panToImage = (imageId) => {
+    if (!imageId) return;
+    setLocalFocus((prev) => ({ id: imageId, trigger: prev.trigger + 1 }));
+  };
+  return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-studio", children: [
+    /* @__PURE__ */ jsxs9("aside", { className: "dimo-draw-chat", children: [
+      /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-chat-header", children: [
+        /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-record-title-wrap", children: [
+          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-save-dot", title: "\u4F1A\u8BDD\u4E0E\u65E0\u9650\u753B\u5E03\u72B6\u6001\u5DF2\u81EA\u52A8\u4FDD\u5B58" }),
+          editingTitle ? /* @__PURE__ */ jsx9(
+            "input",
+            {
+              type: "text",
+              className: "dimo-draw-record-title-input",
+              value: titleDraft,
+              autoFocus: true,
+              "aria-label": "\u7F16\u8F91\u7ED8\u753B\u8BB0\u5F55\u6807\u9898",
+              onChange: (e) => setTitleDraft(e.target.value),
+              onBlur: commitTitle,
+              onKeyDown: (e) => {
+                if (e.key === "Enter") commitTitle();
+                if (e.key === "Escape") {
+                  setTitleDraft(record.title);
+                  setEditingTitle(false);
+                }
+              }
+            }
+          ) : /* @__PURE__ */ jsx9(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-record-title",
+              title: "\u70B9\u51FB\u91CD\u547D\u540D\u7ED8\u753B\u8BB0\u5F55",
+              onClick: () => setEditingTitle(true),
+              children: record.title
+            }
+          ),
+          record.origin === "cli" ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-badge dimo-draw-badge-cli", children: "CLI \u5B50\u4EE3\u7406" }) : null
+        ] }),
+        /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-toolbar-group", children: [
+          /* @__PURE__ */ jsx9(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+              onClick: onOpenRecords,
+              children: "\u8BB0\u5F55"
+            }
+          ),
+          /* @__PURE__ */ jsxs9(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+              onClick: onCreateRecord,
+              children: [
+                /* @__PURE__ */ jsx9(PlusIcon, { size: 12 }),
+                "\u65B0\u5EFA"
+              ]
+            }
+          )
+        ] })
+      ] }),
+      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-chat-stream", ref: streamRef, children: record.messages.length === 0 ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-chat-empty", children: [
+        "\u65B0\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA\u3002\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u6216\u5728\u4E0B\u65B9\u914D\u7F6E\u53C2\u6570\u4E0E\u63D2\u5165",
+        " ",
+        /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-skill-token", children: [
+          /* @__PURE__ */ jsx9(SparklesIcon, { size: 11 }),
+          /* @__PURE__ */ jsx9("span", { children: "$\u6280\u80FD" })
+        ] }),
+        " ",
+        "Token \u540E\u5F00\u59CB\u7ED8\u5236\u3002"
+      ] }) : record.messages.map((msg) => {
+        if (msg.role === "user") {
+          const annos = collectMessageAnnotations(msg);
+          return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-user-turn", children: [
+            msg.attachments && msg.attachments.length > 0 ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-sent-attachments", children: msg.attachments.map((att, idx) => {
+              const src = att.previewUrl || (att.annotatedPreviewBlobId ? resolveImageUrl(att.annotatedPreviewBlobId) : "") || (att.imageId && galleryById[att.imageId] ? resolveImageUrl(galleryById[att.imageId]) : "") || resolveImageUrl(att.blobId);
+              return /* @__PURE__ */ jsxs9(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-sent-thumb",
+                  title: att.label,
+                  onClick: () => panToImage(att.imageId),
+                  children: [
+                    src ? /* @__PURE__ */ jsx9("img", { src, alt: att.label }) : null,
+                    /* @__PURE__ */ jsx9("span", { className: "dimo-draw-sent-label", children: att.label })
+                  ]
+                },
+                `${msg.id}_att_${idx}`
+              );
+            }) }) : null,
+            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-msg-bubble", children: [
+              /* @__PURE__ */ jsx9("div", { children: renderMessageTextWithTokens(msg.text) }),
+              annos.length > 0 ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-anno-summary-list", children: annos.map((ann) => /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-anno-summary-item", children: [
+                /* @__PURE__ */ jsx9("span", { className: "dimo-draw-anno-num", children: ann.index }),
+                /* @__PURE__ */ jsx9("span", { children: ann.note })
+              ] }, ann.index)) }) : null
+            ] })
+          ] }, msg.id);
+        }
+        const oc = msg.outputContainer;
+        const firstDoneImageId = oc?.items.find(
+          (it) => it.status === "done" && it.imageId
+        )?.imageId;
+        return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-assistant", children: [
+          /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-assistant-head", children: [
+            /* @__PURE__ */ jsx9("span", { children: "\u7ED8\u56FE\u52A9\u624B" }),
+            /* @__PURE__ */ jsx9("span", { className: "dimo-draw-tnum", children: formatMessageTime(msg.createdAt) })
+          ] }),
+          msg.text ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-msg-text", children: msg.text }) : null,
+          oc ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-result-card", children: [
+            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-result-head", children: [
+              /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-tnum", children: [
+                oc.paramsSnapshot.modelId || "\u9ED8\u8BA4\u6A21\u578B",
+                " \xB7 ",
+                oc.paramsSnapshot.ratio,
+                " \xB7",
+                " ",
+                oc.paramsSnapshot.resolution,
+                " \xB7 ",
+                oc.completed,
+                "/",
+                oc.total
+              ] }),
+              oc.status === "running" ? /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum", children: [
+                "\u751F\u6210\u4E2D ",
+                oc.completed,
+                "/",
+                oc.total
+              ] }) : oc.status === "partial_failed" ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: "\u90E8\u5206\u5931\u8D25" }) : oc.status === "failed" ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-badge dimo-draw-badge-danger", children: "\u5931\u8D25" }) : /* @__PURE__ */ jsx9("span", { children: "\u70B9\u51FB\u5B9A\u4F4D\u81F3\u753B\u5E03" })
+            ] }),
+            /* @__PURE__ */ jsx9(
+              "div",
+              {
+                className: `dimo-draw-thumb-grid ${oc.items.length === 1 ? "single" : ""}`,
+                children: oc.items.map((item, idx) => {
+                  if (item.status === "done" && item.imageId) {
+                    const gal = galleryById[item.imageId];
+                    const src = gal ? resolveImageUrl(gal) : "";
+                    return /* @__PURE__ */ jsxs9(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-chat-thumb",
+                        title: "\u70B9\u51FB\u5E73\u79FB\u65E0\u9650\u753B\u5E03\u5B9A\u4F4D\u6B64\u56FE",
+                        onClick: () => panToImage(item.imageId),
+                        children: [
+                          src ? /* @__PURE__ */ jsx9("img", { src, alt: gal?.title ?? "\u751F\u6210\u56FE\u7247" }) : null,
+                          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-chat-thumb-tag", children: gal?.title ?? `#${idx + 1}` })
+                        ]
+                      },
+                      `${oc.batchId}_${idx}`
+                    );
+                  }
+                  if (item.status === "error") {
+                    return /* @__PURE__ */ jsxs9(
+                      "div",
+                      {
+                        className: "dimo-draw-chat-thumb-state",
+                        children: [
+                          /* @__PURE__ */ jsx9("span", { style: { color: "var(--draw-status-danger)" }, children: item.errorMessage || "\u751F\u6210\u5931\u8D25" }),
+                          onRetryBatchItem ? /* @__PURE__ */ jsxs9(
+                            "button",
+                            {
+                              type: "button",
+                              className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
+                              onClick: () => onRetryBatchItem(msg.id, idx),
+                              children: [
+                                /* @__PURE__ */ jsx9(RefreshIcon, { size: 11 }),
+                                "\u91CD\u8BD5"
+                              ]
+                            }
+                          ) : null
+                        ]
+                      },
+                      `${oc.batchId}_${idx}`
+                    );
+                  }
+                  return /* @__PURE__ */ jsx9(
+                    "div",
+                    {
+                      className: "dimo-draw-chat-thumb-state dimo-draw-tnum",
+                      children: /* @__PURE__ */ jsx9("span", { children: item.status === "running" ? "\u7ED8\u5236\u4E2D\u2026" : "\u6392\u961F\u4E2D\u2026" })
+                    },
+                    `${oc.batchId}_${idx}`
+                  );
+                })
+              }
+            ),
+            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-result-foot", children: [
+              firstDoneImageId ? /* @__PURE__ */ jsx9(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                  onClick: () => onOpenAnnotator(firstDoneImageId),
+                  children: "\u6807\u6CE8\u9996\u56FE"
+                }
+              ) : /* @__PURE__ */ jsx9("span", {}),
+              /* @__PURE__ */ jsx9(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                  onClick: () => onReuseMessageParams(oc.paramsSnapshot),
+                  children: "\u590D\u7528\u53C2\u6570"
+                }
+              )
+            ] })
+          ] }) : null
+        ] }, msg.id);
+      }) }),
+      /* @__PURE__ */ jsx9(
+        ComposerPanel,
+        {
+          text: composerText,
+          params: record.params,
+          providerProfiles: config.providerProfiles,
+          skills,
+          assets,
+          draftSkillIds,
+          pendingAttachments,
+          isGenerating,
+          resolveImageUrl: (item) => resolveImageUrl(item),
+          onTextChange: onComposerTextChange,
+          onParamsChange: onUpdateParams,
+          onToggleDraftSkill,
+          onAddAttachment,
+          onRemoveAttachment,
+          onClearAttachments,
+          onSend,
+          onNavigateSkills: onOpenSkills,
+          onOpenSettings
+        }
+      )
+    ] }),
+    /* @__PURE__ */ jsx9(
+      InfiniteCanvas,
+      {
+        record,
+        galleryById,
+        resolveImageUrl: (item) => resolveImageUrl(item),
+        focusImageId: localFocus.id,
+        focusTrigger: localFocus.trigger,
+        onSnapshotChange,
+        onOpenAnnotator: (imgId) => onOpenAnnotator(imgId),
+        onToggleStar,
+        onOpenContextMenu,
+        onBatchAction: onBatchCanvasAction,
+        children: annotatingItem ? /* @__PURE__ */ jsx9(
+          AnnotationOverlay,
+          {
+            image: annotatingItem,
+            imageUrl: resolveImageUrl(annotatingItem),
+            initialAnnotations: record.annotationDraft && record.annotationDraft.imageId === annotatingItem.id ? record.annotationDraft.annotations : void 0,
+            onClose: () => onOpenAnnotator(null),
+            onSendAnnotations
+          }
+        ) : null
+      }
+    )
+  ] });
+}
+
+// plugins/draw/src/components/TemplatesView.tsx
+import { useMemo as useMemo8, useState as useState9 } from "react";
+import { Fragment as Fragment6, jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
+var S2 = {
+  page: {
+    flex: 1,
+    overflowY: "auto",
+    padding: "20px 24px",
+    background: "var(--draw-surface-page, var(--surface-page, var(--background)))",
+    color: "var(--draw-text-strong, var(--text-strong, var(--foreground)))",
+    position: "relative"
+  },
+  input: {
+    height: "32px",
+    padding: "0 10px",
+    borderRadius: "8px",
+    border: "1px solid var(--draw-border-subtle, var(--border))",
+    background: "var(--draw-surface-raised, var(--card))",
+    color: "var(--draw-text-strong, var(--foreground))",
+    fontSize: "12px",
+    outline: "none"
+  },
+  fieldLabel: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px",
+    fontSize: "11px",
+    color: "var(--draw-text-muted, var(--muted-foreground))"
+  },
+  btnPrimary: {
+    height: "30px",
+    padding: "0 13px",
+    borderRadius: "9px",
+    border: "none",
+    background: "var(--draw-ink-primary, var(--primary, #1B1B1B))",
+    color: "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))",
+    fontSize: "12px",
+    fontWeight: 500,
+    cursor: "pointer"
+  },
+  btnSecondary: {
+    height: "30px",
+    padding: "0 12px",
+    borderRadius: "9px",
+    border: "1px solid var(--draw-border-subtle, var(--border))",
+    background: "var(--draw-surface-raised, var(--card))",
+    color: "var(--draw-text-strong, var(--foreground))",
+    fontSize: "12px",
+    fontWeight: 500,
+    cursor: "pointer"
+  },
+  btnGhost: {
+    height: "26px",
+    padding: "0 8px",
+    borderRadius: "7px",
+    border: "none",
+    background: "transparent",
+    color: "var(--draw-text-muted, var(--muted-foreground))",
+    fontSize: "11px",
+    cursor: "pointer"
+  },
+  skillChip: {
+    height: "20px",
+    padding: "0 6px",
+    borderRadius: "6px",
+    background: "var(--draw-skill-bg, rgba(22,163,74,0.11))",
+    border: "1px solid var(--draw-skill-border, rgba(22,163,74,0.24))",
+    color: "var(--draw-skill-fg, #15803d)",
+    fontSize: "10px",
+    fontWeight: 500,
+    display: "inline-flex",
+    alignItems: "center"
+  }
+};
+function getTemplatePrompt(tpl) {
+  return String(tpl.promptTemplate ?? tpl.prompt ?? "").trim();
+}
+function getTemplateDescription(tpl) {
+  return String(tpl.description ?? tpl.summary ?? "").trim();
+}
+function getTemplateRatio(tpl) {
+  return String(tpl.defaultParams?.ratio ?? tpl.ratio ?? "16:9");
+}
+function getTemplateResolution(tpl) {
+  const res = tpl.defaultParams?.resolution ?? tpl.resolution;
+  return res === "1K" || res === "2K" || res === "4K" ? res : "2K";
+}
+function extractVariables(tpl) {
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  const sourceList = Array.isArray(tpl.variableDefs) && tpl.variableDefs.length > 0 ? tpl.variableDefs : Array.isArray(tpl.variables) ? tpl.variables : [];
+  for (const entry of sourceList) {
+    if (typeof entry === "string") {
+      const key = entry.trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      result.push({ key, label: key, placeholder: `\u8F93\u5165 ${key}\u2026`, defaultValue: "" });
+    } else if (entry && typeof entry === "object" && entry.key) {
+      const key = String(entry.key).trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        key,
+        label: String(entry.label || key),
+        placeholder: String(entry.placeholder || `\u8F93\u5165 ${key}\u2026`),
+        defaultValue: String(entry.defaultValue ?? "")
+      });
+    }
+  }
+  const promptText = getTemplatePrompt(tpl);
+  const regex = /\{\{\s*([^{}]+?)\s*\}\}/gu;
+  let match;
+  while ((match = regex.exec(promptText)) !== null) {
+    const key = match[1].trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push({ key, label: key, placeholder: `\u8F93\u5165 ${key}\u2026`, defaultValue: "" });
+  }
+  return result;
+}
+function TemplatesView({
+  templates,
+  skills,
+  activeRecord,
+  onUseTemplate,
+  onSaveTemplate,
+  onDeleteTemplate
+}) {
+  const [fillTarget, setFillTarget] = useState9(null);
+  const [fillValues, setFillValues] = useState9({});
+  const [editorOpen, setEditorOpen] = useState9(false);
+  const [editName, setEditName] = useState9("");
+  const [editCategory, setEditCategory] = useState9("\u4EA7\u54C1\u89C6\u89C9");
+  const [editDesc, setEditDesc] = useState9("");
+  const [editPrompt, setEditPrompt] = useState9("");
+  const [editRatio, setEditRatio] = useState9("16:9");
+  const [editRes, setEditRes] = useState9("2K");
+  const [editSkillIds, setEditSkillIds] = useState9([]);
+  const [confirmDeleteId, setConfirmDeleteId] = useState9(null);
+  const [saving, setSaving] = useState9(false);
+  const skillById = useMemo8(() => {
+    const map = {};
+    for (const sk of skills) map[sk.id] = sk;
+    return map;
+  }, [skills]);
+  const openFromStudio = () => {
+    const latestUserMsg = activeRecord?.messages ? [...activeRecord.messages].reverse().find((m) => m.role === "user") : void 0;
+    setEditName(activeRecord?.title ? `${activeRecord.title} \u6A21\u677F` : "\u65B0\u7ED8\u56FE\u6A21\u677F");
+    setEditCategory("\u81EA\u5B9A\u4E49\u6A21\u677F");
+    setEditDesc("\u7531\u5F53\u524D\u753B\u5BA4\u53C2\u6570\u4E0E\u7ED8\u56FE\u6280\u80FD\u4FDD\u5B58");
+    setEditPrompt(
+      latestUserMsg?.text || "\u4E3A {{\u4E3B\u4F53\u540D\u79F0}} \u751F\u6210\u4E00\u5F20\u5177\u5907 {{\u6750\u8D28\u98CE\u683C}} \u8D28\u611F\u7684\u73B0\u4EE3\u4EA7\u54C1\u89C6\u89C9\u56FE\uFF0C\u6784\u56FE\u514B\u5236\u5229\u843D\u3002"
+    );
+    setEditRatio(activeRecord?.params?.ratio || "16:9");
+    setEditRes(activeRecord?.params?.resolution || "2K");
+    setEditSkillIds(Array.isArray(latestUserMsg?.skillIds) ? [...latestUserMsg.skillIds] : []);
+    setEditorOpen(true);
+  };
+  const handleTriggerUse = (tpl) => {
+    const vars = extractVariables(tpl);
+    if (vars.length === 0) {
+      void onUseTemplate({ template: tpl, prompt: getTemplatePrompt(tpl), values: {} });
+      return;
+    }
+    const defaults = {};
+    for (const v of vars) defaults[v.key] = v.defaultValue;
+    setFillValues(defaults);
+    setFillTarget(tpl);
+  };
+  const handleConfirmFill = async () => {
+    if (!fillTarget) return;
+    const interpolated = interpolateTemplatePrompt(getTemplatePrompt(fillTarget), fillValues);
+    setSaving(true);
+    try {
+      await onUseTemplate({ template: fillTarget, prompt: interpolated, values: fillValues });
+      setFillTarget(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const handleSaveNewTemplate = async () => {
+    if (!editName.trim() || !editPrompt.trim()) return;
+    setSaving(true);
+    try {
+      await onSaveTemplate({
+        name: editName.trim(),
+        description: editDesc.trim(),
+        category: editCategory.trim() || "\u901A\u7528",
+        promptTemplate: editPrompt.trim(),
+        defaultParams: {
+          ratio: editRatio,
+          resolution: editRes,
+          count: activeRecord?.params?.count ?? 2,
+          transparentBg: Boolean(activeRecord?.params?.transparentBg)
+        },
+        skillIds: editSkillIds
+      });
+      setEditorOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const fillTargetVars = fillTarget ? extractVariables(fillTarget) : [];
+  const liveFillPreview = fillTarget ? interpolateTemplatePrompt(getTemplatePrompt(fillTarget), fillValues) : "";
+  return /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-page-scroll", style: S2.page, children: [
+    /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }, children: [
+      /* @__PURE__ */ jsxs10("div", { children: [
+        /* @__PURE__ */ jsx10("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u6A21\u677F\u5E93" }),
+        /* @__PURE__ */ jsxs10("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: [
+          "\u56FA\u5316\u63D0\u793A\u8BCD\u9AA8\u67B6\u3001",
+          "{{\u53D8\u91CF}}",
+          " \u69FD\u4F4D\u3001\u6BD4\u4F8B\u5206\u8FA8\u7387\u4E0E\u79C1\u6709 $\u6280\u80FD Token\uFF0C\u4E00\u952E\u65B0\u5EFA\u753B\u5BA4"
+        ] })
+      ] }),
+      /* @__PURE__ */ jsx10("button", { type: "button", onClick: openFromStudio, style: S2.btnSecondary, children: "\u4ECE\u5F53\u524D\u753B\u5BA4\u4FDD\u5B58" })
+    ] }),
+    editorOpen ? /* @__PURE__ */ jsxs10(
+      "div",
+      {
+        style: {
+          marginBottom: "16px",
+          padding: "16px",
+          borderRadius: "12px",
+          border: "1px solid var(--draw-border-strong, var(--border))",
+          background: "var(--draw-surface-card, var(--card))",
+          display: "flex",
+          flexDirection: "column",
+          gap: "11px"
+        },
+        children: [
+          /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+            /* @__PURE__ */ jsx10("span", { style: { fontSize: "13px", fontWeight: 600 }, children: "\u4FDD\u5B58\u4E3A\u53EF\u590D\u7528\u6A21\u677F" }),
+            /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setEditorOpen(false), style: S2.btnGhost, children: "\u53D6\u6D88" })
+          ] }),
+          /* @__PURE__ */ jsxs10("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: "10px" }, children: [
+            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+              "\u6A21\u677F\u540D\u79F0",
+              /* @__PURE__ */ jsx10("input", { type: "text", value: editName, onChange: (e) => setEditName(e.target.value), style: S2.input })
+            ] }),
+            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+              "\u5206\u7C7B",
+              /* @__PURE__ */ jsx10("input", { type: "text", value: editCategory, onChange: (e) => setEditCategory(e.target.value), style: S2.input })
+            ] }),
+            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+              "\u753B\u5E45\u6BD4\u4F8B",
+              /* @__PURE__ */ jsx10("select", { value: editRatio, onChange: (e) => setEditRatio(e.target.value), style: S2.input, children: ASPECT_RATIOS.map((r) => /* @__PURE__ */ jsx10("option", { value: r, children: r }, r)) })
+            ] }),
+            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+              "\u5206\u8FA8\u7387",
+              /* @__PURE__ */ jsx10("select", { value: editRes, onChange: (e) => setEditRes(e.target.value), style: S2.input, children: RESOLUTIONS.map((r) => /* @__PURE__ */ jsx10("option", { value: r, children: r }, r)) })
+            ] })
+          ] }),
+          /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+            "\u7B80\u4ECB",
+            /* @__PURE__ */ jsx10("input", { type: "text", value: editDesc, onChange: (e) => setEditDesc(e.target.value), placeholder: "\u7B80\u8FF0\u8BE5\u6A21\u677F\u9002\u7528\u7684\u753B\u9762\u573A\u666F\u2026", style: S2.input })
+          ] }),
+          /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+            "\u63D0\u793A\u8BCD\u9AA8\u67B6\uFF08\u4F7F\u7528 ",
+            "{{\u53D8\u91CF\u540D}}",
+            " \u5B9A\u4E49\u5FEB\u901F\u586B\u5145\u69FD\u4F4D\uFF09",
+            /* @__PURE__ */ jsx10(
+              "textarea",
+              {
+                value: editPrompt,
+                onChange: (e) => setEditPrompt(e.target.value),
+                rows: 3,
+                style: { ...S2.input, height: "auto", padding: "8px 10px", lineHeight: 1.5, resize: "vertical" }
+              }
+            )
+          ] }),
+          skills.length > 0 ? /* @__PURE__ */ jsxs10("div", { style: { display: "flex", flexDirection: "column", gap: "6px" }, children: [
+            /* @__PURE__ */ jsx10("span", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u7ED1\u5B9A\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF08$Token\uFF09" }),
+            /* @__PURE__ */ jsx10("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" }, children: skills.map((sk) => {
+              const selected = editSkillIds.includes(sk.id);
+              return /* @__PURE__ */ jsxs10(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => setEditSkillIds(
+                    (prev) => prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id]
+                  ),
+                  style: {
+                    ...selected ? S2.skillChip : {
+                      height: "24px",
+                      padding: "0 9px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--draw-border-subtle, var(--border))",
+                      background: "var(--draw-surface-raised, var(--card))",
+                      color: "var(--draw-text-muted, var(--muted-foreground))",
+                      fontSize: "11px"
+                    },
+                    height: "24px",
+                    padding: "0 9px",
+                    cursor: "pointer"
+                  },
+                  children: [
+                    "$",
+                    sk.name
+                  ]
+                },
+                sk.id
+              );
+            }) })
+          ] }) : null,
+          /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+            /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setEditorOpen(false), style: S2.btnSecondary, children: "\u53D6\u6D88" }),
+            /* @__PURE__ */ jsx10(
+              "button",
+              {
+                type: "button",
+                disabled: saving || !editName.trim() || !editPrompt.trim(),
+                onClick: () => void handleSaveNewTemplate(),
+                style: { ...S2.btnPrimary, opacity: saving || !editName.trim() || !editPrompt.trim() ? 0.55 : 1 },
+                children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6A21\u677F"
+              }
+            )
+          ] })
+        ]
+      }
+    ) : null,
+    fillTarget ? /* @__PURE__ */ jsx10(
+      "div",
+      {
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": `\u586B\u5145\u6A21\u677F\u53D8\u91CF\uFF1A${fillTarget.name}`,
+        onClick: () => setFillTarget(null),
+        style: {
+          position: "fixed",
+          inset: 0,
+          zIndex: 80,
+          background: "rgba(0, 0, 0, 0.36)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: "20px"
+        },
+        children: /* @__PURE__ */ jsxs10(
+          "div",
+          {
+            onClick: (e) => e.stopPropagation(),
+            style: {
+              width: "min(520px, 100%)",
+              background: "var(--draw-surface-popover, var(--card))",
+              border: "1px solid var(--draw-border-strong, var(--border))",
+              borderRadius: "14px",
+              boxShadow: "var(--draw-shadow-popover, 0 18px 42px rgba(0,0,0,0.22))",
+              padding: "18px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px"
+            },
+            children: [
+              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+                /* @__PURE__ */ jsxs10("div", { children: [
+                  /* @__PURE__ */ jsx10("div", { style: { fontSize: "14px", fontWeight: 600 }, children: fillTarget.name }),
+                  /* @__PURE__ */ jsxs10("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px", fontVariantNumeric: "tabular-nums" }, children: [
+                    getTemplateRatio(fillTarget),
+                    " \xB7 ",
+                    getTemplateResolution(fillTarget),
+                    " \xB7 ",
+                    (fillTarget.skillIds ?? []).length,
+                    " \u9879 $\u6280\u80FD"
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setFillTarget(null), style: { ...S2.btnGhost, fontSize: "16px" }, "aria-label": "\u5173\u95ED", children: "\xD7" })
+              ] }),
+              /* @__PURE__ */ jsx10("div", { style: { display: "flex", flexDirection: "column", gap: "9px" }, children: fillTargetVars.map((v) => /* @__PURE__ */ jsxs10("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 500 }, children: [
+                /* @__PURE__ */ jsxs10("span", { children: [
+                  v.label,
+                  " ",
+                  /* @__PURE__ */ jsx10("code", { style: { fontSize: "10px", color: "var(--draw-text-subtle, var(--muted-foreground))", fontWeight: 400 }, children: `{{${v.key}}}` })
+                ] }),
+                /* @__PURE__ */ jsx10(
+                  "input",
+                  {
+                    type: "text",
+                    value: fillValues[v.key] ?? "",
+                    placeholder: v.placeholder,
+                    onChange: (e) => setFillValues((prev) => ({ ...prev, [v.key]: e.target.value })),
+                    style: S2.input
+                  }
+                )
+              ] }, v.key)) }),
+              /* @__PURE__ */ jsxs10("div", { style: { padding: "10px 11px", borderRadius: "9px", background: "var(--draw-surface-frame, var(--muted))", fontSize: "12px", lineHeight: 1.5 }, children: [
+                /* @__PURE__ */ jsx10("div", { style: { fontSize: "10px", fontWeight: 600, color: "var(--draw-text-muted, var(--muted-foreground))", marginBottom: "4px" }, children: "\u6700\u7EC8\u63D0\u793A\u8BCD\u9884\u89C8" }),
+                /* @__PURE__ */ jsx10("div", { children: liveFillPreview })
+              ] }),
+              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setFillTarget(null), style: S2.btnSecondary, children: "\u53D6\u6D88" }),
+                /* @__PURE__ */ jsx10("button", { type: "button", disabled: saving, onClick: () => void handleConfirmFill(), style: S2.btnPrimary, children: saving ? "\u521B\u5EFA\u4E2D\u2026" : "\u521B\u5EFA\u753B\u5BA4\u5E76\u586B\u5165" })
+              ] })
+            ]
+          }
+        )
+      }
+    ) : null,
+    /* @__PURE__ */ jsx10("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "14px" }, children: templates.map((rawTpl) => {
+      const tpl = rawTpl;
+      const prompt = getTemplatePrompt(tpl);
+      const desc = getTemplateDescription(tpl);
+      const ratio = getTemplateRatio(tpl);
+      const resolution = getTemplateResolution(tpl);
+      const vars = extractVariables(tpl);
+      const skillIds = Array.isArray(tpl.skillIds) ? tpl.skillIds : [];
+      const isConfirmDelete = confirmDeleteId === tpl.id;
+      return /* @__PURE__ */ jsxs10(
+        "div",
+        {
+          style: {
+            background: "var(--draw-surface-card, var(--card))",
+            border: "1px solid var(--draw-border-subtle, var(--border))",
+            borderRadius: "12px",
+            overflow: "hidden",
+            display: "flex",
+            flexDirection: "column"
+          },
+          children: [
+            /* @__PURE__ */ jsx10(
+              "div",
+              {
+                style: {
+                  height: "104px",
+                  background: "var(--draw-surface-frame, var(--muted))",
+                  padding: "12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
+                  position: "relative",
+                  overflow: "hidden"
+                },
+                children: tpl.previewImageUrl ? /* @__PURE__ */ jsx10("img", { src: tpl.previewImageUrl, alt: tpl.name, style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" } }) : /* @__PURE__ */ jsxs10(Fragment6, { children: [
+                  /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }, children: [
+                    /* @__PURE__ */ jsx10("span", { style: { height: "20px", padding: "0 7px", borderRadius: "9999px", background: "var(--draw-surface-raised, var(--card))", border: "1px solid var(--draw-border-subtle, var(--border))", fontSize: "10px", fontWeight: 500, display: "inline-flex", alignItems: "center" }, children: tpl.category || "\u901A\u7528" }),
+                    /* @__PURE__ */ jsxs10("span", { style: { fontSize: "11px", fontVariantNumeric: "tabular-nums", color: "var(--draw-text-muted, var(--muted-foreground))", fontWeight: 500 }, children: [
+                      ratio,
+                      " \xB7 ",
+                      resolution
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ jsx10("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }, children: prompt })
+                ] })
+              }
+            ),
+            /* @__PURE__ */ jsxs10("div", { style: { padding: "12px", display: "flex", flexDirection: "column", gap: "8px", flex: 1 }, children: [
+              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }, children: [
+                /* @__PURE__ */ jsx10("div", { style: { fontSize: "13px", fontWeight: 600 }, children: tpl.name }),
+                /* @__PURE__ */ jsxs10("span", { style: { ...S2.skillChip, borderRadius: "9999px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }, children: [
+                  "$\u6280\u80FD ",
+                  skillIds.length
+                ] })
+              ] }),
+              desc ? /* @__PURE__ */ jsx10("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45 }, children: desc }) : null,
+              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
+                skillIds.map((sid) => /* @__PURE__ */ jsxs10("span", { style: S2.skillChip, children: [
+                  "$",
+                  skillById[sid]?.name ?? sid
+                ] }, sid)),
+                vars.length > 0 ? /* @__PURE__ */ jsxs10("span", { style: { height: "20px", padding: "0 6px", borderRadius: "6px", background: "var(--draw-surface-control, rgba(128,128,128,0.1))", color: "var(--draw-text-muted, var(--muted-foreground))", fontSize: "10px", fontVariantNumeric: "tabular-nums", display: "inline-flex", alignItems: "center" }, children: [
+                  vars.length,
+                  " \u4E2A\u53D8\u91CF\u69FD"
+                ] }) : null
+              ] }),
+              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "auto", paddingTop: "6px" }, children: [
+                /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => handleTriggerUse(tpl), style: { ...S2.btnPrimary, height: "28px", padding: "0 12px", borderRadius: "8px" }, children: "\u4F7F\u7528\u6A21\u677F" }),
+                isConfirmDelete ? /* @__PURE__ */ jsxs10("div", { style: { display: "flex", gap: "4px" }, children: [
+                  /* @__PURE__ */ jsx10(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: () => {
+                        setConfirmDeleteId(null);
+                        void onDeleteTemplate(tpl.id);
+                      },
+                      style: { ...S2.btnGhost, background: "rgba(245, 24, 24, 0.14)", color: "var(--draw-status-danger, #dc2626)", fontWeight: 500 },
+                      children: "\u786E\u8BA4\u5220\u9664"
+                    }
+                  ),
+                  /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: S2.btnGhost, children: "\u53D6\u6D88" })
+                ] }) : /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setConfirmDeleteId(tpl.id), style: S2.btnGhost, children: "\u5220\u9664" })
+              ] })
+            ] })
+          ]
+        },
+        tpl.id
+      );
+    }) })
+  ] });
+}
+
+// plugins/draw/src/components/DrawRoot.tsx
+import { jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
+var readFileAsDataUrl2 = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result ?? ""));
+  reader.onerror = () => reject(reader.error ?? new Error("Failed to read image file"));
+  reader.readAsDataURL(file);
+});
+var sanitizeFilename = (raw) => (raw || "artwork").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\s+/g, "-").slice(0, 64);
+var extensionForMime = (mime) => mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : mime === "image/svg+xml" ? "svg" : "png";
+var makeFallbackRecord = () => {
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    id: "rec_local_empty",
+    title: "\u65B0\u753B\u5BA4",
+    origin: "studio",
+    callerConversationId: null,
+    createdAt: now,
+    updatedAt: now,
+    params: { ...DEFAULT_COMPOSER_PARAMS },
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [],
+    canvasFilter: "all",
+    messages: [],
+    annotationDraft: null
+  };
+};
+var CTX_MENU_STYLE = {
+  position: "fixed",
+  width: "214px",
+  background: "var(--draw-surface-popover, var(--popover, #ffffff))",
+  border: "1px solid var(--draw-border-subtle, var(--border))",
+  borderRadius: "12px",
+  boxShadow: "var(--draw-shadow-popover, 0 14px 36px rgba(13,18,28,0.18))",
+  padding: "5px",
+  zIndex: 120,
+  display: "flex",
+  flexDirection: "column",
+  gap: "2px"
+};
+var CTX_ITEM_STYLE = {
+  height: "30px",
+  padding: "0 9px",
+  border: "none",
+  borderRadius: "7px",
+  background: "transparent",
+  color: "var(--draw-text-strong, var(--foreground))",
+  fontSize: "12px",
+  textAlign: "left",
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center"
+};
+var NAV_BTN_BASE = {
+  height: "28px",
+  padding: "0 10px",
+  border: "none",
+  borderRadius: "9px",
+  fontSize: "12px",
+  fontWeight: 500,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "5px"
+};
+function DrawRoot({ ctx, initialTab = "studio" }) {
+  const [activeTab, setActiveTab] = useState10(initialTab);
+  const [loading, setLoading] = useState10(true);
+  const [busy, setBusy] = useState10(false);
+  const [config, setConfig] = useState10(
+    () => normalizeDrawConfig(DEFAULT_DRAW_CONFIG)
+  );
+  const [records, setRecords] = useState10([]);
+  const [activeRecordId, setActiveRecordId] = useState10(null);
+  const [gallery, setGallery] = useState10([]);
+  const [templates, setTemplates] = useState10([]);
+  const [skills, setSkills] = useState10([]);
+  const [blobUrls, setBlobUrls] = useState10({});
+  const [pendingAttachments, setPendingAttachments] = useState10([]);
+  const [draftSkillIds, setDraftSkillIds] = useState10([]);
+  const [composerText, setComposerText] = useState10("");
+  const [focusImageId, setFocusImageId] = useState10(null);
+  const [focusTrigger, setFocusTrigger] = useState10(0);
+  const [annotatingImageId, setAnnotatingImageId] = useState10(null);
+  const [contextMenu, setContextMenu] = useState10(null);
+  const [toast, setToast] = useState10(null);
+  const toastTimerRef = useRef6(null);
+  const saveTimerRef = useRef6(null);
+  const pendingSnapshotRef = useRef6(null);
+  const showToast = useCallback4((text, kind = "info") => {
+    setToast({ text, kind });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
+  const invokeWorker = useCallback4(
+    async (handler, input) => ctx.worker.invoke(handler, input ?? {}),
+    [ctx]
+  );
+  const mergeGalleryItems = useCallback4((incoming) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    setGallery((prev) => {
+      const byId = /* @__PURE__ */ new Map();
+      for (const item of incoming) if (item?.id) byId.set(item.id, item);
+      for (const item of prev) if (item?.id && !byId.has(item.id)) byId.set(item.id, item);
+      return Array.from(byId.values()).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    });
+    setBlobUrls((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const item of incoming) {
+        const url = item.dataUrl || item.thumbDataUrl || item.thumbUrl || item.imageUrl;
+        if (item.blobId && url && next[item.blobId] !== url) {
+          next[item.blobId] = url;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+  const loadBootstrap = useCallback4(async () => {
+    setLoading(true);
+    try {
+      const data = await invokeWorker("draw.bootstrap", {}) ?? {};
+      if (data.config) setConfig(normalizeDrawConfig(data.config));
+      const recs = Array.isArray(data.records) ? data.records : [];
+      setRecords(recs);
+      setActiveRecordId((prev) => prev && recs.some((r) => r.id === prev) ? prev : recs[0]?.id ?? null);
+      const rawGallery = data.gallery;
+      const flatGallery = Array.isArray(rawGallery) ? rawGallery : [
+        ...Array.isArray(rawGallery?.outputs) ? rawGallery.outputs : [],
+        ...Array.isArray(rawGallery?.assets) ? rawGallery.assets : []
+      ];
+      setGallery(flatGallery);
+      const urlMap = {};
+      for (const item of flatGallery) {
+        const url = item.dataUrl || item.thumbDataUrl || item.thumbUrl || item.imageUrl;
+        if (item.blobId && url) urlMap[item.blobId] = url;
+      }
+      setBlobUrls(urlMap);
+      if (Array.isArray(data.templates)) setTemplates(data.templates);
+      if (Array.isArray(data.skills)) setSkills(data.skills);
+    } catch (err) {
+      showToast(`\u521D\u59CB\u5316\u7ED8\u56FE\u5DE5\u4F5C\u53F0\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [invokeWorker, showToast]);
+  useEffect6(() => {
+    void loadBootstrap();
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, [loadBootstrap]);
+  useEffect6(() => {
+    if (!contextMenu) return;
+    const onDown = () => setContextMenu(null);
+    const onKey = (e) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("click", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+  useEffect6(() => {
+    if (activeTab === "records") {
+      void invokeWorker("draw.records.list", {}).then((res) => {
+        if (Array.isArray(res?.records)) setRecords(res.records);
+      }).catch(() => {
+      });
+    } else if (activeTab === "gallery") {
+      void invokeWorker("draw.gallery.list", {}).then((res) => {
+        if (Array.isArray(res?.items)) mergeGalleryItems(res.items);
+      }).catch(() => {
+      });
+    }
+  }, [activeTab, invokeWorker, mergeGalleryItems]);
+  const flushPendingSnapshot = useCallback4(async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSnapshotRef.current;
+    if (!pending) return;
+    pendingSnapshotRef.current = null;
+    try {
+      await invokeWorker("draw.records.saveSnapshot", { recordId: pending.recordId, patch: pending.patch });
+    } catch {
+    }
+  }, [invokeWorker]);
+  const scheduleSnapshotSave = useCallback4(
+    (recordId, patch) => {
+      if (pendingSnapshotRef.current && pendingSnapshotRef.current.recordId !== recordId) {
+        void flushPendingSnapshot();
+      }
+      pendingSnapshotRef.current = {
+        recordId,
+        patch: { ...pendingSnapshotRef.current?.patch ?? {}, ...patch }
+      };
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => void flushPendingSnapshot(), Math.max(500, Number(config.autoSaveSnapshotMs) || 1500));
+    },
+    [config.autoSaveSnapshotMs, flushPendingSnapshot]
+  );
+  const imageMap = useMemo9(() => {
+    const map = {};
+    for (const item of gallery) map[item.id] = item;
+    return map;
+  }, [gallery]);
+  const activeRecord = useMemo9(
+    () => (activeRecordId ? records.find((r) => r.id === activeRecordId) : null) ?? records[0] ?? makeFallbackRecord(),
+    [records, activeRecordId]
+  );
+  const resolveImageUrl = useCallback4(
+    (itemOrBlobId) => {
+      if (typeof itemOrBlobId === "string") {
+        const byImg = imageMap[itemOrBlobId];
+        return byImg ? byImg.dataUrl || byImg.thumbDataUrl || byImg.thumbUrl || byImg.imageUrl || blobUrls[byImg.blobId] || "" : blobUrls[itemOrBlobId] || "";
+      }
+      const item = itemOrBlobId;
+      return item.dataUrl || item.thumbDataUrl || item.thumbUrl || item.imageUrl || blobUrls[item.blobId] || "";
+    },
+    [imageMap, blobUrls]
+  );
+  const upsertRecord = useCallback4((rec) => {
+    setRecords((prev) => prev.some((r) => r.id === rec.id) ? prev.map((r) => r.id === rec.id ? rec : r) : [rec, ...prev]);
+    setActiveRecordId(rec.id);
+  }, []);
+  const handleCreateRecord = useCallback4(
+    async (overrides) => {
+      await flushPendingSnapshot();
+      try {
+        const res = await invokeWorker("draw.records.create", {
+          title: overrides?.title || `\u65B0\u753B\u5BA4 ${records.length + 1}`,
+          params: overrides?.params ?? {
+            ...DEFAULT_COMPOSER_PARAMS,
+            profileId: config.defaultGenerateProfileId,
+            modelId: config.defaultGenerateModelId
+          }
+        });
+        if (res?.record) {
+          setRecords((prev) => [res.record, ...prev]);
+          setActiveRecordId(res.record.id);
+          setActiveTab("studio");
+          setAnnotatingImageId(null);
+          setPendingAttachments([]);
+          setComposerText("");
+          showToast(`\u5DF2\u521B\u5EFA\u753B\u5BA4\u300C${res.record.title}\u300D`);
+          return res.record;
+        }
+      } catch (err) {
+        showToast(`\u65B0\u5EFA\u753B\u5BA4\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+      return null;
+    },
+    [config.defaultGenerateModelId, config.defaultGenerateProfileId, flushPendingSnapshot, invokeWorker, records.length, showToast]
+  );
+  useEffect6(() => {
+    if (typeof window === "undefined") return;
+    const onCommand = (ev) => {
+      const detail = ev.detail;
+      if (detail?.type === "open") setActiveTab("studio");
+      else if (detail?.type === "new-record") void handleCreateRecord();
+    };
+    const onConfigUpdated = (ev) => {
+      const detail = ev.detail;
+      if (detail) setConfig(normalizeDrawConfig(detail));
+    };
+    const onFocus = () => {
+      void invokeWorker("draw.records.list", {}).then((res) => {
+        if (Array.isArray(res?.records)) setRecords(res.records);
+      }).catch(() => {
+      });
+    };
+    window.addEventListener("dimo-draw:command", onCommand);
+    window.addEventListener("dimo-draw:config-updated", onConfigUpdated);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("dimo-draw:command", onCommand);
+      window.removeEventListener("dimo-draw:config-updated", onConfigUpdated);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [handleCreateRecord, invokeWorker]);
+  const handleOpenRecord = useCallback4(
+    async (recordId, focusId) => {
+      await flushPendingSnapshot();
+      setActiveRecordId(recordId);
+      setActiveTab("studio");
+      setAnnotatingImageId(null);
+      if (focusId) {
+        setFocusImageId(focusId);
+        setFocusTrigger((n) => n + 1);
+      }
+      try {
+        const res = await invokeWorker("draw.records.get", { recordId });
+        if (res?.record) setRecords((prev) => prev.map((r) => r.id === res.record.id ? res.record : r));
+        if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
+      } catch {
+      }
+    },
+    [flushPendingSnapshot, invokeWorker, mergeGalleryItems]
+  );
+  const handleRenameRecord = useCallback4(
+    async (recordId, title) => {
+      const clean = title.trim();
+      if (!clean) return;
+      setRecords((prev) => prev.map((r) => r.id === recordId ? { ...r, title: clean } : r));
+      try {
+        const res = await invokeWorker("draw.records.rename", { recordId, title: clean });
+        if (res?.record) setRecords((prev) => prev.map((r) => r.id === recordId ? res.record : r));
+      } catch (err) {
+        showToast(`\u91CD\u547D\u540D\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [invokeWorker, showToast]
+  );
+  const handleDeleteRecord = useCallback4(
+    async (recordId) => {
+      try {
+        await invokeWorker("draw.records.delete", { recordId });
+        setRecords((prev) => {
+          const next = prev.filter((r) => r.id !== recordId);
+          if (activeRecordId === recordId) setActiveRecordId(next[0]?.id ?? null);
+          return next;
+        });
+        showToast("\u5DF2\u5220\u9664\u7ED8\u753B\u8BB0\u5F55");
+      } catch (err) {
+        showToast(`\u5220\u9664\u8BB0\u5F55\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [activeRecordId, invokeWorker, showToast]
+  );
+  const handleSnapshotChange = useCallback4(
+    (patch) => {
+      const targetId = activeRecord.id;
+      if (!targetId || targetId === "rec_local_empty") return;
+      setRecords((prev) => prev.map((r) => r.id !== targetId ? r : {
+        ...r,
+        ...patch,
+        params: patch.params ? { ...r.params, ...patch.params } : r.params,
+        viewport: patch.viewport ? { ...r.viewport, ...patch.viewport } : r.viewport,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      }));
+      scheduleSnapshotSave(targetId, patch);
+    },
+    [activeRecord.id, scheduleSnapshotSave]
+  );
+  const handleUpdateParams = useCallback4(
+    (patch) => handleSnapshotChange({ params: { ...activeRecord.params, ...patch } }),
+    [activeRecord.params, handleSnapshotChange]
+  );
+  const handleUploadAsset = useCallback4(async (file) => {
+    const dataUrl = await readFileAsDataUrl2(file);
+    const title = file.name.replace(/\.[^.]+$/, "") || "\u5BFC\u5165\u7D20\u6750";
+    const res = await invokeWorker("draw.gallery.addAsset", {
+      dataUrl,
+      mimeType: file.type || "image/png",
+      title,
+      tags: ["\u672C\u5730\u5BFC\u5165"]
+    });
+    if (res?.item) {
+      mergeGalleryItems([res.item]);
+      showToast(`\u5DF2\u5BFC\u5165\u7D20\u6750\u300C${res.item.title}\u300D`);
+    }
+  }, [invokeWorker, mergeGalleryItems, showToast]);
+  const handleToggleStar = useCallback4(async (imageId) => {
+    try {
+      const res = await invokeWorker("draw.gallery.toggleStar", { imageId });
+      if (res?.item) mergeGalleryItems([res.item]);
+    } catch (err) {
+      showToast(`\u6536\u85CF\u64CD\u4F5C\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }, [invokeWorker, mergeGalleryItems, showToast]);
+  const handleDeleteGalleryItem = useCallback4(async (imageId) => {
+    try {
+      await invokeWorker("draw.gallery.delete", { id: imageId });
+      setGallery((prev) => prev.filter((g) => g.id !== imageId));
+      showToast("\u5DF2\u5220\u9664\u56FE\u7247");
+    } catch (err) {
+      showToast(`\u5220\u9664\u56FE\u7247\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }, [invokeWorker, showToast]);
+  const handleExportImages = useCallback4(async (imageIds) => {
+    if (imageIds.length === 0) return;
+    const baseDir = (config.defaultExportDir || "assets/images").replace(/[\\/]+$/, "");
+    const exported = [];
+    for (const id of imageIds) {
+      const item = imageMap[id];
+      if (!item) continue;
+      const destPath = `${baseDir}/${sanitizeFilename(item.title)}-${item.id.slice(-6)}.${extensionForMime(item.mimeType)}`;
+      try {
+        const res = await invokeWorker("draw.gallery.export", { imageId: id, destPath });
+        if (res?.exportedPath) exported.push(res.exportedPath);
+      } catch (err) {
+        showToast(`\u5BFC\u51FA\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    }
+    if (exported.length === 1) showToast(`\u5DF2\u5BFC\u51FA\u81F3 ${exported[0]}`);
+    else if (exported.length > 1) showToast(`\u5DF2\u5BFC\u51FA ${exported.length} \u5F20\u56FE\u50CF\u81F3 ${baseDir}/`);
+  }, [config.defaultExportDir, imageMap, invokeWorker, showToast]);
+  const handleSend = useCallback4(
+    async ({ text, batchLines }) => {
+      const trimmed = text.trim();
+      const validBatch = (batchLines ?? []).map((l) => l.trim()).filter(Boolean);
+      if (!trimmed && validBatch.length === 0) return;
+      await flushPendingSnapshot();
+      setBusy(true);
+      try {
+        const recordId = activeRecord.id !== "rec_local_empty" ? activeRecord.id : void 0;
+        const wireAttachments = pendingAttachments.map(({ kind, imageId, blobId, dataUrl, mimeType, label }) => ({
+          kind,
+          imageId,
+          blobId,
+          dataUrl,
+          mimeType,
+          label
+        }));
+        if (validBatch.length > 0) {
+          const res2 = await invokeWorker("draw.batch", {
+            recordId,
+            items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: draftSkillIds })),
+            params: activeRecord.params,
+            mode: pendingAttachments.length > 0 ? "edit" : "generate"
+          });
+          if (res2?.record) upsertRecord(res2.record);
+          if (res2?.imageMap) mergeGalleryItems(Object.values(res2.imageMap));
+          if (res2?.newImages?.length) {
+            mergeGalleryItems(res2.newImages);
+            setFocusImageId(res2.newImages[0].id);
+            setFocusTrigger((n) => n + 1);
+          }
+          setComposerText("");
+          setPendingAttachments([]);
+          showToast(`\u6279\u91CF\u4EFB\u52A1\u5B8C\u6210\uFF1A${res2?.completed ?? 0}/${res2?.total ?? validBatch.length} \u6210\u529F`);
+          return;
+        }
+        const annoAtt = pendingAttachments.find((a) => a.kind === "annotation" || a.annotations && a.annotations.length > 0);
+        const mode = annoAtt ? "inpaint" : pendingAttachments.length > 0 ? "edit" : "generate";
+        const res = await invokeWorker("draw.generate", {
+          recordId,
+          prompt: trimmed,
+          params: activeRecord.params,
+          attachments: wireAttachments,
+          skillIds: draftSkillIds,
+          mode,
+          annotations: annoAtt?.annotations ?? [],
+          maskDataUrl: annoAtt?.maskDataUrl,
+          annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl,
+          parentImageId: annoAtt?.imageId ?? pendingAttachments[0]?.imageId
+        });
+        if (res?.record) upsertRecord(res.record);
+        if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
+        if (res?.newImages?.length) {
+          mergeGalleryItems(res.newImages);
+          setFocusImageId(res.newImages[0].id);
+          setFocusTrigger((n) => n + 1);
+        }
+        setComposerText("");
+        setPendingAttachments([]);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, "error");
+        if (msg.includes("\u6A21\u578B API") || msg.includes("\u670D\u52A1\u5546")) setActiveTab("settings");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, upsertRecord]
+  );
+  const handleSendAnnotations = useCallback4(
+    (payload) => {
+      const att = {
+        id: `anno_${Date.now().toString(36)}`,
+        kind: "annotation",
+        imageId: payload.sourceImageId,
+        label: `${payload.sourceTitle} \xB7 ${payload.annotations.length} \u5904\u6807\u6CE8`,
+        previewUrl: payload.annotatedPreviewDataUrl,
+        maskDataUrl: payload.maskDataUrl,
+        annotatedPreviewDataUrl: payload.annotatedPreviewDataUrl,
+        annotations: payload.annotations
+      };
+      setPendingAttachments((prev) => [...prev.filter((p) => p.kind !== "annotation"), att]);
+      setAnnotatingImageId(null);
+      if (!composerText.trim()) {
+        const summary = payload.annotations.map((a) => `#${a.index} ${a.note}`.trim()).filter(Boolean).join("\uFF1B");
+        if (summary) setComposerText(`\u6309\u6807\u6CE8\u4FEE\u6539\uFF1A${summary}`);
+      }
+      showToast(`\u5DF2\u5C06 ${payload.annotations.length} \u5904\u6807\u6CE8\u88C5\u5165\u9644\u4EF6 Drawer`);
+    },
+    [composerText, showToast]
+  );
+  const handleBatchCanvasAction = useCallback4(
+    async (action, imageIds) => {
+      if (imageIds.length === 0) return;
+      if (action === "export") {
+        await handleExportImages(imageIds);
+        return;
+      }
+      if (action === "batch-edit") {
+        const additions = imageIds.map((id) => imageMap[id]).filter((item) => Boolean(item)).map((item) => ({
+          id: `batchref_${item.id}`,
+          kind: "batch-ref",
+          imageId: item.id,
+          blobId: item.blobId,
+          label: item.title,
+          previewUrl: resolveImageUrl(item)
+        }));
+        setPendingAttachments((prev) => {
+          const existing = new Set(prev.map((p) => p.imageId));
+          return [...prev, ...additions.filter((a) => !existing.has(a.imageId))];
+        });
+        showToast(`\u5DF2\u5C06 ${additions.length} \u5F20\u753B\u5E03\u56FE\u50CF\u88C5\u5165\u9644\u4EF6 Drawer`);
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await invokeWorker("draw.batch", {
+          recordId: activeRecord.id !== "rec_local_empty" ? activeRecord.id : void 0,
+          mode: "upscale",
+          params: {
+            ...activeRecord.params,
+            resolution: "4K",
+            profileId: config.defaultUpscaleProfileId || activeRecord.params.profileId,
+            modelId: config.defaultUpscaleModelId || activeRecord.params.modelId
+          },
+          items: imageIds.map((id) => ({ prompt: "4K \u9AD8\u6E05\u653E\u5927\uFF0C\u4FDD\u7559\u539F\u56FE\u6784\u56FE\u3001\u4E3B\u4F53\u4E0E\u7EC6\u8282\u4E00\u81F4\u6027", attachments: [{ imageId: id }] }))
+        });
+        if (res?.record) upsertRecord(res.record);
+        if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
+        if (res?.newImages) mergeGalleryItems(res.newImages);
+        showToast(`\u5DF2\u5B8C\u6210 ${imageIds.length} \u5F20\u56FE\u50CF 4K \u653E\u5927`);
+      } catch (err) {
+        showToast(`4K \u653E\u5927\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeRecord.id, activeRecord.params, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, handleExportImages, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
+  );
+  const handleReferenceAsset = useCallback4(
+    (item) => {
+      const att = {
+        id: `asset_${item.id}`,
+        kind: "asset",
+        imageId: item.id,
+        blobId: item.blobId,
+        label: item.title,
+        previewUrl: resolveImageUrl(item)
+      };
+      setPendingAttachments((prev) => prev.some((p) => p.imageId === item.id) ? prev : [...prev, att]);
+      setActiveTab("studio");
+      showToast(`\u5DF2\u5F15\u7528\u7D20\u6750\u300C${item.title}\u300D\u5230\u9644\u4EF6 Drawer`);
+    },
+    [resolveImageUrl, showToast]
+  );
+  const handleOpenContextMenu = useCallback4((e, imageId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 212));
+    setContextMenu({ x, y, imageId });
+  }, []);
+  const handleCtxAction = async (kind) => {
+    if (!contextMenu) return;
+    const { imageId } = contextMenu;
+    const item = imageMap[imageId];
+    setContextMenu(null);
+    if (!item) return;
+    if (kind === "record") {
+      void handleOpenRecord(item.provenance?.recordId || activeRecord.id, item.id);
+      showToast("\u5DF2\u8FD8\u539F\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55\u5E76\u5B9A\u4F4D\u753B\u5E03\u56FE\u50CF");
+    } else if (kind === "annotate") {
+      setActiveRecordId(item.provenance?.recordId || activeRecord.id);
+      setActiveTab("studio");
+      setAnnotatingImageId(item.id);
+    } else if (kind === "promote") {
+      try {
+        const res = await invokeWorker("draw.gallery.promote", { outputId: imageId });
+        if (res?.item) {
+          mergeGalleryItems([res.item]);
+          showToast(`\u5DF2\u8F6C\u5B58\u300C${res.item.title}\u300D\u81F3\u7D20\u6750\u5E93`);
+        }
+      } catch (err) {
+        showToast(`\u8F6C\u5B58\u7D20\u6750\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    } else if (kind === "reuse") {
+      const prov = item.provenance;
+      if (!prov) {
+        showToast("\u8BE5\u56FE\u50CF\u65E0\u5173\u8054\u63D0\u793A\u8BCD\u5143\u6570\u636E");
+        return;
+      }
+      setComposerText(prov.prompt || "");
+      setDraftSkillIds(Array.isArray(prov.skillIds) ? [...prov.skillIds] : []);
+      handleUpdateParams({
+        profileId: prov.profileId || activeRecord.params.profileId,
+        modelId: prov.modelId || activeRecord.params.modelId,
+        ratio: item.ratio || activeRecord.params.ratio,
+        resolution: prov.resolution || activeRecord.params.resolution,
+        seed: prov.seed ?? null
+      });
+      setActiveTab("studio");
+      showToast("\u5DF2\u590D\u7528\u63D0\u793A\u8BCD\u3001\u6280\u80FD\u4E0E\u751F\u56FE\u53C2\u6570");
+    } else if (kind === "export") {
+      void handleExportImages([imageId]);
+    }
+  };
+  const navItems = [
+    { id: "studio", label: "\u753B\u5BA4" },
+    { id: "records", label: "\u7ED8\u753B\u8BB0\u5F55", count: records.length },
+    { id: "gallery", label: "\u56FE\u7247\u5E93", count: gallery.length },
+    { id: "templates", label: "\u6A21\u677F\u5E93", count: templates.length },
+    { id: "skills", label: "\u6280\u80FD\u5E93", count: skills.length }
+  ];
+  return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-root", style: { width: "100%", height: "100%", minHeight: 0, display: "flex", flexDirection: "column", position: "relative", overflow: "hidden" }, children: [
+    /* @__PURE__ */ jsxs11("header", { style: { height: "42px", padding: "0 14px", background: "var(--draw-surface-frame, var(--surface-topbar, #f4f4f4))", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexShrink: 0 }, children: [
+      /* @__PURE__ */ jsx11("nav", { "aria-label": "AI \u7ED8\u56FE\u6A21\u5757\u5BFC\u822A", style: { display: "flex", alignItems: "center", gap: "3px" }, children: navItems.map((item) => {
+        const active = activeTab === item.id;
+        return /* @__PURE__ */ jsxs11(
+          "button",
+          {
+            type: "button",
+            onClick: () => setActiveTab(item.id),
+            style: {
+              ...NAV_BTN_BASE,
+              background: active ? "var(--draw-ink-primary, var(--primary, #1B1B1B))" : "transparent",
+              color: active ? "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))" : "var(--draw-text-muted, var(--muted-foreground))"
+            },
+            children: [
+              /* @__PURE__ */ jsx11("span", { children: item.label }),
+              item.count !== void 0 ? /* @__PURE__ */ jsx11("span", { style: { fontSize: "10px", opacity: active ? 0.78 : 0.65, fontVariantNumeric: "tabular-nums" }, children: item.count }) : null
+            ]
+          },
+          item.id
+        );
+      }) }),
+      /* @__PURE__ */ jsxs11(
+        "button",
+        {
+          type: "button",
+          onClick: () => setActiveTab((prev) => prev === "settings" ? "studio" : "settings"),
+          style: {
+            ...NAV_BTN_BASE,
+            border: "1px solid var(--draw-border-subtle, var(--border))",
+            background: activeTab === "settings" ? "var(--draw-ink-primary, var(--primary, #1B1B1B))" : "var(--draw-surface-raised, var(--card))",
+            color: activeTab === "settings" ? "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))" : "var(--draw-text-strong, var(--foreground))"
+          },
+          children: [
+            /* @__PURE__ */ jsxs11("svg", { width: "13", height: "13", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinecap: "round", strokeLinejoin: "round", children: [
+              /* @__PURE__ */ jsx11("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
+              /* @__PURE__ */ jsx11("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
+              /* @__PURE__ */ jsx11("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
+              /* @__PURE__ */ jsx11("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
+              /* @__PURE__ */ jsx11("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
+              /* @__PURE__ */ jsx11("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
+              /* @__PURE__ */ jsx11("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
+              /* @__PURE__ */ jsx11("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
+              /* @__PURE__ */ jsx11("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
+            ] }),
+            "\u6A21\u578B\u8BBE\u7F6E"
+          ]
+        }
+      )
+    ] }),
+    /* @__PURE__ */ jsx11("div", { style: { flex: 1, minHeight: 0, display: "flex", overflow: "hidden", position: "relative" }, children: loading ? /* @__PURE__ */ jsx11("div", { style: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u6B63\u5728\u52A0\u8F7D AI \u7ED8\u56FE\u5DE5\u4F5C\u53F0\u2026" }) : activeTab === "studio" ? /* @__PURE__ */ jsx11(
+      StudioView,
+      {
+        record: activeRecord,
+        config,
+        gallery,
+        skills,
+        pendingAttachments,
+        draftSkillIds,
+        composerText,
+        isGenerating: busy,
+        focusImageId,
+        focusTrigger,
+        annotatingImageId,
+        resolveImageUrl,
+        onRenameRecord: (title) => void handleRenameRecord(activeRecord.id, title),
+        onCreateRecord: () => void handleCreateRecord(),
+        onOpenRecords: () => setActiveTab("records"),
+        onOpenSkills: () => setActiveTab("skills"),
+        onOpenSettings: () => setActiveTab("settings"),
+        onUpdateParams: handleUpdateParams,
+        onSnapshotChange: handleSnapshotChange,
+        onComposerTextChange: setComposerText,
+        onToggleDraftSkill: (sid) => setDraftSkillIds((prev) => prev.includes(sid) ? prev.filter((id) => id !== sid) : [...prev, sid]),
+        onAddAttachment: (att) => setPendingAttachments((prev) => [...prev, att]),
+        onRemoveAttachment: (id) => setPendingAttachments((prev) => prev.filter((p) => p.id !== id)),
+        onClearAttachments: () => setPendingAttachments([]),
+        onSend: (payload) => void handleSend(payload),
+        onOpenAnnotator: setAnnotatingImageId,
+        onSendAnnotations: handleSendAnnotations,
+        onToggleStar: (id) => void handleToggleStar(id),
+        onOpenContextMenu: handleOpenContextMenu,
+        onReuseMessageParams: (params) => {
+          handleUpdateParams(params);
+          showToast("\u5DF2\u590D\u7528\u8BE5\u8F6E\u751F\u56FE\u53C2\u6570");
+        },
+        onBatchCanvasAction: (action, imageIds) => void handleBatchCanvasAction(action, imageIds)
+      }
+    ) : activeTab === "records" ? /* @__PURE__ */ jsx11(
+      RecordsView,
+      {
+        records,
+        activeRecordId: activeRecord.id,
+        imageMap,
+        onOpenRecord: (id) => void handleOpenRecord(id),
+        onCreateRecord: () => void handleCreateRecord(),
+        onRenameRecord: handleRenameRecord,
+        onDeleteRecord: handleDeleteRecord
+      }
+    ) : activeTab === "gallery" ? /* @__PURE__ */ jsx11(
+      GalleryView,
+      {
+        items: gallery,
+        records,
+        onUploadAsset: handleUploadAsset,
+        onToggleStar: handleToggleStar,
+        onReferenceAsset: handleReferenceAsset,
+        onOpenContextMenu: handleOpenContextMenu,
+        onOpenRecordForImage: (id) => {
+          const item = imageMap[id];
+          if (item?.provenance?.recordId) void handleOpenRecord(item.provenance.recordId, id);
+        },
+        onDeleteItem: handleDeleteGalleryItem
+      }
+    ) : activeTab === "templates" ? /* @__PURE__ */ jsx11(
+      TemplatesView,
+      {
+        templates,
+        skills,
+        activeRecord,
+        onUseTemplate: async ({ template, prompt }) => {
+          const tplParams = {
+            ...DEFAULT_COMPOSER_PARAMS,
+            ...template.defaultParams ?? {},
+            profileId: template.defaultParams?.profileId || config.defaultGenerateProfileId,
+            modelId: template.defaultParams?.modelId || config.defaultGenerateModelId
+          };
+          const created = await handleCreateRecord({
+            title: template.name,
+            params: tplParams
+          });
+          if (created) {
+            setDraftSkillIds(Array.isArray(template.skillIds) ? [...template.skillIds] : []);
+            setComposerText(prompt);
+            showToast(`\u5DF2\u57FA\u4E8E\u6A21\u677F\u300C${template.name}\u300D\u521B\u5EFA\u65B0\u753B\u5BA4`);
+          }
+        },
+        onSaveTemplate: async (tpl) => {
+          const res = await invokeWorker("draw.templates.save", { template: tpl });
+          if (res?.template) {
+            setTemplates((prev) => [res.template, ...prev.filter((t) => t.id !== res.template.id)]);
+            showToast(`\u5DF2\u4FDD\u5B58\u6A21\u677F\u300C${res.template.name}\u300D`);
+          }
+        },
+        onDeleteTemplate: async (id) => {
+          await invokeWorker("draw.templates.delete", { id });
+          setTemplates((prev) => prev.filter((t) => t.id !== id));
+          showToast("\u5DF2\u5220\u9664\u6A21\u677F");
+        }
+      }
+    ) : activeTab === "skills" ? /* @__PURE__ */ jsx11(
+      SkillsView,
+      {
+        skills,
+        activeDraftSkillIds: draftSkillIds,
+        onSaveSkill: async (skill) => {
+          const res = await invokeWorker("draw.skills.save", { skill });
+          if (res?.skill) {
+            setSkills((prev) => [res.skill, ...prev.filter((s) => s.id !== res.skill.id)]);
+            showToast(`\u5DF2\u4FDD\u5B58\u79C1\u57DF\u6280\u80FD\u300C$${res.skill.name}\u300D`);
+          }
+        },
+        onDeleteSkill: async (id) => {
+          await invokeWorker("draw.skills.delete", { id });
+          setSkills((prev) => prev.filter((s) => s.id !== id));
+          setDraftSkillIds((prev) => prev.filter((x) => x !== id));
+          showToast("\u5DF2\u5220\u9664\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD");
+        },
+        onInsertSkillToSession: (skill) => {
+          setDraftSkillIds((prev) => prev.includes(skill.id) ? prev : [...prev, skill.id]);
+          setActiveTab("studio");
+          showToast(`\u5DF2\u63D2\u5165 $${skill.name} \u5230\u5F53\u524D\u4F1A\u8BDD`);
+        }
+      }
+    ) : /* @__PURE__ */ jsx11(
+      SettingsPage,
+      {
+        invoke: invokeWorker,
+        onSaved: (savedConfig) => {
+          setConfig(savedConfig);
+          showToast("\u6A21\u578B API \u914D\u7F6E\u5DF2\u66F4\u65B0");
+        },
+        onBack: () => setActiveTab("studio")
+      }
+    ) }),
+    contextMenu ? /* @__PURE__ */ jsxs11(
+      "div",
+      {
+        role: "menu",
+        onClick: (e) => e.stopPropagation(),
+        style: { ...CTX_MENU_STYLE, top: `${contextMenu.y}px`, left: `${contextMenu.x}px` },
+        children: [
+          [
+            ["record", "\u6253\u5F00\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55"],
+            ["annotate", "\u8FDB\u5165\u6807\u6CE8\u4FEE\u6539"],
+            ["promote", "\u8F6C\u5B58\u4E3A\u7D20\u6750\u53C2\u8003"],
+            ["reuse", "\u590D\u7528\u63D0\u793A\u8BCD\u4E0E\u53C2\u6570"]
+          ].map(([kind, label]) => /* @__PURE__ */ jsx11("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction(kind), style: CTX_ITEM_STYLE, children: label }, kind)),
+          /* @__PURE__ */ jsx11("div", { style: { height: "1px", background: "var(--draw-border-subtle, var(--border))", margin: "3px 6px" } }),
+          /* @__PURE__ */ jsx11("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("export"), style: CTX_ITEM_STYLE, children: "\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55" })
+        ]
+      }
+    ) : null,
+    toast ? /* @__PURE__ */ jsx11(
+      "div",
+      {
+        role: "status",
+        style: {
+          position: "absolute",
+          bottom: "18px",
+          right: "18px",
+          maxWidth: "380px",
+          padding: "9px 13px",
+          borderRadius: "10px",
+          background: "var(--draw-surface-popover, var(--popover, #ffffff))",
+          border: toast.kind === "error" ? "1px solid rgba(245,24,24,0.45)" : "1px solid var(--draw-border-strong, var(--border))",
+          boxShadow: "var(--draw-shadow-popover, 0 14px 36px rgba(13,18,28,0.16))",
+          color: toast.kind === "error" ? "var(--draw-status-danger, #dc2626)" : "var(--draw-text-strong, var(--foreground))",
+          fontSize: "12px",
+          zIndex: 130
+        },
+        children: toast.text
+      }
+    ) : null
+  ] });
+}
+
+// plugins/draw/src/styles/drawStyles.ts
+var DRAW_PLUGIN_STYLE_ID = "dimo-draw-plugin-styles";
+var DRAW_PLUGIN_CSS = `
+.dimo-draw-root {
+  --draw-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif);
+  --draw-font-mono: var(--font-mono, "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  /* Dimo Tahoe Opaque Surfaces */
+  --draw-surface-frame: var(--surface-topbar, #f4f4f4);
+  --draw-surface-page: var(--surface-content, #ffffff);
+  --draw-surface-card: var(--surface-card-strong, #ffffff);
+  --draw-surface-popover: var(--surface-popover, #ffffff);
+  --draw-surface-bubble: var(--surface-topbar, #f4f4f4);
+  --draw-surface-drawer: var(--surface-topbar, #f4f4f4);
+  --draw-canvas-bg: #fafafa;
+  --draw-canvas-dot: rgba(23, 23, 23, 0.14);
+  --draw-surface-control: rgba(0, 0, 0, 0.05);
+  --draw-surface-control-hover: rgba(0, 0, 0, 0.09);
+  --draw-surface-raised: var(--surface-card-strong, #ffffff);
+  --draw-surface-raised-hover: #f5f5f5;
+  --draw-surface-track: #e5e5e5;
+
+  /* Ink Accent & Neutrals */
+  --draw-ink-primary: hsl(var(--primary, 0 0% 10.6%));
+  --draw-ink-primary-fg: hsl(var(--primary-foreground, 0 0% 100%));
+  --draw-text-strong: var(--text-strong, #171717);
+  --draw-text-muted: var(--text-muted, #525252);
+  --draw-text-subtle: var(--text-muted, #737373);
+  --draw-text-faint: #a3a3a3;
+  --draw-border-subtle: var(--border-subtle, rgba(0, 0, 0, 0.08));
+  --draw-border-strong: var(--border-strong, #d4d4d4);
+
+  /* Ayu Semantic Status & Private Skill Green Token */
+  --draw-status-success: #86b300;
+  --draw-status-success-bg: rgba(134, 179, 0, 0.13);
+  --draw-status-success-text: #445c00;
+  --draw-skill-bg: rgba(22, 163, 74, 0.11);
+  --draw-skill-border: rgba(22, 163, 74, 0.24);
+  --draw-skill-fg: #15803d;
+  --draw-status-warning: #f2ae49;
+  --draw-status-warning-bg: rgba(242, 174, 73, 0.14);
+  --draw-status-danger: #f51818;
+  --draw-status-danger-bg: rgba(245, 24, 24, 0.11);
+  --draw-status-info: #3b82f6;
+  --draw-status-info-bg: rgba(59, 130, 246, 0.12);
+  --draw-status-info-text: #1d4ed8;
+
+  /* Astryx Tiered Radius */
+  --draw-r-inner: 6px;
+  --draw-r-control: 10px;
+  --draw-r-container: 12px;
+  --draw-r-composer: 20px;
+  --draw-r-pill: 9999px;
+
+  /* Floating Layer Shadows */
+  --draw-shadow-popover: var(--shadow-popover, 0 14px 36px rgba(13, 18, 28, 0.16), 0 2px 6px rgba(13, 18, 28, 0.06));
+  --draw-shadow-dock: 0 8px 26px rgba(13, 18, 28, 0.12), 0 1px 3px rgba(13, 18, 28, 0.06);
+  --draw-shadow-composer: var(--shadow-composer, 0 3px 4px -3px rgba(13, 18, 28, 0.08), 0 8px 14px -6px rgba(13, 18, 28, 0.09));
+  --draw-shadow-node: 0 2px 10px rgba(13, 18, 28, 0.07);
+  --draw-shadow-node-hover: 0 10px 26px rgba(13, 18, 28, 0.12);
+  --draw-shadow-btn: 0 1px 1px rgba(13, 18, 28, 0.08), 0 2px 4px rgba(13, 18, 28, 0.1);
+
+  width: 100%; height: 100%; min-height: 0;
+  display: flex; flex-direction: column; position: relative; overflow: hidden;
+  background: var(--draw-surface-page); color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui); font-size: 13px; line-height: 1.45;
+  -webkit-font-smoothing: antialiased; box-sizing: border-box;
+}
+
+.dark .dimo-draw-root, .dimo-draw-root.dark {
+  --draw-surface-frame: var(--surface-topbar, #1b1b1b);
+  --draw-surface-page: var(--surface-content, #1b1b1b);
+  --draw-surface-card: var(--surface-card-strong, #262626);
+  --draw-surface-popover: var(--surface-popover, #262626);
+  --draw-surface-bubble: var(--surface-card-strong, #262626);
+  --draw-surface-drawer: #222222;
+  --draw-canvas-bg: #161616;
+  --draw-canvas-dot: rgba(255, 255, 255, 0.12);
+  --draw-surface-control: rgba(255, 255, 255, 0.06);
+  --draw-surface-control-hover: rgba(255, 255, 255, 0.11);
+  --draw-surface-raised: var(--surface-card-strong, #262626);
+  --draw-surface-raised-hover: #2f2f2f;
+  --draw-surface-track: #333333;
+  --draw-text-strong: var(--text-strong, #fafafa);
+  --draw-text-muted: var(--text-muted, #a3a3a3);
+  --draw-text-subtle: #8a8a8a;
+  --draw-text-faint: #666666;
+  --draw-border-subtle: var(--border-subtle, rgba(255, 255, 255, 0.1));
+  --draw-border-strong: var(--border-strong, #525252);
+  --draw-status-success-text: #b7e342;
+  --draw-status-info-text: #7fb3ff;
+  --draw-skill-bg: rgba(74, 222, 128, 0.14);
+  --draw-skill-border: rgba(74, 222, 128, 0.26);
+  --draw-skill-fg: #86efac;
+  --draw-shadow-popover: var(--shadow-popover, 0 18px 42px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.08));
+  --draw-shadow-dock: 0 12px 32px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --draw-shadow-composer: var(--shadow-composer, 0 6px 18px rgba(0, 0, 0, 0.34));
+  --draw-shadow-node: 0 4px 14px rgba(0, 0, 0, 0.32);
+  --draw-shadow-node-hover: 0 12px 30px rgba(0, 0, 0, 0.46);
+}
+
+.dimo-draw-root *, .dimo-draw-root *::before, .dimo-draw-root *::after { box-sizing: border-box; }
+.dimo-draw-root .dimo-draw-tnum { font-variant-numeric: tabular-nums; }
+.dimo-draw-root .dimo-draw-mono { font-family: var(--draw-font-mono); }
+.dimo-draw-root .dimo-draw-ic { flex-shrink: 0; display: inline-block; vertical-align: middle; }
+
+/* ==================== TOP MODULE NAVIGATION ==================== */
+.dimo-draw-root .dimo-draw-topbar {
+  height: 42px; padding: 0 14px; gap: 10px; flex-shrink: 0; user-select: none;
+  background: var(--draw-surface-frame); border-bottom: 1px solid var(--draw-border-subtle);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.dimo-draw-root .dimo-draw-nav { display: flex; align-items: center; gap: 3px; }
+.dimo-draw-root .dimo-draw-nav-pill {
+  height: 28px; padding: 0 10px; border: none; background: transparent;
+  color: var(--draw-text-muted); font-size: 12px; font-weight: 500; font-family: var(--draw-font-ui);
+  border-radius: var(--draw-r-control); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+  transition: background 140ms ease-out, color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-nav-pill:hover { background: var(--draw-surface-control); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-nav-pill.active { background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg); }
+.dimo-draw-root .dimo-draw-nav-count { font-size: 10px; opacity: 0.72; font-variant-numeric: tabular-nums; }
+.dimo-draw-root .dimo-draw-main {
+  flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden;
+  background: var(--draw-surface-page);
+}
+
+/* ==================== REUSABLE CONTROLS ==================== */
+.dimo-draw-root .dimo-draw-btn {
+  height: 30px; padding: 0 11px; border-radius: var(--draw-r-control);
+  font-size: 12px; font-weight: 500; font-family: var(--draw-font-ui); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
+  transition: background 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out, color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.dimo-draw-root .dimo-draw-btn-primary {
+  background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg);
+  border: 1px solid transparent; box-shadow: var(--draw-shadow-btn);
+}
+.dimo-draw-root .dimo-draw-btn-primary:hover:not(:disabled) { opacity: 0.9; }
+.dimo-draw-root .dimo-draw-btn-secondary {
+  background: var(--draw-surface-raised); color: var(--draw-text-strong);
+  border: 1px solid var(--draw-border-subtle);
+}
+.dimo-draw-root .dimo-draw-btn-secondary:hover:not(:disabled) { background: var(--draw-surface-raised-hover); }
+.dimo-draw-root .dimo-draw-btn-ghost { background: transparent; color: var(--draw-text-muted); border: 1px solid transparent; }
+.dimo-draw-root .dimo-draw-btn-ghost:hover:not(:disabled) { background: var(--draw-surface-control); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-btn-danger { background: var(--draw-status-danger-bg); color: var(--draw-status-danger); border: 1px solid transparent; }
+.dimo-draw-root .dimo-draw-btn-sm { height: 26px; padding: 0 8px; font-size: 11px; border-radius: 8px; }
+.dimo-draw-root .dimo-draw-btn-xs { height: 22px; padding: 0 6px; font-size: 11px; border-radius: 6px; }
+.dimo-draw-root .dimo-draw-btn-icon { width: 28px; height: 28px; padding: 0; }
+
+.dimo-draw-root .dimo-draw-badge {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px;
+  border-radius: var(--draw-r-pill); font-size: 10px; font-weight: 500;
+  background: var(--draw-surface-control); color: var(--draw-text-muted); white-space: nowrap;
+}
+.dimo-draw-root .dimo-draw-badge-cli { background: var(--draw-status-info-bg); color: var(--draw-status-info-text); }
+.dimo-draw-root .dimo-draw-badge-ok { background: var(--draw-status-success-bg); color: var(--draw-status-success-text); }
+.dimo-draw-root .dimo-draw-badge-warn { background: var(--draw-status-warning-bg); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-badge-danger { background: var(--draw-status-danger-bg); color: var(--draw-status-danger); }
+
+/* Inline $Skill Green Token */
+.dimo-draw-root .dimo-draw-skill-token {
+  display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; height: 20px;
+  border-radius: var(--draw-r-inner); background: var(--draw-skill-bg);
+  border: 1px solid var(--draw-skill-border); color: var(--draw-skill-fg);
+  font-size: 12px; font-weight: 500; vertical-align: middle; margin: 0 2px; line-height: 1;
+}
+.dimo-draw-root .dimo-draw-skill-token .dimo-draw-ic { width: 11px; height: 11px; }
+.dimo-draw-root .dimo-draw-token-x {
+  border: none; background: none; color: inherit; opacity: 0.72; cursor: pointer;
+  padding: 0 0 0 2px; display: inline-flex; align-items: center; line-height: 1;
+}
+.dimo-draw-root .dimo-draw-token-x:hover { opacity: 1; }
+
+.dimo-draw-root .dimo-draw-switch {
+  width: 32px; height: 18px; border-radius: var(--draw-r-pill);
+  background: var(--draw-surface-track); border: none; position: relative;
+  cursor: pointer; flex-shrink: 0; transition: background 140ms ease-out, opacity 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-switch::after {
+  content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--draw-surface-raised); top: 2px; left: 2px;
+  transition: transform 140ms ease-out; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+.dimo-draw-root .dimo-draw-switch.on { background: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-switch.on::after { transform: translateX(14px); background: var(--draw-ink-primary-fg); }
+.dimo-draw-root .dimo-draw-switch:disabled { opacity: 0.38; cursor: not-allowed; }
+
+.dimo-draw-root .dimo-draw-seg-control {
+  display: inline-flex; background: var(--draw-surface-control); padding: 2px; border-radius: 8px; gap: 2px;
+}
+.dimo-draw-root .dimo-draw-seg-item {
+  height: 24px; padding: 0 9px; border: none; background: transparent;
+  color: var(--draw-text-muted); font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
+  border-radius: 6px; cursor: pointer; transition: background 140ms ease-out, color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-seg-item.active {
+  background: var(--draw-surface-raised); color: var(--draw-text-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.dimo-draw-root .dimo-draw-toolbar-group { display: flex; align-items: center; gap: 6px; }
+
+/* ==================== STUDIO SPLIT VIEW ==================== */
+.dimo-draw-root .dimo-draw-studio { display: flex; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.dimo-draw-root .dimo-draw-chat {
+  width: 396px; min-width: 340px; max-width: 440px; flex-shrink: 0;
+  border-right: 1px solid var(--draw-border-subtle); background: var(--draw-surface-page);
+  display: flex; flex-direction: column; min-height: 0; position: relative;
+}
+
+/* ZERO horizontal divider line beneath chat header */
+.dimo-draw-root .dimo-draw-chat-header {
+  height: 44px; padding: 4px 14px 0; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.dimo-draw-root .dimo-draw-record-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.dimo-draw-root .dimo-draw-save-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--draw-status-success); flex-shrink: 0; }
+.dimo-draw-root .dimo-draw-record-title {
+  font-size: 13px; font-weight: 600; color: var(--draw-text-strong);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  padding: 2px 5px; margin-left: -5px; cursor: text; min-width: 0; text-align: left;
+  font-family: var(--draw-font-ui);
+}
+.dimo-draw-root .dimo-draw-record-title:hover { background: var(--draw-surface-control); }
+.dimo-draw-root .dimo-draw-record-title-input {
+  font-size: 13px; font-weight: 600; color: var(--draw-text-strong);
+  background: var(--draw-surface-raised); border: 1px solid var(--draw-ink-primary);
+  border-radius: 6px; padding: 2px 6px; outline: none; min-width: 0; flex: 1;
+  font-family: var(--draw-font-ui);
+}
+
+.dimo-draw-root .dimo-draw-chat-stream {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 10px;
+  display: flex; flex-direction: column; gap: 16px; user-select: text;
+}
+.dimo-draw-root .dimo-draw-chat-empty {
+  margin: auto 0; padding: 20px 12px; text-align: center;
+  color: var(--draw-text-muted); font-size: 12px; line-height: 1.6;
+}
+
+/* Sent Attachments ABOVE User Message Bubble */
+.dimo-draw-root .dimo-draw-user-turn { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: 100%; }
+.dimo-draw-root .dimo-draw-sent-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 92%; }
+.dimo-draw-root .dimo-draw-sent-thumb {
+  position: relative; width: 72px; height: 48px; border-radius: 9px; overflow: hidden; padding: 0;
+  border: 1px solid var(--draw-border-subtle); background: var(--draw-surface-frame);
+  cursor: pointer; transition: opacity 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-sent-thumb:hover { opacity: 0.88; }
+.dimo-draw-root .dimo-draw-sent-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-sent-label {
+  position: absolute; inset: auto 3px 3px 3px; background: rgba(18, 18, 18, 0.76);
+  color: #ffffff; font-size: 9px; padding: 1px 4px; border-radius: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
+}
+.dimo-draw-root .dimo-draw-msg-bubble {
+  max-width: 92%; background: var(--draw-surface-bubble); border-radius: 16px 16px 5px 16px;
+  padding: 9px 12px; font-size: 13px; color: var(--draw-text-strong);
+  line-height: 1.55; word-break: break-word; white-space: pre-wrap;
+}
+.dimo-draw-root .dimo-draw-anno-summary-list { margin-top: 7px; display: flex; flex-direction: column; gap: 4px; }
+.dimo-draw-root .dimo-draw-anno-summary-item {
+  display: flex; align-items: flex-start; gap: 6px; font-size: 11px;
+  color: var(--draw-text-muted); background: var(--draw-surface-raised); border-radius: 7px; padding: 4px 8px;
+}
+.dimo-draw-root .dimo-draw-anno-num {
+  width: 16px; height: 16px; border-radius: 50%; background: var(--draw-status-danger);
+  color: #ffffff; font-size: 10px; font-weight: 600; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums;
+}
+
+.dimo-draw-root .dimo-draw-assistant { display: flex; flex-direction: column; gap: 7px; max-width: 100%; }
+.dimo-draw-root .dimo-draw-assistant-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; color: var(--draw-text-subtle);
+}
+.dimo-draw-root .dimo-draw-msg-text {
+  font-size: 13px; color: var(--draw-text-strong); line-height: 1.55;
+  white-space: pre-wrap; word-break: break-word;
+}
+.dimo-draw-root .dimo-draw-result-card {
+  background: var(--draw-surface-frame); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container); padding: 9px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.dimo-draw-root .dimo-draw-result-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 11px; color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-thumb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.dimo-draw-root .dimo-draw-thumb-grid.single { grid-template-columns: 1fr; }
+.dimo-draw-root .dimo-draw-chat-thumb {
+  position: relative; border-radius: 8px; overflow: hidden; cursor: pointer;
+  aspect-ratio: 16 / 10; background: var(--draw-surface-page);
+  border: 1px solid var(--draw-border-subtle); padding: 0; width: 100%; display: block;
+}
+.dimo-draw-root .dimo-draw-chat-thumb:hover { border-color: var(--draw-border-strong); }
+.dimo-draw-root .dimo-draw-chat-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-chat-thumb-tag {
+  position: absolute; bottom: 5px; left: 5px; max-width: calc(100% - 10px);
+  background: rgba(18, 18, 18, 0.74); color: #ffffff; font-size: 10px;
+  padding: 1px 6px; border-radius: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-chat-thumb-state {
+  aspect-ratio: 16 / 10; border-radius: 8px; border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-page); padding: 8px; text-align: center;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  font-size: 11px; color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-result-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+/* ==================== COMPOSER STACK (ZERO TOP DIVIDER) ==================== */
+.dimo-draw-root .dimo-draw-composer-stack {
+  padding: 6px 12px 12px; background: var(--draw-surface-page); position: relative; flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-attachment-drawer {
+  margin: 0 12px; padding: 7px 10px 9px; background: var(--draw-surface-drawer);
+  border: 1px solid var(--draw-border-subtle); border-bottom: none;
+  border-radius: 13px 13px 0 0; display: flex; flex-direction: column; gap: 6px;
+}
+.dimo-draw-root .dimo-draw-drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; color: var(--draw-text-muted); font-weight: 500;
+}
+.dimo-draw-root .dimo-draw-drawer-row { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 2px; }
+.dimo-draw-root .dimo-draw-drawer-card {
+  position: relative; width: 68px; height: 48px; border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--draw-border-subtle); flex-shrink: 0; background: var(--draw-surface-card);
+}
+.dimo-draw-root .dimo-draw-drawer-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-drawer-remove {
+  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%;
+  border: none; background: rgba(18, 18, 18, 0.78); color: #ffffff; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.dimo-draw-root .dimo-draw-drawer-badge {
+  position: absolute; left: 3px; bottom: 2px; right: 3px; font-size: 9px; color: #ffffff;
+  background: rgba(18, 18, 18, 0.74); border-radius: 4px; padding: 0 3px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.dimo-draw-root .dimo-draw-composer-box {
+  background: var(--draw-surface-card); border: 1px solid var(--draw-border-strong);
+  border-radius: var(--draw-r-composer); box-shadow: var(--draw-shadow-composer);
+  padding: 10px 11px 8px; display: flex; flex-direction: column; gap: 7px;
+  position: relative; z-index: 2; transition: border-color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-composer-box:focus-within,
+.dimo-draw-root .dimo-draw-composer-box.drag-over { border-color: var(--draw-ink-primary); }
+
+.dimo-draw-root .dimo-draw-batch-drawer {
+  background: var(--draw-surface-frame); border-radius: 10px; padding: 8px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.dimo-draw-root .dimo-draw-batch-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11px; font-weight: 500; color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-batch-lines {
+  width: 100%; min-height: 56px; border: 1px solid var(--draw-border-subtle); border-radius: 7px;
+  background: var(--draw-surface-raised); color: var(--draw-text-strong);
+  font-family: var(--draw-font-mono); font-size: 11px; line-height: 1.5;
+  padding: 6px 8px; resize: vertical; outline: none;
+}
+.dimo-draw-root .dimo-draw-batch-lines:focus { border-color: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-token-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.dimo-draw-root .dimo-draw-textarea {
+  width: 100%; border: none; background: transparent; color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui); font-size: 13px; line-height: 1.45;
+  resize: none; outline: none; min-height: 38px; max-height: 112px;
+}
+.dimo-draw-root .dimo-draw-textarea::placeholder { color: var(--draw-text-faint); }
+.dimo-draw-root .dimo-draw-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.dimo-draw-root .dimo-draw-composer-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.dimo-draw-root .dimo-draw-tool-trigger {
+  height: 26px; padding: 0 8px; border-radius: 8px;
+  border: 1px solid var(--draw-border-subtle); background: var(--draw-surface-raised);
+  color: var(--draw-text-muted); font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  transition: background 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-tool-trigger:hover { background: var(--draw-surface-raised-hover); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-tool-trigger.active {
+  border-color: var(--draw-ink-primary); color: var(--draw-text-strong); background: var(--draw-surface-control);
+}
+
+/* Secondary Popovers */
+.dimo-draw-root .dimo-draw-popover {
+  position: absolute; bottom: calc(100% + 4px); left: 12px;
+  width: min(334px, calc(100% - 24px)); max-height: min(480px, 68vh); overflow-y: auto;
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container); box-shadow: var(--draw-shadow-popover);
+  padding: 12px; z-index: 45; display: flex; flex-direction: column; gap: 11px;
+}
+.dimo-draw-root .dimo-draw-popover-title {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; font-weight: 600; color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-param-row { display: flex; flex-direction: column; gap: 5px; }
+.dimo-draw-root .dimo-draw-param-label {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11px; color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-seg-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.dimo-draw-root .dimo-draw-seg-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dimo-draw-root .dimo-draw-seg-btn {
+  height: 26px; border-radius: 7px; border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised); color: var(--draw-text-muted);
+  font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
+  cursor: pointer; font-variant-numeric: tabular-nums;
+  transition: background 140ms ease-out, color 140ms ease-out, opacity 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-seg-btn:hover:not(:disabled) { background: var(--draw-surface-raised-hover); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-seg-btn.active { background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg); border-color: transparent; }
+.dimo-draw-root .dimo-draw-seg-btn:disabled { opacity: 0.34; cursor: not-allowed; text-decoration: line-through; }
+
+.dimo-draw-root .dimo-draw-select, .dimo-draw-root .dimo-draw-input {
+  height: 30px; border-radius: 8px; border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised); color: var(--draw-text-strong);
+  font-size: 12px; padding: 0 8px; outline: none; font-family: var(--draw-font-ui); width: 100%;
+}
+.dimo-draw-root .dimo-draw-select:focus, .dimo-draw-root .dimo-draw-input:focus { border-color: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-param-inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.dimo-draw-root .dimo-draw-param-inline.disabled { opacity: 0.48; }
+.dimo-draw-root .dimo-draw-range { width: 100%; accent-color: var(--draw-ink-primary); cursor: pointer; }
+.dimo-draw-root .dimo-draw-range:disabled { opacity: 0.4; cursor: not-allowed; }
+.dimo-draw-root .dimo-draw-cta-box {
+  background: var(--draw-surface-frame); border: 1px solid var(--draw-border-subtle);
+  border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+  font-size: 11px; color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-cap-note {
+  font-size: 11px; color: var(--draw-text-muted); background: var(--draw-surface-frame);
+  padding: 6px 8px; border-radius: 7px; line-height: 1.4;
+}
+.dimo-draw-root .dimo-draw-skill-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 9px; border-radius: 8px; background: var(--draw-surface-frame);
+}
+.dimo-draw-root .dimo-draw-asset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.dimo-draw-root .dimo-draw-asset-pick {
+  border: 1px solid var(--draw-border-subtle); background: var(--draw-surface-frame);
+  border-radius: 8px; overflow: hidden; padding: 0; cursor: pointer;
+  display: flex; flex-direction: column; text-align: left;
+}
+.dimo-draw-root .dimo-draw-asset-pick:hover { border-color: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-asset-pick img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-asset-pick span {
+  font-size: 10px; color: var(--draw-text-strong); padding: 4px 5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ==================== INFINITE CANVAS ==================== */
+.dimo-draw-root .dimo-draw-canvas {
+  flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden;
+  background: var(--draw-canvas-bg); cursor: grab; user-select: none;
+}
+.dimo-draw-root .dimo-draw-canvas.panning { cursor: grabbing; }
+.dimo-draw-root .dimo-draw-canvas-dots {
+  position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(circle, var(--draw-canvas-dot) 1.25px, transparent 1.25px);
+  background-size: 22px 22px;
+}
+.dimo-draw-root .dimo-draw-canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+.dimo-draw-root .dimo-draw-canvas-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 8px; pointer-events: none;
+  color: var(--draw-text-muted); font-size: 12px; text-align: center; padding: 24px;
+}
+
+/* Minimal Floating Top-Left HUD Pill (NO full-width bar, NO divider) */
+.dimo-draw-root .dimo-draw-hud-tl {
+  position: absolute; top: 12px; left: 14px; z-index: 20;
+  display: flex; align-items: center; gap: 6px; pointer-events: none;
+}
+.dimo-draw-root .dimo-draw-hud-pill {
+  pointer-events: auto; height: 30px; padding: 0 10px; border-radius: var(--draw-r-pill);
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
+  box-shadow: var(--draw-shadow-dock); display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-hud-filter {
+  border: none; background: transparent; color: var(--draw-text-muted);
+  font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
+  padding: 2px 7px; border-radius: var(--draw-r-pill); cursor: pointer;
+}
+.dimo-draw-root .dimo-draw-hud-filter.active { background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg); }
+
+/* Canvas Image Node (ZERO internal horizontal divider) */
+.dimo-draw-root .dimo-draw-node {
+  position: absolute; width: 316px; background: var(--draw-surface-card);
+  border: 1px solid var(--draw-border-subtle); border-radius: var(--draw-r-container);
+  box-shadow: var(--draw-shadow-node); overflow: hidden;
+  display: flex; flex-direction: column; cursor: move;
+  transition: box-shadow 140ms ease-out, border-color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-node:hover { border-color: var(--draw-border-strong); box-shadow: var(--draw-shadow-node-hover); }
+.dimo-draw-root .dimo-draw-node.selected {
+  border-color: var(--draw-ink-primary);
+  box-shadow: 0 0 0 1.5px var(--draw-ink-primary), var(--draw-shadow-node-hover);
+}
+.dimo-draw-root .dimo-draw-node.highlight-pulse {
+  border-color: var(--draw-status-info);
+  box-shadow: 0 0 0 3px var(--draw-status-info-bg), var(--draw-shadow-node-hover);
+}
+.dimo-draw-root .dimo-draw-node.dragging { box-shadow: var(--draw-shadow-popover); z-index: 15; }
+.dimo-draw-root .dimo-draw-node-media { position: relative; aspect-ratio: 16 / 10; background: var(--draw-surface-frame); overflow: hidden; }
+.dimo-draw-root .dimo-draw-node-media img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.dimo-draw-root .dimo-draw-node-check {
+  position: absolute; top: 9px; left: 9px; width: 20px; height: 20px; border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85); background: rgba(20, 20, 20, 0.45);
+  color: #ffffff; display: flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0; opacity: 0; transition: opacity 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-node:hover .dimo-draw-node-check,
+.dimo-draw-root .dimo-draw-node.selected .dimo-draw-node-check,
+.dimo-draw-root .dimo-draw-canvas.batch-mode .dimo-draw-node-check { opacity: 1; }
+.dimo-draw-root .dimo-draw-node.selected .dimo-draw-node-check {
+  background: var(--draw-ink-primary); border-color: var(--draw-ink-primary); color: var(--draw-ink-primary-fg);
+}
+.dimo-draw-root .dimo-draw-node-actions {
+  position: absolute; top: 8px; right: 8px; display: flex; gap: 5px;
+  opacity: 0; transition: opacity 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-node:hover .dimo-draw-node-actions { opacity: 1; }
+.dimo-draw-root .dimo-draw-overlay-pill {
+  height: 26px; padding: 0 9px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(18, 18, 18, 0.78);
+  color: #ffffff; font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+}
+.dimo-draw-root .dimo-draw-overlay-pill:hover { background: rgba(18, 18, 18, 0.94); }
+.dimo-draw-root .dimo-draw-node-foot { padding: 8px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dimo-draw-root .dimo-draw-tile-title {
+  font-size: 12px; font-weight: 500; color: var(--draw-text-strong);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-tile-meta { font-size: 11px; color: var(--draw-text-subtle); display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* Floating Bottom Capsule Dock */
+.dimo-draw-root .dimo-draw-dock {
+  position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 25;
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-pill); box-shadow: var(--draw-shadow-dock);
+  padding: 4px 6px; display: flex; align-items: center; gap: 3px; max-width: calc(100% - 24px);
+}
+.dimo-draw-root .dimo-draw-dock-btn {
+  height: 30px; padding: 0 9px; border-radius: var(--draw-r-pill); border: none;
+  background: transparent; color: var(--draw-text-muted); font-size: 11px; font-weight: 500;
+  font-family: var(--draw-font-ui); cursor: pointer; display: inline-flex; align-items: center;
+  gap: 5px; white-space: nowrap; transition: background 140ms ease-out, color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-dock-btn:hover { background: var(--draw-surface-control-hover); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-dock-btn.active { background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg); }
+.dimo-draw-root .dimo-draw-dock-icon { width: 30px; padding: 0; justify-content: center; }
+.dimo-draw-root .dimo-draw-dock-sep { width: 1px; height: 16px; background: var(--draw-border-subtle); margin: 0 3px; flex-shrink: 0; }
+
+/* Floating Before/After Compare Overlay */
+.dimo-draw-root .dimo-draw-compare-float {
+  position: absolute; top: 52px; left: 50%; transform: translateX(-50%);
+  width: min(620px, calc(100% - 36px)); z-index: 28;
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-strong);
+  border-radius: var(--draw-r-container); box-shadow: var(--draw-shadow-popover);
+  padding: 10px; display: flex; flex-direction: column; gap: 8px;
+}
+.dimo-draw-root .dimo-draw-compare-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.dimo-draw-root .dimo-draw-compare-box {
+  position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: 9px;
+  overflow: hidden; background: var(--draw-surface-frame);
+}
+.dimo-draw-root .dimo-draw-compare-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.dimo-draw-root .dimo-draw-compare-after { position: absolute; inset: 0; }
+.dimo-draw-root .dimo-draw-compare-line {
+  position: absolute; top: 0; bottom: 0; width: 2px; background: #ffffff;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.55); pointer-events: none;
+}
+.dimo-draw-root .dimo-draw-compare-range { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }
+
+/* ==================== ANNOTATION OVERLAY ==================== */
+.dimo-draw-root .dimo-draw-anno-overlay {
+  position: absolute; inset: 0; background: var(--draw-canvas-bg); z-index: 35;
+  display: flex; flex-direction: column;
+}
+.dimo-draw-root .dimo-draw-anno-topbar {
+  height: 46px; padding: 0 14px; background: var(--draw-surface-page); flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.dimo-draw-root .dimo-draw-anno-workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.dimo-draw-root .dimo-draw-anno-stage-wrap {
+  flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center;
+  padding: 18px; position: relative; overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-anno-stage {
+  position: relative; max-width: 100%; max-height: 100%; border-radius: var(--draw-r-container);
+  overflow: hidden; border: 1px solid var(--draw-border-strong); background: #111111;
+  box-shadow: var(--draw-shadow-node); line-height: 0;
+}
+.dimo-draw-root .dimo-draw-anno-stage img {
+  display: block; max-width: 100%; max-height: calc(100vh - 180px);
+  width: auto; height: auto; pointer-events: none; user-select: none;
+}
+.dimo-draw-root .dimo-draw-anno-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+.dimo-draw-root .dimo-draw-anno-side {
+  width: 268px; flex-shrink: 0; border-left: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-page); display: flex; flex-direction: column;
+  padding: 12px; gap: 10px; min-height: 0;
+}
+.dimo-draw-root .dimo-draw-anno-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.dimo-draw-root .dimo-draw-anno-card { background: var(--draw-surface-frame); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.dimo-draw-root .dimo-draw-anno-card-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--draw-text-muted); }
+.dimo-draw-root .dimo-draw-anno-input {
+  width: 100%; border: 1px solid var(--draw-border-subtle); border-radius: 7px;
+  background: var(--draw-surface-raised); color: var(--draw-text-strong);
+  font-size: 12px; padding: 5px 8px; outline: none; font-family: var(--draw-font-ui);
+}
+.dimo-draw-root .dimo-draw-anno-input:focus { border-color: var(--draw-ink-primary); }
+
+/* ==================== SUB-VIEWS: RECORDS / GALLERY / TEMPLATES / SKILLS / SETTINGS ==================== */
+.dimo-draw-root .dimo-draw-page-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; background: var(--draw-surface-page); }
+.dimo-draw-root .dimo-draw-page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
+.dimo-draw-root .dimo-draw-page-title { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-page-sub { font-size: 12px; color: var(--draw-text-muted); margin-top: 2px; }
+.dimo-draw-root .dimo-draw-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.dimo-draw-root .dimo-draw-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1060px) {
+  .dimo-draw-root .dimo-draw-grid-4 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dimo-draw-root .dimo-draw-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.dimo-draw-root .dimo-draw-surface-card {
+  background: var(--draw-surface-card); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container); overflow: hidden;
+  display: flex; flex-direction: column; transition: border-color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-surface-card:hover { border-color: var(--draw-border-strong); }
+.dimo-draw-root .dimo-draw-mosaic { height: 124px; display: grid; grid-template-columns: 1.4fr 1fr; gap: 2px; background: var(--draw-surface-frame); }
+.dimo-draw-root .dimo-draw-mosaic-right { display: grid; grid-template-rows: 1fr 1fr; gap: 2px; }
+.dimo-draw-root .dimo-draw-mosaic-cell { overflow: hidden; background: var(--draw-surface-frame); }
+.dimo-draw-root .dimo-draw-mosaic-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-card-body { padding: 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.dimo-draw-root .dimo-draw-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.dimo-draw-root .dimo-draw-card-title { font-size: 13px; font-weight: 600; color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-card-desc { font-size: 12px; color: var(--draw-text-muted); line-height: 1.45; }
+.dimo-draw-root .dimo-draw-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: auto; padding-top: 4px; }
+.dimo-draw-root .dimo-draw-hint-bar {
+  padding: 8px 12px; background: var(--draw-surface-frame); border-radius: var(--draw-r-control);
+  font-size: 12px; color: var(--draw-text-muted); margin-bottom: 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+
+/* Inset Grouped Lists (Skills & Settings Page, Tahoe 16px-inset hairlines) */
+.dimo-draw-root .dimo-draw-inset-group {
+  background: var(--draw-surface-card); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container); overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-inset-row {
+  padding: 13px 16px; display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; position: relative;
+}
+.dimo-draw-root .dimo-draw-inset-row + .dimo-draw-inset-row::before {
+  content: ""; position: absolute; top: 0; left: 16px; right: 16px; height: 1px;
+  background: var(--draw-border-subtle);
+}
+.dimo-draw-root .dimo-draw-skill-rule-box {
+  margin-top: 7px; padding: 7px 10px; border-left: 2px solid var(--draw-border-strong);
+  background: var(--draw-surface-frame); border-radius: 0 6px 6px 0;
+  font-family: var(--draw-font-mono); font-size: 11px; color: var(--draw-text-muted);
+  line-height: 1.5; white-space: pre-wrap;
+}
+.dimo-draw-root .dimo-draw-settings-section { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
+.dimo-draw-root .dimo-draw-settings-heading { font-size: 14px; font-weight: 600; color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-settings-label { font-size: 13px; font-weight: 400; color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-settings-desc { font-size: 12px; font-weight: 400; color: var(--draw-text-muted); margin-top: 2px; }
+.dimo-draw-root .dimo-draw-settings-nested {
+  margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--draw-border-strong);
+  display: flex; flex-direction: column; gap: 10px;
+}
+
+/* ==================== CONTEXT MENU & TOAST ==================== */
+.dimo-draw-root .dimo-draw-ctx-menu {
+  position: fixed; width: 214px; background: var(--draw-surface-popover);
+  border: 1px solid var(--draw-border-subtle); border-radius: var(--draw-r-container);
+  box-shadow: var(--draw-shadow-popover); padding: 5px; z-index: 95;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.dimo-draw-root .dimo-draw-ctx-item {
+  height: 30px; padding: 0 9px; border: none; background: transparent;
+  color: var(--draw-text-strong); font-size: 12px; font-family: var(--draw-font-ui);
+  border-radius: 7px; cursor: pointer; display: flex; align-items: center; gap: 8px; text-align: left;
+}
+.dimo-draw-root .dimo-draw-ctx-item:hover { background: var(--draw-surface-control); }
+.dimo-draw-root .dimo-draw-ctx-sep { height: 1px; background: var(--draw-border-subtle); margin: 3px 6px; }
+.dimo-draw-root .dimo-draw-toast {
+  position: absolute; bottom: 64px; right: 18px; background: var(--draw-surface-popover);
+  border: 1px solid var(--draw-border-strong); border-radius: var(--draw-r-control);
+  box-shadow: var(--draw-shadow-popover); padding: 9px 13px; font-size: 12px;
+  color: var(--draw-text-strong); display: flex; align-items: center; gap: 8px;
+  z-index: 100; pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dimo-draw-root *, .dimo-draw-root *::before, .dimo-draw-root *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+`;
+
+// plugins/draw/runtime/app.tsx
+import { jsx as jsx12 } from "react/jsx-runtime";
+function createDrawKanbanView(ctx) {
+  return function DrawKanbanView() {
+    return /* @__PURE__ */ jsx12(DrawRoot, { ctx, initialTab: "studio" });
+  };
+}
+function createDrawSettingsView(ctx) {
+  return function DrawSettingsView() {
+    const invoke = (handler, input) => ctx.worker.invoke(handler, input ?? {});
+    return /* @__PURE__ */ jsx12(
+      SettingsPage,
+      {
+        invoke,
+        onSaved: (savedConfig) => {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("dimo-draw:config-updated", { detail: savedConfig }));
+          }
+        }
+      }
+    );
+  };
+}
+var app_default = defineDimoPlugin({
+  id: "dimo.draw",
+  activate(ctx) {
+    ctx.effect(() => {
+      if (typeof document === "undefined" || !document.head) {
+        return void 0;
+      }
+      let styleEl = document.getElementById(DRAW_PLUGIN_STYLE_ID);
+      const created = !styleEl;
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = DRAW_PLUGIN_STYLE_ID;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = DRAW_PLUGIN_CSS;
+      return () => {
+        if (created && styleEl && styleEl.parentNode) {
+          styleEl.remove();
+        }
+      };
+    });
+    const DrawKanbanView = createDrawKanbanView(ctx);
+    const DrawSettingsView = createDrawSettingsView(ctx);
+    ctx.ui.registerKanbanView({
+      id: "draw-studio",
+      title: "\u7ED8\u56FE",
+      icon: "sparkles",
+      hidesBottomDock: true,
+      order: 40,
+      component: DrawKanbanView
+    });
+    ctx.ui.registerSettingsPage({
+      id: "draw-settings",
+      title: "AI \u7ED8\u56FE\u4E0E\u6A21\u578B API",
+      icon: "settings",
+      component: DrawSettingsView
+    });
+    ctx.ui.registerCommand({
+      id: "dimo.draw.open",
+      title: "\u6253\u5F00 AI \u7ED8\u56FE\u753B\u5BA4",
+      category: "AI \u7ED8\u56FE",
+      icon: "sparkles",
+      handler: () => {
+        ctx.events.emit("draw:open");
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("dimo-draw:command", { detail: { type: "open" } }));
+        }
+      }
+    });
+    ctx.ui.registerCommand({
+      id: "dimo.draw.new-record",
+      title: "\u65B0\u5EFA\u7ED8\u753B\u8BB0\u5F55",
+      category: "AI \u7ED8\u56FE",
+      icon: "layers",
+      handler: () => {
+        ctx.events.emit("draw:new-record");
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("dimo-draw:command", { detail: { type: "new-record" } }));
+        }
+      }
+    });
+  }
+});
+export {
+  app_default as default
+};

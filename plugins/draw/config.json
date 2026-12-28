@@ -1,0 +1,13 @@
+{
+  "defaultGenerateProfileId": "",
+  "defaultGenerateModelId": "",
+  "defaultEditProfileId": "",
+  "defaultEditModelId": "",
+  "defaultUpscaleProfileId": "",
+  "defaultUpscaleModelId": "",
+  "maxConcurrency": 3,
+  "requestTimeoutSec": 120,
+  "autoSaveSnapshotMs": 1500,
+  "defaultExportDir": "assets/images",
+  "providerProfiles": []
+}

@@ -31,6 +31,18 @@ export default definePluginApp;
     expect(rewritten).toContain('export { hidden as default }');
   });
 
+  it('rewrites consecutive whitespace-minified shared bare imports emitted by esbuild', () => {
+    const code =
+      'import{defineDimoPlugin}from"@dimoai/plugin-sdk";import{useState as u1}from"react";import{Fragment,jsx,jsxs}from"react/jsx-runtime";export default defineDimoPlugin({id:"test.min",activate(){return u1 && jsx && jsxs && Fragment;}});';
+    const rewritten = rewriteSharedBareImports(code);
+    expect(rewritten).not.toMatch(/from\s*["'](?:react|react\/jsx-runtime|@dimoai\/plugin-sdk)["']/);
+    expect(rewritten).toContain('globalThis.__DIMO_HOST_MODULES__["@dimoai/plugin-sdk"]');
+    expect(rewritten).toContain('globalThis.__DIMO_HOST_MODULES__["react"]');
+    expect(rewritten).toContain('globalThis.__DIMO_HOST_MODULES__["react/jsx-runtime"]');
+    const mod = evaluateSingleFileEsmModule(code);
+    expect(typeof (mod.default as { activate?: unknown })?.activate).toBe('function');
+  });
+
   it('evaluates top-level export { a, b } into the module object', () => {
     const mod = evaluateSingleFileEsmModule(`
 const a = 1;

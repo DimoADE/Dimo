@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "path": "contents/skills/draw/SKILL.md",
+      "kind": "skill",
+      "title": "AI 绘图 CLI 调度技能"
+    },
+    {
+      "path": "contents/cli/draw.json",
+      "kind": "cli",
+      "title": "AI 绘图 CLI 命令清单"
+    }
+  ]
+}

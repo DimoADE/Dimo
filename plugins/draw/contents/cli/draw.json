@@ -1,0 +1,542 @@
+{
+  "schemaVersion": 1,
+  "summary": "Generate, edit, batch-render, and manage AI artwork, drawing records, gallery assets, templates, private drawing skills, and image model providers via Dimo AI Draw",
+  "commands": [
+    {
+      "name": "generate",
+      "summary": "Generate images and persist them into a new or existing drawing record",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.generate"
+      },
+      "timeoutSeconds": 300,
+      "positionals": [],
+      "flags": [
+        {
+          "name": "prompt",
+          "type": "payload",
+          "required": true,
+          "description": "Generation prompt text (literal string, @file, or - for stdin)"
+        },
+        {
+          "name": "record",
+          "param": "recordId",
+          "type": "string",
+          "description": "Append output to an existing drawing record ID instead of creating a new record"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "Optional display title when creating a new drawing record"
+        },
+        {
+          "name": "profile",
+          "param": "profileId",
+          "type": "string",
+          "description": "Configured image provider profile ID (defaults to defaultGenerateProfileId)"
+        },
+        {
+          "name": "model",
+          "param": "modelId",
+          "type": "string",
+          "description": "Target image model ID override"
+        },
+        {
+          "name": "ratio",
+          "type": "string",
+          "enum": ["1:1", "16:9", "4:3", "3:4", "9:16", "3:2", "2:3", "21:9"],
+          "description": "Aspect ratio (defaults to 16:9)"
+        },
+        {
+          "name": "res",
+          "param": "resolution",
+          "type": "string",
+          "enum": ["1K", "2K", "4K"],
+          "description": "Target output resolution tier (1K, 2K, or 4K)"
+        },
+        {
+          "name": "count",
+          "type": "u64",
+          "description": "Number of images to generate (1..=8)"
+        },
+        {
+          "name": "ref",
+          "param": "refs",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Reference image local file path or gallery asset ID (repeatable)"
+        },
+        {
+          "name": "skill",
+          "param": "skillIds",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Private drawing skill ID or name to inject into the prompt (repeatable)"
+        },
+        {
+          "name": "alpha",
+          "param": "transparentBg",
+          "type": "bool",
+          "description": "Request transparent background PNG when supported by the selected model"
+        },
+        {
+          "name": "seed",
+          "type": "i64",
+          "description": "Deterministic random seed when supported by the selected model"
+        },
+        {
+          "name": "negative-prompt",
+          "param": "negativePrompt",
+          "type": "string",
+          "description": "Negative prompt constraints when supported by the selected model"
+        },
+        {
+          "name": "export",
+          "param": "exportPath",
+          "type": "string",
+          "description": "Optional workspace or filesystem path to export the generated image(s)"
+        },
+        {
+          "name": "caller-conversation",
+          "param": "callerConversationId",
+          "type": "string",
+          "description": "Optional caller conversation ID stored on the CLI drawing record"
+        }
+      ],
+      "examples": [
+        "dimo x draw generate --prompt 'Minimalist matte ceramic desk lamp' --ratio 16:9 --res 2K --json",
+        "dimo x draw generate --prompt 'App hero illustration' --skill sk-swiss-grid --skill sk-industrial-grey --export assets/images/hero.png --json"
+      ]
+    },
+    {
+      "name": "edit",
+      "summary": "Edit or inpaint an existing gallery image or local image file with instructions, mask, or region annotations",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.edit"
+      },
+      "timeoutSeconds": 300,
+      "positionals": [],
+      "flags": [
+        {
+          "name": "image",
+          "type": "string",
+          "required": true,
+          "description": "Source gallery image ID or local image file path"
+        },
+        {
+          "name": "prompt",
+          "type": "payload",
+          "required": true,
+          "description": "Edit or localized inpaint prompt (literal string, @file, or - for stdin)"
+        },
+        {
+          "name": "mask",
+          "param": "maskPath",
+          "type": "string",
+          "description": "Optional binary mask PNG path (white=inpaint region, black=preserve)"
+        },
+        {
+          "name": "annotations",
+          "type": "json",
+          "description": "Optional JSON array of normalized region annotations ({ index, kind, rect|brushPath|point, note })"
+        },
+        {
+          "name": "record",
+          "param": "recordId",
+          "type": "string",
+          "description": "Target drawing record ID (defaults to source image's record or creates a new CLI record)"
+        },
+        {
+          "name": "profile",
+          "param": "profileId",
+          "type": "string",
+          "description": "Configured image provider profile ID (defaults to defaultEditProfileId)"
+        },
+        {
+          "name": "model",
+          "param": "modelId",
+          "type": "string",
+          "description": "Target edit/inpaint model ID override"
+        },
+        {
+          "name": "skill",
+          "param": "skillIds",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Private drawing skill ID or name to apply during editing (repeatable)"
+        },
+        {
+          "name": "strength",
+          "param": "editStrength",
+          "type": "number",
+          "description": "Edit strength between 0.1 and 1.0"
+        },
+        {
+          "name": "count",
+          "type": "u64",
+          "description": "Number of edited variations to generate (1..=4)"
+        },
+        {
+          "name": "seed",
+          "type": "i64",
+          "description": "Optional random seed"
+        },
+        {
+          "name": "export",
+          "param": "exportPath",
+          "type": "string",
+          "description": "Optional output path to export the edited image"
+        }
+      ],
+      "examples": [
+        "dimo x draw edit --image img_01 --prompt 'Replace background with warm sandstone texture' --export assets/images/edited.png --json",
+        "dimo x draw edit --image ./draft.png --mask ./mask.png --prompt 'Swap the mug for brushed aluminum' --json"
+      ]
+    },
+    {
+      "name": "batch",
+      "summary": "Run a bounded-concurrency batch of image generation or edit jobs from a JSON manifest",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.batch"
+      },
+      "timeoutSeconds": 300,
+      "positionals": [],
+      "flags": [
+        {
+          "name": "manifest",
+          "type": "json",
+          "required": true,
+          "description": "JSON batch manifest (array of task objects or { mode, defaults, items })"
+        },
+        {
+          "name": "record",
+          "param": "recordId",
+          "type": "string",
+          "description": "Target drawing record ID to attach batch outputs to"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "Optional display title when creating a new batch drawing record"
+        },
+        {
+          "name": "concurrency",
+          "type": "u64",
+          "description": "Maximum concurrent tasks for this batch (1..=8)"
+        },
+        {
+          "name": "export-dir",
+          "param": "exportDir",
+          "type": "string",
+          "description": "Optional directory to export completed batch images into"
+        }
+      ],
+      "examples": [
+        "dimo x draw batch --manifest '[{\"prompt\":\"Icon A\"},{\"prompt\":\"Icon B\"}]' --concurrency 2 --export-dir assets/icons --json"
+      ]
+    },
+    {
+      "name": "records-list",
+      "summary": "List persisted drawing records with metadata and origin",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.recordsList"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "limit",
+          "type": "u64",
+          "description": "Maximum number of records to return"
+        },
+        {
+          "name": "origin",
+          "type": "string",
+          "enum": ["studio", "cli"],
+          "description": "Filter records created in the studio or via CLI"
+        }
+      ],
+      "examples": [
+        "dimo x draw records-list --json",
+        "dimo x draw records-list --origin cli --limit 10 --json"
+      ]
+    },
+    {
+      "name": "records-get",
+      "summary": "Fetch a single drawing record snapshot including messages and canvas node summary",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.recordsGet"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "Drawing record ID"
+        }
+      ],
+      "examples": [
+        "dimo x draw records-get --id rec_01 --json"
+      ]
+    },
+    {
+      "name": "gallery-list",
+      "summary": "List gallery outputs or reference material assets",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.galleryList"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "kind",
+          "type": "string",
+          "enum": ["outputs", "assets"],
+          "description": "Gallery partition to list (outputs or assets)"
+        },
+        {
+          "name": "record",
+          "param": "recordId",
+          "type": "string",
+          "description": "Filter outputs belonging to a specific drawing record ID"
+        },
+        {
+          "name": "starred",
+          "type": "bool",
+          "description": "Only include starred gallery items"
+        },
+        {
+          "name": "limit",
+          "type": "u64",
+          "description": "Maximum number of gallery items to return"
+        }
+      ],
+      "examples": [
+        "dimo x draw gallery-list --kind outputs --limit 20 --json",
+        "dimo x draw gallery-list --kind assets --json"
+      ]
+    },
+    {
+      "name": "gallery-add-asset",
+      "summary": "Import a local image file into the gallery assets partition for reuse as a reference",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.galleryAddAsset"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "file",
+          "param": "filePath",
+          "type": "string",
+          "required": true,
+          "description": "Path to the local image file to import"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "Optional display title for the imported asset"
+        },
+        {
+          "name": "tag",
+          "param": "tags",
+          "type": "string[]",
+          "repeatable": true,
+          "description": "Optional tag to attach to the asset (repeatable)"
+        }
+      ],
+      "examples": [
+        "dimo x draw gallery-add-asset --file ./brand-palette.png --title 'Brand Palette' --tag palette --json"
+      ]
+    },
+    {
+      "name": "gallery-export",
+      "summary": "Export a gallery image to a workspace or filesystem path",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.galleryExport"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "image-id",
+          "param": "imageId",
+          "type": "string",
+          "required": true,
+          "description": "Gallery image ID to export"
+        },
+        {
+          "name": "to",
+          "param": "targetPath",
+          "type": "string",
+          "required": true,
+          "description": "Destination file path"
+        },
+        {
+          "name": "format",
+          "type": "string",
+          "enum": ["png", "webp", "svg"],
+          "description": "Target export format (defaults to source format)"
+        }
+      ],
+      "examples": [
+        "dimo x draw gallery-export --image-id img_01 --to assets/images/hero.png --format png --json"
+      ]
+    },
+    {
+      "name": "templates-list",
+      "summary": "List saved drawing prompt templates and their variable schemas",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.templatesList"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "category",
+          "type": "string",
+          "description": "Optional template category filter"
+        }
+      ],
+      "examples": [
+        "dimo x draw templates-list --json"
+      ]
+    },
+    {
+      "name": "templates-run",
+      "summary": "Interpolate a drawing template with variable values and generate images",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.templatesRun"
+      },
+      "timeoutSeconds": 300,
+      "positionals": [],
+      "flags": [
+        {
+          "name": "id",
+          "param": "templateId",
+          "type": "string",
+          "required": true,
+          "description": "Template ID to execute"
+        },
+        {
+          "name": "vars",
+          "type": "json",
+          "description": "JSON object mapping template {{variable}} names to values"
+        },
+        {
+          "name": "record",
+          "param": "recordId",
+          "type": "string",
+          "description": "Optional target drawing record ID"
+        },
+        {
+          "name": "profile",
+          "param": "profileId",
+          "type": "string",
+          "description": "Optional provider profile ID override"
+        },
+        {
+          "name": "model",
+          "param": "modelId",
+          "type": "string",
+          "description": "Optional model ID override"
+        },
+        {
+          "name": "export",
+          "param": "exportPath",
+          "type": "string",
+          "description": "Optional output file path to export generated image(s)"
+        }
+      ],
+      "examples": [
+        "dimo x draw templates-run --id tpl-product-hero --vars '{\"产品名称\":\"机械键盘\",\"核心材质\":\"阳极氧化铝\",\"背景氛围\":\"浅灰微距影棚\"}' --json"
+      ]
+    },
+    {
+      "name": "skills-list",
+      "summary": "List private drawing style/lighting/composition skills stored inside the Draw plugin",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.skillsList"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "category",
+          "type": "string",
+          "description": "Optional skill category filter (e.g. 构图, 色调, 图层, 布光)"
+        }
+      ],
+      "examples": [
+        "dimo x draw skills-list --json",
+        "dimo x draw skills-list --category 色调 --json"
+      ]
+    },
+    {
+      "name": "skills-get",
+      "summary": "Inspect a single private drawing skill's rules and prompt directives",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.skillsGet"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "Private drawing skill ID"
+        }
+      ],
+      "examples": [
+        "dimo x draw skills-get --id sk-swiss-grid --json"
+      ]
+    },
+    {
+      "name": "providers-list",
+      "summary": "List configured image generation provider profiles, enabled models, and capability matrices",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.providersList"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "enabled-only",
+          "param": "enabledOnly",
+          "type": "bool",
+          "description": "Return only enabled provider profiles and models"
+        }
+      ],
+      "examples": [
+        "dimo x draw providers-list --enabled-only --json"
+      ]
+    },
+    {
+      "name": "providers-test",
+      "summary": "Test connectivity and latency for a configured image provider profile",
+      "binding": {
+        "type": "worker",
+        "handler": "cli.providersTest"
+      },
+      "positionals": [],
+      "flags": [
+        {
+          "name": "profile",
+          "param": "profileId",
+          "type": "string",
+          "required": true,
+          "description": "Provider profile ID to test"
+        }
+      ],
+      "examples": [
+        "dimo x draw providers-test --profile openai-main --json"
+      ]
+    }
+  ]
+}

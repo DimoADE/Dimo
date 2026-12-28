@@ -1,0 +1,17 @@
+{
+  "name": "@dimo/plugin-draw",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dimo AI 绘图插件：看板独立画室、无限画布、局部标注改图、私域绘图技能与 dimo x draw CLI 联动。",
+  "scripts": {
+    "build": "node ../../packages/plugin-cli/dist/cli.js build",
+    "validate": "node ../../packages/plugin-cli/dist/cli.js validate",
+    "test": "node --test ./test/*.test.mjs",
+    "pack:plugin": "node ../../packages/plugin-cli/dist/cli.js pack"
+  },
+  "dependencies": {
+    "@dimoai/plugin-sdk": "^2.0.0",
+    "react": "^19.2.8"
+  }
+}
