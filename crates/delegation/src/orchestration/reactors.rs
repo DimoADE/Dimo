@@ -26,7 +26,7 @@ use conversations::{
 use db::models::{conversation_delegation::ConversationDelegationRecord, session::Session};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Mutex, broadcast::error::RecvError},
+    sync::{Mutex, Notify, broadcast, broadcast::error::RecvError},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -45,17 +45,31 @@ use crate::{
 /// In-memory index of active permission requests awaiting response on child
 /// conversations, fed directly from `AgentEvent::PermissionRequested` and
 /// cleared on `PermissionResponded` / turn end.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct PendingPermissionStore {
+    pub(super) thread_wakes: broadcast::Sender<Uuid>,
     by_conversation: Arc<Mutex<HashMap<Uuid, Vec<AgentPermissionRequest>>>>,
+}
+
+impl Default for PendingPermissionStore {
+    fn default() -> Self {
+        Self {
+            thread_wakes: broadcast::Sender::new(128),
+            by_conversation: Default::default(),
+        }
+    }
 }
 
 impl PendingPermissionStore {
     pub async fn insert(&self, conversation_id: Uuid, request: AgentPermissionRequest) {
-        let mut guard = self.by_conversation.lock().await;
-        let list = guard.entry(conversation_id).or_default();
-        list.retain(|existing| existing.id != request.id);
-        list.push(request);
+        {
+            let mut guard = self.by_conversation.lock().await;
+            let list = guard.entry(conversation_id).or_default();
+            list.retain(|existing| existing.id != request.id);
+            list.push(request);
+        }
+        // Woken waiters read the store, so release it first.
+        let _ = self.thread_wakes.send(conversation_id);
     }
 
     pub async fn remove(&self, conversation_id: Uuid, permission_id: &str) {
@@ -122,6 +136,30 @@ impl PendingPermissionStore {
     }
 }
 
+/// Completion wakeups per parent, shared by everything that finishes a child.
+#[derive(Clone, Default)]
+pub struct ParentWakeups {
+    /// Parents with a wakeup waiting for the coalescing window to end.
+    pub(super) scheduled: Arc<Mutex<HashSet<Uuid>>>,
+    delivering: Arc<Mutex<HashMap<Uuid, Arc<Mutex<()>>>>>,
+}
+
+impl ParentWakeups {
+    /// One delivery per parent at a time. A row stays undelivered until its
+    /// message is submitted, so an overlapping delivery would send it again.
+    pub(super) async fn deliver(&self, context: &ConversationContext, parent_id: Uuid) {
+        let lock = Arc::clone(self.delivering.lock().await.entry(parent_id).or_default());
+        let guard = lock.lock().await;
+        deliver_coalesced_completions(context, parent_id).await;
+        drop(guard);
+        let mut delivering = self.delivering.lock().await;
+        // Only the map and this call still hold the lock: nobody is waiting.
+        if Arc::strong_count(&lock) == 2 {
+            delivering.remove(&parent_id);
+        }
+    }
+}
+
 pub struct DelegationReactors {
     tasks: Vec<JoinHandle<()>>,
 }
@@ -142,7 +180,7 @@ pub fn spawn_orchestration_reactors(
     pending_permissions: PendingPermissionStore,
     max_result_bytes: usize,
 ) -> DelegationReactors {
-    let coalescing_parents = Arc::new(Mutex::new(HashSet::<Uuid>::new()));
+    let coalescing_parents = preparations.coalescing_parents.clone();
 
     let event_task = spawn_event_reactor(
         context.clone(),
@@ -150,6 +188,7 @@ pub fn spawn_orchestration_reactors(
         pending_permissions.clone(),
         coalescing_parents.clone(),
         max_result_bytes,
+        preparations.wait_notify.clone(),
     );
     let watchdog_task =
         spawn_deadline_watchdog(context.clone(), runtime, preparations, coalescing_parents);
@@ -176,6 +215,10 @@ pub async fn run_startup_reconciler_with_remote(
     remote_forwarder: Option<SharedRemoteForwarder>,
     max_result_bytes: usize,
 ) {
+    let wait_notify = preparations
+        .as_ref()
+        .map(|p| p.wait_notify.clone())
+        .unwrap_or_default();
     let pool = &context.deployment.db().pool;
     let unfinished = match ConversationDelegationRecord::list_all_unfinished(pool).await {
         Ok(rows) => rows,
@@ -185,7 +228,10 @@ pub async fn run_startup_reconciler_with_remote(
         }
     };
 
-    let coalescing_parents = Arc::new(Mutex::new(HashSet::<Uuid>::new()));
+    let coalescing_parents = preparations
+        .as_ref()
+        .map(|p| p.coalescing_parents.clone())
+        .unwrap_or_default();
 
     for row in unfinished {
         if let Some(env_id) = row.target_environment_id.clone() {
@@ -217,6 +263,7 @@ pub async fn run_startup_reconciler_with_remote(
                     max_result_bytes,
                     cancel_token,
                     initial_poll_interval: Duration::from_secs(2),
+                    terminal_payload: None,
                 });
                 continue;
             }
@@ -226,7 +273,7 @@ pub async fn run_startup_reconciler_with_remote(
             let _ = rollback_prepared_workspace(&context, workspace_id).await;
         }
 
-        let _ = ConversationDelegationRecord::finish(
+        let finished = ConversationDelegationRecord::finish(
             pool,
             &row.run_id,
             "failed",
@@ -235,6 +282,9 @@ pub async fn run_startup_reconciler_with_remote(
             Some("Host restarted before delegated task finished"),
         )
         .await;
+        if matches!(finished, Ok(Some(_))) {
+            wait_notify.notify_waiters();
+        }
     }
 
     let undelivered = match ConversationDelegationRecord::list_all_undelivered(pool).await {
@@ -249,7 +299,7 @@ pub async fn run_startup_reconciler_with_remote(
         parents.insert(row.parent_conversation_id);
     }
     for parent_id in parents {
-        deliver_coalesced_completions(&context, parent_id).await;
+        coalescing_parents.deliver(&context, parent_id).await;
     }
 }
 
@@ -257,11 +307,12 @@ fn spawn_event_reactor(
     context: ConversationContext,
     runtime: Arc<AgentRuntime>,
     pending_permissions: PendingPermissionStore,
-    coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    coalescing_parents: ParentWakeups,
     max_result_bytes: usize,
+    wait_notify: Arc<Notify>,
 ) -> JoinHandle<()> {
+    let mut rx = runtime.subscribe_events();
     tokio::spawn(async move {
-        let mut rx = runtime.subscribe_events();
         let mut replies = HashMap::<Uuid, AssistantReplyAccumulator>::new();
         let max_bytes = if max_result_bytes == 0 {
             DEFAULT_MAX_RESULT_BYTES
@@ -291,9 +342,10 @@ fn spawn_event_reactor(
                 }
                 AgentEvent::PermissionRequested { request } => {
                     pending_permissions.insert(child_id, request.clone()).await;
-                    if let Ok(Some(record)) =
-                        ConversationDelegationRecord::mark_waiting_for_input(pool, child_id).await
-                    {
+                    let record =
+                        ConversationDelegationRecord::mark_waiting_for_input(pool, child_id).await;
+                    if let Ok(Some(record)) = record {
+                        wait_notify.notify_waiters();
                         notify_parent_of_pending_permission(&context, &record, request).await;
                     }
                 }
@@ -313,6 +365,7 @@ fn spawn_event_reactor(
                         .map(|acc| acc.finish())
                         .unwrap_or_default();
                     let (summary, _) = truncate_utf8_bytes(&raw_text, max_bytes);
+                    let _ = pending_permissions.thread_wakes.send(child_id);
 
                     let Ok(Some(record)) =
                         ConversationDelegationRecord::find_by_child_conversation(pool, child_id)
@@ -369,6 +422,7 @@ fn spawn_event_reactor(
                     )
                     .await
                     {
+                        wait_notify.notify_waiters();
                         emit_parent_completion_event(&runtime, &finished).await;
                         maybe_schedule_parent_wakeup(
                             context.clone(),
@@ -381,6 +435,7 @@ fn spawn_event_reactor(
                 AgentEvent::Error { error } => {
                     pending_permissions.clear_conversation(child_id).await;
                     replies.remove(&child_id);
+                    let _ = pending_permissions.thread_wakes.send(child_id);
                     let Ok(Some(record)) =
                         ConversationDelegationRecord::find_by_child_conversation(pool, child_id)
                             .await
@@ -400,6 +455,7 @@ fn spawn_event_reactor(
                     )
                     .await
                     {
+                        wait_notify.notify_waiters();
                         emit_parent_completion_event(&runtime, &finished).await;
                         maybe_schedule_parent_wakeup(
                             context.clone(),
@@ -419,8 +475,9 @@ fn spawn_deadline_watchdog(
     context: ConversationContext,
     runtime: Arc<AgentRuntime>,
     preparations: ActivePreparations,
-    coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    coalescing_parents: ParentWakeups,
 ) -> JoinHandle<()> {
+    let wait_notify = preparations.wait_notify.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         loop {
@@ -432,6 +489,13 @@ fn spawn_deadline_watchdog(
                     Err(_) => continue,
                 };
             for row in expired {
+                // The remote watcher is still storing how this task really ended.
+                if preparations
+                    .is_outcome_known(row.child_conversation_id)
+                    .await
+                {
+                    continue;
+                }
                 preparations.cancel(row.child_conversation_id).await;
                 if row.target_environment_id.is_none() {
                     let service = ConversationSessionService::new(context.clone());
@@ -452,6 +516,7 @@ fn spawn_deadline_watchdog(
                 )
                 .await
                 {
+                    wait_notify.notify_waiters();
                     emit_parent_completion_event(&runtime, &finished).await;
                     maybe_schedule_parent_wakeup(
                         context.clone(),
@@ -583,7 +648,7 @@ async fn notify_parent_of_pending_permission(
 
 pub(crate) async fn maybe_schedule_parent_wakeup(
     context: ConversationContext,
-    coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    coalescing_parents: ParentWakeups,
     finished: &ConversationDelegationRecord,
 ) {
     let pool = &context.deployment.db().pool;
@@ -615,7 +680,7 @@ pub(crate) async fn maybe_schedule_parent_wakeup(
 
 async fn schedule_parent_wakeup(
     context: ConversationContext,
-    coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    coalescing_parents: ParentWakeups,
     parent_id: Uuid,
     settled_only: bool,
 ) {
@@ -628,22 +693,19 @@ async fn schedule_parent_wakeup(
             return;
         }
     }
-    {
-        let mut guard = coalescing_parents.lock().await;
-        if !guard.insert(parent_id) {
-            return;
-        }
+    if !coalescing_parents.scheduled.lock().await.insert(parent_id) {
+        return;
     }
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(DEFAULT_COALESCE_WINDOW_MS)).await;
-        coalescing_parents.lock().await.remove(&parent_id);
-        deliver_coalesced_completions(&context, parent_id).await;
+        coalescing_parents.scheduled.lock().await.remove(&parent_id);
+        coalescing_parents.deliver(&context, parent_id).await;
     });
 }
 
-/// Public helper (also used in tests and startup reconciler) to coalesce all
-/// undelivered async completions for `parent_id` into one durable wakeup message.
-pub async fn deliver_coalesced_completions(context: &ConversationContext, parent_id: Uuid) {
+/// Coalesce all undelivered async completions for `parent_id` into one durable
+/// wakeup message. Call it through [`ParentWakeups::deliver`].
+async fn deliver_coalesced_completions(context: &ConversationContext, parent_id: Uuid) {
     let pool = &context.deployment.db().pool;
     let rows =
         match ConversationDelegationRecord::list_undelivered_for_parent(pool, parent_id).await {
@@ -701,7 +763,7 @@ pub(crate) struct RemoteDelegationWatchSpec {
     pub runtime: Arc<AgentRuntime>,
     pub preparations: ActivePreparations,
     pub forwarder: SharedRemoteForwarder,
-    pub coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    pub coalescing_parents: ParentWakeups,
     pub environment_id: String,
     pub run_id: String,
     pub child_conversation_id: Uuid,
@@ -710,6 +772,14 @@ pub(crate) struct RemoteDelegationWatchSpec {
     pub max_result_bytes: usize,
     pub cancel_token: CancellationToken,
     pub initial_poll_interval: Duration,
+    /// Terminal response the remote Host already returned but that is not yet
+    /// stored. The watcher only retries the write: the task is over, so neither
+    /// `deadline_at` nor another remote call applies.
+    pub terminal_payload: Option<Value>,
+}
+
+pub(crate) fn is_terminal_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled" | "timed_out")
 }
 
 /// Apply a remote `task_status` JSON response onto the local shadow delegation
@@ -720,6 +790,7 @@ pub(crate) async fn sync_remote_status_into_shadow(
     run_id: &str,
     remote_payload: &Value,
     max_result_bytes: usize,
+    wait_notify: &Notify,
 ) -> Option<ConversationDelegationRecord> {
     let status = remote_payload
         .get("status")
@@ -731,12 +802,13 @@ pub(crate) async fn sync_remote_status_into_shadow(
         max_result_bytes
     };
 
-    if matches!(status, "completed" | "failed" | "cancelled" | "timed_out") {
+    if is_terminal_status(status) {
         let raw_summary = remote_payload.get("result_summary").and_then(Value::as_str);
         let truncated_summary = raw_summary.map(|s| truncate_utf8_bytes(s, max_bytes).0);
         let error_code = remote_payload.get("error_code").and_then(Value::as_str);
         let error_message = remote_payload.get("error_message").and_then(Value::as_str);
 
+        let mut tx = pool.begin().await.ok()?;
         if remote_payload
             .get("worktree_path")
             .and_then(Value::as_str)
@@ -746,8 +818,8 @@ pub(crate) async fn sync_remote_status_into_shadow(
                 .and_then(Value::as_str)
                 .is_some()
         {
-            let _ = ConversationDelegationRecord::update_preparation(
-                pool,
+            ConversationDelegationRecord::update_preparation(
+                &mut *tx,
                 run_id,
                 status,
                 remote_payload
@@ -760,11 +832,12 @@ pub(crate) async fn sync_remote_status_into_shadow(
                 remote_payload.get("worktree_path").and_then(Value::as_str),
                 remote_payload.get("branch").and_then(Value::as_str),
             )
-            .await;
+            .await
+            .ok()?;
         }
 
-        return ConversationDelegationRecord::finish(
-            pool,
+        let finished = ConversationDelegationRecord::finish(
+            &mut *tx,
             run_id,
             status,
             truncated_summary.as_deref(),
@@ -773,10 +846,13 @@ pub(crate) async fn sync_remote_status_into_shadow(
         )
         .await
         .ok()
-        .flatten();
+        .flatten()?;
+        tx.commit().await.ok()?;
+        wait_notify.notify_waiters();
+        return Some(finished);
     }
 
-    let _ = ConversationDelegationRecord::update_preparation(
+    let changed = ConversationDelegationRecord::update_preparation(
         pool,
         run_id,
         status,
@@ -790,7 +866,11 @@ pub(crate) async fn sync_remote_status_into_shadow(
         remote_payload.get("worktree_path").and_then(Value::as_str),
         remote_payload.get("branch").and_then(Value::as_str),
     )
-    .await;
+    .await
+    .ok()?;
+    if changed > 0 && status == "waiting_for_input" {
+        wait_notify.notify_waiters();
+    }
     None
 }
 
@@ -798,6 +878,7 @@ pub(crate) async fn sync_remote_status_into_shadow(
 /// to the local parent conversation: syncs status into the local shadow row,
 /// notifies on `waiting_for_input`, enforces `deadline_at`, emits
 /// `AgentEvent::DelegationCompleted`, and schedules coalesced parent wakeup.
+/// A terminal outcome that cannot be stored is kept and retried.
 pub(crate) fn spawn_remote_delegation_watcher(spec: RemoteDelegationWatchSpec) -> JoinHandle<()> {
     tokio::spawn(async move {
         let pool = &spec.context.deployment.db().pool;
@@ -806,6 +887,7 @@ pub(crate) fn spawn_remote_delegation_watcher(spec: RemoteDelegationWatchSpec) -
         let mut poll_ms = base_ms;
         let mut consecutive_errors = 0u32;
         let mut notified_waiting = false;
+        let mut terminal_payload = spec.terminal_payload;
 
         loop {
             tokio::select! {
@@ -821,15 +903,23 @@ pub(crate) fn spawn_remote_delegation_watcher(spec: RemoteDelegationWatchSpec) -
             let existing =
                 match ConversationDelegationRecord::find_by_run_id(pool, &spec.run_id).await {
                     Ok(Some(rec)) => rec,
-                    _ => break,
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(
+                            run_id = %spec.run_id,
+                            %error,
+                            "failed to read remote delegation; retrying"
+                        );
+                        continue;
+                    }
                 };
             if existing.is_terminal() {
                 break;
             }
 
-            if let Some(deadline) = spec.deadline_at
-                && Utc::now() >= deadline
-            {
+            let response = if let Some(payload) = terminal_payload.take() {
+                Ok(payload)
+            } else if spec.deadline_at.is_some_and(|d| Utc::now() >= d) {
                 let _ = spec
                     .forwarder
                     .forward_tool_call(
@@ -842,110 +932,93 @@ pub(crate) fn spawn_remote_delegation_watcher(spec: RemoteDelegationWatchSpec) -
                         spec.mode_limit,
                     )
                     .await;
-                if let Ok(Some(finished)) = ConversationDelegationRecord::finish(
-                    pool,
-                    &spec.run_id,
-                    "timed_out",
-                    None,
-                    Some("timed_out"),
-                    Some("Remote delegated task exceeded deadline_at"),
-                )
-                .await
-                {
-                    emit_parent_completion_event(&spec.runtime, &finished).await;
-                    maybe_schedule_parent_wakeup(
-                        spec.context.clone(),
-                        spec.coalescing_parents.clone(),
-                        &finished,
-                    )
-                    .await;
-                }
-                break;
-            }
-
-            match spec
-                .forwarder
-                .forward_tool_call(
-                    &spec.environment_id,
-                    "task_status",
-                    json!({ "run_id": spec.run_id }),
-                    spec.mode_limit,
-                )
-                .await
-            {
-                Ok(remote_payload) => {
-                    consecutive_errors = 0;
-                    let remote_status = remote_payload
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("running");
-                    if remote_status == "waiting_for_input" && !notified_waiting {
-                        notified_waiting = true;
-                        let _ = ConversationDelegationRecord::mark_waiting_for_input(
-                            pool,
-                            spec.child_conversation_id,
-                        )
-                        .await;
-                        notify_parent_of_remote_pending_requests(
-                            &spec.context,
-                            &existing,
-                            &spec.environment_id,
-                            &remote_payload,
-                        )
-                        .await;
-                    } else if remote_status != "waiting_for_input" {
-                        notified_waiting = false;
-                    }
-
-                    if let Some(finished) = sync_remote_status_into_shadow(
-                        pool,
-                        &spec.run_id,
-                        &remote_payload,
-                        spec.max_result_bytes,
+                Ok(json!({
+                    "status": "timed_out",
+                    "error_code": "timed_out",
+                    "error_message": "Remote delegated task exceeded deadline_at",
+                }))
+            } else {
+                spec.forwarder
+                    .forward_tool_call(
+                        &spec.environment_id,
+                        "task_status",
+                        json!({ "run_id": spec.run_id }),
+                        spec.mode_limit,
                     )
                     .await
-                    {
-                        emit_parent_completion_event(&spec.runtime, &finished).await;
-                        maybe_schedule_parent_wakeup(
-                            spec.context.clone(),
-                            spec.coalescing_parents.clone(),
-                            &finished,
-                        )
-                        .await;
-                        break;
-                    }
-                    poll_ms = (poll_ms + base_ms / 2).min(max_ms);
+            };
+            let remote_payload = match response {
+                Ok(payload) => {
+                    consecutive_errors = 0;
+                    payload
                 }
                 Err(error) => {
                     consecutive_errors += 1;
-                    if consecutive_errors >= 6 {
-                        let msg = format!(
+                    if consecutive_errors < 6 {
+                        poll_ms = max_ms;
+                        continue;
+                    }
+                    json!({
+                        "status": "failed",
+                        "error_code": "remote_unreachable",
+                        "error_message": format!(
                             "Lost connection to remote environment '{}': {error}",
                             spec.environment_id
-                        );
-                        if let Ok(Some(finished)) = ConversationDelegationRecord::finish(
-                            pool,
-                            &spec.run_id,
-                            "failed",
-                            None,
-                            Some("remote_unreachable"),
-                            Some(&msg),
-                        )
-                        .await
-                        {
-                            emit_parent_completion_event(&spec.runtime, &finished).await;
-                            maybe_schedule_parent_wakeup(
-                                spec.context.clone(),
-                                spec.coalescing_parents.clone(),
-                                &finished,
-                            )
-                            .await;
-                        }
-                        break;
-                    }
-                    poll_ms = max_ms;
+                        ),
+                    })
                 }
+            };
+
+            let remote_status = remote_payload
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("running");
+            if is_terminal_status(remote_status) {
+                spec.preparations
+                    .mark_outcome_known(spec.child_conversation_id)
+                    .await;
             }
+            let finished = sync_remote_status_into_shadow(
+                pool,
+                &spec.run_id,
+                &remote_payload,
+                spec.max_result_bytes,
+                &spec.preparations.wait_notify,
+            )
+            .await;
+            if remote_status == "waiting_for_input" && !notified_waiting {
+                notified_waiting = true;
+                notify_parent_of_remote_pending_requests(
+                    &spec.context,
+                    &existing,
+                    &spec.environment_id,
+                    &remote_payload,
+                )
+                .await;
+            } else if remote_status != "waiting_for_input" {
+                notified_waiting = false;
+            }
+
+            if let Some(finished) = finished {
+                emit_parent_completion_event(&spec.runtime, &finished).await;
+                maybe_schedule_parent_wakeup(
+                    spec.context.clone(),
+                    spec.coalescing_parents.clone(),
+                    &finished,
+                )
+                .await;
+                break;
+            }
+            if is_terminal_status(remote_status) {
+                // Not stored: retry this outcome instead of asking again.
+                tracing::warn!(
+                    run_id = %spec.run_id,
+                    status = remote_status,
+                    "failed to store remote delegation outcome; retrying"
+                );
+                terminal_payload = Some(remote_payload);
+            }
+            poll_ms = (poll_ms + base_ms / 2).min(max_ms);
         }
 
         spec.preparations.finish(spec.child_conversation_id).await;

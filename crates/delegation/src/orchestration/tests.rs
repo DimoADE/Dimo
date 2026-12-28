@@ -1,12 +1,15 @@
+use std::{collections::HashMap, sync::Arc, time::Duration as StdDuration};
+
 use agents::{
-    AgentPermissionId, AgentPermissionOption, AgentPermissionOptionKind, AgentPermissionRequest,
-    AgentSessionId,
+    AgentEvent, AgentPermissionId, AgentPermissionOption, AgentPermissionOptionKind,
+    AgentPermissionRequest, AgentRuntime, AgentSessionId, NoopEventSink, ids::AgentConnectionId,
 };
 use chrono::{Duration, Utc};
 use db::models::{
     conversation_delegation::{
         ConversationDelegationRecord, CreateConversationDelegation, McpIdempotencyReceipt,
     },
+    conversation_turn::{ConversationTurnRecord, CreateConversationTurn},
     project::{CreateProject, Project},
     session::{CreateSession, Session},
 };
@@ -15,8 +18,9 @@ use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use uuid::Uuid;
 
 use super::{
-    PendingPermissionStore, conversation_link, idempotency_scope_key, is_orchestration_tool,
-    orchestration_tool_schemas, tools::ORCHESTRATION_TOOL_NAMES, truncate_utf8_bytes,
+    ActivePreparations, OrchestrationConfig, OrchestrationService, PendingPermissionStore,
+    conversation_link, idempotency_scope_key, is_orchestration_tool, orchestration_tool_schemas,
+    spawn_orchestration_reactors, tools::ORCHESTRATION_TOOL_NAMES, truncate_utf8_bytes,
 };
 use crate::mode_limit::{InteractionModeRank, OrchestrationModeLimit, RuntimeModeRank};
 
@@ -411,6 +415,1072 @@ async fn sqlite_delegation_lifecycle_quotas_and_delivery_idempotency() {
     );
 }
 
+struct TestPublisher(tokio::sync::broadcast::WeakSender<Uuid>);
+
+#[async_trait::async_trait]
+impl conversations::ConversationEventPublisher for TestPublisher {
+    async fn publish(&self, record: &db::models::conversation_event::ConversationEventRecord) {
+        if let Some(sender) = self.0.upgrade() {
+            let _ = sender.send(record.conversation_id);
+        }
+    }
+
+    fn subscribe_conversation_wakes(&self) -> Option<tokio::sync::broadcast::Receiver<Uuid>> {
+        Some(match self.0.upgrade() {
+            Some(sender) => sender.subscribe(),
+            None => tokio::sync::broadcast::channel(1).1,
+        })
+    }
+}
+
+struct WaitFixture {
+    wakes: tokio::sync::broadcast::Sender<Uuid>,
+    service: Arc<OrchestrationService>,
+    child: Uuid,
+    run: String,
+    _reactors: super::reactors::DelegationReactors,
+    _data: tempfile::TempDir,
+}
+
+impl WaitFixture {
+    async fn new() -> Self {
+        use conversations::{ConversationContext, DefaultConversationHost};
+        use deployment::Deployment as _;
+        use local_deployment::LocalDeployment;
+
+        let data = tempfile::tempdir().expect("temp data dir");
+        let deployment = Arc::new(
+            LocalDeployment::new_at(data.path())
+                .await
+                .expect("local deployment"),
+        );
+        let pool = deployment.db().pool.clone();
+        let (project_id, workspace_id, parent_id, child_id) = seed_parent_and_child(&pool).await;
+        let run_id = format!("run_wait_notify_{}", Uuid::new_v4().simple());
+        ConversationDelegationRecord::create(
+            &pool,
+            CreateConversationDelegation {
+                run_id: &run_id,
+                parent_conversation_id: parent_id,
+                child_conversation_id: child_id,
+                parent_tool_call_id: "tool_wait_notify",
+                target_environment_id: None,
+                target_project_id: Some(project_id),
+                target_workspace_id: Some(workspace_id),
+                agent_id: "codex",
+                provider_instance_id: None,
+                model: None,
+                role: None,
+                task_preview: "Wait for a terminal event",
+                isolation: "shared",
+                mode: "wait",
+                completion_wake: "always",
+                status: "running",
+                preparation_stage: Some("ready"),
+                worktree_path: None,
+                branch: None,
+                max_runtime_mode: RuntimeModeRank::FullAccess.as_i64(),
+                max_interaction_mode: InteractionModeRank::Default.as_i64(),
+                deadline_at: None,
+            },
+        )
+        .await
+        .expect("create running delegation");
+
+        let runtime = Arc::new(AgentRuntime::new_with_driver(
+            Arc::new(NoopEventSink),
+            false,
+        ));
+        let (wakes, _) = tokio::sync::broadcast::channel(128);
+        let context = ConversationContext {
+            deployment,
+            agent_runtime: runtime.clone(),
+            turn_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            runtime_states: Default::default(),
+            row_projectors: Default::default(),
+            input_edit_locks: Default::default(),
+            host: Arc::new(DefaultConversationHost::default()),
+            event_publisher: Arc::new(TestPublisher(wakes.downgrade())),
+        };
+        let preparations = ActivePreparations::default();
+        let pending_permissions = PendingPermissionStore::default();
+        let mut service = OrchestrationService::new(
+            context,
+            runtime.clone(),
+            preparations.clone(),
+            pending_permissions.clone(),
+            Arc::new(crate::InMemoryCompanionFeatures::new()),
+            OrchestrationConfig::default(),
+        );
+        service.set_wait_poll_interval(StdDuration::from_secs(60));
+        let service = Arc::new(service);
+        let _reactors = spawn_orchestration_reactors(
+            service.context.clone(),
+            runtime.clone(),
+            preparations,
+            pending_permissions,
+            4096,
+        );
+        Self {
+            wakes,
+            service,
+            child: child_id,
+            run: run_id,
+            _reactors,
+            _data: data,
+        }
+    }
+
+    async fn start(&self, deadline_ms: u64) -> tokio::task::JoinHandle<serde_json::Value> {
+        let service = self.service.clone();
+        let run = self.run.clone();
+        let waiter = tokio::spawn(async move {
+            service
+                .wait_for_delegation(&run, deadline_ms)
+                .await
+                .unwrap()
+        });
+        // The first snapshot must have observed a running row before the write.
+        self.service.waiting.notified().await;
+        waiter
+    }
+
+    fn close_publisher(&mut self) {
+        // The publisher only holds a weak reference to the original sender.
+        self.wakes = tokio::sync::broadcast::channel(1).0;
+    }
+
+    async fn start_thread(&self) -> tokio::task::JoinHandle<serde_json::Value> {
+        let service = self.service.clone();
+        let id = self.child;
+        let waiter = tokio::spawn(async move {
+            service
+                .thread_wait(json!({"conversation_ids":[id], "timeout_ms":60000}))
+                .await
+                .unwrap()
+        });
+        self.service.waiting.notified().await;
+        waiter
+    }
+
+    async fn emit(&self, event: AgentEvent) {
+        self.service
+            .runtime
+            .emit_external(
+                AgentConnectionId::from(Uuid::new_v4()),
+                Some(AgentSessionId::from(self.child)),
+                event,
+            )
+            .await;
+    }
+}
+
+async fn signalled(waiter: tokio::task::JoinHandle<serde_json::Value>) -> serde_json::Value {
+    tokio::time::timeout(StdDuration::from_secs(10), waiter)
+        .await
+        .expect("missing notification before the 60s fallback")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn delegation_wait_wakes_on_reactor_completion() {
+    let f = WaitFixture::new().await;
+    let waiter = f.start(60_000).await;
+    f.emit(AgentEvent::TurnCompleted {
+        stop_reason: Some("end_turn".into()),
+    })
+    .await;
+    assert_eq!(signalled(waiter).await["status"], "completed");
+}
+
+#[tokio::test]
+async fn delegation_wait_wakes_on_permission() {
+    let f = WaitFixture::new().await;
+    let waiter = f.start(60_000).await;
+    let thread = f.start_thread().await;
+    f.emit(AgentEvent::PermissionRequested {
+        request: AgentPermissionRequest {
+            id: AgentPermissionId(Uuid::new_v4()),
+            session_id: AgentSessionId::from(f.child),
+            title: "Permission".into(),
+            details: None,
+            options: vec![],
+            revision: 1,
+        },
+    })
+    .await;
+    let result = signalled(waiter).await;
+    assert_eq!(result["status"], "waiting_for_input");
+    assert_eq!(result["pending_requests"].as_array().unwrap().len(), 1);
+    let snapshot = signalled(thread).await;
+    assert_eq!(snapshot["threads"][0]["pending_requests"], result["pending_requests"]);
+}
+
+#[tokio::test]
+async fn delegation_wait_wakes_on_launch_error() {
+    for status in ["failed", "cancelled"] {
+        let f = WaitFixture::new().await;
+        let waiter = f.start(60_000).await;
+        f.service
+            .launcher
+            .finish_launch_error(&f.run, status, "launch", "setup stopped")
+            .await;
+        let result = signalled(waiter).await;
+        assert_eq!(result["status"], status);
+        assert_eq!(result["error_message"], "setup stopped");
+    }
+}
+
+#[tokio::test]
+async fn delegation_wait_wakes_on_shadow_updates() {
+    for status in ["waiting_for_input", "completed"] {
+        let f = WaitFixture::new().await;
+        let pool = &f.service.context.deployment.db().pool;
+        ConversationDelegationRecord::update_preparation(
+            pool,
+            &f.run,
+            "preparing",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let waiter = f.start(60_000).await;
+        super::reactors::sync_remote_status_into_shadow(pool, &f.run, &json!({
+            "status": status, "branch": "work", "worktree_path": "/remote", "result_summary": "done"
+        }), 4096, &f.service.wait_notify).await;
+        let result = signalled(waiter).await;
+        assert_eq!(result["status"], status);
+        assert_eq!(result["branch"], "work");
+        assert_eq!(result["worktree_path"], "/remote");
+        if status == "completed" {
+            assert_eq!(result["result_summary"], "done");
+            assert!(!result["finished_at"].is_null());
+        }
+    }
+}
+
+#[tokio::test]
+async fn shadow_finish_failure_rolls_back_metadata_and_does_not_notify() {
+    let f = WaitFixture::new().await;
+    let pool = &f.service.context.deployment.db().pool;
+    sqlx::query(
+        "CREATE TRIGGER reject_finish BEFORE UPDATE OF finished_at ON conversation_delegations
+                 BEGIN SELECT RAISE(ABORT, 'finish rejected'); END",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let notified = f.service.wait_notify.notified();
+    tokio::pin!(notified);
+    for run in [&f.run[..], "missing"] {
+        let payload = if run == "missing" {
+            json!({"status":"waiting_for_input"})
+        } else {
+            json!({"status":"completed", "branch":"work", "result_summary":"done"})
+        };
+        assert!(
+            super::reactors::sync_remote_status_into_shadow(
+                pool,
+                run,
+                &payload,
+                4096,
+                &f.service.wait_notify
+            )
+            .await
+            .is_none()
+        );
+        assert!(!notified.as_mut().enable());
+    }
+    let record = ConversationDelegationRecord::find_by_run_id(pool, &f.run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.status, "running");
+    assert!(record.branch.is_none());
+}
+
+async fn assert_deadline_recheck(f: &WaitFixture, start: tokio::time::Instant) {
+    // Observe the sleep ending before SQLx work can advance paused time.
+    tokio::time::pause();
+    tokio::time::timeout(
+        StdDuration::from_millis(5_010),
+        f.service.rechecking.notified(),
+    )
+    .await
+    .expect("missed the five-second deadline");
+    assert!(start.elapsed() >= StdDuration::from_secs(5), "polled early");
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn delegation_timeout_promotes_running_task_to_async() {
+    let f = WaitFixture::new().await;
+    let start = tokio::time::Instant::now();
+    let waiter = f.start(5_000).await;
+    assert_deadline_recheck(&f, start).await;
+    let result = signalled(waiter).await;
+    assert_eq!(result["timed_out"], true);
+    assert_eq!(result["mode"], "async");
+}
+
+#[tokio::test]
+async fn delegation_wait_reads_unsignalled_write_at_deadline() {
+    let f = WaitFixture::new().await;
+    let start = tokio::time::Instant::now();
+    let waiter = f.start(5_000).await;
+    ConversationDelegationRecord::finish(
+        &f.service.context.deployment.db().pool,
+        &f.run,
+        "completed",
+        Some("done"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_deadline_recheck(&f, start).await;
+    assert_eq!(signalled(waiter).await["result_summary"], "done");
+}
+
+async fn running_turn(f: &WaitFixture) -> Uuid {
+    let pool = &f.service.context.deployment.db().pool;
+    let turn_id = Uuid::new_v4();
+    ConversationTurnRecord::create_pending(
+        pool,
+        turn_id,
+        CreateConversationTurn {
+            conversation_id: f.child,
+            prompt_id: None,
+            text_preview: None,
+            input_blocks_json: "[]",
+        },
+    )
+    .await
+    .unwrap();
+    ConversationTurnRecord::mark_running(pool, turn_id)
+        .await
+        .unwrap();
+    turn_id
+}
+
+async fn assert_thread_polls(
+    f: &WaitFixture,
+    turn_id: Uuid,
+    waiter: tokio::task::JoinHandle<serde_json::Value>,
+) {
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(
+            StdDuration::from_millis(100),
+            f.service.rechecking.notified()
+        )
+        .await
+        .is_err(),
+        "closed receiver caused a busy loop"
+    );
+    tokio::time::resume();
+    ConversationTurnRecord::mark_completed(
+        &f.service.context.deployment.db().pool,
+        turn_id,
+        Some("end_turn"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    tokio::time::pause();
+    tokio::time::timeout(
+        StdDuration::from_millis(60),
+        f.service.rechecking.notified(),
+    )
+    .await
+    .expect("missing 150 ms fallback");
+    tokio::time::resume();
+    let result = signalled(waiter).await;
+    assert_eq!(result["threads"][0]["turn_status"], "completed");
+}
+
+#[tokio::test]
+async fn thread_wait_polls_without_commit_wakes() {
+    let mut f = WaitFixture::new().await;
+    Arc::get_mut(&mut f.service)
+        .unwrap()
+        .context
+        .event_publisher = Arc::new(conversations::NoopConversationEventPublisher);
+    let turn_id = running_turn(&f).await;
+    assert_thread_polls(&f, turn_id, f.start_thread().await).await;
+}
+
+#[tokio::test]
+async fn thread_wait_polls_with_a_closed_publisher() {
+    let mut f = WaitFixture::new().await;
+    f.close_publisher();
+    let turn_id = running_turn(&f).await;
+    assert_thread_polls(&f, turn_id, f.start_thread().await).await;
+}
+
+#[tokio::test]
+async fn thread_wait_switches_to_polling_when_publisher_closes() {
+    let mut f = WaitFixture::new().await;
+    let turn_id = running_turn(&f).await;
+    let waiter = f.start_thread().await;
+    f.close_publisher();
+    tokio::time::timeout(
+        StdDuration::from_millis(500),
+        f.service.rechecking.notified(),
+    )
+    .await
+    .expect("publisher closure did not wake the waiter");
+    f.service.waiting.notified().await;
+    assert_thread_polls(&f, turn_id, waiter).await;
+}
+
+#[tokio::test]
+async fn thread_wait_wakes_after_turn_row_commit() {
+    let f = WaitFixture::new().await;
+    let pool = f.service.context.deployment.db().pool.clone();
+    let turn_id = running_turn(&f).await;
+    let waiter = f.start_thread().await;
+    f.emit(AgentEvent::TurnCompleted {
+        stop_reason: Some("end_turn".into()),
+    })
+    .await;
+    // Force the reactor wake to observe the still-running turn.
+    tokio::time::timeout(StdDuration::from_secs(2), f.service.waiting.notified())
+        .await
+        .expect("missing agent wake");
+    ConversationTurnRecord::mark_completed(&pool, turn_id, Some("end_turn"), None, None)
+        .await
+        .unwrap();
+    let _ = f.wakes.send(f.child);
+    let result = tokio::time::timeout(StdDuration::from_millis(500), waiter)
+        .await
+        .expect("missing post-commit wake")
+        .unwrap();
+    assert_eq!(result["threads"][0]["turn_status"], "completed");
+}
+
+#[tokio::test]
+async fn thread_wait_filters_streaming_and_coalesces_watched_burst() {
+    let f = WaitFixture::new().await;
+    let waiter = f.start_thread().await;
+    let other = Uuid::new_v4();
+    let _question = f
+        .service
+        .companion_memory
+        .begin_question(
+            crate::DelegationScope {
+                parent_connection_id: "other".into(),
+                parent_conversation_id: other,
+            },
+            json!([]),
+        )
+        .await
+        .unwrap();
+    f.service
+        .pending_permissions
+        .thread_wakes
+        .send(other)
+        .unwrap();
+    for _ in 0..64 {
+        let _ = f.wakes.send(other);
+    }
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(
+            StdDuration::from_millis(100),
+            f.service.rechecking.notified()
+        )
+        .await
+        .is_err(),
+        "unrelated stream triggered a snapshot"
+    );
+    tokio::time::resume();
+    for _ in 0..64 {
+        let _ = f.wakes.send(f.child);
+    }
+    tokio::time::timeout(StdDuration::from_secs(1), f.service.rechecking.notified())
+        .await
+        .expect("missing watched wake");
+    f.service.waiting.notified().await;
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(
+            StdDuration::from_millis(100),
+            f.service.rechecking.notified()
+        )
+        .await
+        .is_err(),
+        "burst triggered multiple snapshots"
+    );
+    waiter.abort();
+}
+
+#[derive(Default)]
+struct TestRemote {
+    calls: std::sync::Mutex<Vec<String>>,
+    offline: bool,
+    starts_running: bool,
+    child: std::sync::OnceLock<Uuid>,
+}
+
+#[async_trait::async_trait]
+impl super::RemoteMcpForwarder for TestRemote {
+    async fn forward_tool_call(
+        &self,
+        _: &str,
+        tool: &str,
+        _: serde_json::Value,
+        _: OrchestrationModeLimit,
+    ) -> Result<serde_json::Value, super::OrchestrationError> {
+        self.calls.lock().unwrap().push(tool.to_string());
+        if self.offline {
+            return Err(super::OrchestrationError::Unavailable("offline".into()));
+        }
+        let child = self.child.get_or_init(Uuid::new_v4);
+        if self.starts_running && tool == "delegate_task" {
+            return Ok(
+                json!({"run_id":"remote", "child_conversation_id":child, "status":"running"}),
+            );
+        }
+        assert!(matches!(
+            tool,
+            "delegate_task" | "task_status" | "task_cancel"
+        ));
+        Ok(json!({"run_id":"remote", "child_conversation_id":child,
+                  "status":"completed", "result_summary":"done"}))
+    }
+}
+
+async fn launch_remote(
+    f: &WaitFixture,
+    parent: Uuid,
+    remote: Arc<TestRemote>,
+) -> serde_json::Value {
+    f.service.set_remote_forwarder(remote);
+    let ctx = super::McpInvocationContext {
+        caller_connection_id: Uuid::new_v4().to_string(),
+        caller_conversation_id: parent,
+        working_root: Default::default(),
+        permissions: super::TokenPermissions {
+            delegation: true,
+            ..Default::default()
+        },
+        mode_limit: OrchestrationModeLimit::full(),
+        parent_tool_use_id: "remote-tool".into(),
+    };
+    f.service
+        .call_tool(
+            &ctx,
+            "delegate_task",
+            json!({
+                "environment_id":"remote", "task":"test", "target":{"agent_id":"codex"}
+            }),
+        )
+        .await
+        .unwrap()
+}
+
+async fn reject_remote_finish(pool: &SqlitePool) {
+    sqlx::query(
+        "CREATE TRIGGER reject_finish BEFORE UPDATE OF finished_at ON conversation_delegations
+         WHEN NEW.run_id = 'remote' BEGIN SELECT RAISE(ABORT, 'finish rejected'); END",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn retry_remote_finish(f: &WaitFixture) {
+    let pool = &f.service.context.deployment.db().pool;
+    sqlx::query("DROP TRIGGER reject_finish")
+        .execute(pool)
+        .await
+        .unwrap();
+    let notified = f.service.wait_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    tokio::time::pause();
+    tokio::time::advance(StdDuration::from_secs(3)).await;
+    tokio::time::resume();
+    tokio::time::timeout(StdDuration::from_secs(1), notified)
+        .await
+        .expect("terminal shadow was never retried");
+}
+
+#[tokio::test]
+async fn terminal_remote_launch_wakes_only_the_settled_sibling() {
+    assert_single_sibling_wake("settled_only", false).await;
+}
+
+#[tokio::test]
+async fn terminal_remote_launch_does_not_duplicate_an_always_sibling_wake() {
+    assert_single_sibling_wake("always", false).await;
+}
+
+#[tokio::test]
+async fn terminal_remote_retry_does_not_duplicate_an_in_flight_sibling_wake() {
+    assert_single_sibling_wake("always", true).await;
+}
+
+async fn hold_parent_dispatch(
+    f: &mut WaitFixture,
+    completion_wake: &str,
+) -> (
+    Uuid,
+    Arc<tokio::sync::Barrier>,
+    tokio::sync::OwnedMutexGuard<()>,
+) {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    Arc::get_mut(&mut f.service).unwrap().remote_shadow_inserted = Some(barrier.clone());
+    let pool = &f.service.context.deployment.db().pool;
+    let parent = sqlx::query_scalar::<_, Uuid>(
+        "UPDATE conversation_delegations SET mode = 'async', completion_wake = ?
+         WHERE run_id = ? RETURNING parent_conversation_id",
+    )
+    .bind(completion_wake)
+    .bind(&f.run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    Session::update_agent_metadata(
+        pool,
+        parent,
+        None,
+        Some(&agents::AgentId::parse("codex").unwrap()),
+    )
+    .await
+    .unwrap();
+
+    // Hold dispatch so the durable parent input can be inspected without an agent.
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let guard = lock.clone().lock_owned().await;
+    f.service
+        .context
+        .turn_locks
+        .lock()
+        .await
+        .insert(parent, lock.clone());
+    (parent, barrier, guard)
+}
+
+async fn finish_settled_sibling(f: &WaitFixture, run: &str) -> ConversationDelegationRecord {
+    let pool = &f.service.context.deployment.db().pool;
+    let finished = ConversationDelegationRecord::finish(
+        pool,
+        run,
+        "completed",
+        Some("sibling result"),
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let pending = super::reactors::ParentWakeups::default();
+    super::reactors::maybe_schedule_parent_wakeup(
+        f.service.context.clone(),
+        pending.clone(),
+        &finished,
+    )
+    .await;
+    assert!(pending.scheduled.lock().await.is_empty());
+    finished
+}
+
+#[tokio::test]
+async fn terminal_remote_launch_delivers_settled_sibling_after_in_flight_wake() {
+    let mut f = WaitFixture::new().await;
+    let (parent, barrier, guard) = hold_parent_dispatch(&mut f, "always").await;
+    let pool = &f.service.context.deployment.db().pool;
+    let mut wakes = f.wakes.subscribe();
+    f.emit(AgentEvent::TurnCompleted {
+        stop_reason: Some("end_turn".into()),
+    })
+    .await;
+    tokio::time::timeout(StdDuration::from_secs(3), async {
+        while wakes.recv().await.unwrap() != parent {}
+    })
+    .await
+    .expect("first sibling never reached dispatch");
+
+    // Keep the first input queued without launching an agent when dispatch resumes.
+    let first = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM conversation_inputs WHERE conversation_id = ?",
+    )
+    .bind(parent)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    f.service
+        .context
+        .input_edit_locks
+        .lock(parent, first, StdDuration::from_secs(60));
+
+    sqlx::query(
+        "INSERT INTO conversation_delegations
+         (run_id, parent_conversation_id, child_conversation_id, agent_id, mode, completion_wake, status)
+         VALUES ('settled', ?, ?, 'codex', 'async', 'settled_only', 'running')",
+    ).bind(parent).bind(Uuid::new_v4()).execute(pool).await.unwrap();
+    let sibling = async {
+        barrier.wait().await;
+        let finished = finish_settled_sibling(&f, "settled").await;
+        barrier.wait().await;
+        super::reactors::format_coalesced_completion_message(&[finished])
+    };
+    let (_, expected) = tokio::time::timeout(StdDuration::from_secs(5), async {
+        tokio::join!(launch_remote(&f, parent, Arc::default()), sibling)
+    })
+    .await
+    .unwrap();
+
+    // The second wake must wait for the first to mark its row delivered.
+    tokio::time::sleep(StdDuration::from_millis(
+        2 * super::DEFAULT_COALESCE_WINDOW_MS,
+    ))
+    .await;
+    drop(guard);
+    tokio::time::timeout(StdDuration::from_secs(3), async {
+        while !ConversationDelegationRecord::list_undelivered_for_parent(pool, parent)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("settled sibling was stranded");
+    let messages: Vec<String> = sqlx::query_scalar(
+        "SELECT json_extract(payload_json, '$.text') FROM conversation_inputs WHERE conversation_id = ? ORDER BY sort_key",
+    ).bind(parent).fetch_all(pool).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0].contains(&f.run));
+    assert_eq!(messages[1], expected);
+}
+
+async fn assert_single_sibling_wake(completion_wake: &str, retry: bool) {
+    let mut f = WaitFixture::new().await;
+    let (parent, barrier, _guard) = hold_parent_dispatch(&mut f, completion_wake).await;
+    let pool = &f.service.context.deployment.db().pool;
+    if retry {
+        reject_remote_finish(pool).await;
+    }
+    let mut wakes = f.wakes.subscribe();
+    let sibling = async {
+        barrier.wait().await;
+        let finished = if completion_wake == "always" {
+            // Let the local reactor schedule its own wake before the remote
+            // launch completes, while both deliveries would see the same row.
+            let waiter = f.start(60_000).await;
+            f.emit(AgentEvent::TurnCompleted {
+                stop_reason: Some("end_turn".into()),
+            })
+            .await;
+            assert_eq!(signalled(waiter).await["status"], "completed");
+            ConversationDelegationRecord::find_by_run_id(pool, &f.run)
+                .await
+                .unwrap()
+                .unwrap()
+        } else {
+            finish_settled_sibling(&f, &f.run).await
+        };
+        assert_eq!(
+            ConversationDelegationRecord::count_active_for_parent(pool, parent)
+                .await
+                .unwrap(),
+            1
+        );
+        barrier.wait().await;
+        super::reactors::format_coalesced_completion_message(&[finished])
+    };
+    let remote = Arc::new(TestRemote::default());
+    let (response, expected) = tokio::time::timeout(StdDuration::from_secs(5), async {
+        tokio::join!(launch_remote(&f, parent, remote.clone()), sibling)
+    })
+    .await
+    .expect("remote launch did not reach the shadow insert");
+    assert_eq!(response["result_summary"], "done");
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while wakes.recv().await.unwrap() != parent {}
+    })
+    .await
+    .expect("sibling never woke the parent");
+    if retry {
+        // The first input is durable but dispatch is blocked. Retry after the
+        // coalescing window has closed, while the sibling is still undelivered.
+        let shadow = || ConversationDelegationRecord::find_by_run_id(pool, "remote");
+        assert_eq!(shadow().await.unwrap().unwrap().status, "running");
+        retry_remote_finish(&f).await;
+        assert_eq!(shadow().await.unwrap().unwrap().status, "completed");
+    }
+    // Allow time for a second coalescing window and its database writes.
+    tokio::time::sleep(StdDuration::from_millis(
+        2 * super::DEFAULT_COALESCE_WINDOW_MS,
+    ))
+    .await;
+    let messages: Vec<String> = sqlx::query_scalar(
+        "SELECT json_extract(payload_json, '$.text') FROM conversation_inputs WHERE conversation_id = ?",
+    ).bind(parent).fetch_all(pool).await.unwrap();
+    assert_eq!(messages, [expected]);
+    if !retry {
+        assert_eq!(*remote.calls.lock().unwrap(), ["delegate_task"]);
+    }
+}
+
+#[tokio::test]
+async fn remote_terminal_write_failure_recovers() {
+    let f = WaitFixture::new().await;
+    let pool = &f.service.context.deployment.db().pool;
+    reject_remote_finish(pool).await;
+    sqlx::query(
+        "CREATE TRIGGER reject_delivery BEFORE UPDATE OF delivered_at ON conversation_delegations
+         BEGIN SELECT RAISE(ABORT, 'delivery rejected'); END",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let remote = Arc::new(TestRemote::default());
+    let response = launch_remote(&f, Uuid::new_v4(), remote.clone()).await;
+    assert_eq!(response["status"], "completed");
+    let shadow = || ConversationDelegationRecord::find_by_run_id(pool, "remote");
+    assert_eq!(shadow().await.unwrap().unwrap().status, "running");
+    retry_remote_finish(&f).await;
+    let finished = shadow().await.unwrap().unwrap();
+    assert_eq!(finished.status, "completed");
+    assert_eq!(finished.result_summary.as_deref(), Some("done"));
+    assert!(finished.delivered_at.is_some());
+    assert!(
+        remote
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|tool| matches!(tool.as_str(), "delegate_task" | "task_status"))
+    );
+    // A racing status read cannot claim a second completion.
+    assert!(
+        super::reactors::sync_remote_status_into_shadow(
+            pool,
+            "remote",
+            &response,
+            4096,
+            &f.service.wait_notify,
+        )
+        .await
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn remote_terminal_retry_preserves_result_past_deadline() {
+    let f = WaitFixture::new().await;
+    f.service.config.write().unwrap().child_deadline_ms = 1_000;
+    let pool = &f.service.context.deployment.db().pool;
+    reject_remote_finish(pool).await;
+    let remote = Arc::new(TestRemote::default());
+    let notified = f.service.wait_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    let response = launch_remote(&f, Uuid::new_v4(), remote.clone()).await;
+    assert_eq!(response["status"], "completed");
+    let shadow = || ConversationDelegationRecord::find_by_run_id(pool, "remote");
+    assert_eq!(shadow().await.unwrap().unwrap().status, "running");
+    sqlx::query("DROP TRIGGER reject_finish")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // The watcher polls after two seconds. Let the one-second wall-clock
+    // deadline elapse (Utc::now is independent of Tokio's clock).
+    tokio::time::timeout(StdDuration::from_secs(5), notified)
+        .await
+        .expect("terminal shadow was never retried");
+    assert_eq!(*remote.calls.lock().unwrap(), ["delegate_task"]);
+    let finished = shadow().await.unwrap().unwrap();
+    assert_eq!(finished.status, "completed");
+    assert_eq!(finished.result_summary.as_deref(), Some("done"));
+}
+
+#[tokio::test]
+async fn remote_polled_result_survives_watchdog_after_failed_write() {
+    let f = WaitFixture::new().await;
+    f.service.config.write().unwrap().child_deadline_ms = 1_000;
+    let pool = &f.service.context.deployment.db().pool;
+    let remote = Arc::new(TestRemote {
+        starts_running: true,
+        ..Default::default()
+    });
+
+    // Offset the two-second poll so the five-second watchdog ticks between
+    // the first write (t=3s) and retry (t=6s).
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    tokio::time::advance(StdDuration::from_secs(1)).await;
+    tokio::time::resume();
+    let response = launch_remote(&f, Uuid::new_v4(), remote.clone()).await;
+    assert_eq!(response["status"], "running");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut reject = Some(tx);
+    pool.acquire()
+        .await
+        .unwrap()
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_commit_hook(move || match reject.take() {
+            Some(tx) => {
+                let _ = tx.send(());
+                false
+            }
+            None => true,
+        });
+
+    // Poll before the wall-clock deadline, then let real time elapse.
+    tokio::time::pause();
+    tokio::time::advance(StdDuration::from_millis(2100)).await;
+    tokio::time::resume();
+    tokio::time::timeout(StdDuration::from_secs(1), rx)
+        .await
+        .expect("missing first write")
+        .unwrap();
+    let notified = f.service.wait_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    tokio::time::timeout(StdDuration::from_secs(5), notified)
+        .await
+        .expect("lost completion after failed write");
+    let finished = ConversationDelegationRecord::find_by_run_id(pool, "remote")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.status, "completed");
+    assert_eq!(finished.result_summary.as_deref(), Some("done"));
+    assert_eq!(
+        *remote.calls.lock().unwrap(),
+        ["delegate_task", "task_status"]
+    );
+}
+
+enum WatchFailure {
+    Read,
+    Commit,
+}
+
+async fn watch_remote(
+    remote: Arc<TestRemote>,
+    deadline_at: Option<chrono::DateTime<Utc>>,
+    failure: WatchFailure,
+) -> ConversationDelegationRecord {
+    let f = WaitFixture::new().await;
+    // Keep the watchdog from consuming the one-shot SQLite fault.
+    drop(f._reactors);
+    let pool = &f.service.context.deployment.db().pool;
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        let mut handle = conn.lock_handle().await.unwrap();
+        let mut first = true;
+        let allow_after_first = move || !std::mem::take(&mut first);
+        match failure {
+            WatchFailure::Read => handle.set_progress_handler(1, allow_after_first),
+            WatchFailure::Commit => handle.set_commit_hook(allow_after_first),
+        }
+    }
+
+    let preparations = f.service.launcher.preparations.clone();
+    let cancel_token = preparations.register(f.child).await;
+    let watcher = super::reactors::spawn_remote_delegation_watcher(
+        super::reactors::RemoteDelegationWatchSpec {
+            context: f.service.context.clone(),
+            runtime: f.service.runtime.clone(),
+            preparations,
+            forwarder: remote,
+            coalescing_parents: Default::default(),
+            environment_id: "remote".into(),
+            run_id: f.run.clone(),
+            child_conversation_id: f.child,
+            mode_limit: OrchestrationModeLimit::full(),
+            deadline_at,
+            max_result_bytes: 4096,
+            cancel_token,
+            initial_poll_interval: StdDuration::from_millis(25),
+            terminal_payload: None,
+        },
+    );
+    tokio::time::timeout(StdDuration::from_secs(5), watcher)
+        .await
+        .expect("watcher did not finish")
+        .unwrap();
+    ConversationDelegationRecord::find_by_run_id(pool, &f.run)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn remote_watcher_recovers_from_transient_read_error() {
+    let remote = Arc::new(TestRemote::default());
+    let finished = watch_remote(remote.clone(), None, WatchFailure::Read).await;
+    assert_eq!(finished.status, "completed");
+    assert_eq!(finished.result_summary.as_deref(), Some("done"));
+    assert_eq!(*remote.calls.lock().unwrap(), ["task_status"]);
+}
+
+#[tokio::test]
+async fn remote_watcher_retries_timed_out_write_without_recancelling() {
+    let remote = Arc::new(TestRemote {
+        offline: true,
+        ..Default::default()
+    });
+    let finished = watch_remote(remote.clone(), Some(Utc::now()), WatchFailure::Commit).await;
+    assert_eq!(finished.status, "timed_out");
+    assert_eq!(finished.error_code.as_deref(), Some("timed_out"));
+    assert_eq!(*remote.calls.lock().unwrap(), ["task_cancel"]);
+}
+
+#[tokio::test]
+async fn remote_watcher_retries_remote_unreachable_write_without_repolling() {
+    let remote = Arc::new(TestRemote {
+        offline: true,
+        ..Default::default()
+    });
+    let finished = watch_remote(remote.clone(), None, WatchFailure::Commit).await;
+    assert_eq!(finished.status, "failed");
+    assert_eq!(finished.error_code.as_deref(), Some("remote_unreachable"));
+    assert_eq!(*remote.calls.lock().unwrap(), ["task_status"; 6]);
+}
+
+#[tokio::test]
+async fn thread_wait_wakes_on_pending_question() {
+    let f = WaitFixture::new().await;
+    let id = f.child;
+    let waiter = f.start_thread().await;
+    let _question = f
+        .service
+        .companion_memory
+        .begin_question(
+            crate::DelegationScope {
+                parent_connection_id: "parent".into(),
+                parent_conversation_id: id,
+            },
+            json!([]),
+        )
+        .await
+        .unwrap();
+    let result = signalled(waiter).await;
+    assert_eq!(result["timed_out"], false);
+    assert_eq!(
+        result["threads"][0]["pending_questions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn idempotency_receipt_persists_in_sqlite() {
     let pool = setup_test_db().await;
@@ -753,6 +1823,7 @@ async fn remote_shadow_row_syncs_status_and_formats_env_deep_link() {
             "worktree_path": "/srv/worktrees/gpu-eval",
         }),
         4096,
+        &tokio::sync::Notify::new(),
     )
     .await;
     assert!(still_running.is_none());
@@ -769,6 +1840,7 @@ async fn remote_shadow_row_syncs_status_and_formats_env_deep_link() {
             "worktree_path": "/srv/worktrees/gpu-eval",
         }),
         4096,
+        &tokio::sync::Notify::new(),
     )
     .await
     .expect("terminal shadow transition");

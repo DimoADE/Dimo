@@ -5,10 +5,10 @@
 //! cross-Host remote forwarding + shadow tracking.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, RwLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use agents::{
@@ -32,7 +32,7 @@ use db::models::{
     workspace::Workspace,
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::{sync::Notify, time::Instant};
 use uuid::Uuid;
 
 use super::{
@@ -44,8 +44,9 @@ use super::{
         resolve_conversation_project_id,
     },
     reactors::{
-        RemoteDelegationWatchSpec, emit_parent_completion_event, maybe_schedule_parent_wakeup,
-        spawn_remote_delegation_watcher, sync_remote_status_into_shadow,
+        ParentWakeups, RemoteDelegationWatchSpec, emit_parent_completion_event, is_terminal_status,
+        maybe_schedule_parent_wakeup, spawn_remote_delegation_watcher,
+        sync_remote_status_into_shadow,
     },
 };
 use crate::{
@@ -61,8 +62,16 @@ pub struct OrchestrationService {
     pub pending_permissions: PendingPermissionStore,
     pub companion_memory: Arc<InMemoryCompanionFeatures>,
     remote_forwarder: RwLock<Option<SharedRemoteForwarder>>,
-    coalescing_parents: Arc<Mutex<HashSet<Uuid>>>,
+    coalescing_parents: ParentWakeups,
     remote_poll_interval: Duration,
+    pub(super) wait_notify: Arc<Notify>,
+    #[cfg(test)]
+    pub(super) waiting: Notify,
+    #[cfg(test)]
+    pub(super) rechecking: Notify,
+    #[cfg(test)]
+    pub(super) remote_shadow_inserted: Option<Arc<tokio::sync::Barrier>>,
+    wait_poll_interval: Duration,
 }
 
 impl OrchestrationService {
@@ -79,14 +88,27 @@ impl OrchestrationService {
         Self {
             context,
             runtime,
-            launcher,
             config: Arc::new(RwLock::new(config)),
             pending_permissions,
             companion_memory,
             remote_forwarder: RwLock::new(None),
-            coalescing_parents: Arc::new(Mutex::new(HashSet::new())),
+            coalescing_parents: launcher.preparations.coalescing_parents.clone(),
             remote_poll_interval: Duration::from_secs(2),
+            wait_notify: launcher.preparations.wait_notify.clone(),
+            #[cfg(test)]
+            waiting: Notify::new(),
+            #[cfg(test)]
+            rechecking: Notify::new(),
+            #[cfg(test)]
+            remote_shadow_inserted: None,
+            wait_poll_interval: Duration::from_secs(1),
+            launcher,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_wait_poll_interval(&mut self, interval: Duration) {
+        self.wait_poll_interval = interval;
     }
 
     pub fn set_remote_forwarder(&self, forwarder: SharedRemoteForwarder) {
@@ -647,13 +669,14 @@ impl OrchestrationService {
             .map(str::to_string);
 
         let task_preview: String = task.chars().take(240).collect();
-        let deadline_at =
-            Utc::now() + ChronoDuration::milliseconds(timeout_ms.min(86_400_000) as i64);
-
+        let terminal = is_terminal_status(&remote_status);
+        // A finished task cannot time out, even if storing its result needs retries.
+        let deadline_at = (!terminal)
+            .then(|| Utc::now() + ChronoDuration::milliseconds(timeout_ms.min(86_400_000) as i64));
         // Persist a local shadow row so quotas, UI DelegationCards, `task_status`,
         // `task_cancel`, and automatic coalesced completion wakeups work seamlessly
         // across Hosts.
-        ConversationDelegationRecord::create(
+        ConversationDelegationRecord::create_with_delivery(
             pool,
             CreateConversationDelegation {
                 run_id: &run_id,
@@ -673,17 +696,25 @@ impl OrchestrationService {
                 completion_wake,
                 max_runtime_mode: effective_mode_limit.max_runtime_mode.as_i64(),
                 max_interaction_mode: effective_mode_limit.max_interaction_mode.as_i64(),
-                status: &remote_status,
+                // Publish terminal status only together with the result.
+                status: if terminal { "running" } else { &remote_status },
                 preparation_stage: remote_response
                     .get("preparation_stage")
                     .and_then(Value::as_str),
                 worktree_path: remote_worktree_path.as_deref(),
                 branch: remote_branch.as_deref(),
-                deadline_at: Some(deadline_at),
+                deadline_at,
             },
+            terminal,
         )
         .await
         .map_err(|e| OrchestrationError::Internal(e.to_string()))?;
+
+        #[cfg(test)]
+        if let Some(barrier) = &self.remote_shadow_inserted {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
 
         // Emit DelegationStarted on the local parent connection for UI cards.
         if let Ok(conn_uuid) = Uuid::parse_str(&ctx.caller_connection_id) {
@@ -710,26 +741,31 @@ impl OrchestrationService {
             obj.insert("environment_id".to_string(), json!(env_id));
         }
 
-        if matches!(
-            remote_status.as_str(),
-            "completed" | "failed" | "cancelled" | "timed_out"
-        ) {
-            if let Some(finished) = sync_remote_status_into_shadow(
+        if terminal
+            && let Some(finished) = sync_remote_status_into_shadow(
                 pool,
                 &run_id,
                 &remote_response,
                 config.max_result_bytes,
+                &self.wait_notify,
             )
             .await
-            {
-                let _ = ConversationDelegationRecord::mark_delivered(
-                    pool,
-                    std::slice::from_ref(&finished.run_id),
-                )
-                .await;
-                emit_parent_completion_event(&self.runtime, &finished).await;
-            }
+        {
+            emit_parent_completion_event(&self.runtime, &finished).await;
+            // A settled_only sibling may have finished while this shadow
+            // counted as active. Its result is now eligible for delivery.
+            maybe_schedule_parent_wakeup(
+                self.context.clone(),
+                self.coalescing_parents.clone(),
+                &finished,
+            )
+            .await;
         } else {
+            // A failed finish needs a retry. The watcher exits for a missing
+            // or already finished row, and only the winning finish emits.
+            if remote_status == "waiting_for_input" {
+                self.wait_notify.notify_waiters();
+            }
             let cancel_token = self
                 .launcher
                 .preparations
@@ -745,10 +781,11 @@ impl OrchestrationService {
                 run_id: run_id.clone(),
                 child_conversation_id,
                 mode_limit: effective_mode_limit,
-                deadline_at: Some(deadline_at),
+                deadline_at,
                 max_result_bytes: config.max_result_bytes,
                 cancel_token,
                 initial_poll_interval: self.remote_poll_interval,
+                terminal_payload: terminal.then(|| remote_response.clone()),
             });
         }
 
@@ -775,7 +812,7 @@ impl OrchestrationService {
             obj.insert("environment_id".to_string(), json!(env_id));
         }
 
-        // Sync terminal state back into any matching local shadow row.
+        // Sync remote state back into any matching local shadow row.
         if let Some(run_id) = remote_payload.get("run_id").and_then(Value::as_str) {
             let pool = &self.context.deployment.db().pool;
             if let Ok(Some(local)) =
@@ -788,6 +825,7 @@ impl OrchestrationService {
                     run_id,
                     &remote_payload,
                     config.max_result_bytes,
+                    &self.wait_notify,
                 )
                 .await
                 {
@@ -863,6 +901,7 @@ impl OrchestrationService {
             .await
             .ok()
             .flatten()
+            .inspect(|_| self.wait_notify.notify_waiters())
             .unwrap_or(record);
             let _ = ConversationDelegationRecord::mark_delivered(
                 pool,
@@ -874,7 +913,7 @@ impl OrchestrationService {
         Ok(remote_payload)
     }
 
-    async fn wait_for_delegation(
+    pub(super) async fn wait_for_delegation(
         &self,
         run_id: &str,
         wait_ms: u64,
@@ -882,6 +921,11 @@ impl OrchestrationService {
         let pool = &self.context.deployment.db().pool;
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         loop {
+            // Subscribe before reading so a concurrent commit cannot be missed.
+            let notified = self.wait_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             let record = ConversationDelegationRecord::find_by_run_id(pool, run_id)
                 .await
                 .map_err(|e| OrchestrationError::Internal(e.to_string()))?
@@ -889,7 +933,8 @@ impl OrchestrationService {
             if record.is_terminal() || record.status == "waiting_for_input" {
                 return Ok(self.serialize_delegation_record(&record).await);
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 // Promote to async so the completion reactor delivers results
                 // automatically when the still-running child eventually settles.
                 let _ = ConversationDelegationRecord::promote_to_async(pool, run_id).await;
@@ -913,7 +958,15 @@ impl OrchestrationService {
                 }
                 return Ok(payload);
             }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            #[cfg(test)]
+            self.waiting.notify_one();
+            let fallback = tokio::time::sleep_until(deadline.min(now + self.wait_poll_interval));
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = fallback => {}
+            }
+            #[cfg(test)]
+            self.rechecking.notify_one();
         }
     }
 
@@ -995,6 +1048,7 @@ impl OrchestrationService {
         )
         .await
         .map_err(|e| OrchestrationError::Internal(e.to_string()))?
+        .inspect(|_| self.wait_notify.notify_waiters())
         .unwrap_or(record);
 
         // Explicit cancellation must update UI cards immediately and never
