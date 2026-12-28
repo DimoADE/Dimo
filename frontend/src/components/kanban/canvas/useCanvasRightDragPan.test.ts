@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react';
 import { fireEvent } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCanvasRightDragPan } from './useCanvasRightDragPan';
 
 function pointer(type: string, init: PointerEventInit) {
@@ -58,7 +58,32 @@ function installManualRaf() {
   };
 }
 
+/** Mirrors Radix: wrapper has no data-state, the content element carries it. */
+function mountPopover(state: 'open' | 'closed') {
+  const wrapper = document.createElement('div');
+  wrapper.setAttribute('data-radix-popper-content-wrapper', '');
+  // jsdom has no layout, and the active-layer check ignores zero-size boxes.
+  const rect = () => ({ x: 10, y: 10, width: 384, height: 240 }) as DOMRect;
+  wrapper.getBoundingClientRect = rect;
+  const content = document.createElement('div');
+  content.setAttribute('data-radix-popover-content', '');
+  content.setAttribute('data-floating-layer', 'popover');
+  content.setAttribute('data-state', state);
+  content.getBoundingClientRect = rect;
+  wrapper.appendChild(content);
+  document.body.appendChild(wrapper);
+  return wrapper;
+}
+
 describe('useCanvasRightDragPan', () => {
+  afterEach(() => {
+    for (const layer of document.querySelectorAll(
+      '[data-radix-popper-content-wrapper], [data-floating-layer="modal"]'
+    )) {
+      layer.remove();
+    }
+  });
+
   it.each(['canvas-card-drag-handle', 'canvas-node-context-menu'])(
     'lets a %s receive right-clicks without starting canvas pan',
     (className) => {
@@ -134,6 +159,212 @@ describe('useCanvasRightDragPan', () => {
     pane.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     surface.remove();
+  });
+
+  it('leaves the right button to an open floating layer so it can dismiss itself', () => {
+    const { surface, ref } = mountSurface();
+    const pane = document.createElement('div');
+    pane.className = 'react-flow__pane';
+    surface.appendChild(pane);
+    const popover = mountPopover('open');
+    const onRightPan = vi.fn();
+    renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    const reachedDocument = vi.fn();
+    document.addEventListener('pointerdown', reachedDocument);
+    pane.dispatchEvent(down);
+    window.dispatchEvent(
+      pointer('pointermove', { buttons: 2, clientX: 40, clientY: 40 })
+    );
+
+    expect(down.defaultPrevented).toBe(false);
+    expect(reachedDocument).toHaveBeenCalledOnce();
+    expect(onRightPan).not.toHaveBeenCalled();
+    document.removeEventListener('pointerdown', reachedDocument);
+    popover.remove();
+    surface.remove();
+  });
+
+  it('resumes right-button pan once the floating layer closed', () => {
+    const { surface, ref } = mountSurface();
+    const pane = document.createElement('div');
+    pane.className = 'react-flow__pane';
+    surface.appendChild(pane);
+    // Radix leaves a closed popover mounted: the wrapper carries no data-state,
+    // only the content does, so a raw selector would keep blocking pan.
+    const popover = mountPopover('closed');
+    renderHook(() => useCanvasRightDragPan(ref));
+
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    pane.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    popover.remove();
+    surface.remove();
+  });
+
+  it('keeps the whole press from panning once it closed a floating layer', () => {
+    const raf = installManualRaf();
+
+    try {
+      const { surface, ref } = mountSurface();
+      const pane = document.createElement('div');
+      pane.className = 'react-flow__pane';
+      surface.appendChild(pane);
+      const popover = mountPopover('open');
+      const onRightPan = vi.fn();
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+      // pointerdown closes the layer; the paired mousedown then finds none.
+      pane.dispatchEvent(pointer('pointerdown', { button: 2 }));
+      popover.remove();
+      pane.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+        })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 60, clientY: 60 })
+      );
+      raf.flush();
+
+      expect(raf.rafSpy).not.toHaveBeenCalled();
+      expect(onRightPan).not.toHaveBeenCalled();
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
+  });
+
+  it('pans again on the next press after a layer-closing press', () => {
+    const raf = installManualRaf();
+
+    try {
+      const { surface, ref } = mountSurface();
+      const pane = document.createElement('div');
+      pane.className = 'react-flow__pane';
+      surface.appendChild(pane);
+      const popover = mountPopover('open');
+      const onRightPan = vi.fn();
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+      pane.dispatchEvent(pointer('pointerdown', { button: 2 }));
+      popover.remove();
+      window.dispatchEvent(pointer('pointerup', { button: 2 }));
+
+      // A fresh press with no layer open must claim the gesture again.
+      pane.dispatchEvent(pointer('pointerdown', { button: 2 }));
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 60, clientY: 60 })
+      );
+      raf.flush();
+
+      expect(onRightPan).toHaveBeenCalledTimes(1);
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
+  });
+
+  it('blocks canvas pan while a hide-only modal floating layer is open', () => {
+    const { surface, ref } = mountSurface();
+    const pane = document.createElement('div');
+    pane.className = 'react-flow__pane';
+    surface.appendChild(pane);
+    const modal = document.createElement('div');
+    modal.setAttribute('data-floating-layer', 'modal');
+    modal.setAttribute('data-state', 'open');
+    document.body.appendChild(modal);
+    const onRightPan = vi.fn();
+    renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+    const down = pointer('pointerdown', {
+      button: 2,
+      clientX: 40,
+      clientY: 40,
+    });
+    pane.dispatchEvent(down);
+    window.dispatchEvent(
+      pointer('pointermove', { buttons: 2, clientX: 80, clientY: 80 })
+    );
+
+    expect(down.defaultPrevented).toBe(false);
+    expect(onRightPan).not.toHaveBeenCalled();
+    surface.remove();
+  });
+
+  it('does not arm suppression from a non-canvas right-click', () => {
+    const raf = installManualRaf();
+
+    try {
+      const { surface, ref } = mountSurface();
+      const pane = document.createElement('div');
+      pane.className = 'react-flow__pane';
+      surface.appendChild(pane);
+      const sidebar = document.createElement('aside');
+      sidebar.className = 'session-hub-sidebar';
+      surface.appendChild(sidebar);
+      const popover = mountPopover('open');
+      const onRightPan = vi.fn();
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+      // A right press on chrome with a layer open never reaches the layer check
+      // and its release never arrives; the next canvas drag must still work.
+      sidebar.dispatchEvent(pointer('pointerdown', { button: 2 }));
+      popover.remove();
+      pane.dispatchEvent(
+        pointer('pointerdown', { button: 2, clientX: 40, clientY: 40 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 80, clientY: 80 })
+      );
+      raf.flush();
+
+      expect(onRightPan).toHaveBeenCalledTimes(1);
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
+  });
+
+  it('pans on a new press when the layer-closing press never released', () => {
+    const raf = installManualRaf();
+
+    try {
+      const { surface, ref } = mountSurface();
+      const pane = document.createElement('div');
+      pane.className = 'react-flow__pane';
+      surface.appendChild(pane);
+      const popover = mountPopover('open');
+      const onRightPan = vi.fn();
+      renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+      pane.dispatchEvent(pointer('pointerdown', { button: 2 }));
+      popover.remove();
+      // No pointerup, mouseup, or blur: the next pointerdown is a fresh press.
+      pane.dispatchEvent(
+        pointer('pointerdown', { button: 2, clientX: 40, clientY: 40 })
+      );
+      window.dispatchEvent(
+        pointer('pointermove', { buttons: 2, clientX: 80, clientY: 80 })
+      );
+      raf.flush();
+
+      expect(onRightPan).toHaveBeenCalledTimes(1);
+      surface.remove();
+    } finally {
+      raf.restore();
+    }
   });
 
   it('leaves session-list right-click free for the context menu', () => {
