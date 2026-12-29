@@ -674,13 +674,43 @@ async fn group_conversation_is_isolated_from_bot_dm_and_excluded_from_dm_session
     );
 }
 
+async fn build_group_round_harness() -> BotHostTestHarness {
+    use db::models::agent_management::{InstallLockRecord, InstallationRepository};
+
+    let harness = build_bot_host_test_harness().await;
+    // The launch gate requires an installed agent with a real file. The in-memory
+    // driver never executes it.
+    let lock = InstallLockRecord {
+        id: Uuid::new_v4(),
+        agent_id: harness
+            .bots
+            .resolve_effective_agent_id(None)
+            .expect("default agent"),
+        registry_version: "test".into(),
+        platform: "test".into(),
+        distribution_kind: "binary".into(),
+        resolved_json: json!({
+            "absolute_acp_program": std::env::current_exe().expect("test executable"),
+            "runtime_version": "test",
+            "acp_version": "test",
+        })
+        .to_string(),
+        created_at: Utc::now().to_rfc3339(),
+    };
+    InstallationRepository::new(harness.bots.pool.clone())
+        .set_current_lock(&lock, "external", "ready")
+        .await
+        .expect("seed coordinator launch lock");
+    harness
+}
+
 #[tokio::test]
 async fn sequential_group_round_dispatches_single_seat_advances_on_pass_and_handoff() {
     use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
     use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
     use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
 
-    let harness = build_bot_host_test_harness().await;
+    let harness = build_group_round_harness().await;
 
     let alpha = harness
         .bots
@@ -986,7 +1016,7 @@ async fn sequential_group_round_enforces_chain_limit_and_escalates_to_supervisor
     use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
     use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
 
-    let harness = build_bot_host_test_harness().await;
+    let harness = build_group_round_harness().await;
 
     let alpha = harness
         .bots
@@ -2558,7 +2588,7 @@ async fn group_round_queued_second_message_ignores_first_turn_completion() {
     use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
     use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
 
-    let harness = build_bot_host_test_harness().await;
+    let harness = build_group_round_harness().await;
 
     let alpha = harness
         .bots
