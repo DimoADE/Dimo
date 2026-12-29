@@ -196,7 +196,9 @@ export function normalizePersistedOffer(
   };
 }
 
-export function BotChatTabView(props: any) {
+import type { BotChatTabViewProps } from './BotChatTab';
+
+export function BotChatTabView(props: BotChatTabViewProps) {
   const {
     activeItems,
     activeNavIndex,
@@ -334,7 +336,7 @@ export function BotChatTabView(props: any) {
                 title={t('chat.sessionSwitcher.switchSessionAria', {
                   defaultValue: 'Switch chat session',
                 })}
-                onClick={() => setSessionPopoverOpen((prev: any) => !prev)}
+                onClick={() => setSessionPopoverOpen((prev) => !prev)}
                 className={cn(
                   'pointer-events-auto raised-control inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                   sessionPopoverOpen &&
@@ -391,7 +393,7 @@ export function BotChatTabView(props: any) {
                         {t('capsule.detailsNoSession')}
                       </p>
                     ) : (
-                      chatSessions.map((session: any) => {
+                      chatSessions.map((session) => {
                         const isCurrent =
                           session.isActive ||
                           (Boolean(liveChat.conversationId) &&
@@ -582,8 +584,8 @@ export function BotChatTabView(props: any) {
             )}
             onScroll={handleLogScroll}
             onWheel={handleUserScrollIntent}
-            onPointerDown={handleUserScrollIntent}
-            onTouchStart={handleUserScrollIntent}
+            onPointerDown={() => handleUserScrollIntent()}
+            onTouchStart={() => handleUserScrollIntent()}
           >
             {renderCoordinatorTimeline ? (
               <div ref={contentRef} className="collaboration-thread-content">
@@ -625,7 +627,7 @@ export function BotChatTabView(props: any) {
                     className="flex w-full flex-col gap-2"
                     data-testid="bot-chat-starter-prompts"
                   >
-                    {onboardingStarterPrompts.map((prompt: any, index: any) => (
+                    {onboardingStarterPrompts.map((prompt, index) => (
                       <button
                         key={index}
                         type="button"
@@ -647,7 +649,7 @@ export function BotChatTabView(props: any) {
                 turns={isFullToolCallDisplay ? liveChat.timelineTurns : []}
               >
                 <div ref={contentRef} className="collaboration-thread-content">
-                  {timelineEntries.map((item: any) => {
+                  {timelineEntries.map((item) => {
                     if (item.kind === 'message') {
                       const { message, messageIndex } = item;
                       return (
@@ -777,7 +779,7 @@ export function BotChatTabView(props: any) {
                             providerId={guidedProviderId}
                             onConnect={() => {
                               const anchorIndex = resolvedMessages.length;
-                              setOfferAnchorById((prev: any) =>
+                              setOfferAnchorById((prev) =>
                                 prev[entry.offer.offerId] !== undefined
                                   ? prev
                                   : {
@@ -785,7 +787,7 @@ export function BotChatTabView(props: any) {
                                       [entry.offer.offerId]: anchorIndex,
                                     }
                               );
-                              setExpandedGuidedOffers((prev: any) => {
+                              setExpandedGuidedOffers((prev) => {
                                 const next = new Set(prev);
                                 next.add(entry.offer.offerId);
                                 return next;
@@ -832,16 +834,16 @@ export function BotChatTabView(props: any) {
 
                   <BotInlineNeedsYouCards
                     botName={bot.name}
-                    items={needsYouItems.map(({ item }: any) => item)}
+                    items={needsYouItems.map(({ item }) => item)}
                     wakeFailures={wakeFailures}
                     onDismissWakeFailure={(id) =>
-                      setWakeFailures((prev: any) =>
-                        prev.filter((item: any) => item.id !== id)
+                      setWakeFailures((prev) =>
+                        prev.filter((item) => item.id !== id)
                       )
                     }
                     onRetryWakeFailure={(failure) => {
-                      setWakeFailures((prev: any) =>
-                        prev.filter((item: any) => item.id !== failure.id)
+                      setWakeFailures((prev) =>
+                        prev.filter((item) => item.id !== failure.id)
                       );
                       void handleSend(
                         t('chat.internalWakeRetryPrompt', {

@@ -64,7 +64,7 @@ import { GroupChatPanelView } from './GroupChatPanelView';
 
 export type { GroupChatPanelProps };
 
-export function GroupChatPanel({
+function useGroupChatPanelViewProps({
   groupId,
   groupName,
   groupHomePath,
@@ -1023,79 +1023,86 @@ export function GroupChatPanel({
     );
   }, [activeMemberConversationIds, transport]);
 
-  return (
-    <GroupChatPanelView
-      activeMemberConversationIds={activeMemberConversationIds}
-      atBottom={atBottom}
-      avatarVersion={avatarVersion}
-      botsById={botsById}
-      bubbleMenu={bubbleMenu}
-      contentRef={contentRef}
-      effectiveGroupHomePath={effectiveGroupHomePath}
-      entries={entries}
-      forwardScopeKey={forwardScopeKey}
-      forwardingMessage={forwardingMessage}
-      forwardsByMessageId={forwardsByMessageId}
-      governanceOption={governanceOption}
-      groupId={groupId}
-      groupName={groupName}
-      groupSessions={groupSessions}
-      groupSessionsQuery={groupSessionsQuery}
-      handleDismissReply={handleDismissReply}
-      handleDismissWakeFailure={handleDismissWakeFailure}
-      handleDraftChange={handleDraftChange}
-      handleJumpToBottom={handleJumpToBottom}
-      handleLogScroll={handleLogScroll}
-      handleOpenMembers={handleOpenMembers}
-      handleQuickDeleteSession={handleQuickDeleteSession}
-      handleQuickNewSession={handleQuickNewSession}
-      handleQuickSwitchSession={handleQuickSwitchSession}
-      handleQuoteSelection={handleQuoteSelection}
-      handleResumeGroup={handleResumeGroup}
-      handleRetryEntry={handleRetryEntry}
-      handleSend={handleSend}
-      handleStarterPrompt={handleStarterPrompt}
-      handleStopActiveTurns={handleStopActiveTurns}
-      handleTurnStatusChange={handleTurnStatusChange}
-      handleUserScrollIntent={handleUserScrollIntent}
-      hasInteractiveCards={hasInteractiveCards}
-      hasMembers={hasMembers}
-      historyQuery={historyQuery}
-      inCanvasHeader={inCanvasHeader}
-      interactiveCardsQuery={interactiveCardsQuery}
-      isArchived={isArchived}
-      isInactiveGroup={isInactiveGroup}
-      isSessionActionPending={isSessionActionPending}
-      latestTurnEntryIndexByConversation={latestTurnEntryIndexByConversation}
-      logRef={logRef}
-      memberAvatars={memberAvatars}
-      memberBots={memberBots}
-      memberWorkspacePaths={memberWorkspacePaths}
-      mentionContextValue={mentionContextValue}
-      onNavigateToBot={onNavigateToBot}
-      openEntryContextMenu={openEntryContextMenu}
-      openMemberAvatarContextMenu={openMemberAvatarContextMenu}
-      openMemberReplyContextMenu={openMemberReplyContextMenu}
-      promptContextMessages={promptContextMessages}
-      replaceDraftRef={replaceDraftRef}
-      replyingTo={replyingTo}
-      resumeError={resumeError}
-      sendError={sendError}
-      sendGroupChat={sendGroupChat}
-      sessionActionError={sessionActionError}
-      sessionPopoverOpen={sessionPopoverOpen}
-      sessionSwitcherRef={sessionSwitcherRef}
-      setBubbleMenu={setBubbleMenu}
-      setForwardingMessage={setForwardingMessage}
-      setSendError={setSendError}
-      setSessionPopoverOpen={setSessionPopoverOpen}
-      spaceMemberRefs={spaceMemberRefs}
-      starterPrompts={starterPrompts}
-      t={t}
-      tagHue={tagHue}
-      trackedLiveTurns={trackedLiveTurns}
-      updateGroup={updateGroup}
-      wakeFailures={wakeFailures}
-    />
-  );
+  return {
+    activeMemberConversationIds,
+    atBottom,
+    avatarVersion,
+    botsById,
+    bubbleMenu,
+    contentRef,
+    effectiveGroupHomePath,
+    entries,
+    forwardScopeKey,
+    forwardingMessage,
+    forwardsByMessageId,
+    governanceOption,
+    groupId,
+    groupName,
+    groupSessions,
+    groupSessionsQuery,
+    handleDismissReply,
+    handleDismissWakeFailure,
+    handleDraftChange,
+    handleJumpToBottom,
+    handleLogScroll,
+    handleOpenMembers,
+    handleQuickDeleteSession,
+    handleQuickNewSession,
+    handleQuickSwitchSession,
+    handleQuoteSelection,
+    handleResumeGroup,
+    handleRetryEntry,
+    handleSend,
+    handleStarterPrompt,
+    handleStopActiveTurns,
+    handleTurnStatusChange,
+    handleUserScrollIntent,
+    hasInteractiveCards,
+    hasMembers,
+    historyQuery,
+    inCanvasHeader,
+    interactiveCardsQuery,
+    isArchived,
+    isInactiveGroup,
+    isSessionActionPending,
+    latestTurnEntryIndexByConversation,
+    logRef,
+    memberAvatars,
+    memberBots,
+    memberWorkspacePaths,
+    mentionContextValue,
+    onNavigateToBot,
+    openEntryContextMenu,
+    openMemberAvatarContextMenu,
+    openMemberReplyContextMenu,
+    promptContextMessages,
+    replaceDraftRef,
+    replyingTo,
+    resumeError,
+    sendError,
+    sendGroupChat,
+    sessionActionError,
+    sessionPopoverOpen,
+    sessionSwitcherRef,
+    setBubbleMenu,
+    setForwardingMessage,
+    setSendError,
+    setSessionPopoverOpen,
+    spaceMemberRefs,
+    starterPrompts,
+    t,
+    tagHue,
+    trackedLiveTurns,
+    updateGroup,
+    wakeFailures,
+  };
+}
+
+export type GroupChatPanelViewProps = ReturnType<
+  typeof useGroupChatPanelViewProps
+>;
+
+export function GroupChatPanel(props: GroupChatPanelProps) {
+  const viewProps = useGroupChatPanelViewProps(props);
+  return <GroupChatPanelView {...viewProps} />;
 }

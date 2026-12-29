@@ -78,7 +78,7 @@ export {
   type SpaceMemoryViewPayload,
 } from './CollaborationSpaceCollectionParts';
 
-export function CollaborationSpaceCollectionDockviewPanel(
+function useCollaborationSpaceCollectionState(
   props: IDockviewPanelProps<SpaceCollectionPanelParams>
 ) {
   const {
@@ -767,6 +767,154 @@ export function CollaborationSpaceCollectionDockviewPanel(
     memorySummary?.budgetChars ?? memorySummary?.budget_chars ?? 4000;
   const isNearBudget = charCount >= budgetChars * 0.85;
 
+  const assetsTabProps = {
+    addFactOpen,
+    addFormOpen,
+    addTopicOpen,
+    assetTab,
+    batchDeleteMode,
+    budgetChars,
+    charCount,
+    collapsedItemIds,
+    detailsTab,
+    editingFactDraft,
+    editingFactId,
+    editingNoteDraft,
+    editingNoteItemId,
+    error,
+    excludedCollectionIds,
+    expandedReadItemIds,
+    expandedTopicSlugs,
+    fileInputRef,
+    getAvatar,
+    handleAddFactSubmit,
+    handleAddFiles,
+    handleAddTextSubmit,
+    handleAddTopicSubmit,
+    handleCopyItem,
+    handleDeleteFact,
+    handleDeleteItem,
+    handleDeleteSelectedItems,
+    handleDeleteTopic,
+    handleSaveFactEdit,
+    handleSaveNote,
+    handleToggleCollectionIndexed,
+    isAssistant,
+    isNearBudget,
+    items,
+    loading,
+    memoryFacts,
+    memoryJournal,
+    memorySummary,
+    memoryTopics,
+    newFactContent,
+    newFactScope,
+    noteInput,
+    panelActions,
+    savingNoteItemId,
+    selectedItemId,
+    selectedItemIds,
+    setAddFactOpen,
+    setAddFormOpen,
+    setAddTopicOpen,
+    setAssetTab,
+    setBatchDeleteMode,
+    setEditingFactDraft,
+    setEditingFactId,
+    setEditingNoteDraft,
+    setEditingNoteItemId,
+    setNewFactContent,
+    setNewFactScope,
+    setNoteInput,
+    setSelectedItemId,
+    setShowJournal,
+    setTextContent,
+    setTextName,
+    setTopicContentInput,
+    setTopicSlugInput,
+    setTopicTitleInput,
+    showJournal,
+    spaceMembers,
+    submitting,
+    textContent,
+    textName,
+    toggleItemCollapsed,
+    toggleItemSelected,
+    toggleReadLog,
+    toggleTopicExpanded,
+    topicContentInput,
+    topicSlugInput,
+    topicTitleInput,
+    variant,
+    workspacePath,
+  };
+
+  return {
+    assetsTabProps,
+    conversationId,
+    detailsTab,
+    getAvatar,
+    handleAddFiles,
+    handleAddSourcePath,
+    heroAvatar,
+    heroName,
+    isAssistant,
+    isDragOver,
+    memberAvatar,
+    memberId,
+    originThreadId,
+    pendingTaskCreate,
+    resolvedSpaceAvatars,
+    setAssetTab,
+    setDetailsTab,
+    setHeroAvatar,
+    setHeroName,
+    setIsDragOver,
+    setPendingTaskCreate,
+    spaceId,
+    spaceName,
+    spaceTagPreset,
+    workspaceId,
+    workspacePath,
+  };
+}
+
+export type CollaborationSpaceAssetsTabProps = ReturnType<
+  typeof useCollaborationSpaceCollectionState
+>['assetsTabProps'];
+
+export function CollaborationSpaceCollectionDockviewPanel(
+  props: IDockviewPanelProps<SpaceCollectionPanelParams>
+) {
+  const {
+    assetsTabProps,
+    conversationId,
+    detailsTab,
+    getAvatar,
+    handleAddFiles,
+    handleAddSourcePath,
+    heroAvatar,
+    heroName,
+    isAssistant,
+    isDragOver,
+    memberAvatar,
+    memberId,
+    originThreadId,
+    pendingTaskCreate,
+    resolvedSpaceAvatars,
+    setAssetTab,
+    setDetailsTab,
+    setHeroAvatar,
+    setHeroName,
+    setIsDragOver,
+    setPendingTaskCreate,
+    spaceId,
+    spaceName,
+    spaceTagPreset,
+    workspaceId,
+    workspacePath,
+  } = useCollaborationSpaceCollectionState(props);
+
   return (
     <div
       className={cn(
@@ -929,87 +1077,7 @@ export function CollaborationSpaceCollectionDockviewPanel(
         />
       ) : null}
 
-      <CollaborationSpaceAssetsTab
-        addFactOpen={addFactOpen}
-        addFormOpen={addFormOpen}
-        addTopicOpen={addTopicOpen}
-        assetTab={assetTab}
-        batchDeleteMode={batchDeleteMode}
-        budgetChars={budgetChars}
-        charCount={charCount}
-        collapsedItemIds={collapsedItemIds}
-        detailsTab={detailsTab}
-        editingFactDraft={editingFactDraft}
-        editingFactId={editingFactId}
-        editingNoteDraft={editingNoteDraft}
-        editingNoteItemId={editingNoteItemId}
-        error={error}
-        excludedCollectionIds={excludedCollectionIds}
-        expandedReadItemIds={expandedReadItemIds}
-        expandedTopicSlugs={expandedTopicSlugs}
-        fileInputRef={fileInputRef}
-        getAvatar={getAvatar}
-        handleAddFactSubmit={handleAddFactSubmit}
-        handleAddFiles={handleAddFiles}
-        handleAddTextSubmit={handleAddTextSubmit}
-        handleAddTopicSubmit={handleAddTopicSubmit}
-        handleCopyItem={handleCopyItem}
-        handleDeleteFact={handleDeleteFact}
-        handleDeleteItem={handleDeleteItem}
-        handleDeleteSelectedItems={handleDeleteSelectedItems}
-        handleDeleteTopic={handleDeleteTopic}
-        handleSaveFactEdit={handleSaveFactEdit}
-        handleSaveNote={handleSaveNote}
-        handleToggleCollectionIndexed={handleToggleCollectionIndexed}
-        isAssistant={isAssistant}
-        isNearBudget={isNearBudget}
-        items={items}
-        loading={loading}
-        memoryFacts={memoryFacts}
-        memoryJournal={memoryJournal}
-        memorySummary={memorySummary}
-        memoryTopics={memoryTopics}
-        newFactContent={newFactContent}
-        newFactScope={newFactScope}
-        noteInput={noteInput}
-        panelActions={panelActions}
-        savingNoteItemId={savingNoteItemId}
-        selectedItemId={selectedItemId}
-        selectedItemIds={selectedItemIds}
-        setAddFactOpen={setAddFactOpen}
-        setAddFormOpen={setAddFormOpen}
-        setAddTopicOpen={setAddTopicOpen}
-        setAssetTab={setAssetTab}
-        setBatchDeleteMode={setBatchDeleteMode}
-        setEditingFactDraft={setEditingFactDraft}
-        setEditingFactId={setEditingFactId}
-        setEditingNoteDraft={setEditingNoteDraft}
-        setEditingNoteItemId={setEditingNoteItemId}
-        setNewFactContent={setNewFactContent}
-        setNewFactScope={setNewFactScope}
-        setNoteInput={setNoteInput}
-        setSelectedItemId={setSelectedItemId}
-        setShowJournal={setShowJournal}
-        setTextContent={setTextContent}
-        setTextName={setTextName}
-        setTopicContentInput={setTopicContentInput}
-        setTopicSlugInput={setTopicSlugInput}
-        setTopicTitleInput={setTopicTitleInput}
-        showJournal={showJournal}
-        spaceMembers={spaceMembers}
-        submitting={submitting}
-        textContent={textContent}
-        textName={textName}
-        toggleItemCollapsed={toggleItemCollapsed}
-        toggleItemSelected={toggleItemSelected}
-        toggleReadLog={toggleReadLog}
-        toggleTopicExpanded={toggleTopicExpanded}
-        topicContentInput={topicContentInput}
-        topicSlugInput={topicSlugInput}
-        topicTitleInput={topicTitleInput}
-        variant={variant}
-        workspacePath={workspacePath}
-      />
+      <CollaborationSpaceAssetsTab {...assetsTabProps} />
     </div>
   );
 }

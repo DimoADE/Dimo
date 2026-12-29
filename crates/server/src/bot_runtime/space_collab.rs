@@ -812,6 +812,18 @@ fn prepend_group_mentions(
     }
 }
 
+fn format_cross_bot_dm_envelope(
+    caller_bot_name: &str,
+    sender_id: &str,
+    content: &str,
+) -> (String, String) {
+    let agent_prompt = format!(
+        "[Cross-Bot Direct Message]\nFrom: {caller_bot_name} (bot_id: {sender_id})\n\n{content}\n\n(To reply directly to this Bot, run `dimo space post {sender_id} --message \"...\" --json`)"
+    );
+    let ui_display = format!("[From Bot \"{caller_bot_name}\"] {content}");
+    (agent_prompt, ui_display)
+}
+
 #[cfg(test)]
 mod tests {
     use api_types::bot_v2::{CreateBotRequest, GroupGovernanceMode, GroupMemberRole};
@@ -1346,16 +1358,4 @@ mod tests {
             "unexpected CJK in ui display: {ui_display}"
         );
     }
-}
-
-fn format_cross_bot_dm_envelope(
-    caller_bot_name: &str,
-    sender_id: &str,
-    content: &str,
-) -> (String, String) {
-    let agent_prompt = format!(
-        "[Cross-Bot Direct Message]\nFrom: {caller_bot_name} (bot_id: {sender_id})\n\n{content}\n\n(To reply directly to this Bot, run `dimo space post {sender_id} --message \"...\" --json`)"
-    );
-    let ui_display = format!("[From Bot \"{caller_bot_name}\"] {content}");
-    (agent_prompt, ui_display)
 }

@@ -93,13 +93,13 @@ import {
   type InlineRenameState,
 } from './workspaceBotsDockHelpers';
 import { WorkspaceBotsDockDialogs } from './WorkspaceBotsDockDialogs';
+import type { WorkspaceBotsDockViewProps } from './WorkspaceBotsDockPanel';
 
-export function WorkspaceBotsDockView(props: any) {
+export function WorkspaceBotsDockView(props: WorkspaceBotsDockViewProps) {
   const {
     activeTarget,
     batchDeleteConfirmGroups,
     beginRenameGroup,
-    bot,
     botSessionsById,
     bots,
     chrome,
@@ -117,7 +117,6 @@ export function WorkspaceBotsDockView(props: any) {
     deleteGroupTarget,
     executeBatchDelete,
     globalSearchResults,
-    group,
     groupDetailsById,
     groupDropTargetId,
     groupSessionsById,
@@ -250,7 +249,7 @@ export function WorkspaceBotsDockView(props: any) {
       <Input
         value={state.name}
         onChange={(event) =>
-          setInlineRename((prev: any) =>
+          setInlineRename((prev) =>
             prev ? { ...prev, name: event.target.value } : null
           )
         }
@@ -264,7 +263,7 @@ export function WorkspaceBotsDockView(props: any) {
           compact
           value={state.avatar}
           onChange={(nextAvatar) =>
-            setInlineRename((prev: any) =>
+            setInlineRename((prev) =>
               prev && prev.kind === 'bot'
                 ? { ...prev, avatar: nextAvatar }
                 : prev
@@ -515,9 +514,7 @@ export function WorkspaceBotsDockView(props: any) {
             if (
               !event.currentTarget.contains(event.relatedTarget as Node | null)
             ) {
-              setGroupDropTargetId((prev: any) =>
-                prev === group.id ? null : prev
-              );
+              setGroupDropTargetId((prev) => (prev === group.id ? null : prev));
             }
           }}
           onDrop={(event) => {
@@ -546,7 +543,7 @@ export function WorkspaceBotsDockView(props: any) {
                         type="text"
                         value={inlineRename.name}
                         onChange={(event) =>
-                          setInlineRename((prev: any) =>
+                          setInlineRename((prev) =>
                             prev ? { ...prev, name: event.target.value } : null
                           )
                         }
@@ -1362,7 +1359,7 @@ export function WorkspaceBotsDockView(props: any) {
           }}
           empty={globalSearchResults.length === 0}
         >
-          {globalSearchResults.map((item: any) =>
+          {globalSearchResults.map((item) =>
             item.kind === 'bot' ? (
               <button
                 key={`search-bot-${item.bot.id}`}
@@ -1445,9 +1442,9 @@ export function WorkspaceBotsDockView(props: any) {
         <DeleteBotDialog
           bot={deleteBotTarget}
           open={Boolean(deleteBotTarget)}
-          memberGroups={groups.filter((group: any) =>
+          memberGroups={groups.filter((group) =>
             groupDetailsById[group.id]?.memberships.some(
-              (member: any) => member.botId === deleteBotTarget.id
+              (member) => member.botId === deleteBotTarget.id
             )
           )}
           onOpenChange={(nextOpen) => {
@@ -1468,12 +1465,9 @@ export function WorkspaceBotsDockView(props: any) {
       <WorkspaceBotsDockDialogs
         activeTarget={activeTarget}
         batchDeleteConfirmGroups={batchDeleteConfirmGroups}
-        bot={bot}
         deleteGroupMutation={deleteGroupMutation}
         deleteGroupTarget={deleteGroupTarget}
         executeBatchDelete={executeBatchDelete}
-        group={group}
-        groups={groups}
         isDeletingBatch={isDeletingBatch}
         resolveGroupMemberAvatars={resolveGroupMemberAvatars}
         setActiveTarget={setActiveTarget}

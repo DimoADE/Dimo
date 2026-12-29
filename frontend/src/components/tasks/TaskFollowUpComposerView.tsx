@@ -22,8 +22,9 @@ import { AgentMentionProvider } from './follow-up/AgentMention';
 import { LiveFeedbackNotes } from './follow-up/LiveFeedbackBar';
 import { requestConversationScrollToGoal } from '@/lib/conversationScroll';
 import { configuredBackendTransport } from '@/lib/backendTransport';
+import type { TaskFollowUpComposerViewProps } from './TaskFollowUpSection';
 
-export function TaskFollowUpComposerView(props: any) {
+export function TaskFollowUpComposerView(props: TaskFollowUpComposerViewProps) {
   const {
     isRetryActive,
     composerMaxWidthClass,

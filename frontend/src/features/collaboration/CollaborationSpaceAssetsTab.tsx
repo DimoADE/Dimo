@@ -41,7 +41,11 @@ import {
   type SpaceCollectionItemRecord,
 } from './CollaborationSpaceCollectionParts';
 
-export function CollaborationSpaceAssetsTab(props: any) {
+import type { CollaborationSpaceAssetsTabProps } from './CollaborationSpaceCollectionPanel';
+
+export function CollaborationSpaceAssetsTab(
+  props: CollaborationSpaceAssetsTabProps
+) {
   const {
     addFactOpen,
     addFormOpen,
@@ -204,7 +208,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                     data-testid="collaboration-memory-journal-toggle"
                     aria-label="变更记录"
                     title="变更记录"
-                    onClick={() => setShowJournal((current: any) => !current)}
+                    onClick={() => setShowJournal((current) => !current)}
                   >
                     <History className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -215,7 +219,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                     disabled={submitting}
                     className="collaboration-collection-action-btn"
                     data-testid="collaboration-memory-add-fact-toggle"
-                    onClick={() => setAddFactOpen((current: any) => !current)}
+                    onClick={() => setAddFactOpen((current) => !current)}
                   >
                     <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
                     添加
@@ -229,7 +233,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                   disabled={submitting}
                   className="collaboration-collection-action-btn"
                   data-testid="collaboration-memory-add-topic-toggle"
-                  onClick={() => setAddTopicOpen((current: any) => !current)}
+                  onClick={() => setAddTopicOpen((current) => !current)}
                 >
                   <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
                   新建
@@ -243,7 +247,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                     disabled={submitting}
                     className="collaboration-collection-action-btn"
                     data-testid="collaboration-collection-add-text-toggle"
-                    onClick={() => setAddFormOpen((current: any) => !current)}
+                    onClick={() => setAddFormOpen((current) => !current)}
                   >
                     <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
                     {i18n.t('panels:ui.collection.addText')}
@@ -500,7 +504,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                       className="collaboration-memory-journal-list"
                       data-testid="collaboration-memory-journal-list"
                     >
-                      {memoryJournal.map((entry: any, idx: any) => (
+                      {memoryJournal.map((entry, idx) => (
                         <div
                           key={entry.id ?? `${entry.ts}-${idx}`}
                           className="collaboration-memory-journal-row"
@@ -538,7 +542,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                     className="collaboration-memory-fact-list"
                     data-testid="collaboration-memory-fact-list"
                   >
-                    {memoryFacts.map((fact: any) => {
+                    {memoryFacts.map((fact) => {
                       const isEditing = editingFactId === fact.id;
                       return (
                         <div
@@ -655,7 +659,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                   data-testid="collaboration-memory-summary-card"
                 >
                   <div className="collaboration-memory-summary-sections">
-                    {memorySummary.sections.map((sec: any) => (
+                    {memorySummary.sections.map((sec) => (
                       <div
                         key={sec.id}
                         className="collaboration-memory-summary-section"
@@ -664,7 +668,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                           {sec.title}
                         </h4>
                         <ul className="collaboration-memory-summary-bullets">
-                          {sec.items.map((bullet: any, idx: any) => (
+                          {sec.items.map((bullet, idx) => (
                             <li key={idx}>{bullet}</li>
                           ))}
                         </ul>
@@ -688,7 +692,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                     className="collaboration-memory-topic-list"
                     data-testid="collaboration-memory-topic-list"
                   >
-                    {memoryTopics.map((topicItem: any) => {
+                    {memoryTopics.map((topicItem) => {
                       const isExpanded = expandedTopicSlugs.has(
                         topicItem.topic
                       );
@@ -832,7 +836,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                 </span>
               </div>
             ) : (
-              items.map((item: any, itemIndex: any) => {
+              items.map((item, itemIndex) => {
                 const isCollapsed = collapsedItemIds.has(item.id);
                 const isReadsExpanded = expandedReadItemIds.has(item.id);
                 const isEditingNote = editingNoteItemId === item.id;
@@ -862,7 +866,7 @@ export function CollaborationSpaceAssetsTab(props: any) {
                   item.creator_conversation_id ?? ''
                 ).trim();
                 const matchedCreatorMember = spaceMembers.find(
-                  (member: any) =>
+                  (member) =>
                     (rawCreatorConvId &&
                       String(member.conversation_id ?? '').trim() ===
                         rawCreatorConvId) ||
@@ -1284,43 +1288,41 @@ export function CollaborationSpaceAssetsTab(props: any) {
                                 </p>
                               ) : (
                                 <ul className="collaboration-collection-reads-list">
-                                  {itemReads.map(
-                                    (read: any, readIndex: any) => (
-                                      <li
-                                        key={
-                                          read.reader_key ??
-                                          read.reader_conversation_id ??
-                                          `${item.id}-${readIndex}`
-                                        }
-                                        className="collaboration-collection-read-row"
-                                      >
-                                        <span className="collaboration-collection-read-member">
-                                          <MemberBotAvatar
-                                            config={getAvatar(
-                                              read.reader_conversation_id,
-                                              read.reader_nickname
-                                            )}
-                                            className="h-3.5 w-3.5 shrink-0"
-                                          />
-                                          <span className="truncate">
-                                            {read.reader_nickname}
-                                          </span>
-                                        </span>
-                                        <span className="collaboration-collection-read-meta">
-                                          {i18n.t(
-                                            'panels:ui.collection.readTimes',
-                                            { count: read.read_count ?? 1 }
-                                          )}{' '}
-                                          ·{' '}
-                                          {formatCollectionTime(
-                                            read.last_read_at ??
-                                              read.read_at ??
-                                              ''
+                                  {itemReads.map((read, readIndex) => (
+                                    <li
+                                      key={
+                                        read.reader_key ??
+                                        read.reader_conversation_id ??
+                                        `${item.id}-${readIndex}`
+                                      }
+                                      className="collaboration-collection-read-row"
+                                    >
+                                      <span className="collaboration-collection-read-member">
+                                        <MemberBotAvatar
+                                          config={getAvatar(
+                                            read.reader_conversation_id,
+                                            read.reader_nickname
                                           )}
+                                          className="h-3.5 w-3.5 shrink-0"
+                                        />
+                                        <span className="truncate">
+                                          {read.reader_nickname}
                                         </span>
-                                      </li>
-                                    )
-                                  )}
+                                      </span>
+                                      <span className="collaboration-collection-read-meta">
+                                        {i18n.t(
+                                          'panels:ui.collection.readTimes',
+                                          { count: read.read_count ?? 1 }
+                                        )}{' '}
+                                        ·{' '}
+                                        {formatCollectionTime(
+                                          read.last_read_at ??
+                                            read.read_at ??
+                                            ''
+                                        )}
+                                      </span>
+                                    </li>
+                                  ))}
                                 </ul>
                               )}
                             </div>

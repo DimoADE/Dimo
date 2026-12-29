@@ -443,15 +443,13 @@ pub async fn ask_space_memory(
                 .or_else(|| rest.split_once("修改为"))
         })
         .or_else(|| {
-            if lower.starts_with("update ") {
+            if let Some(rest_lower) = lower.strip_prefix("update ") {
                 let rest = &trimmed[7..];
-                let rest_lower = &lower[7..];
                 rest_lower
                     .find(" to ")
                     .map(|idx| (&rest[..idx], &rest[idx + 4..]))
-            } else if lower.starts_with("replace ") {
+            } else if let Some(rest_lower) = lower.strip_prefix("replace ") {
                 let rest = &trimmed[8..];
-                let rest_lower = &lower[8..];
                 rest_lower
                     .find(" with ")
                     .map(|idx| (&rest[..idx], &rest[idx + 6..]))

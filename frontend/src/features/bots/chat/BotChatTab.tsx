@@ -95,7 +95,7 @@ import {
 
 export type { BotChatMessage, BotChatTabProps };
 
-export function BotChatTab({
+function useBotChatTabViewProps({
   bot,
   messages,
   items,
@@ -1297,103 +1297,108 @@ export function BotChatTab({
   const showTopBanners = !renderCoordinatorTimeline && isPausedOrArchived;
   const chatSessions = chatSessionsQuery.data ?? [];
 
-  return (
-    <BotChatTabView
-      activeItems={activeItems}
-      activeNavIndex={activeNavIndex}
-      activeTurnError={activeTurnError}
-      atBottom={atBottom}
-      avatar={avatar}
-      bot={bot}
-      botContextUsage={botContextUsage}
-      botSessionControls={botSessionControls}
-      bubbleMenu={bubbleMenu}
-      chatSessions={chatSessions}
-      chatSessionsQuery={chatSessionsQuery}
-      composerDisabled={composerDisabled}
-      composerExecutorProfile={composerExecutorProfile}
-      composerOverlay={composerOverlay}
-      contentRef={contentRef}
-      displayedError={displayedError}
-      effectiveSend={effectiveSend}
-      expandedGuidedOffers={expandedGuidedOffers}
-      forwardScopeKey={forwardScopeKey}
-      forwardingMessage={forwardingMessage}
-      forwardsByMessageId={forwardsByMessageId}
-      fullTurnAttempt={fullTurnAttempt}
-      fullTurnDelegations={fullTurnDelegations}
-      fullTurnQuestions={fullTurnQuestions}
-      isFullToolCallDisplay={isFullToolCallDisplay}
-      googleSetupCards={googleSetupCards}
-      googleSetupSnapshot={googleSetupSnapshot}
-      googleStartError={googleStartError}
-      handleDismissOffer={handleDismissOffer}
-      handleDismissReply={handleDismissReply}
-      handleDraftChange={handleDraftChange}
-      handleGoogleSnapshotChange={handleGoogleSnapshotChange}
-      handleJumpToBottom={handleJumpToBottom}
-      handleLogScroll={handleLogScroll}
-      handleOfferAcceptedInternal={handleOfferAcceptedInternal}
-      handleOpenWorkerTimeline={handleOpenWorkerTimeline}
-      handleQuickDeleteSession={handleQuickDeleteSession}
-      handleQuickNewSession={handleQuickNewSession}
-      handleQuickSwitchSession={handleQuickSwitchSession}
-      handleQuoteSelection={handleQuoteSelection}
-      handleResumeBot={handleResumeBot}
-      handleRetryLastTurn={handleRetryLastTurn}
-      handleSelectNavIndex={handleSelectNavIndex}
-      handleSend={handleSend}
-      handleStartGoogleFromOffer={handleStartGoogleFromOffer}
-      handleUserScrollIntent={handleUserScrollIntent}
-      inCanvasHeader={inCanvasHeader}
-      isArchived={isArchived}
-      isPausedOrArchived={isPausedOrArchived}
-      isSessionActionPending={isSessionActionPending}
-      isVisible={isVisible}
-      isWorking={isWorking}
-      items={items}
-      lastUserMessage={lastUserMessage}
-      liveChat={liveChat}
-      liveCommands={liveCommands}
-      logRef={logRef}
-      mentionContextValue={mentionContextValue}
-      messageClusters={messageClusters}
-      messages={messages}
-      navEntries={navEntries}
-      needsYouItems={needsYouItems}
-      onOpenConnectors={onOpenConnectors}
-      onOpenWorkerTimeline={onOpenWorkerTimeline}
-      onSelectItem={onSelectItem}
-      onboardingStarterPrompts={onboardingStarterPrompts}
-      onboardingSummary={onboardingSummary}
-      openMessageContextMenu={openMessageContextMenu}
-      promptContextMessages={promptContextMessages}
-      renderCoordinatorTimeline={renderCoordinatorTimeline}
-      replaceDraftRef={replaceDraftRef}
-      replyingTo={replyingTo}
-      resolvedMessages={resolvedMessages}
-      resumeError={resumeError}
-      sending={sending}
-      sessionActionError={sessionActionError}
-      sessionPopoverOpen={sessionPopoverOpen}
-      sessionSwitcherRef={sessionSwitcherRef}
-      setBubbleMenu={setBubbleMenu}
-      setExpandedGuidedOffers={setExpandedGuidedOffers}
-      setForwardingMessage={setForwardingMessage}
-      setOfferAnchorById={setOfferAnchorById}
-      setSendError={setSendError}
-      setSessionPopoverOpen={setSessionPopoverOpen}
-      setWakeFailures={setWakeFailures}
-      showTopBanners={showTopBanners}
-      showWorkingBubble={showWorkingBubble}
-      startingGoogleOfferId={startingGoogleOfferId}
-      t={t}
-      timelineEntries={timelineEntries}
-      updateBotMutation={updateBotMutation}
-      useLiveChat={useLiveChat}
-      visibleOffers={visibleOffers}
-      wakeFailures={wakeFailures}
-      workingStatusLabel={workingStatusLabel}
-    />
-  );
+  return {
+    activeItems,
+    activeNavIndex,
+    activeTurnError,
+    atBottom,
+    avatar,
+    bot,
+    botContextUsage,
+    botSessionControls,
+    bubbleMenu,
+    chatSessions,
+    chatSessionsQuery,
+    composerDisabled,
+    composerExecutorProfile,
+    composerOverlay,
+    contentRef,
+    displayedError,
+    effectiveSend,
+    expandedGuidedOffers,
+    forwardScopeKey,
+    forwardingMessage,
+    forwardsByMessageId,
+    fullTurnAttempt,
+    fullTurnDelegations,
+    fullTurnQuestions,
+    isFullToolCallDisplay,
+    googleSetupCards,
+    googleSetupSnapshot,
+    googleStartError,
+    handleDismissOffer,
+    handleDismissReply,
+    handleDraftChange,
+    handleGoogleSnapshotChange,
+    handleJumpToBottom,
+    handleLogScroll,
+    handleOfferAcceptedInternal,
+    handleOpenWorkerTimeline,
+    handleQuickDeleteSession,
+    handleQuickNewSession,
+    handleQuickSwitchSession,
+    handleQuoteSelection,
+    handleResumeBot,
+    handleRetryLastTurn,
+    handleSelectNavIndex,
+    handleSend,
+    handleStartGoogleFromOffer,
+    handleUserScrollIntent,
+    inCanvasHeader,
+    isArchived,
+    isPausedOrArchived,
+    isSessionActionPending,
+    isVisible,
+    isWorking,
+    items,
+    lastUserMessage,
+    liveChat,
+    liveCommands,
+    logRef,
+    mentionContextValue,
+    messageClusters,
+    messages,
+    navEntries,
+    needsYouItems,
+    onOpenConnectors,
+    onOpenWorkerTimeline,
+    onSelectItem,
+    onboardingStarterPrompts,
+    onboardingSummary,
+    openMessageContextMenu,
+    promptContextMessages,
+    renderCoordinatorTimeline,
+    replaceDraftRef,
+    replyingTo,
+    resolvedMessages,
+    resumeError,
+    sending,
+    sessionActionError,
+    sessionPopoverOpen,
+    sessionSwitcherRef,
+    setBubbleMenu,
+    setExpandedGuidedOffers,
+    setForwardingMessage,
+    setOfferAnchorById,
+    setSendError,
+    setSessionPopoverOpen,
+    setWakeFailures,
+    showTopBanners,
+    showWorkingBubble,
+    startingGoogleOfferId,
+    t,
+    timelineEntries,
+    updateBotMutation,
+    useLiveChat,
+    visibleOffers,
+    wakeFailures,
+    workingStatusLabel,
+  };
+}
+
+export type BotChatTabViewProps = ReturnType<typeof useBotChatTabViewProps>;
+
+export function BotChatTab(props: BotChatTabProps) {
+  const viewProps = useBotChatTabViewProps(props);
+  return <BotChatTabView {...viewProps} />;
 }

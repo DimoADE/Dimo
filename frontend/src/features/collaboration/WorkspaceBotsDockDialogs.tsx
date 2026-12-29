@@ -10,8 +10,25 @@ import {
 } from '@/components/ui/dialog';
 import { getGroupTagHue } from '@/features/bots/api/botAvatarStore';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
+import type { WorkspaceBotsDockViewProps } from './WorkspaceBotsDockPanel';
 
-export function WorkspaceBotsDockDialogs(props: any) {
+type WorkspaceBotsDockDialogsProps = Pick<
+  WorkspaceBotsDockViewProps,
+  | 'activeTarget'
+  | 'batchDeleteConfirmGroups'
+  | 'deleteGroupMutation'
+  | 'deleteGroupTarget'
+  | 'executeBatchDelete'
+  | 'isDeletingBatch'
+  | 'resolveGroupMemberAvatars'
+  | 'setActiveTarget'
+  | 'setBatchDeleteConfirmGroups'
+  | 'setDeleteGroupTarget'
+  | 'storeVersion'
+  | 't'
+>;
+
+export function WorkspaceBotsDockDialogs(props: WorkspaceBotsDockDialogsProps) {
   const {
     activeTarget,
     batchDeleteConfirmGroups,
@@ -65,7 +82,7 @@ export function WorkspaceBotsDockDialogs(props: any) {
                         className="max-h-36 space-y-1 overflow-y-auto pr-1"
                         data-testid="batch-delete-bot-group-list"
                       >
-                        {batchDeleteConfirmGroups.map((group: any) => (
+                        {batchDeleteConfirmGroups.map((group) => (
                           <li
                             key={group.id}
                             className="flex items-center gap-2 rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2 py-1.5 text-foreground"

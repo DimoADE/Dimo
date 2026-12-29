@@ -23,6 +23,7 @@ pub async fn build_bot_host_test_harness() -> BotHostTestHarness {
     let mut config = ServerBootstrapConfig::new(data_dir).with_token(token.clone());
     config.server.listen_addr = "127.0.0.1:0".parse().expect("parse loopback addr");
     config.bot_worker_adapter_override = Some(Arc::new(InMemoryWorkerExecutionAdapter::new()));
+    config.disable_agent_driver_for_tests = true;
     let server = HeadlessServer::bootstrap(config)
         .await
         .expect("bootstrap headless server for bot host tests");
@@ -818,7 +819,7 @@ async fn sequential_group_round_dispatches_single_seat_advances_on_pass_and_hand
              VALUES (?, ?, ?, 1, ?)",
         )
         .bind(conv_id)
-        .bind(sort_idx)
+        .bind(900_000_000_000_i64 + sort_idx)
         .bind(&row.row_id)
         .bind(&row_json)
         .execute(&pool)
@@ -1098,7 +1099,7 @@ async fn sequential_group_round_enforces_chain_limit_and_escalates_to_supervisor
                  VALUES (?, ?, ?, 1, ?)",
             )
             .bind(slot.conversation_id)
-            .bind(200 + step)
+            .bind(900_000_000_200_i64 + step)
             .bind(&row.row_id)
             .bind(serde_json::to_string(&row).expect("serialize row"))
             .execute(&harness.bots.pool)
@@ -1151,7 +1152,7 @@ async fn sequential_group_round_enforces_chain_limit_and_escalates_to_supervisor
              VALUES (?, ?, ?, 1, ?)",
         )
         .bind(slot.conversation_id)
-        .bind(200 + step)
+        .bind(900_000_000_200_i64 + step)
         .bind(&row.row_id)
         .bind(serde_json::to_string(&row).expect("serialize row"))
         .execute(&harness.bots.pool)
@@ -2680,7 +2681,7 @@ async fn group_round_queued_second_message_ignores_first_turn_completion() {
              VALUES (?, ?, ?, 1, ?)",
         )
         .bind(conv_id)
-        .bind(sort_idx)
+        .bind(900_000_000_000_i64 + sort_idx)
         .bind(&row.row_id)
         .bind(serde_json::to_string(&row).expect("serialize reply"))
         .execute(&pool)

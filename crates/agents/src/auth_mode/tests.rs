@@ -274,7 +274,7 @@ fn pi_launch_exports_inline_models_api_key_without_auth_json_and_ignores_placeho
         &mut env_placeholder,
         &mut Vec::new(),
     );
-    assert!(env_placeholder.get("PI_API_KEY").is_none());
+    assert!(!env_placeholder.contains_key("PI_API_KEY"));
 }
 
 #[test]

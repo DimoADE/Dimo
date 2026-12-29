@@ -115,7 +115,7 @@ import { WorkspaceBotsDockView } from './WorkspaceBotsDockView';
 
 let masterBootstrapInFlight: Promise<void> | null = null;
 
-export default function WorkspaceBotsDockPanel() {
+function useWorkspaceBotsDockViewProps() {
   const { t, i18n } = useTranslation('bots');
   const transport = useBackendTransport();
   const panelActions = useOptionalPanelActionsContext();
@@ -1353,99 +1353,106 @@ export default function WorkspaceBotsDockPanel() {
     });
   };
 
-  return (
-    <WorkspaceBotsDockView
-      activeTarget={activeTarget}
-      batchDeleteConfirmGroups={batchDeleteConfirmGroups}
-      beginRenameGroup={beginRenameGroup}
-      botSessionsById={botSessionsById}
-      bots={bots}
-      chrome={chrome}
-      collapsedContactSections={dockFolders.collapsedSections}
-      collapsedSessionLists={collapsedSessionLists}
-      commitInlineRename={commitInlineRename}
-      contactGroups={dockFolders.groups}
-      contactSections={contactSections}
-      contextMenu={contextMenu}
-      countsByBotId={countsByBotId}
-      createBotOpen={createBotOpen}
-      createGroupOpen={createGroupOpen}
-      deleteBotTarget={deleteBotTarget}
-      deleteGroupMutation={deleteGroupMutation}
-      deleteGroupTarget={deleteGroupTarget}
-      executeBatchDelete={executeBatchDelete}
-      globalSearchResults={globalSearchResults}
-      groupDetailsById={groupDetailsById}
-      groupDropTargetId={groupDropTargetId}
-      groupSessionsById={groupSessionsById}
-      groups={groups}
-      handleConfirmBatchDelete={handleConfirmBatchDelete}
-      handleDeleteChildSession={handleDeleteChildSession}
-      handleGroupDropBot={handleGroupDropBot}
-      handleInlineRenameKeyDown={handleInlineRenameKeyDown}
-      handleMoveEntryToContactGroup={dockFolders.moveEntryToSection}
-      handleRenameContactGroup={dockFolders.renameFolder}
-      handleSelectBotChildSession={handleSelectBotChildSession}
-      handleSelectBotPrimary={handleSelectBotPrimary}
-      handleSelectGroupChildSession={handleSelectGroupChildSession}
-      handleSelectGroupPrimary={handleSelectGroupPrimary}
-      handleStartCreateContactGroup={dockFolders.startCreateFolder}
-      handleSupervisorDragLeave={handleSupervisorDragLeave}
-      handleSupervisorDragOver={handleSupervisorDragOver}
-      handleSupervisorDrop={handleSupervisorDrop}
-      handleToggleContactSection={dockFolders.toggleSection}
-      handleToggleDeleteMode={handleToggleDeleteMode}
-      hasActiveFilter={hasActiveFilter}
-      hiddenEntries={hiddenEntries}
-      inlineRename={inlineRename}
-      isDeleteMode={isDeleteMode}
-      isDeletingBatch={isDeletingBatch}
-      isSupervisorDropTarget={isSupervisorDropTarget}
-      listSort={listSort}
-      loadingBots={loadingBots}
-      loadingGroups={loadingGroups}
-      openBot={openBot}
-      openChildSessionContextMenu={openChildSessionContextMenu}
-      openContactSectionContextMenu={dockFolders.openSectionContextMenu}
-      openCreateBot={openCreateBot}
-      openCreateGroup={openCreateGroup}
-      openEntryContextMenu={openEntryContextMenu}
-      openGroup={openGroup}
-      openSupervisorContextMenu={openSupervisorContextMenu}
-      panelActions={panelActions}
-      renamingContactGroupId={dockFolders.renamingFolderId}
-      resolveGroupMemberAvatars={resolveGroupMemberAvatars}
-      searchOpen={searchOpen}
-      searchQuery={searchQuery}
-      selectedDeleteBotIds={selectedDeleteBotIds}
-      selectedDeleteCount={selectedDeleteCount}
-      selectedDeleteGroupIds={selectedDeleteGroupIds}
-      setActiveTarget={setActiveTarget}
-      setBatchDeleteConfirmGroups={setBatchDeleteConfirmGroups}
-      setContextMenu={setContextMenu}
-      setCreateBotOpen={setCreateBotOpen}
-      setCreateGroupOpen={setCreateGroupOpen}
-      setDeleteBotTarget={setDeleteBotTarget}
-      setDeleteGroupTarget={setDeleteGroupTarget}
-      setGroupDropTargetId={setGroupDropTargetId}
-      setInlineRename={setInlineRename}
-      setIsSupervisorDropTarget={setIsSupervisorDropTarget}
-      setListSort={setListSort}
-      setRenamingContactGroupId={dockFolders.setRenamingFolderId}
-      setSearchOpen={setSearchOpen}
-      setSearchQuery={setSearchQuery}
-      setTypeFilter={setTypeFilter}
-      storeVersion={storeVersion}
-      storedSupervisorId={storedSupervisorId}
-      supervisorBot={supervisorBot}
-      t={t}
-      toggleSelectBotForDelete={toggleSelectBotForDelete}
-      toggleSelectGroupForDelete={toggleSelectGroupForDelete}
-      toggleSessionList={toggleSessionList}
-      typeFilter={typeFilter}
-      updateGroupMutation={updateGroupMutation}
-      visibleEntries={visibleEntries}
-      workerConvIdsByBotId={workerConvIdsByBotId}
-    />
-  );
+  return {
+    activeTarget,
+    batchDeleteConfirmGroups,
+    beginRenameGroup,
+    botSessionsById,
+    bots,
+    chrome,
+    collapsedContactSections: dockFolders.collapsedSections,
+    collapsedSessionLists,
+    commitInlineRename,
+    contactGroups: dockFolders.groups,
+    contactSections,
+    contextMenu,
+    countsByBotId,
+    createBotOpen,
+    createGroupOpen,
+    deleteBotTarget,
+    deleteGroupMutation,
+    deleteGroupTarget,
+    executeBatchDelete,
+    globalSearchResults,
+    groupDetailsById,
+    groupDropTargetId,
+    groupSessionsById,
+    groups,
+    handleConfirmBatchDelete,
+    handleDeleteChildSession,
+    handleGroupDropBot,
+    handleInlineRenameKeyDown,
+    handleMoveEntryToContactGroup: dockFolders.moveEntryToSection,
+    handleRenameContactGroup: dockFolders.renameFolder,
+    handleSelectBotChildSession,
+    handleSelectBotPrimary,
+    handleSelectGroupChildSession,
+    handleSelectGroupPrimary,
+    handleStartCreateContactGroup: dockFolders.startCreateFolder,
+    handleSupervisorDragLeave,
+    handleSupervisorDragOver,
+    handleSupervisorDrop,
+    handleToggleContactSection: dockFolders.toggleSection,
+    handleToggleDeleteMode,
+    hasActiveFilter,
+    hiddenEntries,
+    inlineRename,
+    isDeleteMode,
+    isDeletingBatch,
+    isSupervisorDropTarget,
+    listSort,
+    loadingBots,
+    loadingGroups,
+    openBot,
+    openChildSessionContextMenu,
+    openContactSectionContextMenu: dockFolders.openSectionContextMenu,
+    openCreateBot,
+    openCreateGroup,
+    openEntryContextMenu,
+    openGroup,
+    openSupervisorContextMenu,
+    panelActions,
+    renamingContactGroupId: dockFolders.renamingFolderId,
+    resolveGroupMemberAvatars,
+    searchOpen,
+    searchQuery,
+    selectedDeleteBotIds,
+    selectedDeleteCount,
+    selectedDeleteGroupIds,
+    setActiveTarget,
+    setBatchDeleteConfirmGroups,
+    setContextMenu,
+    setCreateBotOpen,
+    setCreateGroupOpen,
+    setDeleteBotTarget,
+    setDeleteGroupTarget,
+    setGroupDropTargetId,
+    setInlineRename,
+    setIsSupervisorDropTarget,
+    setListSort,
+    setRenamingContactGroupId: dockFolders.setRenamingFolderId,
+    setSearchOpen,
+    setSearchQuery,
+    setTypeFilter,
+    storeVersion,
+    storedSupervisorId,
+    supervisorBot,
+    t,
+    toggleSelectBotForDelete,
+    toggleSelectGroupForDelete,
+    toggleSessionList,
+    typeFilter,
+    updateGroupMutation,
+    visibleEntries,
+    workerConvIdsByBotId,
+  };
+}
+
+export type WorkspaceBotsDockViewProps = ReturnType<
+  typeof useWorkspaceBotsDockViewProps
+>;
+
+export default function WorkspaceBotsDockPanel() {
+  const viewProps = useWorkspaceBotsDockViewProps();
+  return <WorkspaceBotsDockView {...viewProps} />;
 }

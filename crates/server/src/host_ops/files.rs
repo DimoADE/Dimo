@@ -369,7 +369,7 @@ fn is_within_sandbox_roots(candidate: &Path, roots: &[PathBuf]) -> bool {
     {
         let norm_candidate = utils::path::normalize_windows_extended_path_prefix(candidate);
         let candidate_parts: Vec<Component<'_>> = norm_candidate.components().collect();
-        return roots.iter().any(|root| {
+        roots.iter().any(|root| {
             let norm_root = utils::path::normalize_windows_extended_path_prefix(root);
             let root_parts: Vec<Component<'_>> = norm_root.components().collect();
             candidate_parts.len() >= root_parts.len()
@@ -378,7 +378,7 @@ fn is_within_sandbox_roots(candidate: &Path, roots: &[PathBuf]) -> bool {
                         .to_string_lossy()
                         .eq_ignore_ascii_case(&c.as_os_str().to_string_lossy())
                 })
-        });
+        })
     }
     #[cfg(not(windows))]
     false

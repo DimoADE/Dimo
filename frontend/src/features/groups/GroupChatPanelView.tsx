@@ -42,7 +42,9 @@ import {
   hasEntryAttachments,
 } from './GroupChatPanelParts';
 
-export function GroupChatPanelView(props: any) {
+import type { GroupChatPanelViewProps } from './GroupChatPanel';
+
+export function GroupChatPanelView(props: GroupChatPanelViewProps) {
   const {
     activeMemberConversationIds,
     atBottom,
@@ -158,7 +160,7 @@ export function GroupChatPanelView(props: any) {
               title={t('chat.sessionSwitcher.switchSessionAria', {
                 defaultValue: 'Switch chat session',
               })}
-              onClick={() => setSessionPopoverOpen((prev: any) => !prev)}
+              onClick={() => setSessionPopoverOpen((prev) => !prev)}
               className={cn(
                 'pointer-events-auto raised-control inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 sessionPopoverOpen &&
@@ -215,7 +217,7 @@ export function GroupChatPanelView(props: any) {
                       {t('capsule.detailsNoSession')}
                     </p>
                   ) : (
-                    groupSessions.map((session: any) => {
+                    groupSessions.map((session) => {
                       const isCurrent = session.isActive;
                       const sessionLabel =
                         session.name?.trim() ||
@@ -312,8 +314,8 @@ export function GroupChatPanelView(props: any) {
             className="collaboration-thread-log"
             onScroll={handleLogScroll}
             onWheel={handleUserScrollIntent}
-            onPointerDown={handleUserScrollIntent}
-            onTouchStart={handleUserScrollIntent}
+            onPointerDown={() => handleUserScrollIntent()}
+            onTouchStart={() => handleUserScrollIntent()}
           >
             {historyQuery.isLoading && entries.length === 0 ? (
               <div className="collaboration-default-space-empty">
@@ -402,7 +404,7 @@ export function GroupChatPanelView(props: any) {
                       className="flex flex-wrap items-center justify-center gap-1.5"
                       data-testid="group-welcome-members"
                     >
-                      {memberBots.map(({ bot, membership }: any) => {
+                      {memberBots.map(({ bot, membership }) => {
                         const isPrimary =
                           membership.role === 'lead' ||
                           membership.role === 'supervisor';
@@ -448,7 +450,7 @@ export function GroupChatPanelView(props: any) {
                     className="flex w-full flex-col gap-2"
                     data-testid="group-welcome-starter-prompts"
                   >
-                    {starterPrompts.map((prompt: any, idx: any) => (
+                    {starterPrompts.map((prompt, idx) => (
                       <button
                         key={idx}
                         type="button"
@@ -493,7 +495,7 @@ export function GroupChatPanelView(props: any) {
               </div>
             ) : (
               <div ref={contentRef} className="collaboration-thread-content">
-                {entries.map((entry: any, entryIndex: any) => {
+                {entries.map((entry, entryIndex) => {
                   const totalTurns = entry.dispatchedTurns.length;
                   if (entry.isInternalEvent && totalTurns === 0) {
                     return null;
@@ -603,7 +605,7 @@ export function GroupChatPanelView(props: any) {
                         </article>
                       ) : null}
 
-                      {entry.dispatchedTurns.map((turn: any) => (
+                      {entry.dispatchedTurns.map((turn) => (
                         <GroupMemberTurnReply
                           key={`${turn.botId}-${turn.turnId}`}
                           turn={turn}

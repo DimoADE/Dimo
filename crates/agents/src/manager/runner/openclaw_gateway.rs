@@ -379,10 +379,8 @@ fn spawn_detached_gateway_start(
     program: &Path,
     environment: &HashMap<String, String>,
 ) -> std::io::Result<()> {
-    let mut command = workspace_utils::process::new_hidden_tokio_command(
-        program,
-        ["gateway", "start"].into_iter(),
-    );
+    let mut command =
+        workspace_utils::process::new_hidden_tokio_command(program, ["gateway", "start"]);
     command
         .kill_on_drop(false)
         .stdin(Stdio::null())

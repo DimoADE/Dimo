@@ -1165,7 +1165,7 @@ async fn native_turn_controls_preserve_explicit_mode_over_yolo_and_reseed_keeps_
     runner
         .seed_native_session_controls(&driver, &handle, session_id)
         .await;
-    let (_model, _effort, effective_mode, _service_tier) = runner
+    let (_model, _effort, _service_tier, effective_mode) = runner
         .resolve_native_turn_controls(&driver, session_id, None, &[])
         .await;
     assert_eq!(
@@ -1181,7 +1181,7 @@ async fn native_turn_controls_preserve_explicit_mode_over_yolo_and_reseed_keeps_
         .await;
     let snapshot = runner.session_controls_snapshot(session_id).await;
     assert_eq!(snapshot.current_mode.as_deref(), Some("acceptEdits"));
-    let (_model, _effort, reseeded_mode, _service_tier) = runner
+    let (_model, _effort, _service_tier, reseeded_mode) = runner
         .resolve_native_turn_controls(&driver, session_id, None, &[])
         .await;
     assert_eq!(reseeded_mode.as_deref(), Some("acceptEdits"));
@@ -1355,7 +1355,7 @@ async fn native_turn_controls_fallback_to_preferred_controls() {
         );
     }
 
-    let (model, effort, mode, _service_tier) = runner
+    let (model, effort, _service_tier, mode) = runner
         .resolve_native_turn_controls(&driver, session_id, None, &[])
         .await;
     assert_eq!(model.as_deref(), Some("claude-sonnet-4-6"));
@@ -1364,7 +1364,7 @@ async fn native_turn_controls_fallback_to_preferred_controls() {
 
     // Explicit per-turn override takes precedence over preferred_controls,
     // including effort aliases like thought_level.
-    let (override_model, override_effort, override_mode, _override_tier) = runner
+    let (override_model, override_effort, _override_tier, override_mode) = runner
         .resolve_native_turn_controls(
             &driver,
             session_id,

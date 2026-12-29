@@ -73,6 +73,7 @@ pub struct ServerBootstrapConfig {
     pub daemon_detached: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub autostart_web_service: bool,
     pub(crate) bot_worker_adapter_override: Option<Arc<dyn bots::items::WorkerExecutionAdapter>>,
+    pub(crate) disable_agent_driver_for_tests: bool,
 }
 
 impl ServerBootstrapConfig {
@@ -89,6 +90,7 @@ impl ServerBootstrapConfig {
             daemon_detached: None,
             autostart_web_service: true,
             bot_worker_adapter_override: None,
+            disable_agent_driver_for_tests: false,
         }
     }
 
@@ -214,7 +216,10 @@ impl HeadlessServer {
             .provision(config.token)
             .await?;
         let (agent_event_sink, agent_events) = runtime_event_channel();
-        let agent_runtime = Arc::new(AgentRuntime::new(agent_event_sink));
+        let agent_runtime = Arc::new(AgentRuntime::new_with_driver(
+            agent_event_sink,
+            !config.disable_agent_driver_for_tests,
+        ));
         let plugin_control_plane = Arc::new(PluginControlPlane::new(Arc::new(
             SqlitePluginRegistry::new(pool.clone()),
         )));

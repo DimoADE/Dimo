@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Bot, ChevronDown, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,9 +12,51 @@ import {
   getBotNameColor,
 } from '@/features/collaboration/MemberBotAvatar';
 import { cn } from '@/lib/utils';
-import { partitionChatSessions } from './workspaceBotsDockHelpers';
+import type { BotChatSessionSummary } from 'shared/types';
+import {
+  partitionChatSessions,
+  type InlineRenameState,
+} from './workspaceBotsDockHelpers';
+import type { WorkspaceBotsDockViewProps } from './WorkspaceBotsDockPanel';
 
-export function WorkspaceBotsDockSupervisorSlot(props: any) {
+type WorkspaceBotsDockSupervisorSlotProps = Pick<
+  WorkspaceBotsDockViewProps,
+  | 'supervisorBot'
+  | 'isSupervisorDropTarget'
+  | 'handleSupervisorDragOver'
+  | 'handleSupervisorDragLeave'
+  | 'handleSupervisorDrop'
+  | 't'
+  | 'inlineRename'
+  | 'botSessionsById'
+  | 'workerConvIdsByBotId'
+  | 'collapsedSessionLists'
+  | 'countsByBotId'
+  | 'storeVersion'
+  | 'activeTarget'
+  | 'handleSelectBotPrimary'
+  | 'handleSelectBotChildSession'
+  | 'openSupervisorContextMenu'
+  | 'toggleSessionList'
+  | 'isDeleteMode'
+> & {
+  isEmptyAll: boolean;
+  renderInlineRenameCard: (state: InlineRenameState) => ReactNode;
+  renderNestedSessionList: (params: {
+    entityKind: 'bot' | 'group';
+    entityId: string;
+    entityName: string;
+    defaultAgentId?: string | null;
+    sessions: readonly BotChatSessionSummary[];
+    selectedSessionId: string | null;
+    onSelect: (sessionId: string) => void;
+    className?: string;
+  }) => ReactNode;
+};
+
+export function WorkspaceBotsDockSupervisorSlot(
+  props: WorkspaceBotsDockSupervisorSlotProps
+) {
   const {
     isEmptyAll,
     supervisorBot,
@@ -228,7 +271,7 @@ export function WorkspaceBotsDockSupervisorSlot(props: any) {
             defaultAgentId: supervisorBot.defaultAgentId,
             sessions: supChildSessions,
             selectedSessionId: supActiveChildConversationId,
-            onSelect: (conversationId: any) =>
+            onSelect: (conversationId) =>
               handleSelectBotChildSession(supervisorBot, conversationId),
             className: 'mb-1.5 pl-1 pr-1',
           })

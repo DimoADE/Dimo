@@ -868,8 +868,8 @@ export function useTimelineTailRescue(params: {
   paintedWindowHeight: number;
   virtualEntryCount: number;
   virtualRows: ReadonlyArray<{ index: number }>;
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>;
-  pinToBottom: (behavior?: ScrollBehavior) => void;
+  rowVirtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>;
+  pinToBottom: (behavior: ScrollBehavior) => void;
 }) {
   const {
     containerRef,
@@ -945,10 +945,10 @@ export function useTimelineTailRescue(params: {
 export function useTimelineImperativeHandle(params: {
   ref: ForwardedRef<VirtualizedListRef>;
   containerRef: RefObject<HTMLDivElement | null>;
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>;
+  rowVirtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>;
   scrollBehavior: ScrollBehavior;
-  userMessageIndexes: readonly number[];
-  scrollToBottom: (behavior?: ScrollBehavior) => void;
+  userMessageIndexes: number[];
+  scrollToBottom: (behavior: ScrollBehavior) => void;
   scrollToTimelineIndexWithAlign: (
     index: number,
     align: 'start' | 'center' | 'end' | 'auto',

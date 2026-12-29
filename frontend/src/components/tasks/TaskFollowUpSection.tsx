@@ -154,7 +154,7 @@ function UnboundTaskFollowUpSection(props: TaskFollowUpSectionProps) {
   );
 }
 
-function TaskFollowUpSectionInner({
+function useTaskFollowUpComposerProps({
   taskId,
   session,
   isSessionLoading = false,
@@ -1376,106 +1376,116 @@ function TaskFollowUpSectionInner({
 
   if (!workspaceId) return null;
 
-  return (
-    <TaskFollowUpComposerView
-      isRetryActive={isRetryActive}
-      composerMaxWidthClass={composerMaxWidthClass}
-      reviewMarkdown={reviewMarkdown}
-      workspaceId={workspaceId}
-      activeRateLimit={activeRateLimit}
-      priorityNotices={priorityNotices}
-      followUpError={followUpError}
-      setFollowUpError={setFollowUpError}
-      session={session}
-      queueIndicatorState={queueIndicatorState}
-      editingInput={editingInput}
-      isComposerExecutionRunning={isComposerExecutionRunning}
-      queueSteerChannel={queueSteerChannel}
-      isSteering={isSteering}
-      handleSteerQueuedMessage={handleSteerQueuedMessage}
-      handleEditQueuedMessage={handleEditQueuedMessage}
-      handleCancelEditQueuedMessage={handleCancelEditQueuedMessage}
-      cancelQueue={cancelQueue}
-      moveQueue={moveQueue}
-      delayQueue={delayQueue}
-      childrenDock={childrenDock}
-      storedAsyncTasks={storedAsyncTasks}
-      sessionBindReady={sessionBindReady}
-      sessionId={sessionId}
-      handleStopAsyncTask={handleStopAsyncTask}
-      storedSessionGoal={storedSessionGoal}
-      codexGoalState={codexGoalState}
-      handleGoalControl={handleGoalControl}
-      tabNotices={tabNotices}
-      pendingPermissions={pendingPermissions}
-      visibleAgentQuestion={visibleAgentQuestion}
-      composerWorkspacePath={composerWorkspacePath}
-      allProjects={allProjects}
-      composerWorkspace={composerWorkspace}
-      handleLinkAndAllowPermission={handleLinkAndAllowPermission}
-      handleDismissQuestion={handleDismissQuestion}
-      attachedImages={attachedImages}
-      isEditable={isEditable}
-      taskId={taskId}
-      handleRemoveImage={handleRemoveImage}
-      isWorktreeWorkspace={isWorktreeWorkspace}
-      liveAdditionalDirectoriesSupported={liveAdditionalDirectoriesSupported}
-      composerProjectName={composerProjectName}
-      composerBranchName={composerBranchName}
-      composerWorkspaceSwitcher={composerWorkspaceSwitcher}
-      displaySessionModes={displaySessionModes}
-      selectedMode={selectedMode}
-      handleSelectMode={handleSelectMode}
-      displaySessionConfigOptions={displaySessionConfigOptions}
-      selectedConfigValues={selectedConfigValues}
-      handleSelectConfigOption={handleSelectConfigOption}
-      composerContextUsage={composerContextUsage}
-      markDraftTargetFocused={markDraftTargetFocused}
-      handleComposerFocus={handleComposerFocus}
-      handleComposerBlur={handleComposerBlur}
-      liveFeedbackNotes={liveFeedbackNotes}
-      handleResendLiveFeedback={handleResendLiveFeedback}
-      localMessage={localMessage}
-      handleEditorChange={handleEditorChange}
-      composerReplaceValueRef={composerReplaceValueRef}
-      canTypeFollowUp={canTypeFollowUp}
-      storedPromptSuggestion={storedPromptSuggestion}
-      handleDismissPromptSuggestion={handleDismissPromptSuggestion}
-      userMessageHistory={userMessageHistory}
-      composerInputContext={composerInputContext}
-      handleComposerSubmit={handleComposerSubmit}
-      handleAttachImages={handleAttachImages}
-      profiles={profiles}
-      effectiveExecutorProfile={effectiveExecutorProfile}
-      engineHandoff={engineHandoff}
-      providerInstanceConfig={providerInstanceConfig}
-      catalogQuery={catalogQuery}
-      isChangingAgent={isChangingAgent}
-      isChangingInstance={isChangingInstance}
-      handoffPending={handoffPending}
-      config={config}
-      canCompactContext={canCompactContext}
-      isCompactingContext={isCompactingContext}
-      isStopping={isStopping}
-      isSendingFollowUp={isSendingFollowUp}
-      canSendFollowUp={canSendFollowUp}
-      isAwaitingNewSessionConfirmation={isAwaitingNewSessionConfirmation}
-      isEnhancingPrompt={isEnhancingPrompt}
-      canEnhancePrompt={canEnhancePrompt}
-      comments={comments}
-      handleCompactContext={handleCompactContext}
-      stopExecution={stopExecution}
-      handleStableSendFollowUp={handleStableSendFollowUp}
-      handleEnhancePrompt={handleEnhancePrompt}
-      clearComments={clearComments}
-      workspaceIdValue={workspaceIdValue}
-      hasDraft={hasDraft}
-      mcpTrayOpen={mcpTrayOpen}
-      onCloseMcpTray={handleCloseMcpTray}
-      getLatestDraftValue={getLatestDraftValue}
-      attachedImagePaths={attachedImagePaths}
-      handleStashDraft={handleStashDraft}
-      handleRestoreDraft={handleRestoreDraft}
-    />
-  );
+  return {
+    isRetryActive,
+    composerMaxWidthClass,
+    reviewMarkdown,
+    workspaceId,
+    activeRateLimit,
+    priorityNotices,
+    followUpError,
+    setFollowUpError,
+    session,
+    queueIndicatorState,
+    editingInput,
+    isComposerExecutionRunning,
+    queueSteerChannel,
+    isSteering,
+    handleSteerQueuedMessage,
+    handleEditQueuedMessage,
+    handleCancelEditQueuedMessage,
+    cancelQueue,
+    moveQueue,
+    delayQueue,
+    childrenDock,
+    storedAsyncTasks,
+    sessionBindReady,
+    sessionId,
+    handleStopAsyncTask,
+    storedSessionGoal,
+    codexGoalState,
+    handleGoalControl,
+    tabNotices,
+    pendingPermissions,
+    visibleAgentQuestion,
+    composerWorkspacePath,
+    allProjects,
+    composerWorkspace,
+    handleLinkAndAllowPermission,
+    handleDismissQuestion,
+    attachedImages,
+    isEditable,
+    taskId,
+    handleRemoveImage,
+    isWorktreeWorkspace,
+    liveAdditionalDirectoriesSupported,
+    composerProjectName,
+    composerBranchName,
+    composerWorkspaceSwitcher,
+    displaySessionModes,
+    selectedMode,
+    handleSelectMode,
+    displaySessionConfigOptions,
+    selectedConfigValues,
+    handleSelectConfigOption,
+    composerContextUsage,
+    markDraftTargetFocused,
+    handleComposerFocus,
+    handleComposerBlur,
+    liveFeedbackNotes,
+    handleResendLiveFeedback,
+    localMessage,
+    handleEditorChange,
+    composerReplaceValueRef,
+    canTypeFollowUp,
+    storedPromptSuggestion,
+    handleDismissPromptSuggestion,
+    userMessageHistory,
+    composerInputContext,
+    handleComposerSubmit,
+    handleAttachImages,
+    profiles,
+    effectiveExecutorProfile,
+    engineHandoff,
+    providerInstanceConfig,
+    catalogQuery,
+    isChangingAgent,
+    isChangingInstance,
+    handoffPending,
+    config,
+    canCompactContext,
+    isCompactingContext,
+    isStopping,
+    isSendingFollowUp,
+    canSendFollowUp,
+    isAwaitingNewSessionConfirmation,
+    isEnhancingPrompt,
+    canEnhancePrompt,
+    comments,
+    handleCompactContext,
+    stopExecution,
+    handleStableSendFollowUp,
+    handleEnhancePrompt,
+    clearComments,
+    workspaceIdValue,
+    hasDraft,
+    mcpTrayOpen,
+    onCloseMcpTray: handleCloseMcpTray,
+    getLatestDraftValue,
+    attachedImagePaths,
+    handleStashDraft,
+    handleRestoreDraft,
+  };
+}
+
+export type TaskFollowUpComposerViewProps = NonNullable<
+  ReturnType<typeof useTaskFollowUpComposerProps>
+>;
+
+function TaskFollowUpSectionInner(
+  props: TaskFollowUpSectionProps & { activeWorktreeId: string | null }
+) {
+  const viewProps = useTaskFollowUpComposerProps(props);
+  if (!viewProps) return null;
+  return <TaskFollowUpComposerView {...viewProps} />;
 }

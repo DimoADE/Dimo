@@ -162,12 +162,9 @@ fn resolve_helper_binary() -> Option<PathBuf> {
             manifest_dir.join("../../electron/resources/bin/dimo-screen-helper"),
         ]
     };
-    for candidate in workspace_candidates {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    workspace_candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 fn clamped_stream_params(query: &StreamQuery) -> (String, Option<String>, u32, u32, u32) {
