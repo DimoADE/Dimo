@@ -140,7 +140,11 @@ export function shouldHandleWorkbenchIntent(
   currentRootPath: string | null
 ): boolean {
   const intentProjectId = readTrimmedString(payload, 'projectId', 'project_id');
-  if (intentProjectId && scope.projectId && intentProjectId !== scope.projectId) {
+  if (
+    intentProjectId &&
+    scope.projectId &&
+    intentProjectId !== scope.projectId
+  ) {
     return false;
   }
 
@@ -783,11 +787,21 @@ export function usePreviewAndDiffPanelActions(
 
     const handleOpenFileIntent = (payload: unknown) => {
       if (!isRecord(payload)) return;
-      const rawPath = readTrimmedString(payload, 'path', 'filePath', 'file_path');
+      const rawPath = readTrimmedString(
+        payload,
+        'path',
+        'filePath',
+        'file_path'
+      );
       if (!rawPath) return;
 
       const focus = readBoolean(payload, 'focus', 'activate') ?? false;
-      const line = readPositiveInt(payload, 'line', 'lineNumber', 'line_number');
+      const line = readPositiveInt(
+        payload,
+        'line',
+        'lineNumber',
+        'line_number'
+      );
       const column = readPositiveInt(
         payload,
         'column',
@@ -831,7 +845,12 @@ export function usePreviewAndDiffPanelActions(
 
     const handleOpenDiffIntent = (payload: unknown) => {
       if (!isRecord(payload)) return;
-      const rawPath = readTrimmedString(payload, 'path', 'filePath', 'file_path');
+      const rawPath = readTrimmedString(
+        payload,
+        'path',
+        'filePath',
+        'file_path'
+      );
       if (!rawPath) return;
 
       const focus = readBoolean(payload, 'focus', 'activate') ?? false;
@@ -877,7 +896,8 @@ export function usePreviewAndDiffPanelActions(
       if (!isRecord(payload)) return;
       const currentRootPath = useFileTreeStore.getState().rootPath;
       const focus = readBoolean(payload, 'focus', 'activate') ?? false;
-      const rawMode = readTrimmedString(payload, 'mode')?.toLowerCase() ?? 'diff';
+      const rawMode =
+        readTrimmedString(payload, 'mode')?.toLowerCase() ?? 'diff';
       const mode =
         rawMode === 'edit' || rawMode === 'editor'
           ? 'edit'
@@ -955,15 +975,25 @@ export function usePreviewAndDiffPanelActions(
           (entryRecord
             ? readTrimmedString(entryRecord, 'displayPath', 'display_path')
             : null) ?? defaultDisplayPath;
-        const title = entryRecord ? readTrimmedString(entryRecord, 'title') : null;
+        const title = entryRecord
+          ? readTrimmedString(entryRecord, 'title')
+          : null;
         const diffViewMode = entryRecord
           ? readDiffViewMode(entryRecord)
           : undefined;
         const originalContent = entryRecord
-          ? readOptionalString(entryRecord, 'originalContent', 'original_content')
+          ? readOptionalString(
+              entryRecord,
+              'originalContent',
+              'original_content'
+            )
           : undefined;
         const modifiedContent = entryRecord
-          ? readOptionalString(entryRecord, 'modifiedContent', 'modified_content')
+          ? readOptionalString(
+              entryRecord,
+              'modifiedContent',
+              'modified_content'
+            )
           : undefined;
         const shouldActivate = focus && openedCount === 0;
         openedCount += 1;
@@ -1003,7 +1033,10 @@ export function usePreviewAndDiffPanelActions(
 
     let disposed = false;
     const unlisteners: Array<() => void> = [];
-    const register = (eventName: string, handler: (payload: unknown) => void) => {
+    const register = (
+      eventName: string,
+      handler: (payload: unknown) => void
+    ) => {
       void backendListen<unknown>(eventName, (payload) => {
         if (!disposed) {
           handler(payload);

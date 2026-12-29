@@ -135,10 +135,7 @@ export function CreateBotDialog({
     if (runnable) return runnable.agentId;
     if (enabledAgents[0]) return enabledAgents[0].agentId;
     return rawExecutor ? normalizeAgentType(rawExecutor) : '';
-  }, [
-    enabledAgents,
-    optionalUserSystem?.config?.executor_profile?.executor,
-  ]);
+  }, [enabledAgents, optionalUserSystem?.config?.executor_profile?.executor]);
 
   const agentSelectOptions = useMemo<BotSelectOption[]>(
     () =>
@@ -341,7 +338,9 @@ export function CreateBotDialog({
           className="flex flex-col gap-3.5"
         >
           <div className="space-y-1.5">
-            <Label htmlFor="bot-create-name">{t('createDialog.nameLabel')}</Label>
+            <Label htmlFor="bot-create-name">
+              {t('createDialog.nameLabel')}
+            </Label>
             <Input
               id="bot-create-name"
               value={name}
@@ -427,7 +426,9 @@ export function CreateBotDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="bot-create-soul">{t('createDialog.soulLabel')}</Label>
+            <Label htmlFor="bot-create-soul">
+              {t('createDialog.soulLabel')}
+            </Label>
             <Textarea
               id="bot-create-soul"
               value={soulMarkdown}

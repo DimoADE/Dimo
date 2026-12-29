@@ -226,9 +226,9 @@ describe('MessageTurnView', () => {
     expect(
       screen.queryByRole('button', { name: '展开思考' })
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('turn-tool-chips-live-thought')).toHaveTextContent(
-      'Inspecting the last result'
-    );
+    expect(
+      screen.getByTestId('turn-tool-chips-live-thought')
+    ).toHaveTextContent('Inspecting the last result');
     const liveBatch = screen.getByRole('button', { name: 'running-4' });
     expect(liveBatch).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(liveBatch);
@@ -435,9 +435,9 @@ describe('MessageTurnView', () => {
     expect(
       screen.queryByRole('button', { name: '展开思考' })
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('turn-tool-chips-live-thought')).toHaveTextContent(
-      'Preparing the next update'
-    );
+    expect(
+      screen.getByTestId('turn-tool-chips-live-thought')
+    ).toHaveTextContent('Preparing the next update');
     expect(screen.getByRole('button', { name: 'command-6' })).toHaveAttribute(
       'aria-expanded',
       'false'

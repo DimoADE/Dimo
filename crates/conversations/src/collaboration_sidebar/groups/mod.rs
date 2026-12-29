@@ -251,7 +251,8 @@ pub async fn list_sidebar(
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
-    let mut child_sessions = super::sessions::child_sessions_by_parent(pool, &workspace_str).await?;
+    let mut child_sessions =
+        super::sessions::child_sessions_by_parent(pool, &workspace_str).await?;
 
     let mut members_by_thread = workspace_thread_members(pool, &workspace_str).await?;
     let mut group_last_by_space = workspace_group_last_messages(pool, &workspace_str).await?;
@@ -1135,7 +1136,6 @@ pub async fn set_workspace_supervisor(
         }
     }
 }
-
 
 mod contact_groups;
 pub use contact_groups::*;

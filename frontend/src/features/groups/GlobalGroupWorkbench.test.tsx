@@ -232,7 +232,8 @@ function createGroupsTransport(
           const updatedGroup: GroupSpaceV2Record = {
             ...current.group,
             name: (args.name as string | undefined) ?? current.group.name,
-            status: (args.status as BotStatus | undefined) ?? current.group.status,
+            status:
+              (args.status as BotStatus | undefined) ?? current.group.status,
             governanceMode:
               (args.governanceMode as GroupGovernanceMode | undefined) ??
               current.group.governanceMode,
@@ -602,9 +603,9 @@ describe('GlobalGroupWorkbench', () => {
     expect(trigger).toHaveAttribute('aria-label', 'Open Release Squad menu');
     const groupTitle = screen.getByTestId('group-glass-capsule-title');
     expect(groupTitle).toHaveTextContent('Release Squad');
-    expect(
-      groupTitle.style.getPropertyValue('--bot-capsule-accent')
-    ).not.toBe('');
+    expect(groupTitle.style.getPropertyValue('--bot-capsule-accent')).not.toBe(
+      ''
+    );
 
     // Open Tasks tab: defaults to Automations (matching Bot), switch to Worker subtab.
     // Worker tab strictly displays dispatched BotWorkerRun sessions (excluding bare BotItems & NeedsYou).
@@ -614,9 +615,7 @@ describe('GlobalGroupWorkbench', () => {
     expect(
       await screen.findByTestId('group-automations-list')
     ).toBeInTheDocument();
-    await user.click(
-      await screen.findByRole('radio', { name: /Worker/i })
-    );
+    await user.click(await screen.findByRole('radio', { name: /Worker/i }));
 
     const sharedPanel = await screen.findByTestId('group-shared-items-panel');
     expect(
@@ -625,7 +624,9 @@ describe('GlobalGroupWorkbench', () => {
     expect(
       within(sharedPanel).queryByTestId('worker-needs-you-item-2')
     ).toBeNull();
-    expect(within(sharedPanel).getByText('No worker sessions')).toBeInTheDocument();
+    expect(
+      within(sharedPanel).getByText('No worker sessions')
+    ).toBeInTheDocument();
 
     // Switch to Customize tab: single unified Basic Info container with Name, Tag & Members (no standalone Leader, no New Bot, no MCP connectors)
     await user.click(screen.getByTestId('group-glass-capsule-tab-customize'));
@@ -668,7 +669,9 @@ describe('GlobalGroupWorkbench', () => {
       within(initialLeaderRow).queryByText(/^Leader$|^负责人$/)
     ).toBeNull();
     expect(
-      within(initialLeaderRow).queryByTestId('group-member-set-leader-bot-alpha')
+      within(initialLeaderRow).queryByTestId(
+        'group-member-set-leader-bot-alpha'
+      )
     ).toBeNull();
 
     // Promote Beta via hover action "Set as leader": Beta gets yellow star and moves to index 0
@@ -695,7 +698,9 @@ describe('GlobalGroupWorkbench', () => {
     );
     expect(promotedLeaderRow).toHaveAttribute('data-leader', 'true');
     expect(
-      within(promotedLeaderRow).getByTestId('collaboration-bot-avatar-lead-star')
+      within(promotedLeaderRow).getByTestId(
+        'collaboration-bot-avatar-lead-star'
+      )
     ).toBeInTheDocument();
     expect(
       within(
@@ -719,7 +724,9 @@ describe('GlobalGroupWorkbench', () => {
     });
 
     // Click single "+ Add member" button -> opens popover with unassigned bot and NO "New Bot" item
-    await user.click(within(membersSection).getByTestId('group-members-add-btn'));
+    await user.click(
+      within(membersSection).getByTestId('group-members-add-btn')
+    );
     const addPopover = await screen.findByTestId('group-members-add-popover');
     expect(
       within(addPopover).queryByText(/New Bot|Create|创建助手|新建助手/i)
@@ -775,9 +782,7 @@ describe('GlobalGroupWorkbench', () => {
 
     renderWorkbench(transport);
 
-    await user.click(
-      await screen.findByRole('button', { name: 'New Group' })
-    );
+    await user.click(await screen.findByRole('button', { name: 'New Group' }));
 
     const dialog = await screen.findByRole('dialog');
     await user.type(
@@ -807,9 +812,10 @@ describe('GlobalGroupWorkbench', () => {
     });
 
     await waitFor(() => {
-      expect(
-        screen.getByTestId('group-glass-capsule-trigger')
-      ).toHaveAttribute('aria-label', 'Open Incident Response menu');
+      expect(screen.getByTestId('group-glass-capsule-trigger')).toHaveAttribute(
+        'aria-label',
+        'Open Incident Response menu'
+      );
     });
   });
 
@@ -853,7 +859,9 @@ describe('GlobalGroupWorkbench', () => {
 
     // 2. Verify user bubble renders double-check delivery tick
     expect(
-      document.querySelector('.collaboration-message-ticks[data-status="claimed"]')
+      document.querySelector(
+        '.collaboration-message-ticks[data-status="claimed"]'
+      )
     ).not.toBeNull();
 
     // 3. Open glass capsule -> Files tab, read and write GROUP.md via aligned HomeFileEditor
@@ -887,14 +895,10 @@ describe('GlobalGroupWorkbench', () => {
 
     renderWorkbench(transport, { compact: true });
 
-    expect(
-      await screen.findByLabelText('Active group')
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText('Active group')).toBeInTheDocument();
 
     await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
-    expect(
-      screen.getByRole('tab', { name: /^Tasks/i })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Tasks/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Files' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Stats' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Customize' })).toBeInTheDocument();
@@ -959,7 +963,9 @@ describe('GlobalGroupWorkbench', () => {
     try {
       renderWorkbench(transport);
 
-      await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
+      await user.click(
+        await screen.findByTestId('group-glass-capsule-trigger')
+      );
       await user.click(screen.getByTestId('group-glass-capsule-tab-tasks'));
 
       // Tasks header matches Bot: Automations (default) + Worker (count)
@@ -1148,9 +1154,7 @@ describe('GlobalGroupWorkbench', () => {
     await act(async () => {
       await i18n.changeLanguage('en');
     });
-    await user.click(
-      within(workerRow).getByRole('button', { name: 'Cancel' })
-    );
+    await user.click(within(workerRow).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.worker_cancel', {
         workerRunId: 'worker-grp-1',
@@ -1396,9 +1400,7 @@ describe('GlobalGroupWorkbench', () => {
     expect(
       within(dialog).queryByRole('combobox', { name: 'Governance mode' })
     ).not.toBeInTheDocument();
-    expect(
-      within(dialog).queryByLabelText(/Charter/i)
-    ).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Charter/i)).not.toBeInTheDocument();
     expect(within(dialog).getByText('Initial members (0)')).toBeInTheDocument();
 
     // Bot list renders bot names with their avatar color
@@ -2082,7 +2084,10 @@ describe('GlobalGroupWorkbench', () => {
               },
             };
           }
-          if (cid === 'conv-beta-concurrent-2' || cid === 'conv-beta-concurrent-3') {
+          if (
+            cid === 'conv-beta-concurrent-2' ||
+            cid === 'conv-beta-concurrent-3'
+          ) {
             const num = cid.endsWith('-2') ? '2' : '3';
             return {
               summary: { id: cid, runtime_status: 'idle' },
@@ -2096,7 +2101,9 @@ describe('GlobalGroupWorkbench', () => {
                         id: `turn-concurrent-${num}:assistant`,
                         role: 'assistant',
                         timestamp: `2026-12-01T00:10:0${num}Z`,
-                        blocks: [{ type: 'text', text: `Beta quick ack #${num}` }],
+                        blocks: [
+                          { type: 'text', text: `Beta quick ack #${num}` },
+                        ],
                       },
                     },
                   },
@@ -2227,9 +2234,9 @@ describe('GlobalGroupWorkbench', () => {
     await user.type(editor, '@Beta');
 
     await waitFor(() => {
-      expect(screen.getAllByText('Beta Reviewer').length).toBeGreaterThanOrEqual(
-        2
-      );
+      expect(
+        screen.getAllByText('Beta Reviewer').length
+      ).toBeGreaterThanOrEqual(2);
     });
 
     unmount();
@@ -2658,7 +2665,9 @@ describe('GlobalGroupWorkbench', () => {
     const archived = makeStatusTransport('archived');
     const { unmount } = renderWorkbench(archived.transport);
 
-    const archivedBanner = await screen.findByTestId('group-chat-status-banner');
+    const archivedBanner = await screen.findByTestId(
+      'group-chat-status-banner'
+    );
     expect(archivedBanner).toHaveTextContent('This group is archived');
     expect(screen.getByRole('button', { name: /^send$/i })).toBeDisabled();
 
@@ -2786,7 +2795,9 @@ describe('GlobalGroupWorkbench', () => {
       )
     ).toBeInTheDocument();
 
-    await user.click(within(sessionsSection).getByTestId('group-new-session-btn'));
+    await user.click(
+      within(sessionsSection).getByTestId('group-new-session-btn')
+    );
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('group_v2.chat_new_session', {
@@ -2795,7 +2806,9 @@ describe('GlobalGroupWorkbench', () => {
     });
 
     // Creating a new session from Details jumps back to the Group chat view
-    expect(await screen.findByTestId('group-chat-composer')).toBeInTheDocument();
+    expect(
+      await screen.findByTestId('group-chat-composer')
+    ).toBeInTheDocument();
 
     // Return to Details and switch back to primary session
     await user.click(screen.getByTestId('group-glass-capsule-trigger'));
@@ -2810,7 +2823,9 @@ describe('GlobalGroupWorkbench', () => {
         sessionId: 'gsess-grp-release-primary',
       });
     });
-    expect(await screen.findByTestId('group-chat-composer')).toBeInTheDocument();
+    expect(
+      await screen.findByTestId('group-chat-composer')
+    ).toBeInTheDocument();
   });
 
   it('renders inline connector offer, NeedsYou card with bot attribution, and hides synthetic user bubbles for internal events in Group Chat', async () => {
@@ -2852,7 +2867,11 @@ describe('GlobalGroupWorkbench', () => {
                 connectorKind: 'mcp_server',
                 name: 'Google',
                 summary: 'Connect Gmail for the release group',
-                suggestedConfig: { guidedWizard: true, stageZero: true, provider: 'google' },
+                suggestedConfig: {
+                  guidedWizard: true,
+                  stageZero: true,
+                  provider: 'google',
+                },
                 createdAt: '2026-12-08T10:01:00Z',
                 provider: 'google',
                 suggestedBindingId: 'google',
@@ -2898,7 +2917,9 @@ describe('GlobalGroupWorkbench', () => {
     renderWorkbench(transport);
 
     // Inline offer card & NeedsYou card render directly in group chat with member Bot attribution
-    const cardsRoot = await screen.findByTestId('group-inline-interactive-cards');
+    const cardsRoot = await screen.findByTestId(
+      'group-inline-interactive-cards'
+    );
     const offerWrapper = within(cardsRoot).getByTestId(
       'group-inline-offer-offer-google-grp'
     );
@@ -2914,9 +2935,7 @@ describe('GlobalGroupWorkbench', () => {
     ).toHaveTextContent('Beta Reviewer');
 
     // Internal event message renders WITHOUT a user bubble, placeholder, or delivery receipts
-    expect(
-      screen.queryByTestId('group-chat-msg-msg-internal-wake')
-    ).toBeNull();
+    expect(screen.queryByTestId('group-chat-msg-msg-internal-wake')).toBeNull();
     expect(
       screen.queryByTestId('group-chat-msg-placeholder-msg-internal-wake')
     ).toBeNull();

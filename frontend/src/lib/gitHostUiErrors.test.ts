@@ -46,7 +46,8 @@ describe('getGitHostErrorPresentation', () => {
   });
 
   it('does not prompt for GitHub CLI on Gitea connection errors', () => {
-    const err = 'Failed to connect to Gitea at http://localhost:3000: connection refused';
+    const err =
+      'Failed to connect to Gitea at http://localhost:3000: connection refused';
     expect(isGitHubCliSetupError(err)).toBe(false);
 
     const presentation = getGitHostErrorPresentation(err, 'Issues');

@@ -1130,8 +1130,8 @@ mod tests {
                     text: "first".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;
@@ -1270,8 +1270,8 @@ mod tests {
                     text: "first question".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;
@@ -1294,8 +1294,8 @@ mod tests {
                     text: "second question".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;

@@ -379,7 +379,9 @@ describe('ComposerContextFooter', () => {
     const permission = screen.getByTestId('composer-footer-permission');
     const rightRail = ring.closest('.composer-cockpit-footer-right');
     expect(rightRail).toBeInTheDocument();
-    expect(rightRail).toBe(permission.closest('.composer-cockpit-footer-right'));
+    expect(rightRail).toBe(
+      permission.closest('.composer-cockpit-footer-right')
+    );
     expect(
       ring.compareDocumentPosition(permission) &
         Node.DOCUMENT_POSITION_FOLLOWING

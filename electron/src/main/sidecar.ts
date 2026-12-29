@@ -298,7 +298,10 @@ export class SidecarManager {
     const candidateDataDir =
       options.dataDir ??
       resolveEnvDataDir(options.env ?? process.env) ??
-      resolveDefaultDataDir(options.repoRoot);
+      resolveDefaultDataDir({
+        repoRoot: options.repoRoot,
+        env: options.env,
+      });
     if (!candidateDataDir) {
       return null;
     }

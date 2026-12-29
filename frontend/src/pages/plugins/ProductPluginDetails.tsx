@@ -9,12 +9,7 @@ import {
   Loader2,
   Puzzle,
 } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useViews } from '@dimoai/plugin-sdk';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -57,7 +52,10 @@ import {
   CoreFoundationPluginIcon,
   PluginProductIcon,
 } from './OfficialPluginIcon';
-import { PluginTelemetrySidebar, formatPluginVersion } from './PluginAttributeBadges';
+import {
+  PluginTelemetrySidebar,
+  formatPluginVersion,
+} from './PluginAttributeBadges';
 import {
   isOpenSourcePluginOrigin,
   officialListingName,
@@ -895,4 +893,3 @@ export function MarketplacePluginDetailPage() {
     </main>
   );
 }
-

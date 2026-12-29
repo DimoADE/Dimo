@@ -54,7 +54,11 @@ impl HostConfig {
     /// Discover Host configuration from environment variables, global flags,
     /// and `<data_dir>/runtime-endpoint.json`.
     pub fn discover(global: &GlobalOptions) -> Self {
-        Self::discover_with(|key| std::env::var(key).ok(), default_runtime_endpoint_paths(), global)
+        Self::discover_with(
+            |key| std::env::var(key).ok(),
+            default_runtime_endpoint_paths(),
+            global,
+        )
     }
 
     /// Testable discovery helper taking an env lookup function and candidate
@@ -165,7 +169,9 @@ fn default_runtime_endpoint_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn load_runtime_endpoint_metadata(candidates: &[PathBuf]) -> Option<(PathBuf, RuntimeEndpointMeta)> {
+fn load_runtime_endpoint_metadata(
+    candidates: &[PathBuf],
+) -> Option<(PathBuf, RuntimeEndpointMeta)> {
     for path in candidates {
         if let Some(meta) = parse_runtime_endpoint_file(path) {
             return Some((path.clone(), meta));
@@ -321,16 +327,31 @@ impl HostClient {
     }
 
     fn apply_common_headers(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if let Some(token) = self.config.bearer_token.as_deref().filter(|t| !t.is_empty()) {
+        if let Some(token) = self
+            .config
+            .bearer_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+        {
             req = req.bearer_auth(token);
         }
-        if let Some(conv) = self.config.conversation_id.as_deref().filter(|c| !c.is_empty()) {
+        if let Some(conv) = self
+            .config
+            .conversation_id
+            .as_deref()
+            .filter(|c| !c.is_empty())
+        {
             req = req.header("x-dimo-conversation-id", conv);
         }
         if let Some(bot_id) = self.config.bot_id.as_deref().filter(|b| !b.is_empty()) {
             req = req.header("x-dimo-bot-id", bot_id);
         }
-        if let Some(origin) = self.config.mandate_origin.as_deref().filter(|m| !m.is_empty()) {
+        if let Some(origin) = self
+            .config
+            .mandate_origin
+            .as_deref()
+            .filter(|m| !m.is_empty())
+        {
             req = req.header("x-dimo-mandate-origin", origin);
         }
         req = req.header("x-dimo-operation-id", &self.config.operation_id);
@@ -450,7 +471,12 @@ impl HostClient {
     /// `host_url` is configured, and falls back to `BrokerMessage::Ping` only
     /// when `host_url` is unset and a local `broker_socket` is configured.
     pub async fn probe_reachable(&self, timeout: Duration) -> bool {
-        if self.config.host_url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+        if self
+            .config
+            .host_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+        {
             return self.health_check(timeout).await.is_ok();
         }
         if self.config.broker_socket.is_some() {
@@ -466,7 +492,11 @@ impl HostClient {
     }
 
     /// Invoke a tool via the Host unified `POST /mcp` JSON-RPC 2.0 `tools/call` endpoint.
-    pub async fn call_mcp_tool(&self, tool_name: &str, arguments: Value) -> Result<Value, CliError> {
+    pub async fn call_mcp_tool(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<Value, CliError> {
         self.call_mcp_tool_with_timeout(tool_name, arguments, None)
             .await
     }
@@ -588,12 +618,14 @@ impl HostClient {
         }
 
         if let Some(socket_path) = self.config.broker_socket.as_deref() {
-            let broker_resp = call_broker_socket(socket_path, message).await.map_err(|err| {
-                CliError::transport_blocked(
-                    format!("Failed to reach broker socket `{socket_path}`: {err}"),
-                    "Verify Dimo Host broker socket permissions or set `DIMO_HOST_URL`.",
-                )
-            })?;
+            let broker_resp = call_broker_socket(socket_path, message)
+                .await
+                .map_err(|err| {
+                    CliError::transport_blocked(
+                        format!("Failed to reach broker socket `{socket_path}`: {err}"),
+                        "Verify Dimo Host broker socket permissions or set `DIMO_HOST_URL`.",
+                    )
+                })?;
             return unwrap_broker_response(broker_resp);
         }
 
@@ -638,7 +670,12 @@ fn unwrap_mcp_tool_result(tool_name: &str, result: Value) -> Result<Value, CliEr
                 &parsed_text,
             ));
         }
-        return Err(CliError::from_host_error(None, "tool_error", text, Vec::new()));
+        return Err(CliError::from_host_error(
+            None,
+            "tool_error",
+            text,
+            Vec::new(),
+        ));
     }
 
     if let Some(structured) = result.get("structuredContent")
@@ -728,14 +765,12 @@ fn parse_json_error_body(
         .or_else(|| body.get("code").and_then(Value::as_str))
         .or_else(|| body.pointer("/error/code").and_then(Value::as_str))
         .or_else(|| {
-            body.get("code")
-                .and_then(Value::as_i64)
-                .map(|n| match n {
-                    -32602 => "invalid_params",
-                    -32601 => "method_not_found",
-                    -32001 | -32003 => "forbidden",
-                    _ => "mcp_rpc_error",
-                })
+            body.get("code").and_then(Value::as_i64).map(|n| match n {
+                -32602 => "invalid_params",
+                -32601 => "method_not_found",
+                -32001 | -32003 => "forbidden",
+                _ => "mcp_rpc_error",
+            })
         })
         .unwrap_or(default_code)
         .to_string();
@@ -802,7 +837,9 @@ fn map_reqwest_error(err: reqwest::Error, url: &str) -> CliError {
             code: "request_timeout".to_string(),
             message: format!("Request to `{url}` timed out: {detail}"),
             retryable: true,
-            hint: Some("Retry with `--timeout <seconds>` or `--idempotency-key <uuid>`.".to_string()),
+            hint: Some(
+                "Retry with `--timeout <seconds>` or `--idempotency-key <uuid>`.".to_string(),
+            ),
             violations: Vec::new(),
             sandbox_blocked: false,
         };

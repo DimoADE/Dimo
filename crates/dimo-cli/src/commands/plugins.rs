@@ -30,7 +30,11 @@ use crate::{
 pub async fn fetch_plugin_cli_catalog_best_effort(client: &HostClient) -> Option<Value> {
     client.config().host_url.as_ref()?;
     client
-        .call_command_with_timeout("plugin_cli_catalog", json!({}), Some(Duration::from_secs(2)))
+        .call_command_with_timeout(
+            "plugin_cli_catalog",
+            json!({}),
+            Some(Duration::from_secs(2)),
+        )
         .await
         .ok()
 }
@@ -49,7 +53,11 @@ pub async fn dispatch_plugin(
 
     // Host runtime track: call `HostCommandRegistry` directly.
     let data = match sub {
-        "list" => client.call_command("plugin_control_catalog", json!({})).await?,
+        "list" => {
+            client
+                .call_command("plugin_control_catalog", json!({}))
+                .await?
+        }
         "info" => {
             let plugin_id = args.req_pos(2, "plugin-id")?;
             client
@@ -145,7 +153,10 @@ pub async fn dispatch_plugin(
         "doctor" => {
             let plugin_id = args.req_pos(2, "plugin-id")?;
             client
-                .call_command("plugin_control_diagnostics", json!({ "pluginId": plugin_id }))
+                .call_command(
+                    "plugin_control_diagnostics",
+                    json!({ "pluginId": plugin_id }),
+                )
                 .await?
         }
         "marketplace" => {
@@ -201,7 +212,11 @@ async fn dispatch_plugin_cli_alias(
 ) -> Result<Value, CliError> {
     let action = args.pos(2).unwrap_or("list");
     match action {
-        "list" => client.call_command("plugin_cli_alias_list", json!({})).await,
+        "list" => {
+            client
+                .call_command("plugin_cli_alias_list", json!({}))
+                .await
+        }
         "set" => {
             let namespace = args.req_pos(3, "namespace")?;
             let plugin = args.req_pos(4, "publisher/plugin-id")?;
@@ -223,10 +238,7 @@ async fn dispatch_plugin_cli_alias(
         "clear" => {
             let namespace = args.req_pos(3, "namespace")?;
             client
-                .call_command(
-                    "plugin_cli_alias_clear",
-                    json!({ "namespace": namespace }),
-                )
+                .call_command("plugin_cli_alias_clear", json!({ "namespace": namespace }))
                 .await
         }
         other => Err(CliError::invalid_args_with_hint(
@@ -237,10 +249,7 @@ async fn dispatch_plugin_cli_alias(
 }
 
 /// `dimo x [list | <namespace|publisher/plugin-id> <subcommand> [flags...]]`
-pub async fn dispatch_x(
-    args: &ParsedArgs,
-    client: &HostClient,
-) -> Result<CommandOutput, CliError> {
+pub async fn dispatch_x(args: &ParsedArgs, client: &HostClient) -> Result<CommandOutput, CliError> {
     let Some(target_raw) = args.pos(1) else {
         let catalog = client.call_command("plugin_cli_catalog", json!({})).await?;
         return Ok(CommandOutput::Structured(catalog));
@@ -431,7 +440,12 @@ pub fn locate_plugin_cli_js() -> Result<PathBuf, CliError> {
         // Packaged Electron / standalone sidecar layouts.
         candidates.push(dir.join("plugin-cli").join("cli.js"));
         candidates.push(dir.join("..").join("plugin-cli").join("cli.js"));
-        candidates.push(dir.join("..").join("resources").join("plugin-cli").join("cli.js"));
+        candidates.push(
+            dir.join("..")
+                .join("resources")
+                .join("plugin-cli")
+                .join("cli.js"),
+        );
         candidates.push(dir.join("..").join("..").join("plugin-cli").join("cli.js"));
         candidates.push(
             dir.join("..")

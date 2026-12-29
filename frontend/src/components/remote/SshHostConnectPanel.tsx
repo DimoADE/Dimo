@@ -175,8 +175,7 @@ export function SshHostConnectPanel({
       ...prev,
       name: prefill.name ?? prev.name,
       host: prefill.host ?? prev.host,
-      port:
-        prefill.port && prefill.port > 0 ? String(prefill.port) : prev.port,
+      port: prefill.port && prefill.port > 0 ? String(prefill.port) : prev.port,
       user: prefill.user ?? prev.user,
       password: prefill.password ?? '',
       jump: prefill.jump ?? prev.jump,
@@ -385,9 +384,7 @@ export function SshHostConnectPanel({
     setHistoryBusy('test');
     try {
       const res = await hostClientApi.sshTest(target);
-      toast.success(
-        t('webService.ssh.testOk', { os: res.os, arch: res.arch })
-      );
+      toast.success(t('webService.ssh.testOk', { os: res.os, arch: res.arch }));
     } catch (error) {
       toast.error(friendlyError(error, 'login'));
     } finally {
@@ -446,7 +443,10 @@ export function SshHostConnectPanel({
       data-testid="ssh-host-connect-panel"
       className={cn('flex min-w-0 flex-col gap-4', className)}
     >
-      <form onSubmit={(e) => void handleConnect(e)} className="flex flex-col gap-3">
+      <form
+        onSubmit={(e) => void handleConnect(e)}
+        className="flex flex-col gap-3"
+      >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
           <div className="sm:col-span-5">
             <Label htmlFor="ssh-name" className="text-xs">
@@ -457,7 +457,9 @@ export function SshHostConnectPanel({
               label={t('webService.ssh.name')}
               isLabelHidden
               value={form.name}
-              onChange={(value) => setForm((prev) => ({ ...prev, name: value }))}
+              onChange={(value) =>
+                setForm((prev) => ({ ...prev, name: value }))
+              }
               placeholder={t('webService.ssh.namePlaceholder')}
               isDisabled={running}
               width="100%"
@@ -473,7 +475,9 @@ export function SshHostConnectPanel({
               label={t('webService.ssh.host')}
               isLabelHidden
               value={form.host}
-              onChange={(value) => setForm((prev) => ({ ...prev, host: value }))}
+              onChange={(value) =>
+                setForm((prev) => ({ ...prev, host: value }))
+              }
               placeholder={t('webService.ssh.hostPlaceholder')}
               isDisabled={running}
               width="100%"
@@ -489,7 +493,9 @@ export function SshHostConnectPanel({
               label={t('webService.ssh.port')}
               isLabelHidden
               value={form.port}
-              onChange={(value) => setForm((prev) => ({ ...prev, port: value }))}
+              onChange={(value) =>
+                setForm((prev) => ({ ...prev, port: value }))
+              }
               placeholder="22"
               isDisabled={running}
               width="100%"
@@ -508,7 +514,9 @@ export function SshHostConnectPanel({
               label={t('webService.ssh.user')}
               isLabelHidden
               value={form.user}
-              onChange={(value) => setForm((prev) => ({ ...prev, user: value }))}
+              onChange={(value) =>
+                setForm((prev) => ({ ...prev, user: value }))
+              }
               placeholder={t('webService.ssh.userPlaceholder')}
               isDisabled={running}
               width="100%"
@@ -561,7 +569,9 @@ export function SshHostConnectPanel({
               label={t('webService.ssh.jump')}
               isLabelHidden
               value={form.jump}
-              onChange={(value) => setForm((prev) => ({ ...prev, jump: value }))}
+              onChange={(value) =>
+                setForm((prev) => ({ ...prev, jump: value }))
+              }
               placeholder={t('webService.ssh.jumpPlaceholder')}
               isDisabled={running}
               width="100%"
@@ -668,9 +678,7 @@ export function SshHostConnectPanel({
                   time: formatElapsed(elapsedMs),
                 })}
               </span>
-              <span>
-                {t('webService.ssh.progress', { percent: progress })}
-              </span>
+              <span>{t('webService.ssh.progress', { percent: progress })}</span>
             </div>
           </div>
 

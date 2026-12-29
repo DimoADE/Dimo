@@ -148,10 +148,7 @@ export function AppVersionMenu() {
           }}
         >
           <RefreshCw
-            className={cn(
-              'text-muted-foreground',
-              checking && 'animate-spin'
-            )}
+            className={cn('text-muted-foreground', checking && 'animate-spin')}
             aria-hidden="true"
           />
           <span className="min-w-0 flex-1 truncate">

@@ -534,9 +534,7 @@ where
             Err(err) => return Err(err),
         }
     }
-    Err(last_err.unwrap_or_else(|| {
-        std::io::Error::from_raw_os_error(WIN32_ERROR_BAD_LENGTH)
-    }))
+    Err(last_err.unwrap_or_else(|| std::io::Error::from_raw_os_error(WIN32_ERROR_BAD_LENGTH)))
 }
 
 #[cfg(windows)]
@@ -680,13 +678,10 @@ pub fn spawn_tokio_in_managed_job(
             let _ = child.start_kill();
             std::io::Error::other("spawned suspended child missing PID")
         })?;
-        let proc_handle = child
-            .raw_handle()
-            .ok_or_else(|| {
-                let _ = child.start_kill();
-                std::io::Error::other("spawned suspended child missing raw handle")
-            })?
-            as windows_sys::Win32::Foundation::HANDLE;
+        let proc_handle = child.raw_handle().ok_or_else(|| {
+            let _ = child.start_kill();
+            std::io::Error::other("spawned suspended child missing raw handle")
+        })? as windows_sys::Win32::Foundation::HANDLE;
         match assign_suspended_handle_and_resume(proc_handle, pid) {
             Ok(job) => Ok((child, job)),
             Err(err) => {

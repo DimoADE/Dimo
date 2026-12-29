@@ -164,7 +164,9 @@ impl ClaudeNativeDriver {
         }
 
         let pool_key = ClaudePoolKey::from_spec(&entry.spec);
-        let respawned = self.acquire_or_spawn_sidecar(&entry.spec, &pool_key).await?;
+        let respawned = self
+            .acquire_or_spawn_sidecar(&entry.spec, &pool_key)
+            .await?;
         let replaced = Arc::new(ClaudeHandleEntry {
             spec: entry.spec.clone(),
             spawn_pool_key: pool_key,
@@ -552,7 +554,9 @@ impl NativeEngineDriver for ClaudeNativeDriver {
                 && entry.sidecar.is_reusable_for_pool()
             {
                 if entry.sidecar.reset_for_pool().await.is_ok() {
-                    self.pool.release(current_key, Arc::clone(&entry.sidecar)).await;
+                    self.pool
+                        .release(current_key, Arc::clone(&entry.sidecar))
+                        .await;
                 } else {
                     entry.sidecar.mark_poisoned();
                     entry.sidecar.shutdown().await?;
@@ -564,4 +568,3 @@ impl NativeEngineDriver for ClaudeNativeDriver {
         Ok(())
     }
 }
-

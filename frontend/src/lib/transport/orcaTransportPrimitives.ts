@@ -35,7 +35,8 @@ export const SLOW_ISOLATED_COMMANDS = new Set<string>([
 
 export type TransportChannel = 'control' | 'interactive' | 'bulk';
 
-const CONTROL_COMMAND_PATTERN = /(?:^|_|\.)(cancel|abort|interrupt|stop)(?:$|_)/;
+const CONTROL_COMMAND_PATTERN =
+  /(?:^|_|\.)(cancel|abort|interrupt|stop)(?:$|_)/;
 
 export function classifyCommandChannel(command: string): TransportChannel {
   if (SLOW_ISOLATED_COMMANDS.has(command)) {
@@ -449,10 +450,13 @@ export class StallWatch {
     if (this.destroyed || this.inFlightCount === 0) {
       return;
     }
-    this.silenceTimer = setTimeout(() => {
-      this.silenceTimer = null;
-      void this.onSilenceElapsed();
-    }, Math.max(1, delayMs));
+    this.silenceTimer = setTimeout(
+      () => {
+        this.silenceTimer = null;
+        void this.onSilenceElapsed();
+      },
+      Math.max(1, delayMs)
+    );
   }
 
   private async onSilenceElapsed(): Promise<void> {
@@ -495,7 +499,11 @@ export class StallWatch {
       }
     }
 
-    if (this.destroyed || this.epoch !== activeEpoch || this.inFlightCount === 0) {
+    if (
+      this.destroyed ||
+      this.epoch !== activeEpoch ||
+      this.inFlightCount === 0
+    ) {
       return;
     }
 

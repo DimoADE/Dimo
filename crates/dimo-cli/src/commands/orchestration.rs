@@ -443,9 +443,9 @@ pub async fn dispatch_task(
                 }
             }
             insert_env_id(&mut body, args);
-            let timeout_override = args
-                .has_bool("wait")
-                .then(|| Duration::from_secs(args.global.timeout_secs.unwrap_or(60).saturating_add(10)));
+            let timeout_override = args.has_bool("wait").then(|| {
+                Duration::from_secs(args.global.timeout_secs.unwrap_or(60).saturating_add(10))
+            });
             client
                 .call_mcp_tool_with_timeout("task_status", Value::Object(body), timeout_override)
                 .await?
@@ -593,7 +593,10 @@ pub async fn dispatch_project(
     Ok(CommandOutput::Structured(data))
 }
 
-pub async fn dispatch_env(args: &ParsedArgs, client: &HostClient) -> Result<CommandOutput, CliError> {
+pub async fn dispatch_env(
+    args: &ParsedArgs,
+    client: &HostClient,
+) -> Result<CommandOutput, CliError> {
     let sub = args.req_pos(1, "subcommand")?;
     let data = match sub {
         "capabilities" => {

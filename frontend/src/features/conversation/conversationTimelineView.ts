@@ -152,7 +152,6 @@ export type PendingEngineHandoff = {
   startedAt: string;
 };
 
-
 export type ConversationSessionFacts = {
   sessionId: string | null;
   hasDetail: boolean;
@@ -184,7 +183,6 @@ export const EMPTY_SESSION_FACTS: ConversationSessionFacts = {
   truncated: false,
   loading: false,
 };
-
 
 export const EMPTY_VIEW: ConversationTimelineView = {
   timeline: [],
@@ -230,7 +228,6 @@ export const EMPTY_VIEW: ConversationTimelineView = {
   connectingSince: null,
   handoffPending: false,
 };
-
 
 export function timelineTurnInFlight(rows: TimelineRow[] | undefined): boolean {
   return (rows ?? []).some(
@@ -285,7 +282,6 @@ export function areSessionFactsEqual(
     a.loading === b.loading
   );
 }
-
 
 export interface BuildTimelineViewCallbacks {
   getSlot: (conversationId: string) => Slot | undefined;
@@ -475,4 +471,3 @@ export function conversationLoadError(error: unknown): string | null {
   if (isCanceledError(error)) return null;
   return getInvokeErrorMessage(error);
 }
-

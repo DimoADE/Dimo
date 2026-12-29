@@ -709,4 +709,3 @@ mod vendor_sync_tests {
         );
     }
 }
-

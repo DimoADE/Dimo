@@ -16,7 +16,9 @@ describe('botToolCallDisplay', () => {
   });
 
   it('defaults to compact mode and persists full/compact updates', () => {
-    expect(getBotToolCallDisplayMode()).toBe(DEFAULT_BOT_TOOL_CALL_DISPLAY_MODE);
+    expect(getBotToolCallDisplayMode()).toBe(
+      DEFAULT_BOT_TOOL_CALL_DISPLAY_MODE
+    );
 
     const listener = vi.fn();
     const unsubscribe = subscribeBotToolCallDisplayMode(listener);

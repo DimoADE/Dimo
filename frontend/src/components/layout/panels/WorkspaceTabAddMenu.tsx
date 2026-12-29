@@ -278,7 +278,8 @@ export function WorkspaceTabAddMenu({
           ? stripPluginPrefix(item.pluginId, opens.id)
           : item.id;
       if (contributionId === 'workflow-studio') continue;
-      if (isHostBrowserEngine(item.pluginId, metadata, contributionId)) continue;
+      if (isHostBrowserEngine(item.pluginId, metadata, contributionId))
+        continue;
       const key = `${item.pluginId}:${item.id}`;
       const targetKey = `${item.pluginId}:${contributionId}`;
       if (seen.has(key) || seen.has(targetKey)) {
@@ -303,13 +304,7 @@ export function WorkspaceTabAddMenu({
     }
 
     return items;
-  }, [
-    openPluginPanel,
-    pluginPanels,
-    railSections,
-    sdkPanels,
-    sdkRailSlots,
-  ]);
+  }, [openPluginPanel, pluginPanels, railSections, sdkPanels, sdkRailSlots]);
 
   if (!isEditorGroup(group) && !isSessionGroup(group)) {
     return null;

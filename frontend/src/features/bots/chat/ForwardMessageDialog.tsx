@@ -121,7 +121,9 @@ export function ForwardMessageDialog({
       if (res.status === 'fulfilled') {
         succeeded.push(res.value);
       } else {
-        failedNames.push(selectedBots[idx]?.name ?? selectedBots[idx]?.id ?? '');
+        failedNames.push(
+          selectedBots[idx]?.name ?? selectedBots[idx]?.id ?? ''
+        );
       }
     });
 
@@ -146,10 +148,7 @@ export function ForwardMessageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="max-w-md"
-        data-testid="forward-message-dialog"
-      >
+      <DialogContent className="max-w-md" data-testid="forward-message-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <Forward className="h-4 w-4 text-muted-foreground" />

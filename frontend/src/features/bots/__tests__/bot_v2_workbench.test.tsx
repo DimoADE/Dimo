@@ -654,13 +654,13 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     expect(
       await screen.findByTestId('bot-customize-profile-form')
     ).toBeInTheDocument();
-    await user.click(
-      within(shell).getByRole('radio', { name: 'Connectors' })
-    );
+    await user.click(within(shell).getByRole('radio', { name: 'Connectors' }));
     const connectorsSection = await screen.findByTestId(
       'bot-connectors-mcp-section'
     );
-    expect(within(connectorsSection).getByText('Connectors')).toBeInTheDocument();
+    expect(
+      within(connectorsSection).getByText('Connectors')
+    ).toBeInTheDocument();
     expect(screen.getByText('Messaging Channels')).toBeInTheDocument();
 
     // Clicking avatar returns to conversation and collapses capsule
@@ -1057,8 +1057,8 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       transport
     );
 
-    expect(
-      screen.getByTestId('worker-status-dot-worker-failed-1')
-    ).toHaveClass('bg-destructive');
+    expect(screen.getByTestId('worker-status-dot-worker-failed-1')).toHaveClass(
+      'bg-destructive'
+    );
   });
 });

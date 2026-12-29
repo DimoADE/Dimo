@@ -227,10 +227,7 @@ pub async fn load_workflow_definition(
     workspace_root: Option<&Path>,
 ) -> Result<Value, CliError> {
     let read = read_workflow_source(rel_path, workspace_root).await?;
-    Ok(read
-        .get("definition")
-        .cloned()
-        .unwrap_or(Value::Null))
+    Ok(read.get("definition").cloned().unwrap_or(Value::Null))
 }
 
 pub fn resolve_safe_source_path(
@@ -498,7 +495,11 @@ pub fn execute_workflow_graph_patch(
             "workflow_graph_patch failed validation with {} violation(s).",
             violations.len()
         );
-        return Err(validation_error("workflow_validation_failed", msg, violations));
+        return Err(validation_error(
+            "workflow_validation_failed",
+            msg,
+            violations,
+        ));
     }
 
     let mut saved_revision: Option<String> = None;

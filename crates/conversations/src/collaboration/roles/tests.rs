@@ -1680,7 +1680,11 @@ async fn direct_chat_identity_context_and_defensive_list_messages() {
             .await
             .unwrap_err();
         assert_eq!(err.code, "invalid_space_for_direct_chat");
-        assert!(err.message.contains("1-on-1 direct chat"), "{}", err.message);
+        assert!(
+            err.message.contains("1-on-1 direct chat"),
+            "{}",
+            err.message
+        );
         assert!(
             err.message.contains("read_space_messages") || err.message.contains("plain text"),
             "{}",
@@ -2018,10 +2022,12 @@ async fn ordinary_session_creates_space_and_adds_member_without_self_contaminati
         .await
         .unwrap();
     assert!(
-        prompt.as_deref().is_none_or(|p| !p.contains("[Space Member Identity]")
-            && !p.contains("[Space Direct Chat Identity]")
-            && !p.contains("[协作空间成员身份]")
-            && !p.contains("[协作空间私聊身份]")),
+        prompt
+            .as_deref()
+            .is_none_or(|p| !p.contains("[Space Member Identity]")
+                && !p.contains("[Space Direct Chat Identity]")
+                && !p.contains("[协作空间成员身份]")
+                && !p.contains("[协作空间私聊身份]")),
         "ordinary session prompt was contaminated: {prompt:?}"
     );
 

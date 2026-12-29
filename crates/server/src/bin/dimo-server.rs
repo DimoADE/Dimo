@@ -213,8 +213,9 @@ async fn run(launch: ServerLaunch, startup_tokens: CapturedStartupTokens) -> Exi
         };
         let ready_data_dir = data_dir.to_string_lossy().into_owned();
         let daemon_data_dir = data_dir.clone();
-        let daemon_guard: Arc<std::sync::Mutex<Option<server::desktop::daemon::DaemonLockfileGuard>>> =
-            Arc::new(std::sync::Mutex::new(None));
+        let daemon_guard: Arc<
+            std::sync::Mutex<Option<server::desktop::daemon::DaemonLockfileGuard>>,
+        > = Arc::new(std::sync::Mutex::new(None));
         let daemon_guard_for_ready = Arc::clone(&daemon_guard);
         let result = headless
             .serve_with_ready_info_and_shutdown(

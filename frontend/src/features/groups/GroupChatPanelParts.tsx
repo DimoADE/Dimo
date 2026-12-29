@@ -51,7 +51,10 @@ import { Button } from '@/components/ui/button';
 import { useBotToolCallDisplayMode } from '@/lib/botToolCallDisplay';
 import type { WorkspaceWithSession } from '@/types/attempt';
 import { getBotAvatar } from '@/features/bots/api/botAvatarStore';
-import { formatForwardedTargetsLabel, type ForwardedTargetRecord } from '@/features/bots/chat/forwardedMessage';
+import {
+  formatForwardedTargetsLabel,
+  type ForwardedTargetRecord,
+} from '@/features/bots/chat/forwardedMessage';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import {
   SpaceMessageBody,
@@ -595,7 +598,8 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   const staticFallbackText =
     typeof turn.fallbackContent === 'string' ? turn.fallbackContent : null;
   const hasStaticFallback = staticFallbackText !== null;
-  const liveActive = !hasStaticFallback && (isRecent || keepLive || promotedLive);
+  const liveActive =
+    !hasStaticFallback && (isRecent || keepLive || promotedLive);
   const liveTimeline = useConversationTimeline(
     hasStaticFallback ? null : turn.conversationId,
     {
@@ -658,7 +662,11 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
       return liveTimeline.sideRows;
     }
     return detailQuery.data?.timeline?.rows ?? [];
-  }, [detailQuery.data?.timeline?.rows, hasStaticFallback, liveTimeline.sideRows]);
+  }, [
+    detailQuery.data?.timeline?.rows,
+    hasStaticFallback,
+    liveTimeline.sideRows,
+  ]);
 
   const turnErrorMessage = useMemo<string | null>(() => {
     if (hasStaticFallback) return null;
@@ -847,8 +855,7 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
     onStatusChange?.(turnKey, phase, liveActive);
   }, [liveActive, onStatusChange, phase, turnKey]);
 
-  const botLabel =
-    bot?.name ?? (turn.fallbackSenderName?.trim() || turn.botId);
+  const botLabel = bot?.name ?? (turn.fallbackSenderName?.trim() || turn.botId);
   const avatar = useMemo(() => {
     void avatarVersion;
     return getBotAvatar(turn.botId, botLabel);
@@ -975,7 +982,12 @@ export const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
           onContextMenu={
             reply?.text && onReplyContextMenu
               ? (event) =>
-                  onReplyContextMenu(event, replyMessageId, reply.text, botLabel)
+                  onReplyContextMenu(
+                    event,
+                    replyMessageId,
+                    reply.text,
+                    botLabel
+                  )
               : undefined
           }
         >
@@ -1171,4 +1183,3 @@ export async function copyText(value: string): Promise<void> {
     document.body.removeChild(textarea);
   }
 }
-

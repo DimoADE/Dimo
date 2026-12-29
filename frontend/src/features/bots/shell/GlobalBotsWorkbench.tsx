@@ -11,7 +11,15 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
-import { useBotHostEvents, useBotMigrationStatusQuery, useBotsBadgeCounts, useBotsQuery, useResolveBotMigrationMutation, type BotWorkbenchTabId, type WorkerHandOverResult } from '../api';
+import {
+  useBotHostEvents,
+  useBotMigrationStatusQuery,
+  useBotsBadgeCounts,
+  useBotsQuery,
+  useResolveBotMigrationMutation,
+  type BotWorkbenchTabId,
+  type WorkerHandOverResult,
+} from '../api';
 import { botConnectorsQueryKeys } from '../connectors';
 import { WorkerTimelineDrawer } from '../items-workers';
 import { ConnectorMigrationModal } from '../migration';
@@ -86,10 +94,7 @@ export function GlobalBotsWorkbench({
     queryKey: botConnectorsQueryKeys.accounts(),
     enabled: showConnectorMigrationBanner || migrationModalOpen,
     queryFn: async () => {
-      const result = await transport.call(
-        'bot_v2.connector_accounts_list',
-        {}
-      );
+      const result = await transport.call('bot_v2.connector_accounts_list', {});
       return (result ?? []) as ConnectorAccountRecord[];
     },
   });
@@ -199,16 +204,13 @@ export function GlobalBotsWorkbench({
     []
   );
 
-  const handleWorkerHandedOver = useCallback(
-    (result: WorkerHandOverResult) => {
-      setTimelineTarget({
-        conversationId: result.promotedConversationId,
-        targetEnvironmentId: result.worker.targetEnvironmentId,
-        targetProjectId: result.worker.targetProjectId,
-      });
-    },
-    []
-  );
+  const handleWorkerHandedOver = useCallback((result: WorkerHandOverResult) => {
+    setTimelineTarget({
+      conversationId: result.promotedConversationId,
+      targetEnvironmentId: result.worker.targetEnvironmentId,
+      targetProjectId: result.worker.targetProjectId,
+    });
+  }, []);
 
   return (
     <div

@@ -553,7 +553,10 @@ fn ilink_contexts() -> &'static StdMutex<HashMap<String, (IlinkReplyContext, Ins
     CONTEXTS.get_or_init(|| StdMutex::new(HashMap::new()))
 }
 
-fn prune_ilink_contexts(contexts: &mut HashMap<String, (IlinkReplyContext, Instant)>, now: Instant) {
+fn prune_ilink_contexts(
+    contexts: &mut HashMap<String, (IlinkReplyContext, Instant)>,
+    now: Instant,
+) {
     contexts.retain(|_, (_, seen_at)| now.duration_since(*seen_at) <= ILINK_CONTEXT_TTL);
     if contexts.len() >= MAX_ILINK_CONTEXTS {
         let mut by_age: Vec<(String, Instant)> = contexts

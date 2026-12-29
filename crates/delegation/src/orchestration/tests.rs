@@ -2113,7 +2113,10 @@ async fn resolve_caller_mode_limit_respects_live_yolo_config_options_plan_and_mo
         Some(AgentAutoApproveMode::Off),
     )
     .await;
-    assert_eq!(resolved_default, OrchestrationModeLimit::approval_required());
+    assert_eq!(
+        resolved_default,
+        OrchestrationModeLimit::approval_required()
+    );
 
     // 4. Delegated child persisted as ApprovalRequired in SQLite stays clamped even when its
     //    ACP current_mode == Some("yolo") (monotonic ceiling preserved).
@@ -2230,7 +2233,11 @@ fn launch_mode_enforcement_downgrades_default_yolo_and_applies_requested_full_ac
         sneaked_yolo,
     );
     assert_eq!(mode_override.as_deref(), Some("default"));
-    assert!(overrides.iter().all(|o| !o.key.eq_ignore_ascii_case("mode")));
+    assert!(
+        overrides
+            .iter()
+            .all(|o| !o.key.eq_ignore_ascii_case("mode"))
+    );
 
     // 2. FullAccess + explicit runtime_mode = FullAccess + no options.mode -> auto-applies highest mode.
     let claude_default = AgentSessionControlsSnapshot {
@@ -2269,9 +2276,11 @@ fn launch_mode_enforcement_downgrades_default_yolo_and_applies_requested_full_ac
         explicit_opts,
     );
     assert_eq!(mode_override, None);
-    assert!(overrides
-        .iter()
-        .any(|o| o.key == "mode" && o.value == "default"));
+    assert!(
+        overrides
+            .iter()
+            .any(|o| o.key == "mode" && o.value == "default")
+    );
 
     // 2c. FullAccess without explicit requested_runtime_mode -> does not force mode override.
     let (mode_override, _) = resolve_launch_mode_and_overrides(
@@ -2330,7 +2339,11 @@ fn launch_mode_enforcement_downgrades_default_yolo_and_applies_requested_full_ac
         sneaked_agy_yolo,
     );
     assert_eq!(mode_override.as_deref(), Some("accept-edits"));
-    assert!(overrides.iter().all(|o| !o.key.eq_ignore_ascii_case("mode")));
+    assert!(
+        overrides
+            .iter()
+            .all(|o| !o.key.eq_ignore_ascii_case("mode"))
+    );
 
     let mut agy_accept_edits = agy_without_default.clone();
     agy_accept_edits.current_mode = Some("accept-edits".into());

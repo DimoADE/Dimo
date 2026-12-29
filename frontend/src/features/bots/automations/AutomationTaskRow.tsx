@@ -12,10 +12,7 @@ import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 
 import { formatLocaleDateTime } from '../api';
-import {
-  getBotAvatar,
-  useBotAvatarVersion,
-} from '../api/botAvatarStore';
+import { getBotAvatar, useBotAvatarVersion } from '../api/botAvatarStore';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import {
   buildCronFromEditableSchedule,

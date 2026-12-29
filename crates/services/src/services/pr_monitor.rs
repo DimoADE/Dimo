@@ -119,8 +119,7 @@ impl<C: ContainerService + Send + Sync + 'static> PrMonitorService<C> {
             // If the PR was merged, update the task status to done
             if matches!(&pr_status.status, MergeStatus::Merged)
                 && let Some(workspace) =
-                    Workspace::find_by_id(self.db.reader().as_pool(), pr_merge.workspace_id)
-                        .await?
+                    Workspace::find_by_id(self.db.reader().as_pool(), pr_merge.workspace_id).await?
             {
                 info!(
                     "PR #{} was merged, updating task {} to done and archiving workspace",

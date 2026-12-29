@@ -717,7 +717,11 @@ pub(super) fn parse_resets_at_ms(value: &Value) -> Option<i64> {
         .map(|parsed| parsed.timestamp_millis())
 }
 
-pub(super) fn opencode_window(id: &str, window: &Value, scale_fractions: bool) -> Option<PlanUsageWindow> {
+pub(super) fn opencode_window(
+    id: &str,
+    window: &Value,
+    scale_fractions: bool,
+) -> Option<PlanUsageWindow> {
     if !window.is_object() {
         return None;
     }
@@ -881,7 +885,9 @@ pub(super) fn kimi_credential_candidates(context: &PlanProbeContext) -> Vec<Path
     paths
 }
 
-pub(super) async fn load_kimi_credentials(context: &PlanProbeContext) -> Option<KimiCredentialFile> {
+pub(super) async fn load_kimi_credentials(
+    context: &PlanProbeContext,
+) -> Option<KimiCredentialFile> {
     for path in kimi_credential_candidates(context) {
         if let Ok(raw) = tokio::fs::read_to_string(&path).await
             && let Some(credentials) = kimi_credentials_from_json(path, &raw)
@@ -1085,4 +1091,3 @@ pub(super) async fn probe_kimi_plan_usage(context: &PlanProbeContext) -> PlanUsa
         Err(error) => PlanUsageResult::error(error.to_string()),
     }
 }
-

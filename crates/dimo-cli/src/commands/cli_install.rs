@@ -37,7 +37,10 @@ pub fn dispatch_cli(args: &ParsedArgs) -> Result<CommandOutput, CliError> {
     match sub {
         "status" => {
             let dir = resolve_target_dir(custom_dir.as_deref());
-            Ok(CommandOutput::Structured(inspect_status(&current_exe, &dir)))
+            Ok(CommandOutput::Structured(inspect_status(
+                &current_exe,
+                &dir,
+            )))
         }
         "install" => {
             let dir = resolve_target_dir(custom_dir.as_deref());
@@ -136,7 +139,10 @@ fn is_dir_in_path(dir: &Path) -> bool {
 }
 
 fn normalize_path_cmp(path: &Path) -> String {
-    let s = path.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+    let s = path
+        .to_string_lossy()
+        .trim_end_matches(['/', '\\'])
+        .to_string();
     if cfg!(windows) {
         s.to_ascii_lowercase()
     } else {
@@ -209,10 +215,16 @@ pub fn install_into(
         source_exe: current_exe.display().to_string(),
     };
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|err| {
-        CliError::runtime("manifest_serialize_error", format!("Failed to serialize manifest: {err}"))
+        CliError::runtime(
+            "manifest_serialize_error",
+            format!("Failed to serialize manifest: {err}"),
+        )
     })?;
     fs::write(install_dir.join(MANIFEST_FILENAME), manifest_json).map_err(|err| {
-        CliError::runtime("manifest_write_error", format!("Failed to write install manifest: {err}"))
+        CliError::runtime(
+            "manifest_write_error",
+            format!("Failed to write install manifest: {err}"),
+        )
     })?;
 
     let path_updated = if update_user_path && !is_dir_in_path(install_dir) {
@@ -244,14 +256,21 @@ fn install_binary_link_or_copy(source: &Path, target: &Path) -> Result<&'static 
         std::os::unix::fs::symlink(source, &tmp).map_err(|err| {
             CliError::runtime(
                 "symlink_error",
-                format!("Failed to create symlink `{}` -> `{}`: {err}", tmp.display(), source.display()),
+                format!(
+                    "Failed to create symlink `{}` -> `{}`: {err}",
+                    tmp.display(),
+                    source.display()
+                ),
             )
         })?;
         fs::rename(&tmp, target).map_err(|err| {
             let _ = fs::remove_file(&tmp);
             CliError::runtime(
                 "install_rename_error",
-                format!("Failed to atomically place symlink `{}`: {err}", target.display()),
+                format!(
+                    "Failed to atomically place symlink `{}`: {err}",
+                    target.display()
+                ),
             )
         })?;
         Ok("symlink")

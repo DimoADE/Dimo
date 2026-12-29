@@ -473,7 +473,11 @@ describe('useFileTreeMenus', () => {
     );
 
     act(() => {
-      result.current.showContextMenu(createMouseEvent(), 'src/components', true);
+      result.current.showContextMenu(
+        createMouseEvent(),
+        'src/components',
+        true
+      );
     });
 
     const items = result.current.fileTreeContextMenuItems;

@@ -47,8 +47,7 @@ pub use binding::remember_creation_session_controls;
 pub use commit::{
     CheckpointDiffSummary, PreparedCheckpointFileChanges, build_checkpoint_diff_summary_json,
     commit_checkpoint_metadata_on_connection, finalize_checkpoint_file_changes,
-    prepare_checkpoint_file_changes, preview_checkpoint_file_changes,
-    read_checkpoint_diff_summary,
+    prepare_checkpoint_file_changes, preview_checkpoint_file_changes, read_checkpoint_diff_summary,
 };
 pub use continuation::continuation_key_instance_id;
 pub use queue::{
@@ -63,15 +62,15 @@ pub use start::{
     clear_turn_hooks, register_after_turn_hook, register_async_before_turn_hook,
     register_before_turn_hook, subscribe_after_turn_events, subscribe_runtime_events,
 };
-pub use workspace_switch::{
-    PendingWorkspaceSwitch, WORKSPACE_SWITCH_CONTINUATION_ORIGIN, WorkspaceSwitchOutcome,
-    clear_pending_workspace_switch, pending_workspace_switch,
-    resolve_workspace_display_working_dir,
-};
 pub(crate) use start::{
     collect_registered_async_before_turn_contributions,
     collect_registered_before_turn_contributions, emit_after_turn_event, emit_runtime_event,
     spawn_turn_end_collaboration_cleanup,
+};
+pub use workspace_switch::{
+    PendingWorkspaceSwitch, WORKSPACE_SWITCH_CONTINUATION_ORIGIN, WorkspaceSwitchOutcome,
+    clear_pending_workspace_switch, pending_workspace_switch,
+    resolve_workspace_display_working_dir,
 };
 
 /// Agent launch settings (auto-approve + env), resolved from persisted AgentSetting.
@@ -343,11 +342,7 @@ pub trait ConversationEventPublisher: Send + Sync {
 
     async fn flush_conversation(&self, _conversation_id: Uuid) {}
 
-    async fn publish_session_workspace_switched(
-        &self,
-        _payload: crate::SessionWorkspaceSwitched,
-    ) {
-    }
+    async fn publish_session_workspace_switched(&self, _payload: crate::SessionWorkspaceSwitched) {}
 
     /// Per-conversation wake signal: yields the conversation id after each durable
     /// `publish`, `publish_batch` or `publish_reset`. Turn status changes are projected
@@ -661,10 +656,11 @@ impl ConversationSessionService {
         conversation_id: Uuid,
     ) -> (Vec<PathBuf>, Vec<crate::ResolvedLinkedDirectory>) {
         let workspace_roots = match (workspace, container_ref) {
-            (Some(ws), Some(container)) => self
-                .ctx
-                .host
-                .resolve_additional_directories(ws, container, members, working_dir),
+            (Some(ws), Some(container)) => {
+                self.ctx
+                    .host
+                    .resolve_additional_directories(ws, container, members, working_dir)
+            }
             _ => Vec::new(),
         };
         let worktree_isolation = match workspace {
@@ -716,8 +712,8 @@ impl ConversationSessionService {
         conversation_id: Uuid,
     ) -> Result<Vec<PathBuf>, ConversationServiceError> {
         let read_pool = self.ctx.deployment.db().reader().as_pool();
-        let Some(session) = db::models::session::Session::find_by_id(read_pool, conversation_id)
-            .await?
+        let Some(session) =
+            db::models::session::Session::find_by_id(read_pool, conversation_id).await?
         else {
             return Ok(Vec::new());
         };
@@ -764,9 +760,7 @@ impl ConversationSessionService {
                     .map(ToOwned::to_owned)
                     .or_else(|| {
                         container_ref.as_deref().and_then(|container| {
-                            self.ctx
-                                .host
-                                .resolve_working_dir(ws, container, &members)
+                            self.ctx.host.resolve_working_dir(ws, container, &members)
                         })
                     })
                     .or_else(|| container_ref.clone())
@@ -842,7 +836,10 @@ impl ConversationSessionService {
             {
                 continue;
             }
-            match self.refresh_session_additional_directories(session_id).await {
+            match self
+                .refresh_session_additional_directories(session_id)
+                .await
+            {
                 Ok(_) => synced += 1,
                 Err(error) => {
                     tracing::warn!(
@@ -899,7 +896,10 @@ impl ConversationSessionService {
             {
                 continue;
             }
-            match self.refresh_session_additional_directories(session_id).await {
+            match self
+                .refresh_session_additional_directories(session_id)
+                .await
+            {
                 Ok(_) => synced += 1,
                 Err(error) => {
                     tracing::warn!(

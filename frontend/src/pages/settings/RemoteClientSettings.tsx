@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { UNSAFE_LocationContext } from 'react-router-dom';
 import { backendListen } from '@/lib/backendTransport';
 import {
@@ -240,8 +234,9 @@ export function RemoteClientSettings() {
   const [hostUpdates, setHostUpdates] = useState<SavedHostUpdateView[]>([]);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [sshOpen, setSshOpen] = useState(() => requestedAction === 'ssh');
-  const [sshPrefill, setSshPrefill] =
-    useState<Partial<SshTargetInput> | null>(null);
+  const [sshPrefill, setSshPrefill] = useState<Partial<SshTargetInput> | null>(
+    null
+  );
 
   useEffect(() => {
     if (requestedAction === 'connect') {
@@ -990,7 +985,10 @@ export function RemoteClientSettings() {
       </SettingsSection>
 
       {sshOpen ? (
-        <SettingsSection icon={Terminal} title={t('webService.sshSectionTitle')}>
+        <SettingsSection
+          icon={Terminal}
+          title={t('webService.sshSectionTitle')}
+        >
           <SshHostConnectPanel
             prefill={sshPrefill}
             onConnected={() => {

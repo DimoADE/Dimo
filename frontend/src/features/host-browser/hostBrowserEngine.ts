@@ -53,7 +53,12 @@ export function findHostBrowserContribution<
 }
 
 export function resolveHostBrowserContribution<
-  T extends { pluginId: string; id: string; label?: string; metadata?: unknown },
+  T extends {
+    pluginId: string;
+    id: string;
+    label?: string;
+    metadata?: unknown;
+  },
 >(items?: readonly T[]): T | typeof BUILTIN_BROWSER_CONTRIBUTION {
   return (
     (items && findHostBrowserContribution(items)) ||

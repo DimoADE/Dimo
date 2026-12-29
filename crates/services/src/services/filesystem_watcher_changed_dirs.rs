@@ -116,11 +116,17 @@ mod tests {
     use crate::services::filesystem_watcher::{canonicalize_lossy, make_rescan_event};
 
     fn create_event(path: std::path::PathBuf, kind: CreateKind) -> DebouncedEvent {
-        DebouncedEvent::new(Event::new(EventKind::Create(kind)).add_path(path), Instant::now())
+        DebouncedEvent::new(
+            Event::new(EventKind::Create(kind)).add_path(path),
+            Instant::now(),
+        )
     }
 
     fn remove_event(path: std::path::PathBuf, kind: RemoveKind) -> DebouncedEvent {
-        DebouncedEvent::new(Event::new(EventKind::Remove(kind)).add_path(path), Instant::now())
+        DebouncedEvent::new(
+            Event::new(EventKind::Remove(kind)).add_path(path),
+            Instant::now(),
+        )
     }
 
     #[test]
@@ -151,7 +157,10 @@ mod tests {
         let (dirs, truncated) = collect_changed_dirs(&events, &root, MAX_CHANGED_DIRS);
 
         assert!(!truncated);
-        assert_eq!(dirs, vec!["", "src", "src/components", "src/deleted_folder"]);
+        assert_eq!(
+            dirs,
+            vec!["", "src", "src/components", "src/deleted_folder"]
+        );
     }
 
     #[test]

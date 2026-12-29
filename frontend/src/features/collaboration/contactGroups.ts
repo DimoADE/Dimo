@@ -275,7 +275,11 @@ export function readLocalContactGroups(
     const seenIds = new Set<string>();
     const groups: ContactGroup[] = [];
     for (const candidate of rawGroups) {
-      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      if (
+        !candidate ||
+        typeof candidate !== 'object' ||
+        Array.isArray(candidate)
+      ) {
         continue;
       }
       const g = candidate as Record<string, unknown>;
@@ -350,7 +354,8 @@ export function writeLocalContactGroups(
 }
 
 export function generateLocalContactGroupId(): string {
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  return typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
     ? `folder-${crypto.randomUUID()}`
     : `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }

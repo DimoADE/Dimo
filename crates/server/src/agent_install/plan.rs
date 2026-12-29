@@ -1117,11 +1117,16 @@ where
     download_archive_from_verified_with_progress(urls, limit, validate, |_, _| {}).await
 }
 
-pub(super) async fn download_archive_from(urls: &[String], limit: usize) -> anyhow::Result<(String, Vec<u8>)> {
+pub(super) async fn download_archive_from(
+    urls: &[String],
+    limit: usize,
+) -> anyhow::Result<(String, Vec<u8>)> {
     download_archive_from_verified(urls, limit, |_, _| Ok(())).await
 }
 
-pub(super) async fn ensure_managed_node(managed_artifacts_dir: &Path) -> anyhow::Result<NodeRuntime> {
+pub(super) async fn ensure_managed_node(
+    managed_artifacts_dir: &Path,
+) -> anyhow::Result<NodeRuntime> {
     let platform = current_platform();
     let artifact = managed_node_artifact(&platform)
         .ok_or_else(|| anyhow::anyhow!("Node.js is not supported on {platform}"))?;
@@ -1205,4 +1210,3 @@ pub(super) async fn ensure_managed_node(managed_artifacts_dir: &Path) -> anyhow:
     }
     result
 }
-

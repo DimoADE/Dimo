@@ -840,7 +840,10 @@ describe('DockviewDiffsReviewPanel large changes', () => {
 
     await waitFor(() => {
       expect(clearTargetPathMock).toHaveBeenCalledTimes(1);
-      expect(tree).toHaveAttribute('data-active-file-id', 'repo-b:package.json');
+      expect(tree).toHaveAttribute(
+        'data-active-file-id',
+        'repo-b:package.json'
+      );
     });
   });
 

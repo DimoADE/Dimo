@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { useStoreApi } from '@xyflow/react';
 import type { TFunction } from 'i18next';
+import { sessionSlotHue } from '@/components/kanban/session-hub/utils';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import {
   closeSessionWindow,
@@ -28,17 +29,22 @@ import {
   resizeGroupFrame,
   toggleGroupCollapsed,
   toggleGroupShowAll as toggleCanvasGroupShowAll,
+  worldRect,
   type GroupResizeOrigin,
 } from '../canvasGrouping';
 import {
   applyMoves,
   canvasNodeId,
+  canvasWindowSlotIndex,
+  CARD_HEIGHT,
+  CARD_WIDTH,
   createCanvasNode,
   createCanvasPanelNode,
   flowNodeBox,
   isPanelCanvasNode,
   packLayout,
   parseCanvasNodeId,
+  placedCanvasSessionIds,
   removeCanvasNode,
   resetNodeSize,
   resizeNode,
@@ -47,6 +53,7 @@ import {
   type CanvasNodeGeometry,
   type SessionCanvasNode,
 } from '../canvasModel';
+import type { CanvasMorphStore } from '../canvasMorphStore';
 import type { SessionCanvasDocument } from '../canvasStorage';
 import { childPlacementNearParent, sortCanvasNodesList } from './flowHelpers';
 import type { UpdateCanvasNodesFn } from './useCanvasWorkspaceState';
@@ -56,6 +63,7 @@ export interface UseCanvasNodeMutationsOptions {
     ReadonlyMap<string, KanbanProjectSessionRecord>
   >;
   documentRef: MutableRefObject<SessionCanvasDocument>;
+  morphStore?: CanvasMorphStore;
   selectedIds: ReadonlySet<string>;
   setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
   updateNodes: UpdateCanvasNodesFn;
@@ -85,6 +93,7 @@ export interface UseCanvasNodeMutationsOptions {
 export function useCanvasNodeMutations({
   sessionsByIdRef,
   documentRef,
+  morphStore,
   selectedIds,
   setSelectedIds,
   updateNodes,
@@ -225,18 +234,89 @@ export function useCanvasNodeMutations({
 
   useEffect(() => cancelPendingResizePreview, [cancelPendingResizePreview]);
 
+  const recordExpandMorph = useCallback(
+    (
+      before: readonly SessionCanvasNode[],
+      after: readonly SessionCanvasNode[],
+      sourceId: string
+    ) => {
+      if (!morphStore || before === after) return;
+      const source = nodeById(before, sourceId);
+      if (!source || source.expanded) return;
+      const from = worldRect(before, source);
+      const target =
+        after.find((node) => node.id === sourceId && node.expanded) ??
+        after.find(
+          (node) =>
+            node.expanded &&
+            node.openedFromId === sourceId &&
+            !before.some((prev) => prev.id === node.id)
+        );
+      if (!target) return;
+      morphStore.recordExpand(target.id, from, worldRect(after, target));
+    },
+    [morphStore]
+  );
+
+  const recordCollapseMorph = useCallback(
+    (
+      before: readonly SessionCanvasNode[],
+      after: readonly SessionCanvasNode[],
+      sourceId: string
+    ) => {
+      if (!morphStore || before === after) return;
+      const source = nodeById(before, sourceId);
+      if (!source || !source.expanded) return;
+      const from = worldRect(before, source);
+      const targetId = source.openedFromId ?? sourceId;
+      const target = nodeById(after, targetId);
+      const to = target
+        ? worldRect(after, target)
+        : {
+            x: from.x,
+            y: from.y,
+            width: CARD_WIDTH,
+            height: CARD_HEIGHT,
+          };
+      const slotIndex = source.sessionId
+        ? canvasWindowSlotIndex(
+            source.sessionId,
+            placedCanvasSessionIds(before)
+          )
+        : null;
+      const slotHue =
+        typeof slotIndex === 'number' ? sessionSlotHue(slotIndex) : null;
+      morphStore.recordCollapse({
+        ghostId: sourceId,
+        targetInstanceId: target?.id ?? null,
+        from,
+        to,
+        slotHue,
+      });
+    },
+    [morphStore]
+  );
+
   const expandCard = useCallback(
     (instanceId: string) => {
-      updateNodes((items) => openSessionWindow(items, instanceId));
+      updateNodes((items) => {
+        const next = openSessionWindow(items, instanceId);
+        recordExpandMorph(items, next, instanceId);
+        return next;
+      });
     },
-    [updateNodes]
+    [recordExpandMorph, updateNodes]
   );
 
   const collapseCard = useCallback(
     (instanceId: string) => {
-      updateNodes((items) => closeSessionWindow(items, instanceId));
+      updateNodes((items) => {
+        const next = closeSessionWindow(items, instanceId);
+        recordCollapseMorph(items, next, instanceId);
+        return next;
+      });
     },
-    [updateNodes]
+    [recordCollapseMorph, updateNodes]
   );
 
   const removeCard = useCallback(
@@ -295,7 +375,13 @@ export function useCanvasNodeMutations({
       }, 40);
       return copy.id;
     },
-    [addLinkToDocument, documentRef, focusCanvasNode, setSelectedIds, updateNodes]
+    [
+      addLinkToDocument,
+      documentRef,
+      focusCanvasNode,
+      setSelectedIds,
+      updateNodes,
+    ]
   );
 
   const closeOtherCanvasNodes = useCallback(
@@ -596,11 +682,13 @@ export function useCanvasNodeMutations({
       for (const id of selected) {
         const node = nodeById(next, id);
         if (!node || isGroupNode(node) || node.expanded) continue;
+        const prev = next;
         next = openSessionWindow(next, id);
+        recordExpandMorph(prev, next, id);
       }
       return next;
     });
-  }, [updateNodes]);
+  }, [recordExpandMorph, updateNodes]);
 
   const collapseSelection = useCallback(() => {
     const selected = selectedIdsRef.current;
@@ -608,11 +696,13 @@ export function useCanvasNodeMutations({
     updateNodes((items) => {
       let next = items;
       for (const id of selected) {
+        const prev = next;
         next = closeSessionWindow(next, id);
+        recordCollapseMorph(prev, next, id);
       }
       return next;
     });
-  }, [updateNodes]);
+  }, [recordCollapseMorph, updateNodes]);
 
   return {
     expandCard,

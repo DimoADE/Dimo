@@ -1330,10 +1330,7 @@ export function preserveStructuredUserTextFromLiveRows(
     // transfer an optimistic key alias from one turn onto a different row_id.
     const existingAlias = reconciledOptimisticTurnIdByUserRow.get(row);
     const merged = preserveStructuredUserText(promptMatch, row);
-    if (
-      !existingAlias &&
-      reconciledOptimisticTurnIdByUserRow.has(merged)
-    ) {
+    if (!existingAlias && reconciledOptimisticTurnIdByUserRow.has(merged)) {
       reconciledOptimisticTurnIdByUserRow.delete(merged);
     }
     return merged;

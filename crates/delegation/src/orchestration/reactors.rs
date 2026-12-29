@@ -489,12 +489,15 @@ fn spawn_deadline_watchdog(
         loop {
             interval.tick().await;
             let read_pool = context.deployment.db().reader().as_pool();
-            let expired =
-                match ConversationDelegationRecord::list_expired_active(read_pool, Utc::now()).await
-                {
-                    Ok(rows) => rows,
-                    Err(_) => continue,
-                };
+            let expired = match ConversationDelegationRecord::list_expired_active(
+                read_pool,
+                Utc::now(),
+            )
+            .await
+            {
+                Ok(rows) => rows,
+                Err(_) => continue,
+            };
             if expired.is_empty() {
                 continue;
             }

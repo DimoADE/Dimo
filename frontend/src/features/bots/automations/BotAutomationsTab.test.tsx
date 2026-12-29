@@ -538,8 +538,9 @@ describe('BotAutomationsTab', () => {
     const deckSpy = vi
       .spyOn(pulseApi, 'deckSnapshot')
       .mockResolvedValue(snapshot);
-    const saveSpy = vi.spyOn(pulseApi, 'saveRule').mockImplementation(
-      async (input) => ({
+    const saveSpy = vi
+      .spyOn(pulseApi, 'saveRule')
+      .mockImplementation(async (input) => ({
         id: 'rule-created-1',
         revision: 1,
         enabled: true,
@@ -550,8 +551,7 @@ describe('BotAutomationsTab', () => {
         createdAt: '2026-12-01T00:00:00Z',
         updatedAt: '2026-12-01T00:00:00Z',
         spec: input.spec,
-      })
-    );
+      }));
 
     try {
       renderTab(transport);
@@ -656,12 +656,12 @@ describe('BotAutomationsTab', () => {
       subscriptions: [],
       pendingInteractions: [],
     });
-    const saveSpy = vi.spyOn(pulseApi, 'saveRule').mockImplementation(
-      async (input) => ({
+    const saveSpy = vi
+      .spyOn(pulseApi, 'saveRule')
+      .mockImplementation(async (input) => ({
         ...intervalRule,
         spec: input.spec,
-      })
-    );
+      }));
 
     try {
       renderTab(transport);

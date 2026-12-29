@@ -134,8 +134,9 @@ async fn antigravity_resume_rejects_empty_models_without_falling_through_to_load
 
     let err = outcome.expect_err("empty-model Antigravity resume must fail");
     assert!(
-        err.to_string()
-            .contains("Antigravity returned no models. Check the active account or gateway in Settings."),
+        err.to_string().contains(
+            "Antigravity returned no models. Check the active account or gateway in Settings."
+        ),
         "unexpected error: {err}"
     );
     let methods = recorded_methods
@@ -228,8 +229,9 @@ async fn antigravity_load_rejects_empty_models_without_falling_through_to_new() 
 
     let err = outcome.expect_err("empty-model Antigravity load must fail");
     assert!(
-        err.to_string()
-            .contains("Antigravity returned no models. Check the active account or gateway in Settings."),
+        err.to_string().contains(
+            "Antigravity returned no models. Check the active account or gateway in Settings."
+        ),
         "unexpected error: {err}"
     );
     let methods = recorded_methods.lock().unwrap_or_else(|e| e.into_inner());
@@ -691,8 +693,7 @@ async fn rebind_reconciles_returned_session_controls_and_reapplies_asserted_sele
             assert!(
                 snapshot.config_options.iter().any(|opt| {
                     opt.key == "model"
-                        && opt.value.as_ref().and_then(serde_json::Value::as_str)
-                            == Some("opus")
+                        && opt.value.as_ref().and_then(serde_json::Value::as_str) == Some("opus")
                 }),
                 "rebound controls should settle model=opus, got {:?}",
                 snapshot.config_options
@@ -711,9 +712,7 @@ async fn rebind_reconciles_returned_session_controls_and_reapplies_asserted_sele
         let mut saw_config = false;
         while let Ok(env) = event_rx.try_recv() {
             match env.event {
-                AgentEvent::SessionModes { current, .. }
-                    if current.as_deref() == Some("plan") =>
-                {
+                AgentEvent::SessionModes { current, .. } if current.as_deref() == Some("plan") => {
                     saw_modes = true;
                 }
                 AgentEvent::SessionConfigOptions { options }

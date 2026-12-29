@@ -33,7 +33,10 @@ export interface NewHomeFileDialogProps {
 
 type FileTemplate = 'topic' | 'skill' | 'custom';
 
-const TEMPLATE_DEFAULTS: Record<FileTemplate, { path: string; content: string }> = {
+const TEMPLATE_DEFAULTS: Record<
+  FileTemplate,
+  { path: string; content: string }
+> = {
   topic: {
     path: 'memory/topics/new-topic.md',
     content: '# Topic\n\n',
@@ -142,10 +145,7 @@ export function NewHomeFileDialog({
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div className="space-y-1">
-            <Label
-              htmlFor="home-file-template"
-              className="text-xs font-medium"
-            >
+            <Label htmlFor="home-file-template" className="text-xs font-medium">
               {t('homeFiles.newFileDialog.templateLabel')}
             </Label>
             <AstryxSelect
@@ -186,7 +186,10 @@ export function NewHomeFileDialog({
           </div>
 
           {errorText && (
-            <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+            <p
+              className="text-xs text-[var(--status-danger-text)]"
+              role="alert"
+            >
               {errorText}
             </p>
           )}

@@ -1152,7 +1152,11 @@ async fn available_commands_updated_deduplicates_consecutive_identical_payloads_
     )
     .await
     .expect("load command events");
-    assert_eq!(rows.len(), 1, "identical consecutive payloads must be deduped");
+    assert_eq!(
+        rows.len(),
+        1,
+        "identical consecutive payloads must be deduped"
+    );
     assert!(
         rows[0].raw_json.is_none(),
         "available_commands_updated must not duplicate raw_json"
@@ -1180,15 +1184,14 @@ async fn available_commands_updated_deduplicates_consecutive_identical_payloads_
         .await
         .expect("updated commands");
 
-    let rows_after =
-        db::models::conversation_event::ConversationEventRecord::events_of_kind_since(
-            &pool,
-            conversation_id,
-            "available_commands_updated",
-            0,
-        )
-        .await
-        .expect("load command events after update");
+    let rows_after = db::models::conversation_event::ConversationEventRecord::events_of_kind_since(
+        &pool,
+        conversation_id,
+        "available_commands_updated",
+        0,
+    )
+    .await
+    .expect("load command events after update");
     assert_eq!(rows_after.len(), 2);
     assert!(rows_after[1].raw_json.is_none());
 }

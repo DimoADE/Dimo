@@ -300,7 +300,9 @@ async fn antigravity_concurrent_prompt_steer_uses_session_prompt_without_cancel(
                     }
                 }
                 Some("_session/steering") => {
-                    panic!("Antigravity must steer via concurrent session/prompt, not _session/steering");
+                    panic!(
+                        "Antigravity must steer via concurrent session/prompt, not _session/steering"
+                    );
                 }
                 _ => {}
             }

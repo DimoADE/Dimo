@@ -564,11 +564,7 @@ mod tests {
         fs::write(&stub, []).unwrap();
         assert!(!is_runnable(&stub));
 
-        fs::write(
-            &stub,
-            b"target/debug/dimo.exe: crates/dimo-cli/src/main.rs",
-        )
-        .unwrap();
+        fs::write(&stub, b"target/debug/dimo.exe: crates/dimo-cli/src/main.rs").unwrap();
         assert!(
             !is_runnable(&stub),
             "Cargo .d text masquerading as executable must not be runnable"

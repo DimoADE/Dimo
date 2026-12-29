@@ -14,7 +14,12 @@ pub(super) async fn handle_oauth_callback(
 ) -> impl IntoResponse {
     manager.touch_loopback_activity().await;
     let (status, message, ok) = manager
-        .complete_callback(query.state, query.code, query.error, query.error_description)
+        .complete_callback(
+            query.state,
+            query.code,
+            query.error,
+            query.error_description,
+        )
         .await;
     manager.schedule_post_callback_shutdown_check();
     (status, Html(render_callback_html(&message, ok)))
@@ -383,13 +388,13 @@ pub(super) async fn exchange_authorization_code(
         .send()
         .await
         .map_err(|err| {
-            BotError::Internal(anyhow::anyhow!(
-                "OAuth token exchange network error: {err}"
-            ))
+            BotError::Internal(anyhow::anyhow!("OAuth token exchange network error: {err}"))
         })?;
     let status = response.status();
     let body: Value = response.json().await.map_err(|err| {
-        BotError::Internal(anyhow::anyhow!("invalid JSON from OAuth token endpoint: {err}"))
+        BotError::Internal(anyhow::anyhow!(
+            "invalid JSON from OAuth token endpoint: {err}"
+        ))
     })?;
 
     if !status.is_success() {
@@ -662,7 +667,9 @@ pub async fn save_host_google_client(
     vault
         .set_secret(HOST_GOOGLE_CLIENT_VAULT_KEY, &serialized)
         .await
-        .map_err(|err| BotError::Internal(anyhow::anyhow!("store google client key in vault: {err}")))?;
+        .map_err(|err| {
+            BotError::Internal(anyhow::anyhow!("store google client key in vault: {err}"))
+        })?;
     Ok(())
 }
 
@@ -673,7 +680,9 @@ pub async fn load_host_google_client(
     let Some(raw) = vault
         .get_secret(HOST_GOOGLE_CLIENT_VAULT_KEY)
         .await
-        .map_err(|err| BotError::Internal(anyhow::anyhow!("read google client key from vault: {err}")))?
+        .map_err(|err| {
+            BotError::Internal(anyhow::anyhow!("read google client key from vault: {err}"))
+        })?
     else {
         return Ok(None);
     };

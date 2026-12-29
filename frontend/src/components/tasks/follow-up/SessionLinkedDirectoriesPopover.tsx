@@ -865,7 +865,10 @@ export function SessionLinkedDirectoriesPopover({
           title={triggerAriaLabel}
           disabled={disabled}
         >
-          <Link2 className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+          <Link2
+            className="h-3.5 w-3.5 shrink-0 opacity-80"
+            aria-hidden="true"
+          />
           {effectiveCount > 0 ? (
             <span
               className="tabular-nums"

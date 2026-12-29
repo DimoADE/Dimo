@@ -175,7 +175,8 @@ describe('workspace dockview sash', () => {
       (rule) =>
         selector(rule).includes(
           ".workspace-sidebar-dockview .dv-groupview[data-left-dock-split-left='true']"
-        ) && declaration(rule, 'border-left')?.includes('--zone-a-split-divider')
+        ) &&
+        declaration(rule, 'border-left')?.includes('--zone-a-split-divider')
     );
     const sidebarSplitTop = rules().find(
       (rule) =>
@@ -185,9 +186,8 @@ describe('workspace dockview sash', () => {
     );
     const stageBoundaryResting = rules().find(
       (rule) =>
-        selector(rule).endsWith(
-          ".dv-sash[data-shell-nav-boundary='true']"
-        ) && !selector(rule).includes(':hover')
+        selector(rule).endsWith(".dv-sash[data-shell-nav-boundary='true']") &&
+        !selector(rule).includes(':hover')
     );
     const stageBoundaryActive = rules().find(
       (rule) =>

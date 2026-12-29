@@ -84,8 +84,11 @@ pub(crate) async fn attempt_rate_limit_account_failover(
         }
     }
 
-    let next_instance =
-        recovery.select_failover_instance(&canonical_agent, Some(&current_instance), &candidates)?;
+    let next_instance = recovery.select_failover_instance(
+        &canonical_agent,
+        Some(&current_instance),
+        &candidates,
+    )?;
     let next_storage = normalize_provider_instance_id(Some(&next_instance));
     if let Err(err) =
         Session::update_provider_instance_id(pool, conversation_id, next_storage.as_deref()).await

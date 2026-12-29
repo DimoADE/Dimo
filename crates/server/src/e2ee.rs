@@ -553,11 +553,9 @@ async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) 
             let Ok(encoded_str) = std::str::from_utf8(&body_bytes) else {
                 return precondition_failed_rekey(active_session, host_id);
             };
-            let Ok(plaintext_bytes) = decrypt_payload_with_key(
-                &active_session.aead_key,
-                AAD_REQ,
-                encoded_str.trim(),
-            ) else {
+            let Ok(plaintext_bytes) =
+                decrypt_payload_with_key(&active_session.aead_key, AAD_REQ, encoded_str.trim())
+            else {
                 return precondition_failed_rekey(active_session, host_id);
             };
             verified_e2ee_proof = true;
@@ -1003,4 +1001,3 @@ mod tests {
         assert!(verify_e2ee_v2_signature(host_pub, &tampered_transcript, sig).is_err());
     }
 }
-

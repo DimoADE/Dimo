@@ -706,7 +706,8 @@ export function useCanvasViewportPan({
         const { viewportEl, selectionEl } = resolveCanvasDomElements(true);
         session.viewportEl = viewportEl;
         session.selectionEl = selectionEl;
-        session.directDom = Boolean(viewportEl) && !onlyRenderVisibleRef.current;
+        session.directDom =
+          Boolean(viewportEl) && !onlyRenderVisibleRef.current;
       }
       const nextX = session.originX + delta.x;
       const nextY = session.originY + delta.y;

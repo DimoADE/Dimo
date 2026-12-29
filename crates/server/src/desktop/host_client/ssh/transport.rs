@@ -52,7 +52,11 @@ impl SshDestination {
 
 pub fn session_prefix(user: &str, host: &str, port: u16) -> String {
     let port = if port == 0 { 22 } else { port };
-    format!("{user}@{host}:{port}:", user = user.trim(), host = host.trim())
+    format!(
+        "{user}@{host}:{port}:",
+        user = user.trim(),
+        host = host.trim()
+    )
 }
 
 pub fn session_cache_key(user: &str, host: &str, port: u16, password: &str) -> String {
@@ -321,9 +325,16 @@ impl SshSession {
         let mux = self.mux_options().await?;
         let args = ssh_argv(&self.dest, &mux, Some(command));
         let env = self.build_env().await?;
-        let (code, stdout, stderr) =
-            run_ssh_process(&args, &env, None, timeout, &self.dest.password, cancel, on_chunk)
-                .await?;
+        let (code, stdout, stderr) = run_ssh_process(
+            &args,
+            &env,
+            None,
+            timeout,
+            &self.dest.password,
+            cancel,
+            on_chunk,
+        )
+        .await?;
         if code != 0 {
             let detail = if !stderr.trim().is_empty() {
                 stderr.trim().to_string()
@@ -375,7 +386,11 @@ impl SshSession {
         Ok(())
     }
 
-    pub async fn forward(&self, remote_port: u16, cancel: &CancellationToken) -> Result<String, String> {
+    pub async fn forward(
+        &self,
+        remote_port: u16,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
         let local_port = pick_local_port()?;
         let options = ssh_tunnel_options(local_port, remote_port);
         let args = ssh_argv(&self.dest, &options, None);
@@ -415,7 +430,14 @@ impl SshSession {
             });
         }
 
-        let wait_res = wait_for_listen(local_port, &mut child, &stderr_buf, Duration::from_secs(20), cancel).await;
+        let wait_res = wait_for_listen(
+            local_port,
+            &mut child,
+            &stderr_buf,
+            Duration::from_secs(20),
+            cancel,
+        )
+        .await;
         if let Err(error) = wait_res {
             let _ = child.kill().await;
             return Err(error);
@@ -518,7 +540,10 @@ where
                 .map_err(|error| error.to_string())?;
             let mut buf = vec![0u8; 64 * 1024];
             loop {
-                let n = file.read(&mut buf).await.map_err(|error| error.to_string())?;
+                let n = file
+                    .read(&mut buf)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 if n == 0 {
                     break;
                 }
@@ -527,7 +552,10 @@ where
                     .await
                     .map_err(|error| error.to_string())?;
             }
-            child_stdin.shutdown().await.map_err(|error| error.to_string())?;
+            child_stdin
+                .shutdown()
+                .await
+                .map_err(|error| error.to_string())?;
             Ok::<(), String>(())
         }))
     } else {

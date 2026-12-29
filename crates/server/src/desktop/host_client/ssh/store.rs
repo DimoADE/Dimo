@@ -93,19 +93,17 @@ async fn import_legacy_cache(
     // 1. Read legacy plugin_kv_storage rows from SQLite (dimo.remote-ssh / vibex.remote-ssh).
     if let Some(pool) = pool {
         for plugin_id in ["vibex.remote-ssh", "dimo.remote-ssh"] {
-            let rows: Result<Vec<(String, String)>, _> = sqlx::query_as(
-                "SELECT key, value_json FROM plugin_kv_storage WHERE plugin_id = ?",
-            )
-            .bind(plugin_id)
-            .fetch_all(pool)
-            .await;
+            let rows: Result<Vec<(String, String)>, _> =
+                sqlx::query_as("SELECT key, value_json FROM plugin_kv_storage WHERE plugin_id = ?")
+                    .bind(plugin_id)
+                    .fetch_all(pool)
+                    .await;
             let Ok(rows) = rows else {
                 continue;
             };
             for (key, value_json) in rows {
                 if key == HISTORY_KEY {
-                    if let Ok(entries) =
-                        serde_json::from_str::<Vec<SshHistoryRecord>>(&value_json)
+                    if let Ok(entries) = serde_json::from_str::<Vec<SshHistoryRecord>>(&value_json)
                     {
                         for entry in entries.into_iter().rev() {
                             if !entry.host.trim().is_empty() && !entry.user.trim().is_empty() {

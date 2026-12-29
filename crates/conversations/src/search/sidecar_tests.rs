@@ -27,21 +27,18 @@ async fn seed_workspace_and_session(
     sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?1, ?2, ?3, 0)")
         .bind(project_id)
         .bind(project_name)
-        .bind(
-            temp_dir
-                .join(project_name)
-                .to_string_lossy()
-                .to_string(),
-        )
+        .bind(temp_dir.join(project_name).to_string_lossy().to_string())
         .execute(db.write_pool())
         .await
         .expect("insert project");
-    sqlx::query("INSERT INTO tasks (id, project_id, title, status) VALUES (?1, ?2, 'Task', 'todo')")
-        .bind(task_id)
-        .bind(project_id)
-        .execute(db.write_pool())
-        .await
-        .expect("insert task");
+    sqlx::query(
+        "INSERT INTO tasks (id, project_id, title, status) VALUES (?1, ?2, 'Task', 'todo')",
+    )
+    .bind(task_id)
+    .bind(project_id)
+    .execute(db.write_pool())
+    .await
+    .expect("insert task");
     sqlx::query(
         "INSERT INTO workspaces (id, project_id, task_id, branch, use_worktree)
          VALUES (?1, ?2, ?3, 'main', 0)",
@@ -123,7 +120,9 @@ async fn concurrent_sidecar_for_main_db_returns_single_shared_instance() {
     let mut handles = Vec::new();
     for _ in 0..16 {
         let path = main_db_path.clone();
-        handles.push(tokio::spawn(async move { sidecar_for_main_db(&path).await }));
+        handles.push(tokio::spawn(
+            async move { sidecar_for_main_db(&path).await },
+        ));
     }
 
     let mut results = Vec::new();
@@ -239,7 +238,8 @@ async fn unready_sidecar_with_partial_rows_falls_back_to_main_db_for_historical_
 }
 
 #[tokio::test]
-async fn sidecar_deduplicates_noisy_conversations_preserves_workspace_hits_and_prunes_soft_deletes() {
+async fn sidecar_deduplicates_noisy_conversations_preserves_workspace_hits_and_prunes_soft_deletes()
+{
     let temp = tempfile::tempdir().expect("tempdir");
     let db = DBService::new_at(temp.path())
         .await
@@ -633,9 +633,7 @@ mod integration_tests {
         use agents::conversation::{
             ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole,
         };
-        use db::{
-            DBService, models::conversation_timeline_row::ConversationTimelineRowRecord,
-        };
+        use db::{DBService, models::conversation_timeline_row::ConversationTimelineRowRecord};
 
         let temp = tempfile::tempdir().expect("tempdir");
         let db = DBService::new_at(temp.path())
@@ -733,11 +731,10 @@ mod integration_tests {
         );
 
         // Confirm main db.sqlite's `conversation_fts` was NOT written during the transaction.
-        let main_fts_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts")
-                .fetch_one(db.read_pool())
-                .await
-                .expect("count main fts");
+        let main_fts_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts")
+            .fetch_one(db.read_pool())
+            .await
+            .expect("count main fts");
         assert_eq!(
             main_fts_count, 0,
             "file-backed FTS writes must bypass main db.sqlite write transaction"
@@ -828,20 +825,20 @@ mod integration_tests {
     #[tokio::test]
     async fn project_scope_searches_all_workspaces_in_project_and_excludes_other_projects() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let db = DBService::new_at(temp.path())
-            .await
-            .expect("open db");
+        let db = DBService::new_at(temp.path()).await.expect("open db");
 
         let project_a = Uuid::new_v4();
         let project_b = Uuid::new_v4();
         for (pid, name) in [(project_a, "alpha"), (project_b, "beta")] {
-            sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?1, ?2, ?3, 0)")
-                .bind(pid)
-                .bind(name)
-                .bind(temp.path().join(name).to_string_lossy().to_string())
-                .execute(db.write_pool())
-                .await
-                .expect("insert project");
+            sqlx::query(
+                "INSERT INTO projects (id, name, root_path, hidden) VALUES (?1, ?2, ?3, 0)",
+            )
+            .bind(pid)
+            .bind(name)
+            .bind(temp.path().join(name).to_string_lossy().to_string())
+            .execute(db.write_pool())
+            .await
+            .expect("insert project");
         }
 
         let ws_a1 = Uuid::new_v4();
@@ -878,7 +875,8 @@ mod integration_tests {
         let conv_a2 = add_session_in_workspace(&db, ws_a2, "Other title").await;
         let conv_b1 = add_session_in_workspace(&db, ws_b1, "host_bin in beta").await;
 
-        let row_a2 = make_timeline_row("r1", "Investigating host_bin resolution in second worktree");
+        let row_a2 =
+            make_timeline_row("r1", "Investigating host_bin resolution in second worktree");
         let row_b1 = make_timeline_row("r2", "host_bin mention in project beta");
         let mut wconn = db.write_pool().acquire().await.expect("write conn");
         ConversationTimelineRowRecord::upsert_row_on_conn(

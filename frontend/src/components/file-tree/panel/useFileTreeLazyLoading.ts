@@ -445,7 +445,8 @@ export function useFileTreeLazyLoading({
     inflightLazyDirectoryLoadsRef.current = new Map();
     lazyLoadGenerationRef.current = new Map();
     lastHandledRevealRequestIdRef.current = null;
-    lastHandledChangedDirsIdRef.current = changedDirsSignalRef.current?.id ?? null;
+    lastHandledChangedDirsIdRef.current =
+      changedDirsSignalRef.current?.id ?? null;
     lastAutoRevealedPathRef.current = null;
     expandAllGenerationRef.current += 1;
     expandAllSessionRef.current = null;
@@ -751,12 +752,7 @@ export function useFileTreeLazyLoading({
     });
 
     void refreshExpandedDirectories(expandedDirectoriesToRefresh);
-  }, [
-    refreshExpandedDirectories,
-    refreshToken,
-    setLazyListing,
-    workspacePath,
-  ]);
+  }, [refreshExpandedDirectories, refreshToken, setLazyListing, workspacePath]);
 
   // Incremental watcher refresh on changedDirsSignal
   useEffect(() => {
@@ -801,7 +797,9 @@ export function useFileTreeLazyLoading({
     }
 
     const normalizedDirs = Array.from(
-      new Set(changedDirsSignal.dirs.map((dir) => normalizeRelativeDirPath(dir)))
+      new Set(
+        changedDirsSignal.dirs.map((dir) => normalizeRelativeDirPath(dir))
+      )
     );
     const shouldRefreshRoot = normalizedDirs.includes('');
     const nonRootChangedDirs = normalizedDirs.filter(Boolean);

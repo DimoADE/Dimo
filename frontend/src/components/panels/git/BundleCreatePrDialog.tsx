@@ -147,7 +147,8 @@ export function BundleCreatePrDialog({
     hasSeededReposRef.current = true;
     setSelectedIds(new Set(eligibleRepos.map((repo) => repo.repo_id)));
     setTitle(
-      (prev) => prev || defaultTitleRef.current || eligibleRepos[0]?.branch || ''
+      (prev) =>
+        prev || defaultTitleRef.current || eligibleRepos[0]?.branch || ''
     );
   }, [open, eligibleRepos]);
 
@@ -444,9 +445,7 @@ export function BundleCreatePrDialog({
               className="h-8 gap-1.5"
               data-testid="bundle-create-pr-submit"
               disabled={
-                isSubmitting ||
-                !title.trim() ||
-                actionableRepos.length === 0
+                isSubmitting || !title.trim() || actionableRepos.length === 0
               }
               onClick={() => {
                 void handleCreatePrs();

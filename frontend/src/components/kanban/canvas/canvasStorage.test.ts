@@ -704,8 +704,11 @@ describe('canvasStorage', () => {
           setItemSpy.mock.calls.filter(([calledKey]) => calledKey === key)
         ).toHaveLength(1);
         expect(
-          (JSON.parse(localStorage.getItem(key) ?? '{}') as { viewport?: unknown })
-            .viewport
+          (
+            JSON.parse(localStorage.getItem(key) ?? '{}') as {
+              viewport?: unknown;
+            }
+          ).viewport
         ).toEqual({ x: 55, y: 66, zoom: 1.1 });
 
         // External localStorage.clear() invalidates a newly queued idle write.

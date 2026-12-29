@@ -8,6 +8,7 @@ import {
   FitIcon,
   GridIcon,
   StarIcon,
+  TrashIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from './Icons';
@@ -16,10 +17,14 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 2.0;
 const NODE_WIDTH = 316;
 const NODE_HEIGHT = 236;
-const GRID_COL_STEP = 356;
-const GRID_ROW_STEP = 266;
-const RIGHT_PAN_SLOP_PX = 3;
+const RIGHT_PAN_SLOP_PX = 2;
 const MARQUEE_SLOP_PX = 3;
+const DOT_BASE_GAP = 28;
+
+function wrapTileOffset(offset: number, period: number): number {
+  const mod = ((offset % period) + period) % period;
+  return mod - period;
+}
 
 function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -37,8 +42,12 @@ export interface InfiniteCanvasProps {
   ) => void;
   onOpenAnnotator: (imageId: string) => void;
   onToggleStar: (imageId: string) => void;
-  onOpenContextMenu: (e: React.MouseEvent, imageId: string) => void;
-  onBatchAction: (action: 'batch-edit' | 'upscale' | 'export', imageIds: string[]) => void;
+  onOpenContextMenu: (
+    e: React.MouseEvent,
+    imageId: string,
+    opts?: { source?: 'canvas' | 'gallery'; selectedIds?: string[] },
+  ) => void;
+  onBatchAction: (action: 'batch-edit' | 'upscale' | 'export' | 'delete', imageIds: string[]) => void;
   children?: React.ReactNode;
 }
 
@@ -67,7 +76,6 @@ export function InfiniteCanvas({
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareSplit, setCompareSplit] = useState(50);
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const [isPanning, setIsPanning] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<{
@@ -78,12 +86,20 @@ export function InfiniteCanvas({
   } | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const dotSvgRef = useRef<SVGSVGElement | null>(null);
+  const dotPatternRef = useRef<SVGPatternElement | null>(null);
+  const dotCircleRef = useRef<SVGCircleElement | null>(null);
+  const zoomLabelRef = useRef<HTMLButtonElement | null>(null);
+  const dotPatternZoomRef = useRef<number>(Number.NaN);
   const viewportRef = useRef<CanvasViewport>(viewport);
   const nodesRef = useRef<CanvasImageNode[]>(nodes);
   const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  const batchActionRef = useRef(onBatchAction);
   const spacePressedRef = useRef(false);
   const suppressContextMenuRef = useRef(false);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wheelSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const panStateRef = useRef<{
@@ -95,6 +111,10 @@ export function InfiniteCanvas({
     startY: number;
     origVx: number;
     origVy: number;
+    pendingX: number;
+    pendingY: number;
+    hasPending: boolean;
+    rafId: number | null;
     moved: boolean;
   }>({
     active: false,
@@ -105,6 +125,10 @@ export function InfiniteCanvas({
     startY: 0,
     origVx: 0,
     origVy: 0,
+    pendingX: 0,
+    pendingY: 0,
+    hasPending: false,
+    rafId: null,
     moved: false,
   });
 
@@ -144,24 +168,75 @@ export function InfiniteCanvas({
     moved: false,
   });
 
-  viewportRef.current = viewport;
   nodesRef.current = nodes;
   selectedIdsRef.current = selectedIds;
+  batchActionRef.current = onBatchAction;
+
+  // Imperative GPU-composited viewport update (zero React re-renders during pan/wheel)
+  const applyViewportDom = useCallback((nextVp: CanvasViewport) => {
+    viewportRef.current = nextVp;
+    const world = worldRef.current;
+    if (world) {
+      world.style.transform = `translate3d(${nextVp.x}px, ${nextVp.y}px, 0) scale(${nextVp.zoom})`;
+    }
+    const svg = dotSvgRef.current;
+    if (svg) {
+      const dotGap = Math.max(16, DOT_BASE_GAP * nextVp.zoom);
+      if (dotPatternZoomRef.current !== nextVp.zoom) {
+        dotPatternZoomRef.current = nextVp.zoom;
+        const pad = Math.ceil(dotGap);
+        const radius = Math.max(0.65, Math.min(1.6, 0.9 * nextVp.zoom));
+        const halfGap = dotGap / 2;
+        const pattern = dotPatternRef.current;
+        if (pattern) {
+          pattern.setAttribute('width', String(dotGap));
+          pattern.setAttribute('height', String(dotGap));
+        }
+        const circle = dotCircleRef.current;
+        if (circle) {
+          circle.setAttribute('cx', String(halfGap));
+          circle.setAttribute('cy', String(halfGap));
+          circle.setAttribute('r', String(radius));
+        }
+        svg.style.width = `calc(100% + ${pad}px)`;
+        svg.style.height = `calc(100% + ${pad}px)`;
+      }
+      const modX = wrapTileOffset(nextVp.x, dotGap);
+      const modY = wrapTileOffset(nextVp.y, dotGap);
+      svg.style.transform = `translate3d(${modX}px, ${modY}px, 0)`;
+    }
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${Math.round(nextVp.zoom * 100)}%`;
+    }
+  }, []);
 
   // Sync local state when switching records or receiving new server nodes
   useEffect(() => {
+    dotPatternZoomRef.current = Number.NaN;
+    applyViewportDom(record.viewport);
     setViewport(record.viewport);
     setNodes(record.nodes);
     setFilter(record.canvasFilter ?? 'all');
     setSelectedIds(new Set());
     setBatchSelectMode(false);
     setCompareOpen(false);
-  }, [record.id]);
+  }, [record.id, applyViewportDom]);
 
   useEffect(() => {
     if (!dragNodeRef.current.active) {
       setNodes(record.nodes);
     }
+    const validIds = new Set(record.nodes.map((n) => n.imageId));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
   }, [record.nodes]);
 
   useEffect(() => {
@@ -171,7 +246,12 @@ export function InfiniteCanvas({
   useEffect(() => {
     return () => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      if (wheelSyncTimerRef.current) clearTimeout(wheelSyncTimerRef.current);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+      if (panStateRef.current.rafId !== null) {
+        window.cancelAnimationFrame(panStateRef.current.rafId);
+        panStateRef.current.rafId = null;
+      }
     };
   }, []);
 
@@ -229,6 +309,7 @@ export function InfiniteCanvas({
         y: Math.round(rect.height / 2 - (target.y + h / 2) * z),
         zoom: z,
       };
+      applyViewportDom(nextVp);
       setViewport(nextVp);
       schedulePersist({ viewport: nextVp });
 
@@ -236,7 +317,7 @@ export function InfiniteCanvas({
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
       pulseTimerRef.current = setTimeout(() => setHighlightId(null), 1400);
     },
-    [schedulePersist],
+    [applyViewportDom, schedulePersist],
   );
 
   useEffect(() => {
@@ -244,7 +325,7 @@ export function InfiniteCanvas({
     panToNode(focusImageId);
   }, [focusImageId, focusTrigger, panToNode]);
 
-  // Keyboard helpers aligned with Workspace Canvas: Escape clears selection, Space enables optional left-drag pan
+  // Keyboard helpers aligned with Workspace Canvas: Escape clears selection, Delete/Backspace removes selected nodes, Space enables optional left-drag pan
   useEffect(() => {
     const isEditable = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
@@ -258,6 +339,20 @@ export function InfiniteCanvas({
       } else if (e.key === 'Escape') {
         setSelectedIds(new Set());
         setBatchSelectMode(false);
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        selectedIdsRef.current.size > 0
+      ) {
+        if (canvasRef.current?.querySelector('.dimo-draw-anno-overlay')) return;
+        if (document.querySelector('.dimo-draw-modal-backdrop')) return;
+        e.preventDefault();
+        const ids = Array.from(selectedIdsRef.current);
+        setSelectedIds(new Set());
+        setBatchSelectMode(false);
+        batchActionRef.current('delete', ids);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -292,6 +387,7 @@ export function InfiniteCanvas({
       e.preventDefault();
 
       const current = viewportRef.current;
+      let nextVp: CanvasViewport;
       if (e.ctrlKey || e.metaKey) {
         const rect = el.getBoundingClientRect();
         const mx = e.clientX - rect.left;
@@ -300,28 +396,31 @@ export function InfiniteCanvas({
         const pinchBoost = e.ctrlKey && mac ? 10 : 1;
         const wheelDelta = -e.deltaY * modeScale * pinchBoost;
         const nextZoom = clampZoom(current.zoom * Math.pow(2, wheelDelta));
-        const nextVp: CanvasViewport = {
+        nextVp = {
           x: Math.round(mx - ((mx - current.x) / current.zoom) * nextZoom),
           y: Math.round(my - ((my - current.y) / current.zoom) * nextZoom),
           zoom: nextZoom,
         };
-        setViewport(nextVp);
-        schedulePersist({ viewport: nextVp });
       } else {
         const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
         const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
-        const nextVp: CanvasViewport = {
+        nextVp = {
           ...current,
           x: Math.round(current.x - dx),
           y: Math.round(current.y - dy),
         };
-        setViewport(nextVp);
-        schedulePersist({ viewport: nextVp });
       }
+      applyViewportDom(nextVp);
+      if (wheelSyncTimerRef.current) clearTimeout(wheelSyncTimerRef.current);
+      wheelSyncTimerRef.current = setTimeout(() => {
+        wheelSyncTimerRef.current = null;
+        setViewport(viewportRef.current);
+      }, 140);
+      schedulePersist({ viewport: nextVp });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [schedulePersist]);
+  }, [applyViewportDom, schedulePersist]);
 
   const toggleSelect = (imageId: string) => {
     setSelectedIds((prev) => {
@@ -332,32 +431,117 @@ export function InfiniteCanvas({
     });
   };
 
-  // Window-level right-drag pan completion so dragging outside the canvas always finishes cleanly
+  // Window-level pan tracking (matching Dimo Workspace Canvas `useCanvasRightDragPan`):
+  // Runs imperatively inside rAF with zero React re-renders during drag for instant 60/120fps panning.
   useEffect(() => {
-    const finishRightPan = (e: PointerEvent) => {
+    const flushPendingPan = () => {
       const p = panStateRef.current;
-      if (!p.active || p.button !== 2) return;
-      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      if (!p.hasPending) return;
+      p.hasPending = false;
+      applyViewportDom({
+        ...viewportRef.current,
+        x: p.pendingX,
+        y: p.pendingY,
+      });
+    };
+
+    const endPan = () => {
+      const p = panStateRef.current;
+      if (!p.active) return;
+      if (p.rafId !== null) {
+        window.cancelAnimationFrame(p.rafId);
+        p.rafId = null;
+      }
       const moved = p.moved;
+      const button = p.button;
+      const capturedPointerId = p.captured ? p.pointerId : null;
+      if (moved) {
+        flushPendingPan();
+      }
       p.active = false;
       p.captured = false;
       p.pointerId = null;
+      p.hasPending = false;
+      if (capturedPointerId !== null) {
+        try {
+          if (canvasRef.current?.hasPointerCapture?.(capturedPointerId)) {
+            canvasRef.current.releasePointerCapture(capturedPointerId);
+          }
+        } catch {
+          // Ignore already released
+        }
+      }
+      canvasRef.current?.removeAttribute('data-panning');
       if (moved) {
-        suppressContextMenuRef.current = true;
-        window.setTimeout(() => {
-          suppressContextMenuRef.current = false;
-        }, 120);
-        setIsPanning(false);
+        if (button === 2) {
+          suppressContextMenuRef.current = true;
+          window.setTimeout(() => {
+            suppressContextMenuRef.current = false;
+          }, 120);
+        }
+        setViewport(viewportRef.current);
         schedulePersist({ viewport: viewportRef.current });
       }
     };
-    window.addEventListener('pointerup', finishRightPan, true);
-    window.addEventListener('pointercancel', finishRightPan, true);
-    return () => {
-      window.removeEventListener('pointerup', finishRightPan, true);
-      window.removeEventListener('pointercancel', finishRightPan, true);
+
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const p = panStateRef.current;
+      if (!p.active) return;
+      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      if (p.button === 2 && (e.buttons & 2) === 0) {
+        endPan();
+        return;
+      }
+      const dx = e.clientX - p.startX;
+      const dy = e.clientY - p.startY;
+      if (!p.moved) {
+        if (Math.hypot(dx, dy) <= RIGHT_PAN_SLOP_PX) return;
+        p.moved = true;
+        canvasRef.current?.setAttribute('data-panning', 'true');
+        if (!p.captured && p.pointerId !== null) {
+          p.captured = true;
+          try {
+            canvasRef.current?.setPointerCapture(p.pointerId);
+          } catch {
+            p.captured = false;
+          }
+        }
+        // Apply first movement immediately on the same frame for zero perceived startup lag
+        p.pendingX = Math.round(p.origVx + dx);
+        p.pendingY = Math.round(p.origVy + dy);
+        p.hasPending = true;
+        flushPendingPan();
+        return;
+      }
+      p.pendingX = Math.round(p.origVx + dx);
+      p.pendingY = Math.round(p.origVy + dy);
+      p.hasPending = true;
+      if (p.rafId === null) {
+        p.rafId = window.requestAnimationFrame(() => {
+          p.rafId = null;
+          flushPendingPan();
+        });
+      }
     };
-  }, [schedulePersist]);
+
+    const onWindowPointerUp = (e: PointerEvent) => {
+      const p = panStateRef.current;
+      if (!p.active) return;
+      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      endPan();
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove, true);
+    window.addEventListener('pointerup', onWindowPointerUp, true);
+    window.addEventListener('pointercancel', onWindowPointerUp, true);
+    window.addEventListener('blur', endPan);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove, true);
+      window.removeEventListener('pointerup', onWindowPointerUp, true);
+      window.removeEventListener('pointercancel', onWindowPointerUp, true);
+      window.removeEventListener('blur', endPan);
+    };
+  }, [applyViewportDom, schedulePersist]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -372,6 +556,9 @@ export function InfiniteCanvas({
     // 1. Right-button drag (everywhere on board, matching Dimo Workspace Canvas) or Space + Left-drag -> Pan
     if (e.button === 2 || (e.button === 0 && spacePressedRef.current)) {
       if (e.button === 0) e.preventDefault();
+      if (panStateRef.current.rafId !== null) {
+        window.cancelAnimationFrame(panStateRef.current.rafId);
+      }
       panStateRef.current = {
         active: true,
         button: e.button,
@@ -381,21 +568,28 @@ export function InfiniteCanvas({
         startY: e.clientY,
         origVx: viewportRef.current.x,
         origVy: viewportRef.current.y,
+        pendingX: viewportRef.current.x,
+        pendingY: viewportRef.current.y,
+        hasPending: false,
+        rafId: null,
         moved: false,
       };
       if (e.button === 0) {
-        setIsPanning(true);
+        canvasRef.current?.setAttribute('data-panning', 'true');
         panStateRef.current.captured = true;
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
-          // Ignore capture failures
+          panStateRef.current.captured = false;
         }
       }
       return;
     }
 
     if (e.button !== 0) return;
+
+    // Move focus out of Composer inputs onto the canvas so Delete/Backspace/Escape work immediately
+    canvasRef.current?.focus({ preventScroll: true });
 
     // 2. Left-button on image card -> Drag card (or multi-selected group) / click select
     const nodeEl = target?.closest<HTMLElement>('[data-draw-node-id]');
@@ -445,41 +639,8 @@ export function InfiniteCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    // 1. Panning (right-drag or Space+left-drag)
-    if (panStateRef.current.active) {
-      const p = panStateRef.current;
-      // If right button was released outside window, stop panning cleanly
-      if (p.button === 2 && (e.buttons & 2) === 0) {
-        p.active = false;
-        if (p.moved) {
-          setIsPanning(false);
-          schedulePersist({ viewport: viewportRef.current });
-        }
-        return;
-      }
-      const dx = e.clientX - p.startX;
-      const dy = e.clientY - p.startY;
-      if (!p.moved) {
-        if (Math.hypot(dx, dy) <= RIGHT_PAN_SLOP_PX) return;
-        p.moved = true;
-        setIsPanning(true);
-        if (!p.captured) {
-          p.captured = true;
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // Ignore capture errors
-          }
-        }
-      }
-      e.preventDefault();
-      setViewport((prev) => ({
-        ...prev,
-        x: Math.round(p.origVx + dx),
-        y: Math.round(p.origVy + dy),
-      }));
-      return;
-    }
+    // Panning is handled at window capture level via rAF for zero-latency tracking.
+    if (panStateRef.current.active) return;
 
     // 2. Node dragging (single or multi-selected group)
     if (dragNodeRef.current.active) {
@@ -541,24 +702,6 @@ export function InfiniteCanvas({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (panStateRef.current.active) {
-      const p = panStateRef.current;
-      const moved = p.moved;
-      p.active = false;
-      p.captured = false;
-      p.pointerId = null;
-      if (moved) {
-        if (p.button === 2) {
-          suppressContextMenuRef.current = true;
-          window.setTimeout(() => {
-            suppressContextMenuRef.current = false;
-          }, 120);
-        }
-        setIsPanning(false);
-        schedulePersist({ viewport: viewportRef.current });
-      }
-    }
-
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       dragNodeRef.current.active = false;
@@ -587,6 +730,11 @@ export function InfiniteCanvas({
     e.preventDefault();
     if (suppressContextMenuRef.current) {
       e.stopPropagation();
+      return;
+    }
+    if (selectedIdsRef.current.size > 0) {
+      const selected = Array.from(selectedIdsRef.current);
+      onOpenContextMenu(e, selected[0], { source: 'canvas', selectedIds: selected });
     }
   };
 
@@ -596,6 +744,7 @@ export function InfiniteCanvas({
     const nextZoom = clampZoom(current.zoom + delta);
     if (!el) {
       const nextVp = { ...current, zoom: nextZoom };
+      applyViewportDom(nextVp);
       setViewport(nextVp);
       schedulePersist({ viewport: nextVp });
       return;
@@ -608,12 +757,14 @@ export function InfiniteCanvas({
       y: Math.round(cy - ((cy - current.y) / current.zoom) * nextZoom),
       zoom: nextZoom,
     };
+    applyViewportDom(nextVp);
     setViewport(nextVp);
     schedulePersist({ viewport: nextVp });
   };
 
   const resetZoom = () => {
     const nextVp: CanvasViewport = { ...viewportRef.current, zoom: 1 };
+    applyViewportDom(nextVp);
     setViewport(nextVp);
     schedulePersist({ viewport: nextVp });
   };
@@ -637,18 +788,41 @@ export function InfiniteCanvas({
         y: Math.round((rect.height - bh * zoom) / 2 - minY * zoom),
         zoom,
       };
+      applyViewportDom(nextVp);
       setViewport(nextVp);
       schedulePersist({ viewport: nextVp });
     },
-    [visibleNodes, schedulePersist],
+    [applyViewportDom, visibleNodes, schedulePersist],
   );
 
   const autoArrange = () => {
-    const arranged = nodesRef.current.map((n, idx) => ({
-      ...n,
-      x: (idx % 2) * GRID_COL_STEP,
-      y: Math.floor(idx / 2) * GRID_ROW_STEP,
-    }));
+    const gapX = 20;
+    const gapY = 24;
+    const maxCols = 4;
+    let cursorX = 64;
+    let cursorY = 64;
+    let rowMaxH = 0;
+    let col = 0;
+
+    const arranged = nodesRef.current.map((n) => {
+      const item = galleryById[n.imageId];
+      const w = n.width || NODE_WIDTH;
+      const h =
+        item && item.width > 0 && item.height > 0
+          ? Math.round(w * (item.height / item.width))
+          : n.height || NODE_HEIGHT;
+      if (col >= maxCols) {
+        col = 0;
+        cursorX = 64;
+        cursorY += rowMaxH + gapY;
+        rowMaxH = 0;
+      }
+      const nextNode = { ...n, x: Math.round(cursorX), y: Math.round(cursorY) };
+      cursorX += w + gapX;
+      rowMaxH = Math.max(rowMaxH, h);
+      col += 1;
+      return nextNode;
+    });
     setNodes(arranged);
     schedulePersist({ nodes: arranged }, true);
     fitView(arranged);
@@ -664,17 +838,20 @@ export function InfiniteCanvas({
     setBatchSelectMode(false);
   };
 
-  const dotGap = Math.max(16, 28 * viewport.zoom);
-  const dotRadius = Math.max(0.65, Math.min(1.6, 0.9 * viewport.zoom));
-  const dotOffsetX = ((viewport.x % dotGap) + dotGap) % dotGap;
-  const dotOffsetY = ((viewport.y % dotGap) + dotGap) % dotGap;
+  const liveVp = viewportRef.current;
+  const dotGap = Math.max(16, DOT_BASE_GAP * liveVp.zoom);
+  const dotPad = Math.ceil(dotGap);
+  const dotRadius = Math.max(0.65, Math.min(1.6, 0.9 * liveVp.zoom));
+  const dotModX = wrapTileOffset(liveVp.x, dotGap);
+  const dotModY = wrapTileOffset(liveVp.y, dotGap);
   const selectedList = Array.from(selectedIds);
   const showBatchDock = selectedList.length > 0;
 
   return (
     <section
       ref={canvasRef}
-      className={`dimo-draw-canvas ${isPanning ? 'panning' : ''} ${spacePressed ? 'space-pan' : ''} ${batchSelectMode ? 'batch-mode' : ''}`}
+      tabIndex={-1}
+      className={`dimo-draw-canvas ${spacePressed ? 'space-pan' : ''} ${batchSelectMode ? 'batch-mode' : ''}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -682,47 +859,32 @@ export function InfiniteCanvas({
       onContextMenu={handleCanvasContextMenu}
       aria-label="无限画布"
     >
-      {/* Zoom-synced SVG dot grid matching Dimo Workspace CanvasDotBackground */}
-      <svg className="dimo-draw-canvas-dots" aria-hidden="true">
-        <defs>
-          <pattern
-            id="dimo-draw-dot-pattern"
-            x={dotOffsetX}
-            y={dotOffsetY}
-            width={dotGap}
-            height={dotGap}
-            patternUnits="userSpaceOnUse"
-          >
-            <circle cx={dotGap / 2} cy={dotGap / 2} r={dotRadius} />
-          </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#dimo-draw-dot-pattern)" />
-      </svg>
-
-      {/* Minimal Floating Top-Left HUD Pill (NO CLI tab, NO top bar, NO divider) */}
-      <div className="dimo-draw-hud-tl">
-        <div className="dimo-draw-hud-pill">
-          <span
-            className="dimo-draw-tnum"
-            style={{ fontWeight: 600, color: 'var(--draw-text-strong)' }}
-          >
-            {visibleNodes.length} 张
-          </span>
-          <button
-            type="button"
-            className={`dimo-draw-hud-filter ${filter === 'all' ? 'active' : ''}`}
-            onClick={() => handleFilterChange('all')}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            className={`dimo-draw-hud-filter ${filter === 'starred' ? 'active' : ''}`}
-            onClick={() => handleFilterChange('starred')}
-          >
-            已收藏
-          </button>
-        </div>
+      {/* GPU-composited oversized SVG dot grid matching Dimo Workspace CanvasDotBackground */}
+      <div className="dimo-draw-canvas-dots-wrap" aria-hidden="true">
+        <svg
+          ref={dotSvgRef}
+          className="dimo-draw-canvas-dots"
+          style={{
+            width: `calc(100% + ${dotPad}px)`,
+            height: `calc(100% + ${dotPad}px)`,
+            transform: `translate3d(${dotModX}px, ${dotModY}px, 0)`,
+          }}
+        >
+          <defs>
+            <pattern
+              ref={dotPatternRef}
+              id="dimo-draw-dot-pattern"
+              x="0"
+              y="0"
+              width={dotGap}
+              height={dotGap}
+              patternUnits="userSpaceOnUse"
+            >
+              <circle ref={dotCircleRef} cx={dotGap / 2} cy={dotGap / 2} r={dotRadius} />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#dimo-draw-dot-pattern)" />
+        </svg>
       </div>
 
       {/* Empty Canvas Prompt */}
@@ -741,9 +903,10 @@ export function InfiniteCanvas({
 
       {/* Infinite World Layer */}
       <div
+        ref={worldRef}
         className="dimo-draw-canvas-world"
         style={{
-          transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
+          transform: `translate3d(${liveVp.x}px, ${liveVp.y}px, 0) scale(${liveVp.zoom})`,
         }}
       >
         {visibleNodes.map((node) => {
@@ -772,7 +935,11 @@ export function InfiniteCanvas({
                 e.preventDefault();
                 e.stopPropagation();
                 if (suppressContextMenuRef.current) return;
-                onOpenContextMenu(e, item.id);
+                const targetIds =
+                  selectedIdsRef.current.has(item.id) && selectedIdsRef.current.size > 1
+                    ? Array.from(selectedIdsRef.current)
+                    : [item.id];
+                onOpenContextMenu(e, item.id, { source: 'canvas', selectedIds: targetIds });
               }}
             >
               <div className="dimo-draw-node-media">
@@ -900,12 +1067,13 @@ export function InfiniteCanvas({
               <ZoomOutIcon size={14} />
             </button>
             <button
+              ref={zoomLabelRef}
               type="button"
               className="dimo-draw-dock-btn dimo-draw-tnum"
               title="重置为 100%"
               onClick={resetZoom}
             >
-              {Math.round(viewport.zoom * 100)}%
+              {Math.round(liveVp.zoom * 100)}%
             </button>
             <button
               type="button"
@@ -936,6 +1104,16 @@ export function InfiniteCanvas({
               自动整理
             </button>
             <span className="dimo-draw-dock-sep" />
+            <button
+              type="button"
+              className={`dimo-draw-dock-btn dimo-draw-dock-icon ${filter === 'starred' ? 'active' : ''}`}
+              title={filter === 'starred' ? '当前仅显示已收藏（点击显示全部）' : '仅显示已收藏'}
+              aria-label={filter === 'starred' ? '切换为显示全部图片' : '切换为仅显示已收藏图片'}
+              aria-pressed={filter === 'starred'}
+              onClick={() => handleFilterChange(filter === 'starred' ? 'all' : 'starred')}
+            >
+              <StarIcon size={14} filled={filter === 'starred'} />
+            </button>
             <button
               type="button"
               className={`dimo-draw-dock-btn ${compareOpen ? 'active' : ''}`}
@@ -977,7 +1155,7 @@ export function InfiniteCanvas({
                 handleClearSelection();
               }}
             >
-              装入附件 Drawer 改图
+              改图
             </button>
             <button
               type="button"
@@ -998,6 +1176,19 @@ export function InfiniteCanvas({
               }}
             >
               导出到工作区
+            </button>
+            <span className="dimo-draw-dock-sep" />
+            <button
+              type="button"
+              className="dimo-draw-dock-btn dimo-draw-dock-btn-danger"
+              title="从画布删除所选图片 (Delete / Backspace)"
+              onClick={() => {
+                onBatchAction('delete', selectedList);
+                handleClearSelection();
+              }}
+            >
+              <TrashIcon size={13} />
+              删除
             </button>
             <button
               type="button"

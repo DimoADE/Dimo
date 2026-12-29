@@ -1976,7 +1976,8 @@
   pointer-events: auto;
 }
 
-.collaboration-space-row:not(.is-renaming):hover .collaboration-contact-row-main,
+.collaboration-space-row:not(.is-renaming):hover
+  .collaboration-contact-row-main,
 .collaboration-space-row:not(.is-renaming):has(:focus-visible)
   .collaboration-contact-row-main {
   -webkit-mask-image: linear-gradient(
@@ -5337,8 +5338,7 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   color: var(--text-muted);
 }
 
-.collaboration-inline-rename-actions
-  .collaboration-inline-rename-action:hover,
+.collaboration-inline-rename-actions .collaboration-inline-rename-action:hover,
 .collaboration-inline-rename-actions
   .collaboration-inline-rename-action:focus-visible {
   color: var(--text-strong);

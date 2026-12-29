@@ -221,7 +221,9 @@ pub(super) fn ingest_secret_object_into_params(
         for (k, v) in env_obj {
             if let Some(val_str) = v.as_str() {
                 params.insert(format!("env.{k}"), val_str.to_string());
-                params.entry(k.clone()).or_insert_with(|| val_str.to_string());
+                params
+                    .entry(k.clone())
+                    .or_insert_with(|| val_str.to_string());
             }
         }
     }
@@ -237,7 +239,11 @@ pub(super) fn ingest_secret_object_into_params(
             continue;
         };
         params.insert(k.clone(), val_str.to_string());
-        if let Some(env_key) = k.strip_prefix("env.").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(env_key) = k
+            .strip_prefix("env.")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             params
                 .entry(env_key.to_string())
                 .or_insert_with(|| val_str.to_string());
@@ -254,7 +260,9 @@ pub(super) async fn read_vault_key_checked(
     }
     if let Some(account) = ConnectorAccountDb::get_by_vault_key(&state.pool, vault_key)
         .await
-        .map_err(|err| ForwardError::Transport(format!("failed to read connector account: {err}")))?
+        .map_err(|err| {
+            ForwardError::Transport(format!("failed to read connector account: {err}"))
+        })?
         && account.status != ConnectorAccountStatus::Active
     {
         return Err(ForwardError::AccountUnavailable(format!(
@@ -967,7 +975,10 @@ pub(super) async fn read_bounded_response_text(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-pub(super) fn parse_redacted_jsonrpc_outcome(redacted_body: &str, secret_refs: &[&str]) -> UpstreamOutcome {
+pub(super) fn parse_redacted_jsonrpc_outcome(
+    redacted_body: &str,
+    secret_refs: &[&str],
+) -> UpstreamOutcome {
     match serde_json::from_str::<Value>(redacted_body) {
         Ok(Value::Object(mut obj)) => {
             if let Some(error) = obj.remove("error") {
@@ -1103,4 +1114,3 @@ pub(super) async fn forward_http_jsonrpc(
 
     Ok(parse_redacted_jsonrpc_outcome(&redacted_body, &secret_refs))
 }
-

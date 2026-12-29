@@ -138,7 +138,8 @@ pub async fn resolve_workspace_display_working_dir(
     if container_ref.trim().is_empty() && members.is_empty() {
         return None;
     }
-    let resolved = resolve_absolute_workspace_agent_working_dir(workspace, &container_ref, &members);
+    let resolved =
+        resolve_absolute_workspace_agent_working_dir(workspace, &container_ref, &members);
     (!resolved.trim().is_empty()).then_some(resolved)
 }
 
@@ -164,8 +165,9 @@ impl ConversationSessionService {
         if managed_relation {
             return Err(ConversationServiceError::SessionUnavailable {
                 code: "workspace_switch_not_allowed",
-                message: "Cannot switch workspace from inside a workflow step or delegated child task"
-                    .into(),
+                message:
+                    "Cannot switch workspace from inside a workflow step or delegated child task"
+                        .into(),
             });
         }
         if crate::collaboration::conversation_is_space_session(pool, conversation_id)
@@ -234,8 +236,8 @@ impl ConversationSessionService {
         }
 
         let working_dir = resolve_workspace_display_working_dir(pool, &target_workspace).await;
-        let branch = (!target_workspace.branch.trim().is_empty())
-            .then(|| target_workspace.branch.clone());
+        let branch =
+            (!target_workspace.branch.trim().is_empty()).then(|| target_workspace.branch.clone());
 
         if session.workspace_id == target_workspace.id {
             clear_pending_workspace_switch(conversation_id);
@@ -256,7 +258,10 @@ impl ConversationSessionService {
             ));
         }
 
-        if self.has_active_background_async_tasks(conversation_id).await {
+        if self
+            .has_active_background_async_tasks(conversation_id)
+            .await
+        {
             return Err(ConversationServiceError::Conflict(
                 "Stop background Agent tasks before switching workspace".into(),
             ));
@@ -274,8 +279,8 @@ impl ConversationSessionService {
             .await?
             .unwrap_or(target_workspace);
         let working_dir = resolve_workspace_display_working_dir(pool, &target_workspace).await;
-        let branch = (!target_workspace.branch.trim().is_empty())
-            .then(|| target_workspace.branch.clone());
+        let branch =
+            (!target_workspace.branch.trim().is_empty()).then(|| target_workspace.branch.clone());
 
         let normalized_prompt = continuation_prompt
             .map(|value| value.trim().to_string())
@@ -306,7 +311,12 @@ impl ConversationSessionService {
         }
 
         let switched = self
-            .commit_workspace_switch_now(conversation_id, target_workspace.id, normalized_prompt, true)
+            .commit_workspace_switch_now(
+                conversation_id,
+                target_workspace.id,
+                normalized_prompt,
+                true,
+            )
             .await?;
         Ok(switched)
     }
@@ -420,8 +430,8 @@ impl ConversationSessionService {
         }
 
         let working_dir = resolve_workspace_display_working_dir(pool, &target_workspace).await;
-        let branch = (!target_workspace.branch.trim().is_empty())
-            .then(|| target_workspace.branch.clone());
+        let branch =
+            (!target_workspace.branch.trim().is_empty()).then(|| target_workspace.branch.clone());
 
         if session.workspace_id == target_workspace.id {
             return Ok(WorkspaceSwitchOutcome::Unchanged {
@@ -433,7 +443,10 @@ impl ConversationSessionService {
             });
         }
 
-        if self.has_active_background_async_tasks(conversation_id).await {
+        if self
+            .has_active_background_async_tasks(conversation_id)
+            .await
+        {
             return Err(ConversationServiceError::Conflict(
                 "Stop background Agent tasks before switching workspace".into(),
             ));
@@ -661,10 +674,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ConversationEventPublisher for RecordingPublisher {
-        async fn publish(
-            &self,
-            _record: &db::models::conversation_event::ConversationEventRecord,
-        ) {
+        async fn publish(&self, _record: &db::models::conversation_event::ConversationEventRecord) {
         }
 
         async fn publish_session_workspace_switched(&self, event: SessionWorkspaceSwitched) {
@@ -743,9 +753,11 @@ mod tests {
         WorkspaceRepo::create_many_members(
             &pool,
             root_workspace.id,
-            &[db::models::workspace_repo::CreateWorkspaceRepoMember::simple(
-                repo.id, "main", true,
-            )],
+            &[
+                db::models::workspace_repo::CreateWorkspaceRepoMember::simple(
+                    repo.id, "main", true,
+                ),
+            ],
         )
         .await
         .unwrap();
@@ -775,9 +787,11 @@ mod tests {
         WorkspaceRepo::create_many_members(
             &pool,
             wt_workspace.id,
-            &[db::models::workspace_repo::CreateWorkspaceRepoMember::simple(
-                repo.id, "main", true,
-            )],
+            &[
+                db::models::workspace_repo::CreateWorkspaceRepoMember::simple(
+                    repo.id, "main", true,
+                ),
+            ],
         )
         .await
         .unwrap();
@@ -799,7 +813,10 @@ mod tests {
         .unwrap();
 
         let publisher = Arc::new(RecordingPublisher::default());
-        let runtime = Arc::new(AgentRuntime::new_with_driver(Arc::new(NoopEventSink), false));
+        let runtime = Arc::new(AgentRuntime::new_with_driver(
+            Arc::new(NoopEventSink),
+            false,
+        ));
         let ctx = ConversationContext {
             deployment,
             agent_runtime: runtime,
@@ -842,13 +859,9 @@ mod tests {
         )
         .await
         .unwrap();
-        ConversationRecord::update_active_turn(
-            &fx.pool,
-            fx.conversation_id,
-            Some(active_turn.id),
-        )
-        .await
-        .unwrap();
+        ConversationRecord::update_active_turn(&fx.pool, fx.conversation_id, Some(active_turn.id))
+            .await
+            .unwrap();
 
         let outcome = fx
             .service
@@ -920,8 +933,8 @@ mod tests {
         assert_eq!(queued.len(), 1);
         let payload: ConversationInputPayload =
             serde_json::from_str(&queued[0].payload_json).expect("parse queued input payload");
-        let principal: serde_json::Value = serde_json::from_str(&queued[0].principal_json)
-            .expect("parse queued input principal");
+        let principal: serde_json::Value =
+            serde_json::from_str(&queued[0].principal_json).expect("parse queued input principal");
         assert_eq!(
             principal["origin"].as_str(),
             Some(WORKSPACE_SWITCH_CONTINUATION_ORIGIN)
@@ -949,13 +962,9 @@ mod tests {
         )
         .await
         .unwrap();
-        ConversationRecord::update_active_turn(
-            &fx.pool,
-            fx.conversation_id,
-            Some(active_turn.id),
-        )
-        .await
-        .unwrap();
+        ConversationRecord::update_active_turn(&fx.pool, fx.conversation_id, Some(active_turn.id))
+            .await
+            .unwrap();
 
         let outcome = fx
             .service

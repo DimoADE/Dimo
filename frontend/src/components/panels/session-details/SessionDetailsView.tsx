@@ -294,39 +294,42 @@ export function SessionDetailsView({
       {history}
 
       {showFacts ? (
-      <section className={cn(detailCardClass, 'gap-3')}>
-        <p className="text-base font-semibold leading-snug">
-          {model.title || t('sessionDetails.untitled')}
-        </p>
-        {agentName || statusLabel ? (
-          <p className="flex items-center gap-2 text-sm">
-            <span className="workspace-session-icon" aria-hidden="true">
-              {model.agentId ? (
-                <AgentIcon agent={model.agentId} className="h-4 w-4" />
-              ) : (
-                <Bot className="h-4 w-4 text-muted-foreground" />
-              )}
-              {statusTone ? (
-                <span
-                  className={cn(
-                    'workspace-session-status z-[1]',
-                    `workspace-session-status--${statusTone}`
-                  )}
-                />
-              ) : null}
-            </span>
-            {agentName ? <span>{agentName}</span> : null}
-            {statusLabel ? (
-              <span className="text-muted-foreground">{statusLabel}</span>
-            ) : null}
+        <section className={cn(detailCardClass, 'gap-3')}>
+          <p className="text-base font-semibold leading-snug">
+            {model.title || t('sessionDetails.untitled')}
           </p>
-        ) : null}
-        <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
-          <Fact label={t('sessionDetails.model')} value={model.model} />
-          <Fact label={t('sessionDetails.branch')} value={model.branch} />
-          <Fact label={t('sessionDetails.sessionId')} value={model.sessionId} />
-        </dl>
-      </section>
+          {agentName || statusLabel ? (
+            <p className="flex items-center gap-2 text-sm">
+              <span className="workspace-session-icon" aria-hidden="true">
+                {model.agentId ? (
+                  <AgentIcon agent={model.agentId} className="h-4 w-4" />
+                ) : (
+                  <Bot className="h-4 w-4 text-muted-foreground" />
+                )}
+                {statusTone ? (
+                  <span
+                    className={cn(
+                      'workspace-session-status z-[1]',
+                      `workspace-session-status--${statusTone}`
+                    )}
+                  />
+                ) : null}
+              </span>
+              {agentName ? <span>{agentName}</span> : null}
+              {statusLabel ? (
+                <span className="text-muted-foreground">{statusLabel}</span>
+              ) : null}
+            </p>
+          ) : null}
+          <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
+            <Fact label={t('sessionDetails.model')} value={model.model} />
+            <Fact label={t('sessionDetails.branch')} value={model.branch} />
+            <Fact
+              label={t('sessionDetails.sessionId')}
+              value={model.sessionId}
+            />
+          </dl>
+        </section>
       ) : null}
 
       {planItems.length > 0 ? (

@@ -73,7 +73,9 @@ export function HomeFileEditor({
     ? normalizeRelativePath(relativePath)
     : null;
   const matchingFile =
-    file && normalizedPath && normalizeRelativePath(file.relativePath) === normalizedPath
+    file &&
+    normalizedPath &&
+    normalizeRelativePath(file.relativePath) === normalizedPath
       ? file
       : undefined;
 
@@ -117,11 +119,11 @@ export function HomeFileEditor({
     if (!pending) return;
     pendingSaveRef.current = null;
     lastSavedContentRef.current = pending.content;
-    void Promise.resolve(onSaveRef.current(pending.path, pending.content)).catch(
-      () => {
-        // Error banner is handled by mutation state.
-      }
-    );
+    void Promise.resolve(
+      onSaveRef.current(pending.path, pending.content)
+    ).catch(() => {
+      // Error banner is handled by mutation state.
+    });
   }, [clearPendingTimer]);
 
   // Flush any pending auto-save when switching files or unmounting.
@@ -174,7 +176,9 @@ export function HomeFileEditor({
       ? draftState.text
       : (matchingFile?.content ?? '');
 
-  const language = normalizedPath ? detectEditorLanguage(normalizedPath) : 'text';
+  const language = normalizedPath
+    ? detectEditorLanguage(normalizedPath)
+    : 'text';
   const isMarkdown = language === 'markdown';
 
   const specialMeta = normalizedPath
@@ -288,7 +292,11 @@ export function HomeFileEditor({
   const handleDraftChange = useCallback(
     (nextText: string) => {
       if (!normalizedPath || isReadOnly) return;
-      setDraftState({ path: normalizedPath, text: nextText, initialized: true });
+      setDraftState({
+        path: normalizedPath,
+        text: nextText,
+        initialized: true,
+      });
       setFailedAttempt(null);
     },
     [isReadOnly, normalizedPath]
@@ -584,7 +592,9 @@ export function HomeFileEditor({
         </span>
         <div className="flex items-center gap-3 font-mono tabular-nums">
           <span>{t('homeFiles.editor.linesCount', { count: lineCount })}</span>
-          {matchingFile ? <span>{formatBytes(matchingFile.sizeBytes)}</span> : null}
+          {matchingFile ? (
+            <span>{formatBytes(matchingFile.sizeBytes)}</span>
+          ) : null}
           {matchingFile?.sha256 ? (
             <span title={`SHA-256: ${matchingFile.sha256}`}>
               #{matchingFile.sha256.slice(0, 8)}

@@ -310,7 +310,10 @@ impl DelegationBroker {
     ) -> Option<OwnedMutexGuard<()>> {
         let key = working_dir?.to_string();
         let lock = {
-            let mut locks = self.workspace_write_locks.lock().unwrap_or_else(|e| e.into_inner());
+            let mut locks = self
+                .workspace_write_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             locks.retain(|_, lock| lock.strong_count() > 0);
             match locks.get(&key).and_then(Weak::upgrade) {
                 Some(lock) => lock,
@@ -325,7 +328,10 @@ impl DelegationBroker {
     }
 
     pub fn config_snapshot(&self) -> DelegationConfig {
-        self.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_config(&self, config: DelegationConfig) {
@@ -901,7 +907,6 @@ impl DelegationBroker {
             }
         }
     }
-
 }
 
 mod lifecycle;

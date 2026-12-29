@@ -255,7 +255,11 @@ export function GuidedConnectorSetupCard({
           return;
         }
 
-        if (res.status === 'pending_browser' && res.sessionId && res.authorizeUrl) {
+        if (
+          res.status === 'pending_browser' &&
+          res.sessionId &&
+          res.authorizeUrl
+        ) {
           setPendingSessionId(res.sessionId);
           setPendingAuthUrl(res.authorizeUrl);
           setPendingDeviceCode(null);

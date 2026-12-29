@@ -2477,7 +2477,6 @@ describe('KanbanSessionConversationView', () => {
 
     virtualizedListRenderLogsPanel.enabled = true;
     try {
-
       // First mount visible + running-hidden + 1 hidden slot so we can attach a
       // scroller with scrollTop on hidden-0 while it is still mounted.
       const { rerender } = render(
@@ -2532,13 +2531,9 @@ describe('KanbanSessionConversationView', () => {
 
       // Reveal hidden-0 and trigger its IntersectionObserver -> portal resurrects cleanly.
       rerender(
-        <LruHarness
-          mountedHiddenCount={hiddenCount}
-          revealFirstHidden={true}
-        />
+        <LruHarness mountedHiddenCount={hiddenCount} revealFirstHidden={true} />
       );
-      const slot0Target = screen
-        .getByTestId('hidden-slot-0')
+      const slot0Target = screen.getByTestId('hidden-slot-0')
         .firstElementChild as Element;
       const observerCb = intersectionObservers.get(slot0Target);
       expect(observerCb).toBeDefined();
@@ -2652,7 +2647,9 @@ describe('KanbanSessionConversationView', () => {
 
     const listBefore = screen.getByTestId('virtualized-list');
     const followUpBefore = screen.getByTestId('follow-up-section');
-    const dockBefore = screen.getByTestId('conversation-floating-composer-dock');
+    const dockBefore = screen.getByTestId(
+      'conversation-floating-composer-dock'
+    );
     expect(listBefore).toHaveTextContent(`${workspace.id}:none`);
 
     // First send creates the session and transitions sessionId from undefined -> session-first-send
@@ -2691,8 +2688,6 @@ describe('KanbanSessionConversationView', () => {
     expect(listAfter).toBe(listBefore);
     expect(followUpAfter).toBe(followUpBefore);
     expect(dockAfter).toBe(dockBefore);
-    expect(listAfter).toHaveTextContent(
-      `${workspace.id}:${createdSession.id}`
-    );
+    expect(listAfter).toHaveTextContent(`${workspace.id}:${createdSession.id}`);
   });
 });

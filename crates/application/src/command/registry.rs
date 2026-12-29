@@ -1004,7 +1004,10 @@ where
     }
 }
 
-pub(super) fn with_operation_id(error: crate::ApplicationError, operation_id: OperationId) -> ErrorEnvelope {
+pub(super) fn with_operation_id(
+    error: crate::ApplicationError,
+    operation_id: OperationId,
+) -> ErrorEnvelope {
     let mut envelope = error.into_envelope();
     envelope.operation_id = operation_id;
     envelope
@@ -1024,4 +1027,3 @@ pub(super) fn serialize_result(
         )
     })
 }
-

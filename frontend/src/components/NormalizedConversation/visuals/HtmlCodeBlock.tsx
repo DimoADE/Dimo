@@ -1,9 +1,7 @@
 import { memo, useCallback, useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
 import { CodeBlock } from '../CodeBlock';
-import {
-  extractHtmlDocumentTitle,
-} from '@/lib/conversation-rendering/visuals/splitMessageVisualSegments';
+import { extractHtmlDocumentTitle } from '@/lib/conversation-rendering/visuals/splitMessageVisualSegments';
 import { isCompleteHtmlDocument } from '@/lib/conversation-rendering/visuals/visualShell';
 import { InlineVisualBlock } from './InlineVisualBlock';
 

@@ -848,12 +848,24 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(antigravity_native_auth_mode(None, &runtime), Some("gemini-api-key"));
+        assert_eq!(
+            antigravity_native_auth_mode(None, &runtime),
+            Some("gemini-api-key")
+        );
         runtime.insert("AGY_ADC_AUTH".into(), "true".into());
-        assert_eq!(antigravity_native_auth_mode(None, &runtime), Some("agent-platform"));
+        assert_eq!(
+            antigravity_native_auth_mode(None, &runtime),
+            Some("agent-platform")
+        );
         runtime.insert("AGY_ADC_AUTH".into(), "false".into());
-        runtime.insert("GOOGLE_GEMINI_BASE_URL".into(), "https://gateway.test".into());
-        assert_eq!(antigravity_native_auth_mode(None, &runtime), Some("model_provider"));
+        runtime.insert(
+            "GOOGLE_GEMINI_BASE_URL".into(),
+            "https://gateway.test".into(),
+        );
+        assert_eq!(
+            antigravity_native_auth_mode(None, &runtime),
+            Some("model_provider")
+        );
         apply_antigravity_launch_env(&mut runtime);
         assert!(!runtime.contains_key(AUTH_METHOD_ENV));
         assert_eq!(runtime["GOOGLE_GEMINI_BASE_URL"], "https://gateway.test");
@@ -937,10 +949,8 @@ mod tests {
         assert_eq!(platform.get("GOOGLE_API_KEY").unwrap(), "google");
         assert!(!platform.contains_key("GEMINI_API_KEY"));
 
-        let legacy_provider = HashMap::from([(
-            AUTH_METHOD_ENV.to_string(),
-            "model_provider".to_string(),
-        )]);
+        let legacy_provider =
+            HashMap::from([(AUTH_METHOD_ENV.to_string(), "model_provider".to_string())]);
         assert_eq!(recorded_auth_method(&legacy_provider), None);
     }
 

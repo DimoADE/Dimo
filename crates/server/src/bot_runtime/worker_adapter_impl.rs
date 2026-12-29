@@ -572,9 +572,9 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                     mode_override: None,
                     config_overrides: Vec::new(),
                     principal: json!({
-                "origin": conversations::commit_reminder::BOT_WORKER_ORIGIN,
-                "source": "bot_v2_worker_steer",
-            }),
+                        "origin": conversations::commit_reminder::BOT_WORKER_ORIGIN,
+                        "source": "bot_v2_worker_steer",
+                    }),
                     promoted_input_id: None,
                     promoted_input_expected_revision: None,
                     allow_interrupt_restart: false,

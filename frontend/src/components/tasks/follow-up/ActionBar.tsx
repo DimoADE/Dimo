@@ -50,7 +50,6 @@ interface ActionBarProps {
   promptEnhancementEnabled: boolean;
   isEnhancingPrompt: boolean;
   canEnhancePrompt: boolean;
-  conflictResolutionInstructions: string | null;
   comments?: unknown[];
   hasComments?: boolean;
   sendShortcut?: SendMessageShortcut | null;
@@ -97,7 +96,6 @@ export const ActionBar = memo(function ActionBar({
   promptEnhancementEnabled,
   isEnhancingPrompt,
   canEnhancePrompt,
-  conflictResolutionInstructions,
   comments,
   hasComments,
   sendShortcut,
@@ -240,9 +238,6 @@ export const ActionBar = memo(function ActionBar({
           isSendingFollowUp={isSendingFollowUp}
           canSendFollowUp={canSendFollowUp}
           hasComments={resolvedHasComments}
-          hasConflictResolutionInstructions={Boolean(
-            conflictResolutionInstructions
-          )}
           sendShortcut={sendShortcut}
           onSendFollowUp={onSendFollowUp}
           onClearComments={onClearComments}

@@ -647,9 +647,9 @@ describe('shell nav placement regressions', () => {
     expect(sidebarSide).toBe('right');
     expect(sidebarVisible).toBe(true);
     expect(sidebarWidth).toBeGreaterThanOrEqual(436);
-    expect(
-      sidebarApi.panels.map((panel) => panel.id).sort()
-    ).toEqual([PANEL_IDS.BOTS, PANEL_IDS.FILE_TREE].sort());
+    expect(sidebarApi.panels.map((panel) => panel.id).sort()).toEqual(
+      [PANEL_IDS.BOTS, PANEL_IDS.FILE_TREE].sort()
+    );
     expect(shellSnapshot(stageApi as unknown as DockviewApi)).toEqual([]);
 
     // Moving sidebar back to the left brings all panels back together too.
@@ -657,9 +657,9 @@ describe('shell nav placement regressions', () => {
       getActions()?.toggleWorkspaceSidebarSide();
     });
     expect(sidebarSide).toBe('left');
-    expect(
-      sidebarApi.panels.map((panel) => panel.id).sort()
-    ).toEqual([PANEL_IDS.BOTS, PANEL_IDS.FILE_TREE].sort());
+    expect(sidebarApi.panels.map((panel) => panel.id).sort()).toEqual(
+      [PANEL_IDS.BOTS, PANEL_IDS.FILE_TREE].sort()
+    );
     expect(shellSnapshot(stageApi as unknown as DockviewApi)).toEqual([]);
 
     detachStage();

@@ -86,8 +86,7 @@ function resolveBotImChannelId(channel: BotImChannelView): string {
       channel.config.channelId.trim()) ||
     '';
   return (
-    explicit ||
-    `bot-im:${channel.binding.ownerId}:${channel.binding.bindingId}`
+    explicit || `bot-im:${channel.binding.ownerId}:${channel.binding.bindingId}`
   );
 }
 
@@ -132,8 +131,9 @@ export function BotConnectorsTab({
   const saveAccount = useSaveConnectorAccount();
 
   const [channelDialogOpen, setChannelDialogOpen] = useState(false);
-  const [editingChannel, setEditingChannel] =
-    useState<BotImChannelView | null>(null);
+  const [editingChannel, setEditingChannel] = useState<BotImChannelView | null>(
+    null
+  );
   const [channelDraft, setChannelDraft] = useState<ChannelDraft>(() =>
     emptyChannelDraft()
   );
@@ -216,8 +216,7 @@ export function BotConnectorsTab({
               (typeof result.token === 'string' && result.token.trim()) ||
               '';
             const confirmedBaseUrl =
-              (typeof result.base_url === 'string' &&
-                result.base_url.trim()) ||
+              (typeof result.base_url === 'string' && result.base_url.trim()) ||
               (typeof result.baseUrl === 'string' && result.baseUrl.trim()) ||
               '';
             if (confirmedToken || confirmedBaseUrl) {
@@ -842,7 +841,8 @@ export function BotConnectorsTab({
                           aria-expanded={isPolicyOpen}
                           aria-label={t('connectors.policy.configureImAria', {
                             name: channel.name,
-                            defaultValue: 'Configure access policy for {{name}}',
+                            defaultValue:
+                              'Configure access policy for {{name}}',
                           })}
                           title={t('connectors.whoCanAsk.label')}
                         >
@@ -1044,319 +1044,328 @@ export function BotConnectorsTab({
               data-testid="bot-connectors-mcp-section"
               className="settings-surface flex flex-col gap-3 rounded-lg p-3.5"
             >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <Plug
-                  className="h-3.5 w-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <h4 className="truncate text-xs font-medium text-foreground">
-                  {t('connectors.section.mcp.title')}
-                </h4>
-                {mcpBindings.length > 0 ? (
-                  <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                    {mcpBindings.length}
-                  </span>
-                ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Plug
+                    className="h-3.5 w-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <h4 className="truncate text-xs font-medium text-foreground">
+                    {t('connectors.section.mcp.title')}
+                  </h4>
+                  {mcpBindings.length > 0 ? (
+                    <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                      {mcpBindings.length}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Label
+                    htmlFor="bot-mcp-default-inherit"
+                    className="cursor-pointer text-2xs font-normal text-muted-foreground"
+                  >
+                    {t('connectors.policy.defaultInheritWorkers', {
+                      defaultValue: 'Share new with workers',
+                    })}
+                  </Label>
+                  <Switch
+                    id="bot-mcp-default-inherit"
+                    className="settings-switch scale-75"
+                    checked={defaultNewMcpInheritable}
+                    onCheckedChange={setDefaultNewMcpInheritable}
+                  />
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <Label
-                  htmlFor="bot-mcp-default-inherit"
-                  className="cursor-pointer text-2xs font-normal text-muted-foreground"
+              {mcpBindings.length > 0 ? (
+                <div
+                  className="space-y-1.5"
+                  data-testid="bot-configured-mcp-list"
                 >
-                  {t('connectors.policy.defaultInheritWorkers', {
-                    defaultValue: 'Share new with workers',
-                  })}
-                </Label>
-                <Switch
-                  id="bot-mcp-default-inherit"
-                  className="settings-switch scale-75"
-                  checked={defaultNewMcpInheritable}
-                  onCheckedChange={setDefaultNewMcpInheritable}
-                />
-              </div>
-            </div>
+                  {mcpBindings.map((binding) => {
+                    const cfg =
+                      binding.configJson &&
+                      typeof binding.configJson === 'object' &&
+                      !Array.isArray(binding.configJson)
+                        ? (binding.configJson as Record<string, unknown>)
+                        : {};
+                    const label =
+                      typeof cfg.displayName === 'string' &&
+                      cfg.displayName.trim()
+                        ? cfg.displayName.trim()
+                        : binding.bindingId;
+                    const transport = readMcpTransportLabel(binding.configJson);
+                    const isExpanded =
+                      expandedMcpBindingId === binding.bindingId;
+                    const toolDraft = mcpToolDrafts[binding.bindingId] ?? '';
 
-            {mcpBindings.length > 0 ? (
-              <div
-                className="space-y-1.5"
-                data-testid="bot-configured-mcp-list"
-              >
-                {mcpBindings.map((binding) => {
-                  const cfg =
-                    binding.configJson &&
-                    typeof binding.configJson === 'object' &&
-                    !Array.isArray(binding.configJson)
-                      ? (binding.configJson as Record<string, unknown>)
-                      : {};
-                  const label =
-                    typeof cfg.displayName === 'string' &&
-                    cfg.displayName.trim()
-                      ? cfg.displayName.trim()
-                      : binding.bindingId;
-                  const transport = readMcpTransportLabel(binding.configJson);
-                  const isExpanded = expandedMcpBindingId === binding.bindingId;
-                  const toolDraft = mcpToolDrafts[binding.bindingId] ?? '';
-
-                  return (
-                    <div
-                      key={binding.bindingId}
-                      data-testid={`mcp-binding-row-${binding.bindingId}`}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-control-solid)]"
-                    >
-                      <div className="flex items-center gap-2 px-2.5 py-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedMcpBindingId((prev) =>
-                              prev === binding.bindingId
-                                ? null
-                                : binding.bindingId
-                            )
-                          }
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {label}
-                            </span>
-                            {transport ? (
-                              <span className="settings-status-pill-neutral shrink-0 px-1.5 py-0.5 font-mono text-[10px]">
-                                {transport}
+                    return (
+                      <div
+                        key={binding.bindingId}
+                        data-testid={`mcp-binding-row-${binding.bindingId}`}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-control-solid)]"
+                      >
+                        <div className="flex items-center gap-2 px-2.5 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedMcpBindingId((prev) =>
+                                prev === binding.bindingId
+                                  ? null
+                                  : binding.bindingId
+                              )
+                            }
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {label}
                               </span>
-                            ) : null}
-                            <span className="settings-status-pill-neutral shrink-0 px-1.5 py-0.5 text-[10px] font-medium">
-                              {binding.inheritableByWorkers
-                                ? t('connectors.binding.workersInheritable')
-                                : t('connectors.binding.coordinatorOnly')}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 truncate text-2xs text-muted-foreground">
-                            {binding.allowedTools.length > 0
-                              ? t('connectors.binding.toolsLabel', {
-                                  tools: binding.allowedTools.join(', '),
-                                })
-                              : t('connectors.binding.allToolsAllowed', {
-                                  defaultValue: 'All tools allowed',
-                                })}
-                          </div>
-                        </button>
-
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={cn(
-                            'h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground',
-                            isExpanded &&
-                              'bg-[var(--surface-control-hover)] text-foreground'
-                          )}
-                          onClick={() =>
-                            setExpandedMcpBindingId((prev) =>
-                              prev === binding.bindingId
-                                ? null
-                                : binding.bindingId
-                            )
-                          }
-                          aria-expanded={isExpanded}
-                          aria-label={t('connectors.policy.configureMcpAria', {
-                            id: binding.bindingId,
-                            defaultValue: 'Configure policy for {{id}}',
-                          })}
-                          title={t('connectors.binding.edit')}
-                        >
-                          <SlidersHorizontal
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                        <Switch
-                          className="settings-switch scale-75 shrink-0"
-                          checked={binding.enabled}
-                          onCheckedChange={(checked: boolean) =>
-                            handleToggleEnabled(binding, checked)
-                          }
-                          aria-label={t('connectors.binding.toggleAria', {
-                            id: binding.bindingId,
-                          })}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(binding)}
-                          aria-label={t('connectors.binding.deleteAria', {
-                            id: binding.bindingId,
-                          })}
-                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-destructive"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-
-                      {isExpanded ? (
-                        <div
-                          data-testid={`mcp-policy-panel-${binding.bindingId}`}
-                          className="space-y-3 border-t border-[var(--border-subtle)] px-3 py-2.5"
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="space-y-0.5">
-                              <Label
-                                htmlFor={`mcp-inherit-${binding.bindingId}`}
-                                className="text-xs font-medium text-foreground"
-                              >
-                                {t('connectors.dialog.inheritableLabel')}
-                              </Label>
-                              <p className="text-2xs text-muted-foreground">
-                                {t('connectors.dialog.inheritableHint')}
-                              </p>
+                              {transport ? (
+                                <span className="settings-status-pill-neutral shrink-0 px-1.5 py-0.5 font-mono text-[10px]">
+                                  {transport}
+                                </span>
+                              ) : null}
+                              <span className="settings-status-pill-neutral shrink-0 px-1.5 py-0.5 text-[10px] font-medium">
+                                {binding.inheritableByWorkers
+                                  ? t('connectors.binding.workersInheritable')
+                                  : t('connectors.binding.coordinatorOnly')}
+                              </span>
                             </div>
-                            <Switch
-                              id={`mcp-inherit-${binding.bindingId}`}
-                              className="settings-switch shrink-0"
-                              checked={binding.inheritableByWorkers}
-                              onCheckedChange={(checked: boolean) =>
-                                handleUpdateMcpPolicy(binding, {
-                                  inheritableByWorkers: checked,
-                                })
-                              }
-                            />
-                          </div>
+                            <div className="mt-0.5 truncate text-2xs text-muted-foreground">
+                              {binding.allowedTools.length > 0
+                                ? t('connectors.binding.toolsLabel', {
+                                    tools: binding.allowedTools.join(', '),
+                                  })
+                                : t('connectors.binding.allToolsAllowed', {
+                                    defaultValue: 'All tools allowed',
+                                  })}
+                            </div>
+                          </button>
 
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <Label
-                                htmlFor={`mcp-tools-input-${binding.bindingId}`}
-                                className="text-xs font-medium text-foreground"
-                              >
-                                {t('connectors.dialog.allowedToolsLabel')}
-                              </Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className={cn(
+                              'h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground',
+                              isExpanded &&
+                                'bg-[var(--surface-control-hover)] text-foreground'
+                            )}
+                            onClick={() =>
+                              setExpandedMcpBindingId((prev) =>
+                                prev === binding.bindingId
+                                  ? null
+                                  : binding.bindingId
+                              )
+                            }
+                            aria-expanded={isExpanded}
+                            aria-label={t(
+                              'connectors.policy.configureMcpAria',
+                              {
+                                id: binding.bindingId,
+                                defaultValue: 'Configure policy for {{id}}',
+                              }
+                            )}
+                            title={t('connectors.binding.edit')}
+                          >
+                            <SlidersHorizontal
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                          <Switch
+                            className="settings-switch scale-75 shrink-0"
+                            checked={binding.enabled}
+                            onCheckedChange={(checked: boolean) =>
+                              handleToggleEnabled(binding, checked)
+                            }
+                            aria-label={t('connectors.binding.toggleAria', {
+                              id: binding.bindingId,
+                            })}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(binding)}
+                            aria-label={t('connectors.binding.deleteAria', {
+                              id: binding.bindingId,
+                            })}
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-destructive"
+                          >
+                            <Trash2
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </div>
+
+                        {isExpanded ? (
+                          <div
+                            data-testid={`mcp-policy-panel-${binding.bindingId}`}
+                            className="space-y-3 border-t border-[var(--border-subtle)] px-3 py-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="space-y-0.5">
+                                <Label
+                                  htmlFor={`mcp-inherit-${binding.bindingId}`}
+                                  className="text-xs font-medium text-foreground"
+                                >
+                                  {t('connectors.dialog.inheritableLabel')}
+                                </Label>
+                                <p className="text-2xs text-muted-foreground">
+                                  {t('connectors.dialog.inheritableHint')}
+                                </p>
+                              </div>
+                              <Switch
+                                id={`mcp-inherit-${binding.bindingId}`}
+                                className="settings-switch shrink-0"
+                                checked={binding.inheritableByWorkers}
+                                onCheckedChange={(checked: boolean) =>
+                                  handleUpdateMcpPolicy(binding, {
+                                    inheritableByWorkers: checked,
+                                  })
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <Label
+                                  htmlFor={`mcp-tools-input-${binding.bindingId}`}
+                                  className="text-xs font-medium text-foreground"
+                                >
+                                  {t('connectors.dialog.allowedToolsLabel')}
+                                </Label>
+                                {binding.allowedTools.length > 0 ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-6 px-1.5 text-2xs text-muted-foreground hover:text-foreground"
+                                    onClick={() =>
+                                      handleUpdateMcpPolicy(binding, {
+                                        allowedTools: [],
+                                      })
+                                    }
+                                  >
+                                    {t('connectors.policy.clearTools', {
+                                      defaultValue: 'Allow all',
+                                    })}
+                                  </Button>
+                                ) : null}
+                              </div>
+
                               {binding.allowedTools.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {binding.allowedTools.map((tool) => (
+                                    <span
+                                      key={tool}
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control-hover)] px-2 py-0.5 font-mono text-2xs text-foreground"
+                                    >
+                                      <span>{tool}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemoveMcpTool(binding, tool)
+                                        }
+                                        aria-label={t(
+                                          'connectors.policy.removeToolAria',
+                                          {
+                                            tool,
+                                            defaultValue:
+                                              'Remove tool {{tool}}',
+                                          }
+                                        )}
+                                        className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-destructive"
+                                      >
+                                        <X
+                                          className="h-2.5 w-2.5"
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-2xs text-muted-foreground">
+                                  {t('connectors.policy.allToolsAllowedHint', {
+                                    defaultValue:
+                                      'Empty — all tools from this server are allowed.',
+                                  })}
+                                </p>
+                              )}
+
+                              <form
+                                onSubmit={(event) =>
+                                  handleAddMcpTools(binding, event)
+                                }
+                                className="flex items-center gap-2"
+                              >
+                                <Input
+                                  id={`mcp-tools-input-${binding.bindingId}`}
+                                  value={toolDraft}
+                                  onChange={(event) =>
+                                    setMcpToolDrafts((prev) => ({
+                                      ...prev,
+                                      [binding.bindingId]: event.target.value,
+                                    }))
+                                  }
+                                  placeholder={t(
+                                    'connectors.dialog.allowedToolsPlaceholder'
+                                  )}
+                                  aria-label={t(
+                                    'connectors.policy.addToolInputAria',
+                                    {
+                                      id: binding.bindingId,
+                                      defaultValue:
+                                        'Add allowed tool names for {{id}}',
+                                    }
+                                  )}
+                                  className="h-8 flex-1 font-mono text-xs"
+                                />
                                 <Button
                                   type="button"
-                                  variant="ghost"
+                                  variant="secondary"
                                   size="xs"
-                                  className="h-6 px-1.5 text-2xs text-muted-foreground hover:text-foreground"
-                                  onClick={() =>
-                                    handleUpdateMcpPolicy(binding, {
-                                      allowedTools: [],
-                                    })
+                                  onClick={() => handleAddMcpTools(binding)}
+                                  disabled={
+                                    parseAllowedToolsInput(toolDraft).length ===
+                                    0
                                   }
                                 >
-                                  {t('connectors.policy.clearTools', {
-                                    defaultValue: 'Allow all',
+                                  {t('connectors.policy.addTool', {
+                                    defaultValue: 'Add',
                                   })}
                                 </Button>
-                              ) : null}
+                              </form>
                             </div>
-
-                            {binding.allowedTools.length > 0 ? (
-                              <div className="flex flex-wrap gap-1.5">
-                                {binding.allowedTools.map((tool) => (
-                                  <span
-                                    key={tool}
-                                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control-hover)] px-2 py-0.5 font-mono text-2xs text-foreground"
-                                  >
-                                    <span>{tool}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleRemoveMcpTool(binding, tool)
-                                      }
-                                      aria-label={t(
-                                        'connectors.policy.removeToolAria',
-                                        {
-                                          tool,
-                                          defaultValue: 'Remove tool {{tool}}',
-                                        }
-                                      )}
-                                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-destructive"
-                                    >
-                                      <X
-                                        className="h-2.5 w-2.5"
-                                        aria-hidden="true"
-                                      />
-                                    </button>
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <p className="text-2xs text-muted-foreground">
-                                {t('connectors.policy.allToolsAllowedHint', {
-                                  defaultValue:
-                                    'Empty — all tools from this server are allowed.',
-                                })}
-                              </p>
-                            )}
-
-                            <form
-                              onSubmit={(event) =>
-                                handleAddMcpTools(binding, event)
-                              }
-                              className="flex items-center gap-2"
-                            >
-                              <Input
-                                id={`mcp-tools-input-${binding.bindingId}`}
-                                value={toolDraft}
-                                onChange={(event) =>
-                                  setMcpToolDrafts((prev) => ({
-                                    ...prev,
-                                    [binding.bindingId]: event.target.value,
-                                  }))
-                                }
-                                placeholder={t(
-                                  'connectors.dialog.allowedToolsPlaceholder'
-                                )}
-                                aria-label={t(
-                                  'connectors.policy.addToolInputAria',
-                                  {
-                                    id: binding.bindingId,
-                                    defaultValue:
-                                      'Add allowed tool names for {{id}}',
-                                  }
-                                )}
-                                className="h-8 flex-1 font-mono text-xs"
-                              />
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="xs"
-                                onClick={() => handleAddMcpTools(binding)}
-                                disabled={
-                                  parseAllowedToolsInput(toolDraft).length === 0
-                                }
-                              >
-                                {t('connectors.policy.addTool', {
-                                  defaultValue: 'Add',
-                                })}
-                              </Button>
-                            </form>
                           </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
 
-            <ConnectorMarketplace
-              mode="page"
-              embedded
-              installedServers={botInstalledMcpServers}
-              customAdapter={botMcpAdapter}
-              beforeGroupedSections={
-                ownerKind === 'bot' ? (
-                  <BotQuickConnectSection
-                    mcpBindings={mcpBindings}
-                    launchingProvider={launchingProvider}
-                    error={guidedLaunchError}
-                    onLaunch={(providerId) =>
-                      void handleLaunchGuidedConnector(providerId)
-                    }
-                  />
-                ) : undefined
-              }
-            />
+              <ConnectorMarketplace
+                mode="page"
+                embedded
+                installedServers={botInstalledMcpServers}
+                customAdapter={botMcpAdapter}
+                beforeGroupedSections={
+                  ownerKind === 'bot' ? (
+                    <BotQuickConnectSection
+                      mcpBindings={mcpBindings}
+                      launchingProvider={launchingProvider}
+                      error={guidedLaunchError}
+                      onLaunch={(providerId) =>
+                        void handleLaunchGuidedConnector(providerId)
+                      }
+                    />
+                  ) : undefined
+                }
+              />
             </section>
           ) : null}
         </>

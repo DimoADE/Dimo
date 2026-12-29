@@ -280,8 +280,10 @@ test('worker harness end-to-end: secrets isolation, full record snapshots, galle
   const dataRoot = await makeTempDir('dimo-draw-worker-');
   const exportDir = await makeTempDir('dimo-draw-export-');
   try {
-    const fetchImpl = async (url) => {
+    const capturedRequests = [];
+    const fetchImpl = async (url, init) => {
       assert.match(String(url), /images\/(generations|edits)/);
+      capturedRequests.push({ url: String(url), body: init?.body });
       return makeJsonResponse({
         data: [{ b64_json: ONE_PIXEL_PNG_BASE64, revised_prompt: 'ok' }],
       });
@@ -332,6 +334,23 @@ test('worker harness end-to-end: secrets isolation, full record snapshots, galle
     assert.equal(gen.record.nodes.length, 1);
     assert.equal(gen.newImages[0].kind, 'output');
     assert.equal(gen.newImages[0].provenance.recordId, boot.records[0].id);
+
+    // 3b. Follow-up turn preserves multi-turn conversation context + visual reference continuity, and places new image adjacent to previous node
+    const gen2 = await harness.invoke('draw.generate', {
+      recordId: boot.records[0].id,
+      prompt: '再做一张',
+      params: { profileId: profile.id, modelId: profile.models[0].id, ratio: '16:9', resolution: '2K', count: 1 },
+    });
+    assert.equal(gen2.newImages.length, 1);
+    assert.equal(gen2.record.nodes.length, 2);
+    const [node1, node2] = gen2.record.nodes;
+    assert.equal(node2.y, node1.y, 'Second image should sit on the same row next to the first image');
+    assert.equal(node2.x - (node1.x + node1.width), 20, 'Second image should sit 20px adjacent to the first image');
+    const secondReq = capturedRequests[capturedRequests.length - 1];
+    assert.match(secondReq.url, /images\/edits/, 'Follow-up turn should carry previous visual reference into image edit');
+    const secondPrompt = secondReq.body instanceof FormData ? String(secondReq.body.get('prompt') || '') : '';
+    assert.match(secondPrompt, /暗灰金属桌面主机/, 'Follow-up prompt should preserve prior turn context');
+    assert.match(secondPrompt, /再做一张/, 'Follow-up prompt should include current request');
 
     // 4. Full canvas viewport + node coordinate snapshot persistence
     await harness.invoke('draw.records.saveSnapshot', {

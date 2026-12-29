@@ -548,7 +548,10 @@ pub(super) fn scalar_string(value: Option<&Value>) -> Option<String> {
     }
 }
 
-pub(super) fn parse_field_value(field: &NativeConfigField, value: &str) -> Result<Value, NativeConfigError> {
+pub(super) fn parse_field_value(
+    field: &NativeConfigField,
+    value: &str,
+) -> Result<Value, NativeConfigError> {
     match field.kind {
         NativeConfigFieldKind::Text | NativeConfigFieldKind::Secret => {
             Ok(Value::String(value.to_string()))
@@ -940,4 +943,3 @@ pub(super) fn authentication_status(
         },
     }
 }
-

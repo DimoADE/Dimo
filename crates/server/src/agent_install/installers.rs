@@ -655,7 +655,9 @@ where
     let destination = user_bin_destination(&user_env.user_bin, &component.command, &staged);
     let siblings = BuiltInProfileCatalog::bundled()
         .profile(agent_id)
-        .map(|profile| profile.binary_required_siblings_for_command(&component.command, cfg!(windows)))
+        .map(|profile| {
+            profile.binary_required_siblings_for_command(&component.command, cfg!(windows))
+        })
         .unwrap_or(&[]);
     let install_result =
         install_staged_binary_and_siblings(&staged, &destination, &user_env.user_bin, siblings)

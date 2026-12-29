@@ -325,8 +325,7 @@ impl SparseCheckoutFilter {
                 return true;
             }
             return self.cone_parent_dirs.iter().any(|parent| {
-                !parent.is_empty()
-                    && (repo_rel == parent || Self::is_ancestor_of(repo_rel, parent))
+                !parent.is_empty() && (repo_rel == parent || Self::is_ancestor_of(repo_rel, parent))
             });
         }
         let parent_dir = repo_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -347,7 +346,11 @@ fn repo_root_prefix(repo: &git2::Repository, root: &Path) -> String {
     norm_root
         .strip_prefix(&norm_workdir)
         .ok()
-        .map(|rel| normalize_path(&rel.to_string_lossy()).trim_matches('/').to_string())
+        .map(|rel| {
+            normalize_path(&rel.to_string_lossy())
+                .trim_matches('/')
+                .to_string()
+        })
         .unwrap_or_default()
 }
 

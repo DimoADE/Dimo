@@ -320,10 +320,7 @@ pub async fn dispatch_agent(
                         .and_then(Value::as_str)
                         .map(str::to_string);
                     let installed = resolve_agent_installed(item, lifecycle.as_deref());
-                    let enabled = item
-                        .get("enabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true);
+                    let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                     let auth_status = item
                         .get("authentication")
                         .filter(|v| !v.is_null())
@@ -336,8 +333,14 @@ pub async fn dispatch_agent(
                         .get("runtime_version")
                         .filter(|v| !v.is_null())
                         .or_else(|| item.get("acp_version").filter(|v| !v.is_null()))
-                        .or_else(|| item.pointer("/local_runtime/version").filter(|v| !v.is_null()))
-                        .or_else(|| item.pointer("/localRuntime/version").filter(|v| !v.is_null()))
+                        .or_else(|| {
+                            item.pointer("/local_runtime/version")
+                                .filter(|v| !v.is_null())
+                        })
+                        .or_else(|| {
+                            item.pointer("/localRuntime/version")
+                                .filter(|v| !v.is_null())
+                        })
                         .or_else(|| item.get("version").filter(|v| !v.is_null()))
                         .cloned()
                         .unwrap_or(Value::Null);
@@ -531,10 +534,7 @@ fn catalog_option_entries(catalog: &Value) -> Vec<&Value> {
 }
 
 fn is_model_option(ctrl: &Value) -> bool {
-    let category = ctrl
-        .get("category")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let category = ctrl.get("category").and_then(Value::as_str).unwrap_or("");
     let key = ctrl
         .get("key")
         .or_else(|| ctrl.get("id"))
@@ -544,10 +544,7 @@ fn is_model_option(ctrl: &Value) -> bool {
 }
 
 fn is_reasoning_option(ctrl: &Value) -> bool {
-    let category = ctrl
-        .get("category")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let category = ctrl.get("category").and_then(Value::as_str).unwrap_or("");
     if category.eq_ignore_ascii_case("thought_level") {
         return true;
     }

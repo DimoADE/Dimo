@@ -24,7 +24,9 @@ describe('esmUrlLoader HTTPS loopback & authenticated Electron plugin artifacts'
       )
     ).toBe(true);
     expect(
-      isLoopbackOrLocalEsmUrl('https://[::1]:43210/api/v1/plugin-artifacts/demo/main.js')
+      isLoopbackOrLocalEsmUrl(
+        'https://[::1]:43210/api/v1/plugin-artifacts/demo/main.js'
+      )
     ).toBe(true);
     expect(
       isPluginArtifactEsmUrl(
@@ -37,11 +39,13 @@ describe('esmUrlLoader HTTPS loopback & authenticated Electron plugin artifacts'
       )
     ).toBe(true);
     expect(
-      isPluginArtifactEsmUrl('https://evil.example/api/v1/plugin-artifacts/demo/main.js')
+      isPluginArtifactEsmUrl(
+        'https://evil.example/api/v1/plugin-artifacts/demo/main.js'
+      )
     ).toBe(false);
-    expect(isPluginArtifactEsmUrl('https://127.0.0.1:43210/other/main.js')).toBe(
-      false
-    );
+    expect(
+      isPluginArtifactEsmUrl('https://127.0.0.1:43210/other/main.js')
+    ).toBe(false);
   });
 
   it('loads /api/v1/plugin-artifacts/ via Electron hostRpc.fetchPluginArtifact into a temporary Blob URL without unauthenticated import()', async () => {
@@ -86,7 +90,9 @@ describe('esmUrlLoader HTTPS loopback & authenticated Electron plugin artifacts'
     expect(fetchPluginArtifact).toHaveBeenCalledWith(
       'https://127.0.0.1:43210/api/v1/plugin-artifacts/acme.demo/app/main.js'
     );
-    expect(importedUrls).toEqual(['blob:dimo-app://localhost/plugin-artifact-1']);
+    expect(importedUrls).toEqual([
+      'blob:dimo-app://localhost/plugin-artifact-1',
+    ]);
     expect(registered).toEqual(['blob:dimo-app://localhost/plugin-artifact-1']);
     expect(revoked).toEqual(['blob:dimo-app://localhost/plugin-artifact-1']);
     expect(capturedCode).toContain("'__rewritten__'");

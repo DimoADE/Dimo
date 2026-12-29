@@ -1066,8 +1066,8 @@ async fn failed_and_cancelled_turns_keep_distinct_projected_phases() {
                     text: "do work".into(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             None,
         )
@@ -1289,8 +1289,8 @@ async fn project_open_keeps_the_tail_without_shipping_the_full_row_vec() {
                     text: format!("turn {index}"),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             None,
         )
@@ -1366,8 +1366,8 @@ async fn project_open_and_row_window_read_materialized_rows_without_fold_json() 
                     text: format!("turn {index}"),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             None,
         )
@@ -1752,8 +1752,8 @@ async fn project_open_truncated_window_retains_slot_zero_notices_and_inline_hand
                     text: format!("user-{idx}"),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             None,
         )

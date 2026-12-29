@@ -1,5 +1,6 @@
-use super::{classify_standard_tool_call, classify_subagent_tool_call};
 use serde_json::json;
+
+use super::{classify_standard_tool_call, classify_subagent_tool_call};
 
 #[test]
 fn classifies_claude_agent_codex_collab_antigravity_and_kiro_as_subagent() {
@@ -13,7 +14,10 @@ fn classifies_claude_agent_codex_collab_antigravity_and_kiro_as_subagent() {
     assert_eq!(claude.semantic_kind, "subagent");
     assert_eq!(claude.title, "Inspect auth flow");
     assert_eq!(
-        claude.meta.as_ref().and_then(|m| m["subagent"]["rawToolName"].as_str()),
+        claude
+            .meta
+            .as_ref()
+            .and_then(|m| m["subagent"]["rawToolName"].as_str()),
         Some("Agent")
     );
 
@@ -28,7 +32,10 @@ fn classifies_claude_agent_codex_collab_antigravity_and_kiro_as_subagent() {
     );
     assert_eq!(codex_spawn.semantic_kind, "subagent");
     assert_eq!(
-        codex_spawn.meta.as_ref().and_then(|m| m["subagent"]["subagentType"].as_str()),
+        codex_spawn
+            .meta
+            .as_ref()
+            .and_then(|m| m["subagent"]["subagentType"].as_str()),
         Some("reviewer")
     );
 
@@ -43,11 +50,17 @@ fn classifies_claude_agent_codex_collab_antigravity_and_kiro_as_subagent() {
     assert_eq!(antigravity.semantic_kind, "subagent");
     assert_eq!(antigravity.title, "Codebase Researcher");
     assert_eq!(
-        antigravity.meta.as_ref().and_then(|m| m["subagent"]["subagentType"].as_str()),
+        antigravity
+            .meta
+            .as_ref()
+            .and_then(|m| m["subagent"]["subagentType"].as_str()),
         Some("research")
     );
     assert_eq!(
-        antigravity.meta.as_ref().and_then(|m| m["subagent"]["role"].as_str()),
+        antigravity
+            .meta
+            .as_ref()
+            .and_then(|m| m["subagent"]["role"].as_str()),
         Some("Codebase Researcher")
     );
 
@@ -82,10 +95,8 @@ fn excludes_lifecycle_host_delegation_plain_task_and_nested_child_tools() {
     );
     assert_eq!(codex_wait.semantic_kind, "other");
 
-    let plain_task = classify_standard_tool_call(
-        "Task",
-        &json!({ "title": "Write the weekly report" }),
-    );
+    let plain_task =
+        classify_standard_tool_call("Task", &json!({ "title": "Write the weekly report" }));
     assert_eq!(plain_task.semantic_kind, "other");
 
     let host_delegation = classify_standard_tool_call(

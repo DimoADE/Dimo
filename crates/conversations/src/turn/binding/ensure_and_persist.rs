@@ -314,7 +314,10 @@ impl ConversationSessionService {
         if active_binding_any_agent.as_ref().is_some_and(|binding| {
             binding.resume_allowed
                 && !binding.working_dir.trim().is_empty()
-                && !super::super::continuation::working_dirs_equal(&binding.working_dir, &working_dir)
+                && !super::super::continuation::working_dirs_equal(
+                    &binding.working_dir,
+                    &working_dir,
+                )
         }) && conversation_has_recorded_turns(pool, conversation_id).await?
         {
             // Pending cross-workspace handoff boundary: keep `sessions.active_agent_binding_id`
@@ -632,7 +635,6 @@ impl ConversationSessionService {
             .unwrap_or(container_ref))
     }
 }
-
 
 /// Record the controls chosen while creating a conversation, before that
 /// conversation is shown. Session establishment prefers this binding over the
@@ -1009,8 +1011,11 @@ pub(super) async fn ensure_conversation_binding_for_controls(
         .external_session_id
         .filter(|id| !is_placeholder_acp_session_id(id));
     let restored = acp_session_id.is_some();
-    let continuation_key =
-        super::super::continuation::continuation_key(agent_id.as_str(), "", target_instance.as_deref());
+    let continuation_key = super::super::continuation::continuation_key(
+        agent_id.as_str(),
+        "",
+        target_instance.as_deref(),
+    );
     // A missing binding shows agent mentions. Recording an empty MCP list would
     // look like a session that started before delegation was delivered and hide
     // them (ADR-0065). This row does not decide which servers the process gets.
@@ -1112,4 +1117,3 @@ pub(super) fn merge_config_selection_json(existing_json: &str, incoming_json: &s
     }
     serde_json::Value::Object(merged).to_string()
 }
-

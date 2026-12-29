@@ -399,10 +399,7 @@ impl AgentConnectionRunner {
     }
 
     pub(in crate::manager) fn current_workspace_id(&self) -> uuid::Uuid {
-        *self
-            .workspace_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        *self.workspace_id.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(in crate::manager) async fn current_additional_directories(&self) -> Vec<PathBuf> {

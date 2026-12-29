@@ -925,7 +925,9 @@ export function mapDimoCliToSyntheticDelegation(
   const isWorktreeCreateDelegation =
     domain === 'worktree' &&
     subcommand === 'create' &&
-    Boolean(flagString(flags, 'agent', 'a') && flagString(flags, 'prompt', 'p'));
+    Boolean(
+      flagString(flags, 'agent', 'a') && flagString(flags, 'prompt', 'p')
+    );
 
   if (
     (domain === 'task' && subcommand === 'delegate') ||

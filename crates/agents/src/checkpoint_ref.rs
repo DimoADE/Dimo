@@ -39,18 +39,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
-
 pub use backup::RawWorkspaceBackup;
+use circuit_breaker::compute_workspace_fingerprint;
 pub use circuit_breaker::{
     CIRCUIT_BREAKER_COOLDOWN, CIRCUIT_BREAKER_STRIKE_LIMIT, CheckpointCircuitBreaker,
     DEFAULT_CAPTURE_BUDGET,
 };
-pub use quarantine::MAX_CHECKPOINT_FILE_BYTES;
-
-use circuit_breaker::compute_workspace_fingerprint;
+#[cfg(test)]
+use git_ops::try_rev_parse_head;
 use git_ops::{
     batch_delete_refs, compute_diff_against_tree, list_commit_paths,
     list_worktree_non_ignored_paths, parse_ordinal_from_ref_tail, prune_empty_parent_dirs,
@@ -58,9 +54,11 @@ use git_ops::{
     should_check_retention_prune, try_rev_parse_head_fast, verify_checkpoint_commit,
     verify_commit_oid,
 };
-#[cfg(test)]
-use git_ops::try_rev_parse_head;
+pub use quarantine::MAX_CHECKPOINT_FILE_BYTES;
 use quarantine::{QuarantineDirGuard, collect_excluded_paths, remove_file_force};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/dimo/checkpoints";
 /// Maximum checkpoints retained per conversation session before batch pruning.
@@ -302,9 +300,9 @@ impl CheckpointRef {
             CaptureOutcome::Captured { handle, .. } | CaptureOutcome::Reused { handle, .. } => {
                 Ok(handle)
             }
-            CaptureOutcome::Skipped(CaptureSkipReason::NotAGitRepository) => {
-                Err(CheckpointRefError::NotAGitRepository(worktree.to_path_buf()))
-            }
+            CaptureOutcome::Skipped(CaptureSkipReason::NotAGitRepository) => Err(
+                CheckpointRefError::NotAGitRepository(worktree.to_path_buf()),
+            ),
             CaptureOutcome::Skipped(CaptureSkipReason::Timeout { elapsed_ms, .. }) => {
                 Err(CheckpointRefError::CaptureTimedOut {
                     elapsed_ms,
@@ -404,7 +402,11 @@ impl CheckpointRef {
             Ok(Ok(outcome)) => {
                 breaker.record_success(worktree, now);
                 if options.retention_cap > 0
-                    && should_check_retention_prune(worktree, conversation_id, options.retention_cap)
+                    && should_check_retention_prune(
+                        worktree,
+                        conversation_id,
+                        options.retention_cap,
+                    )
                     && let Err(err) = self
                         .prune(worktree, conversation_id, options.retention_cap)
                         .await
@@ -836,9 +838,10 @@ impl CheckpointRef {
                 return self.restore(worktree, &handle).await;
             }
         }
-        Err(CheckpointRefError::CheckpointNotFound(
-            Self::ref_name(conversation_id, turn_ordinal),
-        ))
+        Err(CheckpointRefError::CheckpointNotFound(Self::ref_name(
+            conversation_id,
+            turn_ordinal,
+        )))
     }
 
     /// Lists all recorded checkpoint handles for `conversation_id` across BOTH the new
@@ -850,7 +853,10 @@ impl CheckpointRef {
         conversation_id: Uuid,
     ) -> Result<Vec<CheckpointRefHandle>, CheckpointRefError> {
         let _ = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
-        let hash_prefix = format!("{CHECKPOINT_REF_PREFIX}/{}/", Self::session_hash(conversation_id));
+        let hash_prefix = format!(
+            "{CHECKPOINT_REF_PREFIX}/{}/",
+            Self::session_hash(conversation_id)
+        );
         let legacy_prefix = format!("{CHECKPOINT_REF_PREFIX}/{conversation_id}/");
         let out = run_git(
             worktree,
@@ -920,10 +926,7 @@ impl CheckpointRef {
             return Ok(0);
         }
 
-        let kept_ordinals: HashSet<i32> = distinct_ordinals
-            .into_iter()
-            .take(keep_recent)
-            .collect();
+        let kept_ordinals: HashSet<i32> = distinct_ordinals.into_iter().take(keep_recent).collect();
 
         let to_delete: Vec<String> = handles
             .into_iter()
@@ -1032,7 +1035,14 @@ async fn capture_inner(
     for spec in &exclude_specs {
         add_args.push(spec.as_str());
     }
-    run_git(worktree, Some(idx), &add_args, &q_env, options.capture_budget).await?;
+    run_git(
+        worktree,
+        Some(idx),
+        &add_args,
+        &q_env,
+        options.capture_budget,
+    )
+    .await?;
 
     let tree_out = run_git(
         worktree,

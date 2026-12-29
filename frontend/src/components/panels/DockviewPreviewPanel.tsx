@@ -1429,4 +1429,3 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
 }
 
 export default DockviewPreviewPanel;
-

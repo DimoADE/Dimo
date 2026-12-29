@@ -370,9 +370,7 @@ pub fn resolve_payload(raw: &str, flag_name: &str) -> Result<String, CliError> {
 pub fn resolve_json_payload(raw: &str, flag_name: &str) -> Result<Value, CliError> {
     let text = resolve_payload(raw, flag_name)?;
     serde_json::from_str(&text).map_err(|err| {
-        CliError::invalid_args(format!(
-            "Invalid JSON payload for `--{flag_name}`: {err}"
-        ))
+        CliError::invalid_args(format!("Invalid JSON payload for `--{flag_name}`: {err}"))
     })
 }
 
@@ -385,9 +383,7 @@ pub fn resolve_spec_file(raw: &str, flag_name: &str) -> Result<Value, CliError> 
     }
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         return serde_json::from_str(trimmed).map_err(|err| {
-            CliError::invalid_args(format!(
-                "Invalid inline JSON for `--{flag_name}`: {err}"
-            ))
+            CliError::invalid_args(format!("Invalid inline JSON for `--{flag_name}`: {err}"))
         });
     }
     let text = fs::read_to_string(trimmed).map_err(|err| {

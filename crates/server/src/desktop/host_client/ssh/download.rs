@@ -1,8 +1,6 @@
 use std::{path::Path, time::Duration};
 
-use agents::managed_toolchain::{
-    MANAGED_NODE_VERSION, ManagedNodeArtifact, managed_node_artifact,
-};
+use agents::managed_toolchain::{MANAGED_NODE_VERSION, ManagedNodeArtifact, managed_node_artifact};
 use futures::StreamExt;
 use regex::Regex;
 use sha2::{Digest, Sha256};

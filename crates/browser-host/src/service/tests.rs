@@ -1024,11 +1024,7 @@ async fn reset_local_data_closes_live_tabs_and_resets_native_runtime() {
         ) -> Result<(), BrowserHostError> {
             Ok(())
         }
-        async fn eval(
-            &self,
-            _tab_id: &str,
-            _expression: &str,
-        ) -> Result<String, BrowserHostError> {
+        async fn eval(&self, _tab_id: &str, _expression: &str) -> Result<String, BrowserHostError> {
             Ok("{}".into())
         }
         async fn current_url(&self, _tab_id: &str) -> Result<String, BrowserHostError> {
@@ -1049,11 +1045,7 @@ async fn reset_local_data_closes_live_tabs_and_resets_native_runtime() {
         async fn open_devtools(&self, _tab_id: &str) -> Result<(), BrowserHostError> {
             Ok(())
         }
-        async fn set_device(
-            &self,
-            _tab_id: &str,
-            _device: &str,
-        ) -> Result<(), BrowserHostError> {
+        async fn set_device(&self, _tab_id: &str, _device: &str) -> Result<(), BrowserHostError> {
             Ok(())
         }
         async fn inject(&self, _tab_id: &str, _script: &str) -> Result<(), BrowserHostError> {
@@ -1126,11 +1118,7 @@ async fn surface_set_serializes_with_close_and_rejects_stale_seq() {
                 .push(format!("bounds:{}", bounds.visible));
             Ok(())
         }
-        async fn eval(
-            &self,
-            _tab_id: &str,
-            _expression: &str,
-        ) -> Result<String, BrowserHostError> {
+        async fn eval(&self, _tab_id: &str, _expression: &str) -> Result<String, BrowserHostError> {
             Ok("{}".into())
         }
         async fn current_url(&self, _tab_id: &str) -> Result<String, BrowserHostError> {
@@ -1151,11 +1139,7 @@ async fn surface_set_serializes_with_close_and_rejects_stale_seq() {
         async fn open_devtools(&self, _tab_id: &str) -> Result<(), BrowserHostError> {
             Ok(())
         }
-        async fn set_device(
-            &self,
-            _tab_id: &str,
-            _device: &str,
-        ) -> Result<(), BrowserHostError> {
+        async fn set_device(&self, _tab_id: &str, _device: &str) -> Result<(), BrowserHostError> {
             Ok(())
         }
         async fn inject(&self, _tab_id: &str, _script: &str) -> Result<(), BrowserHostError> {
@@ -1481,9 +1465,15 @@ async fn screenshot_writes_file_when_out_path_provided() {
     assert_eq!(res["width"], 4);
     assert_eq!(res["height"], 3);
     assert_eq!(res["url"], "https://example.test/");
-    assert!(res.get("data").is_none(), "must not dump base64 data to response");
+    assert!(
+        res.get("data").is_none(),
+        "must not dump base64 data to response"
+    );
 
     let written = std::fs::read(&out_file).expect("written screenshot file");
     assert_eq!(res["bytes"].as_u64(), Some(written.len() as u64));
-    assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"), "file must be valid PNG");
+    assert!(
+        written.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "file must be valid PNG"
+    );
 }

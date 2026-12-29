@@ -906,10 +906,9 @@ impl MuseServer {
     }
 }
 
-
 mod driver;
-pub use driver::{MuseNativeDriver, resolve_muse_binary};
 use driver::*;
+pub use driver::{MuseNativeDriver, resolve_muse_binary};
 
 #[cfg(test)]
 mod stdio_pipe_tests;

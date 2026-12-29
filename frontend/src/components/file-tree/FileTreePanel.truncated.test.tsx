@@ -197,7 +197,9 @@ describe('FileTreePanel lazy directory loading', () => {
     const newFileButtons = screen.getAllByRole('button', { name: '新建文件' });
     fireEvent.pointerDown(newFileButtons[newFileButtons.length - 1]);
 
-    expect(screen.getByPlaceholderText('untitled')).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText('输入文件名，如 Button.tsx')
+    ).toBeInTheDocument();
   });
 
   it.each([
@@ -251,7 +253,7 @@ describe('FileTreePanel lazy directory loading', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.mouseEnter(screen.getByRole('button', { name: '新建' }));
     fireEvent.click(screen.getByRole('button', { name: '新建文件' }));
-    const input = screen.getByPlaceholderText('untitled');
+    const input = screen.getByPlaceholderText('输入文件名，如 Button.tsx');
     fireEvent.change(input, { target: { value: 'broken.ts' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 

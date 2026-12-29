@@ -348,8 +348,7 @@ export async function handshakeWebE2ee(
     response.headers.get(HEADER_E2EE_VERSION)?.trim().toLowerCase() ?? '';
   const serverSigHeader =
     response.headers.get(HEADER_E2EE_SERVER_SIG)?.trim() ?? '';
-  const isV2 =
-    versionHeader === E2EE_V2_VERSION || Boolean(serverSigHeader);
+  const isV2 = versionHeader === E2EE_V2_VERSION || Boolean(serverSigHeader);
 
   let version: 'v1' | 'v2' = 'v1';
   let verifiedHostId: string | undefined;

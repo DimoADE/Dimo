@@ -16,7 +16,8 @@ const SKIP_URL_RE = /^(?:https?:|data:|blob:|mailto:|tel:|javascript:|#|\/\/)/i;
 const IMG_ATTR_RE =
   /(<(?:img|image|source)\b[^>]*?\b(?:src|href|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi;
 const CSS_URL_RE = /(url\(\s*)(["']?)([^"')]+)\2(\s*\))/gi;
-const ANCHOR_HREF_RE = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+const ANCHOR_HREF_RE =
+  /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 
 const BROKEN_IMAGE_PLACEHOLDER_SVG =
   'data:image/svg+xml,' +

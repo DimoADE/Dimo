@@ -771,8 +771,10 @@ Start-Sleep -Seconds 60
             ))
         })
         .expect_err("exhausted ERROR_BAD_LENGTH must terminate with error");
-        assert_eq!(exhausted.raw_os_error(), Some(super::WIN32_ERROR_BAD_LENGTH));
+        assert_eq!(
+            exhausted.raw_os_error(),
+            Some(super::WIN32_ERROR_BAD_LENGTH)
+        );
         assert_eq!(exhausted_calls, 3);
     }
 }
-

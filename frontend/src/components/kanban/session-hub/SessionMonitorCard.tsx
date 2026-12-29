@@ -37,7 +37,7 @@ interface SessionMonitorCardProps {
   slotIndex?: number | null;
   canUseRightPanelForSessions?: boolean;
   onMoveToExecution?: (session: KanbanProjectSessionRecord) => void;
-  onZoom?: (session: KanbanProjectSessionRecord) => void;
+  onCollapse?: (session: KanbanProjectSessionRecord) => void;
   onClose: (session: KanbanProjectSessionRecord) => void;
   onHeaderContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
 }
@@ -49,7 +49,7 @@ export const SessionMonitorCard = memo(function SessionMonitorCard({
   slotIndex,
   canUseRightPanelForSessions = false,
   onMoveToExecution,
-  onZoom,
+  onCollapse,
   onClose,
   onHeaderContextMenu,
 }: SessionMonitorCardProps) {
@@ -97,14 +97,14 @@ export const SessionMonitorCard = memo(function SessionMonitorCard({
     !isCanvas && !session.isErrored
       ? sessionSlotHue(typeof slotIndex === 'number' ? slotIndex : 0)
       : null;
-  const primaryAction = isCanvas ? onZoom : onMoveToExecution;
+  const primaryAction = isCanvas ? onCollapse : onMoveToExecution;
   const primaryLabel = isCanvas
-    ? t('hubCanvas.resetCardSize')
+    ? t('hubCanvas.collapseCard')
     : canUseRightPanelForSessions
       ? t('hubMonitor.moveToExecutionArea')
       : t('hubMonitor.openInExecutionArea');
   const closeLabel = isCanvas
-    ? t('hubCanvas.collapseCard')
+    ? t('hubCanvas.removeCard')
     : t('hubMonitor.cancelMonitor');
 
   return (
@@ -165,7 +165,7 @@ export const SessionMonitorCard = memo(function SessionMonitorCard({
         onDoubleClick={(event) => {
           if (!isCanvas) return;
           event.stopPropagation();
-          onClose(session);
+          (onCollapse ?? onClose)(session);
         }}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">

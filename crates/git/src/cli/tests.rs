@@ -310,8 +310,11 @@ fn eight_concurrent_git_mutations_produce_zero_index_lock_failures() {
 
     // Pre-create 8 distinct files to stage concurrently on the same repository.
     for i in 0..8 {
-        fs::write(repo_path.join(format!("worker_{i}.txt")), format!("content {i}\n"))
-            .expect("write worker file");
+        fs::write(
+            repo_path.join(format!("worker_{i}.txt")),
+            format!("content {i}\n"),
+        )
+        .expect("write worker file");
     }
 
     let results: Vec<Result<(), GitCliError>> = thread::scope(|scope| {

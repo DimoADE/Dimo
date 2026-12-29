@@ -49,7 +49,10 @@ export const usePluginConfirmStore = create<PluginConfirmState>((set, get) => ({
 
   removePending: (requestId) =>
     set((state) => {
-      if (!(requestId in state.pendingById) && !(requestId in state.resolvingById)) {
+      if (
+        !(requestId in state.pendingById) &&
+        !(requestId in state.resolvingById)
+      ) {
         return state;
       }
       const nextPending = { ...state.pendingById };
@@ -108,11 +111,9 @@ export const usePluginConfirmStore = create<PluginConfirmState>((set, get) => ({
   resolveConfirm: async (transport, requestId, approved, choice) => {
     get().setResolving(requestId, true);
     try {
-      const accepted = await createPluginControlApi(transport).resolveUserConfirm(
-        requestId,
-        approved,
-        choice ?? null
-      );
+      const accepted = await createPluginControlApi(
+        transport
+      ).resolveUserConfirm(requestId, approved, choice ?? null);
       get().removePending(requestId);
       return accepted;
     } catch (error) {

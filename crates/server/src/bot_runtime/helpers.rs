@@ -1090,9 +1090,8 @@ mod locale_tests {
             Some("zh-CN"),
         );
         assert!(
-            zh_prompt.contains(
-                "Language preference: 默认使用简体中文回复，除非用户使用其他语言提问。"
-            ),
+            zh_prompt
+                .contains("Language preference: 默认使用简体中文回复，除非用户使用其他语言提问。"),
             "unexpected zh group prompt: {zh_prompt}"
         );
 

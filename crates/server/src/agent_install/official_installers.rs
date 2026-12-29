@@ -88,7 +88,9 @@ pub(super) async fn install_muse_in_staging(
         })
 }
 
-pub(super) async fn resolve_installed_muse_binary(user_env: &UserEnvironmentLayout) -> Option<PathBuf> {
+pub(super) async fn resolve_installed_muse_binary(
+    user_env: &UserEnvironmentLayout,
+) -> Option<PathBuf> {
     let _ = utils::shell::refresh_process_path_after_install().await;
     let mut candidates = Vec::new();
     if cfg!(windows) {
@@ -409,7 +411,11 @@ pub(in super::super) async fn install_kiro_unix_installer(
         .ok_or_else(|| anyhow::anyhow!("Kiro installer finished but `kiro-cli` was not found"))
 }
 
-pub(in super::super) fn user_bin_destination(user_bin: &Path, command: &str, staged: &Path) -> PathBuf {
+pub(in super::super) fn user_bin_destination(
+    user_bin: &Path,
+    command: &str,
+    staged: &Path,
+) -> PathBuf {
     let name = Path::new(command)
         .file_name()
         .and_then(|name| name.to_str())
@@ -535,7 +541,10 @@ pub(in super::super) fn extract_tar(bytes: &[u8], destination: &Path) -> anyhow:
     Ok(())
 }
 
-pub(in super::super) fn find_staged_executable(root: &Path, command: &str) -> anyhow::Result<PathBuf> {
+pub(in super::super) fn find_staged_executable(
+    root: &Path,
+    command: &str,
+) -> anyhow::Result<PathBuf> {
     let relative = PathBuf::from(command);
     let direct = root.join(&relative);
     if direct.is_file() {
@@ -749,7 +758,10 @@ pub(in super::super) async fn persist_lock(
     Ok(())
 }
 
-pub(in super::super) async fn probe_version(executable: &Path, version_args: &[&str]) -> Option<String> {
+pub(in super::super) async fn probe_version(
+    executable: &Path,
+    version_args: &[&str],
+) -> Option<String> {
     probe_version_with_path(executable, version_args, None).await
 }
 
@@ -848,4 +860,3 @@ where
         .unwrap_or_else(|| format!("exit status {}", output.status));
     anyhow::bail!("{label} failed: {detail}")
 }
-

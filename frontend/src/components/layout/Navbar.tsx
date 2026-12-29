@@ -193,7 +193,10 @@ export function Navbar() {
                     asChild
                     className="h-8 gap-1.5 px-2.5 text-xs font-medium"
                   >
-                    <Link to={item.to} aria-current={isActive ? 'page' : undefined}>
+                    <Link
+                      to={item.to}
+                      aria-current={isActive ? 'page' : undefined}
+                    >
                       <NavIcon className="h-3.5 w-3.5" />
                       <span>{t(item.labelKey)}</span>
                     </Link>

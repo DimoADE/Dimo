@@ -105,8 +105,7 @@ pub(crate) async fn write_member_session_config(
     .fetch_optional(pool)
     .await
     .map_err(db)?;
-    let (member_name, member_role_id) =
-        member_row.unwrap_or_else(|| ("成员".to_string(), None));
+    let (member_name, member_role_id) = member_row.unwrap_or_else(|| ("成员".to_string(), None));
     let prompt_trimmed = non_empty(&config.persona_prompt);
 
     let direct_tid = identity::direct_thread_id(member_id);
@@ -1127,7 +1126,10 @@ mod tests {
         let (_, config_json) = session_controls_of(&pool, seat_cid).await;
         let parsed: Value =
             serde_json::from_str(config_json.as_deref().unwrap_or("{}")).expect("json");
-        assert_eq!(parsed.get("model"), Some(&json!("stale-provider/old-model")));
+        assert_eq!(
+            parsed.get("model"),
+            Some(&json!("stale-provider/old-model"))
+        );
         assert_eq!(parsed.get("reasoning_effort"), Some(&json!("high")));
         let session_model: Option<String> =
             sqlx::query_scalar("SELECT model FROM sessions WHERE id = ?")

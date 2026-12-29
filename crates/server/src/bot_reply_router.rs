@@ -137,7 +137,10 @@ pub async fn dispatch_queued_turn(
     };
 
     result.map_err(|err| {
-        if matches!(err, bots::BotError::NotFound(_) | bots::BotError::InvalidInput(_)) {
+        if matches!(
+            err,
+            bots::BotError::NotFound(_) | bots::BotError::InvalidInput(_)
+        ) {
             BotTurnDispatchError::non_retryable(err.to_string())
         } else {
             BotTurnDispatchError::retryable(err.to_string())
@@ -313,10 +316,7 @@ pub async fn list_group_interactive_cards(
     for bot_id in &member_bot_ids {
         if let Ok(offers) = runtime.list_connector_offers(bot_id).await {
             for offer in offers {
-                let belongs_to_group = offer
-                    .origin
-                    .as_ref()
-                    .and_then(|o| o.effective_group_id())
+                let belongs_to_group = offer.origin.as_ref().and_then(|o| o.effective_group_id())
                     == Some(detail.group.id.as_str());
                 if !belongs_to_group {
                     continue;
@@ -340,10 +340,7 @@ pub async fn list_group_interactive_cards(
         if let Ok(snapshot) = runtime.google_setup_get(bot_id).await
             && let Some(ref run) = snapshot.run
             && run.state != GoogleSetupRunState::Cancelled
-            && run
-                .origin
-                .as_ref()
-                .and_then(|o| o.effective_group_id())
+            && run.origin.as_ref().and_then(|o| o.effective_group_id())
                 == Some(detail.group.id.as_str())
         {
             google_setup_snapshots.push(snapshot);
@@ -431,8 +428,7 @@ mod tests {
             .await
             .expect("create group");
 
-        let group_origin =
-            BotInteractionOrigin::group_chat(&bot.id, &group.group.id, None, None);
+        let group_origin = BotInteractionOrigin::group_chat(&bot.id, &group.group.id, None, None);
         let group_claims =
             BotMcpCallerClaims::coordinator(&bot.id).with_origin(group_origin.clone());
 
@@ -488,10 +484,7 @@ mod tests {
         )
         .await
         .expect("google_setup_control start from group");
-        assert_eq!(
-            setup_res["snapshot"]["run"]["origin"]["kind"],
-            "group_chat"
-        );
+        assert_eq!(setup_res["snapshot"]["run"]["origin"]["kind"], "group_chat");
         assert_eq!(
             setup_res["snapshot"]["run"]["origin"]["groupId"],
             group.group.id
@@ -638,8 +631,7 @@ mod tests {
         assert_eq!(group_messages[0].dispatched_turns.len(), 1);
         assert_eq!(group_messages[0].dispatched_turns[0].bot_id, bot.id);
         assert_ne!(
-            group_messages[0].dispatched_turns[0].conversation_id,
-            dm_ensured.conversation_id,
+            group_messages[0].dispatched_turns[0].conversation_id, dm_ensured.conversation_id,
             "group NeedsYou wake must never target DM conversation"
         );
 

@@ -467,8 +467,7 @@ impl ServerApplicationDomains {
             None => match session.agent_id.as_ref() {
                 Some(agent_id) => {
                     crate::bot_runtime::resolve_known_highest_permission_mode_for_agent(
-                        &self.pool,
-                        agent_id,
+                        &self.pool, agent_id,
                     )
                     .await
                 }

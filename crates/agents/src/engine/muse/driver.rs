@@ -41,19 +41,20 @@ pub(super) async fn run_incoming_loop(
                 method: method_name,
                 ..
             } => {
-                let reply =
-                    if method_name == "approval/request" || method_name == "userInput/request" {
-                        json!({ "jsonrpc": "2.0", "id": id_val, "result": {} })
-                    } else {
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": id_val,
-                            "error": {
-                                "code": -32601,
-                                "message": format!("Unsupported Muse server request `{method_name}`"),
-                            }
-                        })
-                    };
+                let reply = if method_name == "approval/request"
+                    || method_name == "userInput/request"
+                {
+                    json!({ "jsonrpc": "2.0", "id": id_val, "result": {} })
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id_val,
+                        "error": {
+                            "code": -32601,
+                            "message": format!("Unsupported Muse server request `{method_name}`"),
+                        }
+                    })
+                };
                 if transport.try_send_raw(&reply).is_err() {
                     tokio::task::yield_now().await;
                     if transport.try_send_raw(&reply).is_err() {
@@ -612,4 +613,3 @@ impl NativeEngineDriver for MuseNativeDriver {
         Ok(())
     }
 }
-

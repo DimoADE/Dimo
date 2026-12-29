@@ -8,10 +8,7 @@ import {
   pluginSurfaceId,
   shouldOpenContributedPanel,
 } from '@/lib/hostSurfaceIds';
-import {
-  GLOBAL_PROJECT_SCOPE,
-  getProjectScopeKey,
-} from '@/lib/projectScope';
+import { GLOBAL_PROJECT_SCOPE, getProjectScopeKey } from '@/lib/projectScope';
 import { getWorkspaceStageStyle } from '@/lib/workspaceStageStyle';
 import { useBackendTransport } from '@/lib/transport';
 import { useOptionalProject } from '@/contexts/ProjectContext';
@@ -109,7 +106,9 @@ export function usePluginPanelActions(core: DockviewCore) {
           component: 'plugin-panel',
           title: options.title,
           params,
-          ...(options.parentNodeId ? { parentNodeId: options.parentNodeId } : {}),
+          ...(options.parentNodeId
+            ? { parentNodeId: options.parentNodeId }
+            : {}),
         });
         return;
       }

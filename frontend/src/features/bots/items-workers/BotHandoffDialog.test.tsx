@@ -43,10 +43,7 @@ const BOTS: BotRecord[] = [
   } as BotRecord,
 ];
 
-function renderDialog(
-  ui: React.ReactElement,
-  call: BackendTransport['call']
-) {
+function renderDialog(ui: React.ReactElement, call: BackendTransport['call']) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -75,7 +72,11 @@ describe('BotHandoffDialog', () => {
       if (command === 'bot_v2.list') return BOTS;
       if (command === 'bot_v2.session_hand_to_bot') {
         return {
-          worker: { id: 'wrk-1', botId: 'bot-beta', status: 'waiting_for_input' },
+          worker: {
+            id: 'wrk-1',
+            botId: 'bot-beta',
+            status: 'waiting_for_input',
+          },
           item: { id: 'itm-1', botId: 'bot-beta' },
           conversationId: 'conv-123',
           targetBotId: 'bot-beta',
@@ -99,9 +100,15 @@ describe('BotHandoffDialog', () => {
     );
 
     // Archived bots are filtered out; active bots are selectable
-    expect(await screen.findByTestId('bot-handoff-option-bot-alpha')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-handoff-option-bot-beta')).toBeInTheDocument();
-    expect(screen.queryByTestId('bot-handoff-option-bot-archived')).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId('bot-handoff-option-bot-alpha')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-handoff-option-bot-beta')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-handoff-option-bot-archived')
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('bot-handoff-option-bot-beta'));
     fireEvent.change(screen.getByTestId('bot-handoff-note-input'), {
@@ -148,8 +155,12 @@ describe('BotHandoffDialog', () => {
       call
     );
 
-    expect(await screen.findByTestId('bot-handoff-option-bot-beta')).toBeInTheDocument();
-    expect(screen.queryByTestId('bot-handoff-option-bot-alpha')).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId('bot-handoff-option-bot-beta')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-handoff-option-bot-alpha')
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('bot-handoff-option-bot-beta'));
     fireEvent.click(screen.getByTestId('bot-handoff-confirm'));

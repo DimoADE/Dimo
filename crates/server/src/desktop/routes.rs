@@ -37,9 +37,7 @@ const REMOTE_HOST_EVENT_CHANNEL: &str = "dimo://remote-host-event";
 const REMOTE_SUBSCRIPTION_EVENT_CHANNEL: &str = "dimo://remote-subscription-event";
 
 pub fn desktop_router(state: DesktopRuntimeState) -> Router {
-    state
-        .remote_desktop
-        .attach_event_bus(state.events.clone());
+    state.remote_desktop.attach_event_bus(state.events.clone());
     Router::new()
         .route("/health", get(desktop_health))
         .route("/active-work", get(desktop_active_work))
@@ -858,12 +856,18 @@ async fn invoke_desktop_command(
         "remote_desktop_request_json" => {
             let parsed: RemoteRequestJsonArg = parse_args(args)?;
             let request = state.remote_desktop.request_json(
-                &caller, &parsed.profile_id, &parsed.path, parsed.method.as_deref(), parsed.body,
+                &caller,
+                &parsed.profile_id,
+                &parsed.path,
+                parsed.method.as_deref(),
+                parsed.body,
             );
             match parsed.timeout_ms.filter(|ms| *ms > 0) {
                 Some(ms) => tokio::time::timeout(std::time::Duration::from_millis(ms), request)
                     .await
-                    .map_err(|_| DesktopError::Internal("remote JSON request timed out".into()))??,
+                    .map_err(|_| {
+                        DesktopError::Internal("remote JSON request timed out".into())
+                    })??,
                 None => request.await?,
             }
         }
@@ -970,11 +974,16 @@ async fn invoke_desktop_command(
                 return Err(DesktopError::BadRequest("expected a Host window".into()));
             }
             let runtime = host_client::runtime();
-            let profile = runtime.list_profiles().await?.into_iter()
+            let profile = runtime
+                .list_profiles()
+                .await?
+                .into_iter()
                 .find(|p| host_client::host_window_label(&p.id) == caller)
                 .ok_or_else(|| DesktopError::NotFound("saved Host was not found".into()))?;
             if runtime.windows_bound_to(&profile.id).await.is_empty() {
-                runtime.bind_saved_profile_window(&state.remote_desktop, &profile.id).await?;
+                runtime
+                    .bind_saved_profile_window(&state.remote_desktop, &profile.id)
+                    .await?;
             }
             Value::Null
         }

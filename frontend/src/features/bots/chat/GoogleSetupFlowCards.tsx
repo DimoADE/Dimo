@@ -105,10 +105,7 @@ export function GoogleSetupSingleCard({
           if (!cancelled) {
             onSnapshotChange(refreshed);
           }
-        } else if (
-          status.status === 'failed' ||
-          status.status === 'expired'
-        ) {
+        } else if (status.status === 'failed' || status.status === 'expired') {
           setOauthSessionId(null);
           setError(
             status.error ??
@@ -307,7 +304,10 @@ export function GoogleSetupSingleCard({
             services:
               blocker && blocker.missingServices.length > 0
                 ? Array.from(
-                    new Set([...(run?.services ?? []), ...blocker.missingServices])
+                    new Set([
+                      ...(run?.services ?? []),
+                      ...blocker.missingServices,
+                    ])
                   )
                 : undefined,
           });
@@ -560,12 +560,16 @@ export function GoogleSetupSingleCard({
   if (card.kind === 'services') {
     const answer = run.answers.services;
     const locked = Boolean(answer) && !editing;
-    const displayedServices = locked ? answer?.values ?? run.services : selectedServices;
+    const displayedServices = locked
+      ? (answer?.values ?? run.services)
+      : selectedServices;
 
     const toggleService = (svc: string) => {
       if (locked || busy || !isLatestCopy) return;
       setSelectedServices((prev) =>
-        prev.includes(svc) ? prev.filter((item) => item !== svc) : [...prev, svc]
+        prev.includes(svc)
+          ? prev.filter((item) => item !== svc)
+          : [...prev, svc]
       );
     };
 
@@ -601,12 +605,7 @@ export function GoogleSetupSingleCard({
             </span>
           </div>
 
-          <div
-            className={cn(
-              'mt-3.5 space-y-2.5',
-              locked && 'opacity-55'
-            )}
-          >
+          <div className={cn('mt-3.5 space-y-2.5', locked && 'opacity-55')}>
             {GOOGLE_SERVICE_OPTIONS.map((svc) => {
               const checked = displayedServices.includes(svc);
               return (
@@ -620,9 +619,7 @@ export function GoogleSetupSingleCard({
                   onClick={() => toggleService(svc)}
                   className={cn(
                     'flex w-full items-center justify-between gap-3 rounded-xl px-2 py-1.5 text-left transition-colors',
-                    !locked &&
-                      isLatestCopy &&
-                      'hover:bg-muted/40'
+                    !locked && isLatestCopy && 'hover:bg-muted/40'
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-3">
@@ -649,7 +646,10 @@ export function GoogleSetupSingleCard({
                     )}
                   >
                     {checked ? (
-                      <Check className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+                      <Check
+                        className="h-3 w-3 stroke-[2.5]"
+                        aria-hidden="true"
+                      />
                     ) : null}
                   </span>
                 </button>
@@ -671,7 +671,10 @@ export function GoogleSetupSingleCard({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-foreground px-4 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-50"
               >
                 {busy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
                 ) : null}
                 <span>
                   {t('chat.googleSetup.services.continue', {
@@ -786,7 +789,10 @@ export function GoogleSetupSingleCard({
                     ) : null}
                   </div>
                   {selected ? (
-                    <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <Check
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                   ) : (
                     <ChevronRight
                       className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
@@ -872,10 +878,7 @@ export function GoogleSetupSingleCard({
           </span>
         );
       }
-      if (
-        run.personStep ||
-        activeEntry?.status === 'needs-user'
-      ) {
+      if (run.personStep || activeEntry?.status === 'needs-user') {
         return (
           <span className="inline-flex items-center gap-1.5 text-xs text-[var(--status-warning-text)]">
             <span className="h-2 w-2 rounded-full bg-[var(--status-warning-text)]" />
@@ -954,7 +957,10 @@ export function GoogleSetupSingleCard({
                       )}
                     >
                       {isDone ? (
-                        <Check className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+                        <Check
+                          className="h-3 w-3 stroke-[2.5]"
+                          aria-hidden="true"
+                        />
                       ) : isActive ? (
                         <Loader2
                           className="h-3 w-3 animate-spin"
@@ -1256,7 +1262,10 @@ export function GoogleSetupSingleCard({
                       onClick={() => void handleScanDownloads()}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                     >
-                      <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                      <FolderSearch
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
                       <span>
                         {t('chat.googleSetup.step.scanDownloads', {
                           defaultValue: 'Import from Downloads',
@@ -1329,7 +1338,6 @@ export function GoogleSetupSingleCard({
     );
   }
 
-
   if (card.kind === 'connect') {
     return (
       <GoogleSetupConnectCard
@@ -1362,7 +1370,6 @@ export function GoogleSetupSingleCard({
     );
   }
 
-
   return null;
 }
 
@@ -1384,10 +1391,7 @@ export function GoogleSetupFlowCards({
   }
 
   return (
-    <div
-      data-testid="google-setup-flow-cards"
-      className="space-y-3 py-2"
-    >
+    <div data-testid="google-setup-flow-cards" className="space-y-3 py-2">
       {cards.map((card) => {
         const key = `${card.kind}:${card.step ?? ''}`;
         const isLatestCopy = card.copy === latestCopyByKey.get(key);
@@ -1405,4 +1409,3 @@ export function GoogleSetupFlowCards({
     </div>
   );
 }
-

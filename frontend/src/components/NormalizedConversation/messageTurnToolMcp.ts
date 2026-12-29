@@ -341,7 +341,10 @@ export function isAntigravityMcpActionSummary(
   );
 }
 
-export function resolveMcpToolName(toolName: string, mcpMeta: McpToolMeta): string {
+export function resolveMcpToolName(
+  toolName: string,
+  mcpMeta: McpToolMeta
+): string {
   const trimmed = toolName.trim();
   const qualified = parseMcpQualifiedName(trimmed);
   if (mcpMeta.tool) {

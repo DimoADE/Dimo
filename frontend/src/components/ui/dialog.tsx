@@ -62,207 +62,207 @@ const Dialog = React.forwardRef<
     },
     ref
   ) => {
-  const { enableScope, disableScope } = useHotkeysContext();
-  const internalRef = React.useRef<HTMLDivElement | null>(null);
-  const [titleId, setTitleId] = React.useState<string | undefined>(undefined);
+    const { enableScope, disableScope } = useHotkeysContext();
+    const internalRef = React.useRef<HTMLDivElement | null>(null);
+    const [titleId, setTitleId] = React.useState<string | undefined>(undefined);
 
-  const setDialogRef = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      internalRef.current = node;
-      if (typeof ref === 'function') {
-        ref(node);
-      } else if (ref) {
-        (ref as React.RefObject<HTMLDivElement | null>).current = node;
-      }
-    },
-    [ref]
-  );
-
-  const contextValue = React.useMemo<DialogContextValue>(
-    () => ({
-      titleId,
-      registerTitleId: setTitleId,
-    }),
-    [titleId]
-  );
-
-  // Manage dialog scope when open/closed
-  React.useEffect(() => {
-    if (open) {
-      enableScope(Scope.DIALOG);
-      disableScope(Scope.KANBAN);
-      disableScope(Scope.PROJECTS);
-    } else {
-      disableScope(Scope.DIALOG);
-      enableScope(Scope.KANBAN);
-      enableScope(Scope.PROJECTS);
-    }
-    return () => {
-      disableScope(Scope.DIALOG);
-      enableScope(Scope.KANBAN);
-      enableScope(Scope.PROJECTS);
-    };
-  }, [open, enableScope, disableScope]);
-
-  // Dialog keyboard shortcuts using semantic hooks
-  useKeyExit(
-    (e) => {
-      if (uncloseable) return;
-
-      // Two-step Esc behavior:
-      // 1. If input/textarea is focused, blur it first
-      const activeElement = document.activeElement as HTMLElement;
-      if (
-        activeElement &&
-        (activeElement.tagName === 'INPUT' ||
-          activeElement.tagName === 'TEXTAREA' ||
-          activeElement.isContentEditable)
-      ) {
-        activeElement.blur();
-        e?.preventDefault();
-        return;
-      }
-
-      // 2. Otherwise close the dialog
-      onOpenChange?.(false);
-    },
-    {
-      scope: Scope.DIALOG,
-      when: () => !!open,
-    }
-  );
-
-  useKeySubmit(
-    (e) => {
-      // Don't interfere if user is typing in textarea (allow new lines)
-      const activeElement = document.activeElement as HTMLElement;
-      if (
-        activeElement?.tagName === 'TEXTAREA' ||
-        activeElement?.isContentEditable
-      ) {
-        return;
-      }
-
-      const root = internalRef.current;
-      if (!root) return;
-
-      // 1. Explicit submit or primary dialog button
-      const explicitSubmit = root.querySelector(
-        'button[type="submit"]:not(:disabled), button[data-dialog-primary="true"]:not(:disabled)'
-      ) as HTMLButtonElement | null;
-      if (explicitSubmit) {
-        e?.preventDefault();
-        explicitSubmit.click();
-        return;
-      }
-
-      // 2. Primary/destructive button inside DialogFooter (never toolbar/outline buttons in the body)
-      const footerPrimary = root.querySelector(
-        '[data-dialog-footer] button.primary-control:not(:disabled), [data-dialog-footer] button.destructive-control:not(:disabled)'
-      ) as HTMLButtonElement | null;
-      if (footerPrimary) {
-        e?.preventDefault();
-        footerPrimary.click();
-      }
-    },
-    {
-      scope: Scope.DIALOG,
-      when: () => !!open,
-    }
-  );
-
-  const childContentClasses = React.useMemo(() => {
-    const collected: string[] = [];
-    React.Children.forEach(children, (child) => {
-      if (
-        React.isValidElement<{ className?: string }>(child) &&
-        (child.type === DialogContent ||
-          (child.type as { displayName?: string })?.displayName ===
-            'DialogContent')
-      ) {
-        const { surfaceClasses } = splitDialogContentClasses(
-          child.props.className
-        );
-        if (surfaceClasses) {
-          collected.push(surfaceClasses);
+    const setDialogRef = React.useCallback(
+      (node: HTMLDivElement | null) => {
+        internalRef.current = node;
+        if (typeof ref === 'function') {
+          ref(node);
+        } else if (ref) {
+          (ref as React.RefObject<HTMLDivElement | null>).current = node;
         }
+      },
+      [ref]
+    );
+
+    const contextValue = React.useMemo<DialogContextValue>(
+      () => ({
+        titleId,
+        registerTitleId: setTitleId,
+      }),
+      [titleId]
+    );
+
+    // Manage dialog scope when open/closed
+    React.useEffect(() => {
+      if (open) {
+        enableScope(Scope.DIALOG);
+        disableScope(Scope.KANBAN);
+        disableScope(Scope.PROJECTS);
+      } else {
+        disableScope(Scope.DIALOG);
+        enableScope(Scope.KANBAN);
+        enableScope(Scope.PROJECTS);
       }
-    });
-    return collected.join(' ');
-  }, [children]);
+      return () => {
+        disableScope(Scope.DIALOG);
+        enableScope(Scope.KANBAN);
+        enableScope(Scope.PROJECTS);
+      };
+    }, [open, enableScope, disableScope]);
 
-  if (!open) return null;
+    // Dialog keyboard shortcuts using semantic hooks
+    useKeyExit(
+      (e) => {
+        if (uncloseable) return;
 
-  const isScopedContainer = Boolean(portalContainer);
-
-  const dialogLayer = (
-    <DialogContext.Provider value={contextValue}>
-      <div
-        data-floating-layer="modal"
-        data-dialog-scope={isScopedContainer ? 'container' : 'viewport'}
-        className={
-          isScopedContainer
-            ? 'collaboration-thread-overlay pointer-events-auto absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-background/70 p-6'
-            : 'fixed inset-0 z-[9999] flex items-start justify-center p-4 overflow-y-auto'
+        // Two-step Esc behavior:
+        // 1. If input/textarea is focused, blur it first
+        const activeElement = document.activeElement as HTMLElement;
+        if (
+          activeElement &&
+          (activeElement.tagName === 'INPUT' ||
+            activeElement.tagName === 'TEXTAREA' ||
+            activeElement.isContentEditable)
+        ) {
+          activeElement.blur();
+          e?.preventDefault();
+          return;
         }
-        onMouseDown={
-          isScopedContainer
-            ? (event) => {
-                if (!uncloseable && event.target === event.currentTarget) {
-                  onOpenChange?.(false);
-                }
-              }
-            : undefined
+
+        // 2. Otherwise close the dialog
+        onOpenChange?.(false);
+      },
+      {
+        scope: Scope.DIALOG,
+        when: () => !!open,
+      }
+    );
+
+    useKeySubmit(
+      (e) => {
+        // Don't interfere if user is typing in textarea (allow new lines)
+        const activeElement = document.activeElement as HTMLElement;
+        if (
+          activeElement?.tagName === 'TEXTAREA' ||
+          activeElement?.isContentEditable
+        ) {
+          return;
         }
-      >
-        <NativeSurfaceOcclusionHold />
-        {!isScopedContainer ? (
-          <div
-            className="dialog-backdrop fixed inset-0"
-            aria-hidden="true"
-            onClick={() => (uncloseable ? {} : onOpenChange?.(false))}
-          />
-        ) : null}
+
+        const root = internalRef.current;
+        if (!root) return;
+
+        // 1. Explicit submit or primary dialog button
+        const explicitSubmit = root.querySelector(
+          'button[type="submit"]:not(:disabled), button[data-dialog-primary="true"]:not(:disabled)'
+        ) as HTMLButtonElement | null;
+        if (explicitSubmit) {
+          e?.preventDefault();
+          explicitSubmit.click();
+          return;
+        }
+
+        // 2. Primary/destructive button inside DialogFooter (never toolbar/outline buttons in the body)
+        const footerPrimary = root.querySelector(
+          '[data-dialog-footer] button.primary-control:not(:disabled), [data-dialog-footer] button.destructive-control:not(:disabled)'
+        ) as HTMLButtonElement | null;
+        if (footerPrimary) {
+          e?.preventDefault();
+          footerPrimary.click();
+        }
+      },
+      {
+        scope: Scope.DIALOG,
+        when: () => !!open,
+      }
+    );
+
+    const childContentClasses = React.useMemo(() => {
+      const collected: string[] = [];
+      React.Children.forEach(children, (child) => {
+        if (
+          React.isValidElement<{ className?: string }>(child) &&
+          (child.type === DialogContent ||
+            (child.type as { displayName?: string })?.displayName ===
+              'DialogContent')
+        ) {
+          const { surfaceClasses } = splitDialogContentClasses(
+            child.props.className
+          );
+          if (surfaceClasses) {
+            collected.push(surfaceClasses);
+          }
+        }
+      });
+      return collected.join(' ');
+    }, [children]);
+
+    if (!open) return null;
+
+    const isScopedContainer = Boolean(portalContainer);
+
+    const dialogLayer = (
+      <DialogContext.Provider value={contextValue}>
         <div
-          ref={setDialogRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={props['aria-labelledby'] ?? titleId}
-          className={twMerge(
-            cn(
-              isScopedContainer
-                ? 'dialog-surface relative z-10 flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-xl border p-5'
-                : 'dialog-surface relative z-[9999] my-8 flex max-h-[calc(100dvh-2rem)] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-lg border p-5',
-              childContentClasses,
-              className
-            )
-          )}
-          {...props}
+          data-floating-layer="modal"
+          data-dialog-scope={isScopedContainer ? 'container' : 'viewport'}
+          className={
+            isScopedContainer
+              ? 'collaboration-thread-overlay pointer-events-auto absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-background/70 p-6'
+              : 'fixed inset-0 z-[9999] flex items-start justify-center p-4 overflow-y-auto'
+          }
+          onMouseDown={
+            isScopedContainer
+              ? (event) => {
+                  if (!uncloseable && event.target === event.currentTarget) {
+                    onOpenChange?.(false);
+                  }
+                }
+              : undefined
+          }
         >
-          {!uncloseable && (
-            <button
-              type="button"
-              aria-label="Close"
-              className="absolute right-4 top-4 z-10 inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-              onClick={() => onOpenChange?.(false)}
-            >
-              <X className="h-4 w-4" />
-              <span className="sr-only">Close</span>
-            </button>
-          )}
-          {children}
+          <NativeSurfaceOcclusionHold />
+          {!isScopedContainer ? (
+            <div
+              className="dialog-backdrop fixed inset-0"
+              aria-hidden="true"
+              onClick={() => (uncloseable ? {} : onOpenChange?.(false))}
+            />
+          ) : null}
+          <div
+            ref={setDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={props['aria-labelledby'] ?? titleId}
+            className={twMerge(
+              cn(
+                isScopedContainer
+                  ? 'dialog-surface relative z-10 flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-xl border p-5'
+                  : 'dialog-surface relative z-[9999] my-8 flex max-h-[calc(100dvh-2rem)] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-lg border p-5',
+                childContentClasses,
+                className
+              )
+            )}
+            {...props}
+          >
+            {!uncloseable && (
+              <button
+                type="button"
+                aria-label="Close"
+                className="absolute right-4 top-4 z-10 inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                onClick={() => onOpenChange?.(false)}
+              >
+                <X className="h-4 w-4" />
+                <span className="sr-only">Close</span>
+              </button>
+            )}
+            {children}
+          </div>
         </div>
-      </div>
-    </DialogContext.Provider>
-  );
+      </DialogContext.Provider>
+    );
 
-  if (portalContainer) {
-    return createPortal(dialogLayer, portalContainer);
-  }
-  if (typeof document !== 'undefined' && document.body) {
-    return createPortal(dialogLayer, document.body);
-  }
-  return dialogLayer;
+    if (portalContainer) {
+      return createPortal(dialogLayer, portalContainer);
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      return createPortal(dialogLayer, document.body);
+    }
+    return dialogLayer;
   }
 );
 Dialog.displayName = 'Dialog';

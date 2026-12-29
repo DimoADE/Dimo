@@ -141,7 +141,11 @@ export async function loadEsmUrlModule(
     typeof window.dimoDesktop?.hostRpc?.fetchPluginArtifact === 'function'
       ? window.dimoDesktop.hostRpc.fetchPluginArtifact
       : undefined;
-  if (fetchPluginArtifact && createBlobUrl && isPluginArtifactEsmUrl(entryUrl)) {
+  if (
+    fetchPluginArtifact &&
+    createBlobUrl &&
+    isPluginArtifactEsmUrl(entryUrl)
+  ) {
     const artifact = await fetchPluginArtifact(entryUrl);
     if (!artifact.ok) {
       throw new Error(

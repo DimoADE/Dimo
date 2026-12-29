@@ -200,7 +200,11 @@ pub fn standard_agy_candidates() -> Vec<PathBuf> {
 }
 
 fn resolve_agy_command_path(context: &PlanProbeContext) -> Option<PathBuf> {
-    if let Some(path) = context.antigravity_executable.clone().and_then(existing_file) {
+    if let Some(path) = context
+        .antigravity_executable
+        .clone()
+        .and_then(existing_file)
+    {
         return Some(path);
     }
     if let Some(path) = context_env(context, "AGY_BIN")
@@ -327,10 +331,7 @@ pub(crate) fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
     for token in text.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ')') {
         let trimmed = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.');
         let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
-        let core = trimmed
-            .split(['-', '+'])
-            .next()
-            .unwrap_or(trimmed);
+        let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
         let mut parts = core.split('.');
         let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -350,10 +351,7 @@ pub(crate) fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
     None
 }
 
-async fn run_agy_usage_command(
-    agy_path: &Path,
-    context: &PlanProbeContext,
-) -> PlanUsageResult {
+async fn run_agy_usage_command(agy_path: &Path, context: &PlanProbeContext) -> PlanUsageResult {
     let mut command = new_hidden_tokio_command(
         agy_path,
         [
@@ -595,7 +593,14 @@ fn windows_from_quota_summary(payload: &Value) -> Vec<PlanUsageWindow> {
 }
 
 fn bucket_group_override(bucket: &Value) -> Option<&'static str> {
-    for key in ["id", "bucketId", "bucket_id", "name", "displayName", "display_name"] {
+    for key in [
+        "id",
+        "bucketId",
+        "bucket_id",
+        "name",
+        "displayName",
+        "display_name",
+    ] {
         let Some(raw) = bucket.get(key).and_then(Value::as_str) else {
             continue;
         };
@@ -704,12 +709,10 @@ fn remaining_fraction(bucket: &Value) -> Option<f64> {
     number_value(bucket.get("remaining_fraction"))
         .or_else(|| number_value(bucket.get("remainingFraction")))
         .or_else(|| {
-            bucket
-                .get("remaining")
-                .and_then(|remaining| {
-                    number_value(remaining.get("remaining_fraction"))
-                        .or_else(|| number_value(remaining.get("remainingFraction")))
-                })
+            bucket.get("remaining").and_then(|remaining| {
+                number_value(remaining.get("remaining_fraction"))
+                    .or_else(|| number_value(remaining.get("remainingFraction")))
+            })
         })
         .map(|value| value.clamp(0.0, 1.0))
 }

@@ -437,7 +437,14 @@ mod tests {
     #[test]
     fn workspace_repo_path_preserves_direct_checkout_root() {
         assert_eq!(
-            workspace_repo_path(Path::new("C:/workspace/repo"), true, None, "repo", None, true),
+            workspace_repo_path(
+                Path::new("C:/workspace/repo"),
+                true,
+                None,
+                "repo",
+                None,
+                true
+            ),
             PathBuf::from("C:/workspace/repo")
         );
     }

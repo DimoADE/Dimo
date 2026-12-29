@@ -105,7 +105,8 @@ pub async fn create_isolated_workspace(
                     target_branch: repo.target_branch.clone(),
                     member_dir_name: repo.member_dir_name.clone(),
                     source_project_id: repo.source_project_id.or(Some(parent.project_id)),
-                    is_primary: repo.is_primary || (idx == 0 && repos.iter().all(|r| !r.is_primary)),
+                    is_primary: repo.is_primary
+                        || (idx == 0 && repos.iter().all(|r| !r.is_primary)),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -570,7 +571,8 @@ async fn find_existing_workspace_for_path(
         .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
     for workspace in existing.into_iter().filter(|ws| !ws.archived) {
         if let Some(container_ref) = workspace.container_ref.as_deref()
-            && let Ok(canonical) = tokio::fs::canonicalize(std::path::Path::new(container_ref)).await
+            && let Ok(canonical) =
+                tokio::fs::canonicalize(std::path::Path::new(container_ref)).await
             && canonical == canonical_target
         {
             return Ok(Some(workspace));

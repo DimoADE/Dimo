@@ -658,7 +658,9 @@ describe('workspace tab drag', () => {
       const alphaTab = screen
         .getByText('Alpha')
         .closest('.dv-tab') as HTMLElement;
-      const betaTab = screen.getByText('Beta').closest('.dv-tab') as HTMLElement;
+      const betaTab = screen
+        .getByText('Beta')
+        .closest('.dv-tab') as HTMLElement;
       const sourceHeader = notesTab.closest(
         '.dv-tabs-and-actions-container'
       ) as HTMLElement;
@@ -807,7 +809,9 @@ describe('workspace tab drag', () => {
       const alphaTab = screen
         .getByText('Alpha')
         .closest('.dv-tab') as HTMLElement;
-      const betaTab = screen.getByText('Beta').closest('.dv-tab') as HTMLElement;
+      const betaTab = screen
+        .getByText('Beta')
+        .closest('.dv-tab') as HTMLElement;
       const header = alphaTab.closest(
         '.dv-tabs-and-actions-container'
       ) as HTMLElement;

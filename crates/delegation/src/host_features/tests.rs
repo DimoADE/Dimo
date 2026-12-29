@@ -101,7 +101,10 @@ async fn manage_bot_create_automatically_posts_bootstrap_dm_to_new_bot() {
     assert_eq!(queued_inputs.len(), 1);
     let payload: Value = serde_json::from_str(&queued_inputs[0]).expect("parse payload");
     let text = payload["text"].as_str().expect("input text");
-    assert!(text.contains("Lander just created you for the user."), "{text}");
+    assert!(
+        text.contains("Lander just created you for the user."),
+        "{text}"
+    );
     assert!(!text.contains("<dimo-private-bootstrap>"), "{text}");
 }
 
@@ -325,10 +328,7 @@ async fn manage_bot_and_manage_group_route_to_bot_v2_and_group_v2_tables() {
     .await
     .expect("manage_bot create v2");
     assert_eq!(created_bot["name"], "Atlas");
-    let bot_id = created_bot["id"]
-        .as_str()
-        .expect("bot v2 id")
-        .to_string();
+    let bot_id = created_bot["id"].as_str().expect("bot v2 id").to_string();
     assert!(
         db::models::bot_v2::BotDb::get_by_id(&pool, &bot_id)
             .await

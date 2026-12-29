@@ -255,7 +255,9 @@ pub fn upsert_history(
     if record.host.is_empty() || record.user.is_empty() {
         return list.to_vec();
     }
-    let previous = list.iter().find(|entry| same_history_target(entry, &record));
+    let previous = list
+        .iter()
+        .find(|entry| same_history_target(entry, &record));
     let merged = SshHistoryRecord {
         password: if !record.password.is_empty() {
             record.password
@@ -717,13 +719,24 @@ impl SshHostRuntime {
 
         if !target.password.is_empty() {
             let _ = self
-                .store_secret(Some(pool), &target.user, &target.host, target.port, &target.password)
+                .store_secret(
+                    Some(pool),
+                    &target.user,
+                    &target.host,
+                    target.port,
+                    &target.password,
+                )
                 .await;
         }
 
         // Step 1: probe
-        self.emit_step_start(job_id, "probe", "Checking remote login and architecture", events)
-            .await;
+        self.emit_step_start(
+            job_id,
+            "probe",
+            "Checking remote login and architecture",
+            events,
+        )
+        .await;
         let mut seen = {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
             let log_task = self.spawn_log_forwarder(job_id, "probe", events, &mut rx);
@@ -759,8 +772,9 @@ impl SshHostRuntime {
             let mut sink = |stream: &str, text: &str| {
                 let _ = tx.send((stream.to_string(), text.to_string()));
             };
-            let res = pipeline::install_remote(&self.client, &session, &mut seen, cancel, &mut sink)
-                .await;
+            let res =
+                pipeline::install_remote(&self.client, &session, &mut seen, cancel, &mut sink)
+                    .await;
             drop(tx);
             let _ = log_task.await;
             match res {
@@ -853,8 +867,13 @@ impl SshHostRuntime {
         self.emit_step_done(job_id, "tunnel", &origin, events).await;
 
         // Step 5: pair
-        self.emit_step_start(job_id, "pair", "Requesting a workstation pairing token", events)
-            .await;
+        self.emit_step_start(
+            job_id,
+            "pair",
+            "Requesting a workstation pairing token",
+            events,
+        )
+        .await;
         let pairing_token = {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
             let log_task = self.spawn_log_forwarder(job_id, "pair", events, &mut rx);
@@ -885,8 +904,11 @@ impl SshHostRuntime {
         // Step 6: save
         self.emit_step_start(job_id, "save", "Saving the SSH Host", events)
             .await;
-        let advertised_origin =
-            pipeline::pick_durable_origin(&advertised, &target.host, pipeline::default_remote_port());
+        let advertised_origin = pipeline::pick_durable_origin(
+            &advertised,
+            &target.host,
+            pipeline::default_remote_port(),
+        );
         let name = profile_name(&target.name, &target.user, &target.host);
         let mut provision = serde_json::Map::new();
         provision.insert("host".to_string(), json!(target.host));
@@ -898,7 +920,10 @@ impl SshHostRuntime {
         if !target.data_dir.is_empty() {
             provision.insert("dataDir".to_string(), json!(target.data_dir));
         }
-        provision.insert("servicePort".to_string(), json!(pipeline::default_remote_port()));
+        provision.insert(
+            "servicePort".to_string(),
+            json!(pipeline::default_remote_port()),
+        );
         if !advertised.is_empty() {
             provision.insert("addresses".to_string(), json!(advertised));
         }
@@ -974,7 +999,6 @@ impl SshHostRuntime {
 
         Ok((connected.profile.id, origin))
     }
-
 }
 
 mod runtime_ops;

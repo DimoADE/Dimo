@@ -107,7 +107,8 @@
 }
 
 .workspace-layout-row[data-sidebar-resizing='true'] .workspace-stage-host,
-.workspace-layout-row[data-sidebar-resizing='true'] .workspace-sidebar-dockview {
+.workspace-layout-row[data-sidebar-resizing='true']
+  .workspace-sidebar-dockview {
   pointer-events: none !important;
 }
 
@@ -117,7 +118,8 @@
 }
 
 .workspace-layout-row[data-shell-nav-dragging='true'] .workspace-stage-host,
-.workspace-layout-row[data-shell-nav-dragging='true'] .workspace-sidebar-dockview,
+.workspace-layout-row[data-shell-nav-dragging='true']
+  .workspace-sidebar-dockview,
 .workspace-layout-row[data-shell-nav-dragging='true'] webview,
 .workspace-layout-row[data-shell-nav-dragging='true'] iframe {
   pointer-events: none !important;
@@ -780,8 +782,7 @@ html[data-gpu-mode='software']
 /* Restore crisp 1px internal dividers between multiple panels open inside
    WorkspaceSidebar (horizontal columns and vertical stacks) while keeping
    single-panel sidebars completely frameless. */
-.workspace-sidebar-dockview
-  .dv-groupview[data-left-dock-split-left='true'],
+.workspace-sidebar-dockview .dv-groupview[data-left-dock-split-left='true'],
 .dark
   .workspace-sidebar-dockview
   .dv-groupview[data-left-dock-split-left='true'],
@@ -801,8 +802,7 @@ html[data-gpu-mode='software']
   border-left: 1px solid var(--zone-a-split-divider) !important;
 }
 
-.workspace-sidebar-dockview
-  .dv-groupview[data-left-dock-split-top='true'],
+.workspace-sidebar-dockview .dv-groupview[data-left-dock-split-top='true'],
 .dark
   .workspace-sidebar-dockview
   .dv-groupview[data-left-dock-split-top='true'],
@@ -2025,8 +2025,7 @@ html[data-gpu-mode='software']
   -webkit-backdrop-filter: none !important;
 }
 
-.workspace-stage-host[data-dockview-sash-resizing='true']
-  .dv-content-container,
+.workspace-stage-host[data-dockview-sash-resizing='true'] .dv-content-container,
 .workspace-stage-host[data-dockview-sash-resizing='true'] > .kanban-overlay {
   pointer-events: none !important;
 }

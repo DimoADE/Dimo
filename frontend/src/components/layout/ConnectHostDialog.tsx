@@ -791,10 +791,7 @@ export function ConnectHostDialog({
         </DialogHeader>
 
         {effectiveView === 'records' ? (
-          <div
-            data-testid="connect-host-records-view"
-            className="space-y-3.5"
-          >
+          <div data-testid="connect-host-records-view" className="space-y-3.5">
             {showAccountSection ? (
               <section
                 data-testid="connect-host-account-section"
@@ -966,7 +963,9 @@ export function ConnectHostDialog({
                               data-testid={`connect-host-account-connect-${host.hostId}`}
                               className="h-7 shrink-0 px-2.5 text-xs"
                               disabled={!canConnect || isBusy}
-                              onClick={() => void handleConnectAccountHost(host)}
+                              onClick={() =>
+                                void handleConnectAccountHost(host)
+                              }
                             >
                               {connecting ? (
                                 <Loader2 className="mr-1 h-3 w-3 animate-spin" />
@@ -1158,7 +1157,9 @@ export function ConnectHostDialog({
                                 <button
                                   type="button"
                                   data-testid={`connect-host-local-delete-${host.id}`}
-                                  onClick={() => void handleDeleteLocalWeb(host)}
+                                  onClick={() =>
+                                    void handleDeleteLocalWeb(host)
+                                  }
                                   disabled={isBusy}
                                   aria-label={t(
                                     'toolbar.deleteLocalRecord',

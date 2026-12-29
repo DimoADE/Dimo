@@ -24,21 +24,14 @@ export function isComposerExecutionActive({
 
 export function hasFollowUpContent({
   message,
-  conflictMarkdown,
   reviewMarkdown,
   imageCount,
 }: {
   message: string | null | undefined;
-  conflictMarkdown: string | null | undefined;
   reviewMarkdown: string | null | undefined;
   imageCount: number;
 }): boolean {
-  return Boolean(
-    (message ?? '').trim() ||
-      conflictMarkdown ||
-      reviewMarkdown ||
-      imageCount > 0
-  );
+  return Boolean((message ?? '').trim() || reviewMarkdown || imageCount > 0);
 }
 
 export function canTypeFollowUp({
@@ -108,7 +101,6 @@ export function canSendFollowUp({
   isAwaitingNewSessionConfirmation,
   isNewSessionMode,
   message,
-  conflictMarkdown,
   reviewMarkdown,
   imageCount,
 }: {
@@ -118,7 +110,6 @@ export function canSendFollowUp({
   isNewSessionMode: boolean;
   sessionBindReady?: boolean;
   message: string;
-  conflictMarkdown: string | null | undefined;
   reviewMarkdown: string | null | undefined;
   imageCount: number;
 }): boolean {
@@ -129,7 +120,6 @@ export function canSendFollowUp({
     !isNewSessionMode &&
     hasFollowUpContent({
       message,
-      conflictMarkdown,
       reviewMarkdown,
       imageCount,
     })
@@ -185,13 +175,11 @@ export function getSubmitShortcutAction({
 
 export function buildQueuedFollowUp({
   message,
-  conflictMarkdown,
   reviewMarkdown,
   images,
   executorProfile,
 }: {
   message: string;
-  conflictMarkdown: string | null | undefined;
   reviewMarkdown: string | null | undefined;
   images: string[];
   executorProfile: ExecutorProfileId | null;
@@ -206,7 +194,6 @@ export function buildQueuedFollowUp({
   if (
     !hasFollowUpContent({
       message,
-      conflictMarkdown,
       reviewMarkdown,
       imageCount: images.length,
     })
@@ -216,10 +203,9 @@ export function buildQueuedFollowUp({
 
   const { prompt } = buildAgentPrompt(
     serializeSessionComposerBackendMessage(message),
-    [conflictMarkdown, reviewMarkdown].filter(Boolean)
+    [reviewMarkdown].filter(Boolean)
   );
   const { prompt: displayMessage } = buildAgentPrompt(message.trim(), [
-    conflictMarkdown,
     reviewMarkdown,
   ]);
 

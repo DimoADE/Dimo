@@ -251,14 +251,10 @@ impl ConversationEventPublisher for ChatDeliveryPublisher {
         &self,
         payload: conversations::SessionWorkspaceSwitched,
     ) {
-        self.inner
-            .publish_session_workspace_switched(payload)
-            .await;
+        self.inner.publish_session_workspace_switched(payload).await;
     }
 
-    fn subscribe_conversation_wakes(
-        &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<uuid::Uuid>> {
+    fn subscribe_conversation_wakes(&self) -> Option<tokio::sync::broadcast::Receiver<uuid::Uuid>> {
         self.inner.subscribe_conversation_wakes()
     }
 }
@@ -997,7 +993,6 @@ mod tests;
 
 #[allow(unused_imports)]
 use im_delivery::*;
-
 #[allow(unused_imports)]
 pub use im_delivery::{
     ImReplyPayload, ImReplyTarget, NeedsYouImNotification, PreparedImHttpRequest,

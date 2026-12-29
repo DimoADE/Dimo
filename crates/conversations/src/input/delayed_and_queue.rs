@@ -499,4 +499,3 @@ pub(super) fn ensure_claim_token(
     }
     Ok(())
 }
-

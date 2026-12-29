@@ -43,6 +43,8 @@ import {
   AsyncEventQueue,
   CONTROL_REQUEST_TIMEOUT_MS,
   DEFAULT_CALL_REQUEST_TIMEOUT_MS,
+  closeSocketQuietly,
+  detachSocketHandlers,
   LONG_RUNNING_COMMANDS,
   MAX_ASYNC_EVENT_QUEUE_SIZE,
   MAX_CONCURRENT_PLUGIN_CALLS,
@@ -278,7 +280,7 @@ export class WebTransport implements BackendTransport {
     if (this.socket) {
       const staleSocket = this.socket;
       this.socket = undefined;
-      this.detachSocketHandlers(staleSocket);
+      detachSocketHandlers(staleSocket);
       try {
         staleSocket.close();
       } catch {
@@ -296,7 +298,11 @@ export class WebTransport implements BackendTransport {
     options?: WebTransportCallOptions
   ): Promise<unknown> {
     if (this.destroyed) {
-      throw new WebTransportError('transport destroyed', 'transport_closed', true);
+      throw new WebTransportError(
+        'transport destroyed',
+        'transport_closed',
+        true
+      );
     }
     const channel = classifyCommandChannel(command);
     const releaseSlot = await this.channelBudget.acquire(channel);
@@ -495,7 +501,7 @@ export class WebTransport implements BackendTransport {
     if (this.socket) {
       const socket = this.socket;
       this.socket = undefined;
-      this.detachSocketHandlers(socket);
+      detachSocketHandlers(socket);
       try {
         socket.close();
       } catch {
@@ -715,7 +721,9 @@ export class WebTransport implements BackendTransport {
           );
         }
         const resolvedBody =
-          typeof init.body === 'function' ? init.body(activeSession) : init.body;
+          typeof init.body === 'function'
+            ? init.body(activeSession)
+            : init.body;
         let headers: Record<string, string>;
         let body: BodyInit | null | undefined = resolvedBody;
         if (activeSession) {
@@ -777,10 +785,7 @@ export class WebTransport implements BackendTransport {
     }
 
     const respE2eeHeader = response.headers?.get(HEADER_E2EE)?.toLowerCase();
-    if (
-      activeSession &&
-      (respE2eeHeader === 'v1' || respE2eeHeader === 'v2')
-    ) {
+    if (activeSession && (respE2eeHeader === 'v1' || respE2eeHeader === 'v2')) {
       const respIncarnation = response.headers?.get('x-dimo-incarnation');
       const decryptedText = await decryptResponseBodyText(
         activeSession,
@@ -821,7 +826,6 @@ export class WebTransport implements BackendTransport {
     }
     return { response, session: activeSession };
   }
-
 
   private async acquireWsAuthSubprotocol(
     initialSession: WebE2eeSession | null
@@ -1178,7 +1182,6 @@ export class WebTransport implements BackendTransport {
     );
   }
 
-
   private async listenHostEvent<T>(
     channel: string,
     handler: (payload: T) => void
@@ -1196,7 +1199,6 @@ export class WebTransport implements BackendTransport {
       handler
     );
   }
-
 
   private startKeepalive(): void {
     this.stopKeepalive();
@@ -1327,7 +1329,10 @@ export class WebTransport implements BackendTransport {
           expectedHostPubkey: this.hostIdentityPubkey,
           securityFloor: this.securityFloor,
         });
-        if (this.destroyed || !this.reconnectConvergence.isCurrent(generation)) {
+        if (
+          this.destroyed ||
+          !this.reconnectConvergence.isCurrent(generation)
+        ) {
           return;
         }
         if (!winner) {
@@ -1359,7 +1364,10 @@ export class WebTransport implements BackendTransport {
             throw e2eeErr;
           }
         }
-        if (this.destroyed || !this.reconnectConvergence.isCurrent(generation)) {
+        if (
+          this.destroyed ||
+          !this.reconnectConvergence.isCurrent(generation)
+        ) {
           return;
         }
 
@@ -1374,7 +1382,10 @@ export class WebTransport implements BackendTransport {
           this.connectSocket();
         }
       } catch (err) {
-        if (this.destroyed || !this.reconnectConvergence.isCurrent(generation)) {
+        if (
+          this.destroyed ||
+          !this.reconnectConvergence.isCurrent(generation)
+        ) {
           return;
         }
         if (this.isNonRetryableWsSetupError(err)) {
@@ -1442,11 +1453,7 @@ export class WebTransport implements BackendTransport {
     failedBeforeOpen: boolean
   ): boolean {
     if (this.socket !== socket) {
-      try {
-        socket.close();
-      } catch {
-        // Ignore secondary close errors on a stale socket.
-      }
+      closeSocketQuietly(socket);
       return false;
     }
     const failedSession = this.socketE2eeSession;
@@ -1459,12 +1466,8 @@ export class WebTransport implements BackendTransport {
     ) {
       this.e2eeSession = undefined;
     }
-    this.detachSocketHandlers(socket);
-    try {
-      socket.close();
-    } catch {
-      // Ignore secondary close errors on a broken socket.
-    }
+    detachSocketHandlers(socket);
+    closeSocketQuietly(socket);
     return true;
   }
 
@@ -1480,15 +1483,7 @@ export class WebTransport implements BackendTransport {
     }
   }
 
-  private detachSocketHandlers(socket: WebSocket): void {
-    socket.onopen = null;
-    socket.onmessage = null;
-    socket.onclose = null;
-    socket.onerror = null;
-  }
-
   private webSocketUrl(): string {
     return `${this.baseUrl.replace(/^http/, 'ws')}/api/v1/ws`;
   }
 }
-

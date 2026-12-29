@@ -1,8 +1,9 @@
+use db::models::collaboration_identity as identity;
+
 use super::*;
 use crate::collaboration::{
     create_workspace_space, ensure_user_member, host_add_space_member_with_options, set_space_lead,
 };
-use db::models::collaboration_identity as identity;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,14 +191,7 @@ pub(super) async fn child_sessions_by_parent(
         if identity::is_pulse_thread(&id) {
             continue;
         }
-        let session = session_from_row(
-            &id,
-            &kind,
-            &title,
-            reps.get(&id),
-            &created_at,
-            false,
-        );
+        let session = session_from_row(&id, &kind, &title, reps.get(&id), &created_at, false);
         by_parent.entry(parent).or_default().push(session);
     }
     Ok(by_parent)
@@ -368,14 +362,13 @@ pub async fn list_thread_sessions(
     {
         return Err(CollaborationError::new("not_found", "thread was not found"));
     }
-    let created_at: String = sqlx::query_scalar(
-        "SELECT created_at FROM collaboration_threads WHERE id = ?",
-    )
-    .bind(&root)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?
-    .unwrap_or_default();
+    let created_at: String =
+        sqlx::query_scalar("SELECT created_at FROM collaboration_threads WHERE id = ?")
+            .bind(&root)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?
+            .unwrap_or_default();
     let space_created: Option<String> = if created_at.is_empty() {
         sqlx::query_scalar("SELECT created_at FROM collaboration_spaces WHERE id = ?")
             .bind(&root)

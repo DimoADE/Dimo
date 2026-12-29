@@ -613,14 +613,10 @@ pub async fn workspace_prompt_blocks_with_additional_directories(
         vec![AgentContentBlock::Text { text }]
     };
     for file_ref in file_refs {
-        blocks.push(
-            read_workspace_file_link(working_dir, additional_directories, file_ref).await?,
-        );
+        blocks.push(read_workspace_file_link(working_dir, additional_directories, file_ref).await?);
     }
     for image in images {
-        blocks.push(
-            read_workspace_image_block(working_dir, additional_directories, image).await?,
-        );
+        blocks.push(read_workspace_image_block(working_dir, additional_directories, image).await?);
     }
     if blocks.is_empty() {
         return Err(ConversationServiceError::BadRequest(

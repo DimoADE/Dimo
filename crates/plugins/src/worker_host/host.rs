@@ -207,9 +207,7 @@ impl WorkerHost {
             crate::package_content_digest(&package_root)
         };
         let package_digest = match tokio::runtime::Handle::try_current() {
-            Ok(handle)
-                if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-            {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 tokio::task::block_in_place(compute_digest)
             }
             _ => compute_digest(),
@@ -1151,17 +1149,14 @@ mod shared_node_mux_tests {
 
     use dimo_plugin_sdk::protocol::{FrameCodec, MAX_LOGICAL_MESSAGE_BYTES};
     use serde_json::{Value, json};
-    use tokio::io::AsyncWriteExt as _;
-    use tokio::time::timeout;
+    use tokio::{io::AsyncWriteExt as _, time::timeout};
 
-    use super::{
-        super::{
-            capability::{CapabilityBroker, ScopedCapabilityBroker, WorkerHostError},
-            process::stdout_line_max_bytes,
-            shared_node::{
-                MountedSlotSpec, SharedNodeMux, SharedNodeWorkerHost,
-                mount_and_activate_slot_muxed, spawn_fresh_shared_node_process,
-            },
+    use super::super::{
+        capability::{CapabilityBroker, ScopedCapabilityBroker, WorkerHostError},
+        process::stdout_line_max_bytes,
+        shared_node::{
+            MountedSlotSpec, SharedNodeMux, SharedNodeWorkerHost, mount_and_activate_slot_muxed,
+            spawn_fresh_shared_node_process,
         },
     };
 
@@ -1212,14 +1207,28 @@ mod shared_node_mux_tests {
         let m1 = Arc::clone(&mux);
         let b1 = Arc::clone(&broker);
         let w1 = tokio::spawn(async move {
-            m1.exchange(&b1, FrameCodec::protocol(), "op1", json!({}), Duration::from_secs(5), 0)
-                .await
+            m1.exchange(
+                &b1,
+                FrameCodec::protocol(),
+                "op1",
+                json!({}),
+                Duration::from_secs(5),
+                0,
+            )
+            .await
         });
         let m2 = Arc::clone(&mux);
         let b2 = Arc::clone(&broker);
         let w2 = tokio::spawn(async move {
-            m2.exchange(&b2, FrameCodec::protocol(), "op2", json!({}), Duration::from_secs(5), 0)
-                .await
+            m2.exchange(
+                &b2,
+                FrameCodec::protocol(),
+                "op2",
+                json!({}),
+                Duration::from_secs(5),
+                0,
+            )
+            .await
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
 
@@ -1288,7 +1297,14 @@ mod shared_node_mux_tests {
         let b_rpc = Arc::clone(&broker);
         let rpc_task = tokio::spawn(async move {
             m_rpc
-                .exchange(&b_rpc, FrameCodec::protocol(), "op", json!({}), Duration::from_secs(5), 0)
+                .exchange(
+                    &b_rpc,
+                    FrameCodec::protocol(),
+                    "op",
+                    json!({}),
+                    Duration::from_secs(5),
+                    0,
+                )
                 .await
         });
 
@@ -1312,7 +1328,10 @@ mod shared_node_mux_tests {
         let chunk = vec![b'A'; 64 * 1024];
         let mut written = 0usize;
         while written <= max_bytes + 1024 {
-            peer_out.write_all(&chunk).await.expect("write oversized chunk");
+            peer_out
+                .write_all(&chunk)
+                .await
+                .expect("write oversized chunk");
             written += chunk.len();
         }
         peer_out.write_all(b"\n").await.expect("write newline");
@@ -1417,7 +1436,8 @@ mod shared_node_mux_tests {
                 &temp_dir,
             );
             let scoped = Arc::new(
-                ScopedCapabilityBroker::new(&pkg, 1, &[], Arc::clone(&broker_impl)).expect("broker"),
+                ScopedCapabilityBroker::new(&pkg, 1, &[], Arc::clone(&broker_impl))
+                    .expect("broker"),
             );
             let spec = MountedSlotSpec {
                 plugin_id: plugin_id.to_string(),
@@ -1434,7 +1454,9 @@ mod shared_node_mux_tests {
                 initial_config: json!({}),
             };
             let slot_key = (plugin_id.to_string(), 1u64);
-            process.brokers.insert(slot_key.clone(), Arc::clone(&spec.broker));
+            process
+                .brokers
+                .insert(slot_key.clone(), Arc::clone(&spec.broker));
             mount_and_activate_slot_muxed(&mut process, &spec, lock_id)
                 .await
                 .expect("mount slot");
@@ -1451,7 +1473,13 @@ mod shared_node_mux_tests {
         assert_eq!(sib_res["viaSibling"]["from"], json!("sib-a"));
 
         let self_res = host
-            .invoke_slot("test.sib-a", 1, "call_self", json!({}), Duration::from_secs(5))
+            .invoke_slot(
+                "test.sib-a",
+                1,
+                "call_self",
+                json!({}),
+                Duration::from_secs(5),
+            )
             .await
             .expect("self call returns handled error");
         assert_eq!(self_res["ok"], json!(false));

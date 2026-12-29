@@ -128,9 +128,7 @@ pub struct CrossDirectorySandboxBlocked {
 
 /// Formats a [`CrossDirectorySandboxBlocked`] finding into the canonical
 /// `AgentEvent::RawAcpDiagnostic` JSON payload.
-pub fn cross_directory_sandbox_blocked_diagnostic(
-    blocked: &CrossDirectorySandboxBlocked,
-) -> Value {
+pub fn cross_directory_sandbox_blocked_diagnostic(blocked: &CrossDirectorySandboxBlocked) -> Value {
     json!({
         "kind": CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND,
         "targetPath": blocked.target_path,
@@ -437,10 +435,8 @@ fn collect_command_fallback_paths(content: &Value) -> Vec<String> {
                                     prev_shell_flag = false;
                                 } else {
                                     let trimmed = s.trim();
-                                    prev_shell_flag = matches!(
-                                        trimmed,
-                                        "-c" | "-lc" | "-cl" | "/c" | "/C"
-                                    );
+                                    prev_shell_flag =
+                                        matches!(trimmed, "-c" | "-lc" | "-cl" | "/c" | "/C");
                                     extract_absolute_paths_from_text(s, &mut out);
                                 }
                             }
@@ -956,7 +952,9 @@ mod tests {
             .is_none()
         );
         assert!(!is_absolute_path_str("GET /api/v1/users"));
-        assert!(!is_absolute_path_str("https://api.example.com/api/v1/users"));
+        assert!(!is_absolute_path_str(
+            "https://api.example.com/api/v1/users"
+        ));
         assert!(!is_absolute_path_str("/api/v1/users?page=1"));
     }
 
@@ -1042,7 +1040,9 @@ mod tests {
 
         // UNC extended-length path inside UNC root also matches cleanly.
         assert!(is_absolute_path_str(r"\\?\C:\repo\src\lib.rs"));
-        assert!(is_absolute_path_str(r"\\?\UNC\fileserver\share\repo\src\lib.rs"));
+        assert!(is_absolute_path_str(
+            r"\\?\UNC\fileserver\share\repo\src\lib.rs"
+        ));
         assert!(is_absolute_path_str(r"\\fileserver\share\repo\src\lib.rs"));
         assert!(is_path_within_any_root(
             r"\\?\UNC\fileserver\share\repo\src\lib.rs",
@@ -1110,7 +1110,11 @@ mod tests {
         .expect("should detect dimo CLI sandbox transport refusal");
 
         assert_eq!(detected.marker, DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER);
-        assert!(detected.reason.contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER));
+        assert!(
+            detected
+                .reason
+                .contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER)
+        );
         assert!(detected.hint.contains("Dimo Host"));
         assert_eq!(detected.tool_name.as_deref(), Some("commandExecution"));
         assert_eq!(detected.tool_call_id.as_deref(), Some("call-dimo-blocked"));
@@ -1161,7 +1165,11 @@ mod tests {
             Some("stderr: DIMO_SANDBOX_TRANSPORT_BLOCKED\nexit code 10"),
         )
         .expect("should detect marker in buffered output");
-        assert!(from_buf.reason.contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER));
+        assert!(
+            from_buf
+                .reason
+                .contains(DIMO_SANDBOX_TRANSPORT_BLOCKED_MARKER)
+        );
 
         let normal_fail = json!({
             "type": "commandExecution",

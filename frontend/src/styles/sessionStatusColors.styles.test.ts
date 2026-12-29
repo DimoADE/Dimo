@@ -90,4 +90,32 @@ describe('session status colors', () => {
     expect(breatheProps.length).toBeGreaterThan(0);
     expect(new Set(breatheProps)).toEqual(new Set(['opacity']));
   });
+
+  it('isolates the canvas window thread stacking context so the breathing border renders uniformly top-to-bottom', () => {
+    const threadDecls = declarationsFor(
+      legacyCss,
+      '.canvas-surface .canvas-session-window > .canvas-session-thread'
+    );
+    expect(threadDecls.isolation).toBe('isolate');
+    expect(threadDecls.position).toBe('relative');
+    expect(threadDecls['z-index']).toBe('0');
+
+    const root = parse(legacyCss);
+    let breatheZIndex: string | undefined;
+    let breatheRadius: string | undefined;
+    root.walkRules((rule: Rule) => {
+      if (
+        rule.selector.includes(
+          '.canvas-surface .canvas-session-window.is-running::after'
+        )
+      ) {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'z-index') breatheZIndex = decl.value;
+          if (decl.prop === 'border-radius') breatheRadius = decl.value;
+        });
+      }
+    });
+    expect(Number(breatheZIndex)).toBeGreaterThanOrEqual(10);
+    expect(breatheRadius).toBe('calc(var(--radius-container) - 1.5px)');
+  });
 });

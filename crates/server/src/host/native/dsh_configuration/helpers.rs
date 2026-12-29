@@ -354,7 +354,10 @@ pub(super) fn extension_view(name: String, version: Option<String>, source: &str
     }
 }
 
-pub(super) fn parse_profile_plugins(bytes: &[u8], source: &str) -> Result<Vec<DshPluginView>, String> {
+pub(super) fn parse_profile_plugins(
+    bytes: &[u8],
+    source: &str,
+) -> Result<Vec<DshPluginView>, String> {
     let document: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|error| format!("解析 profile package.json 失败：{error}"))?;
     let dependencies = document
@@ -379,7 +382,10 @@ pub(super) fn parse_profile_plugins(bytes: &[u8], source: &str) -> Result<Vec<Ds
         .collect())
 }
 
-pub(super) fn parse_patch_plugins(bytes: &[u8], source: &str) -> Result<Vec<DshPluginView>, String> {
+pub(super) fn parse_patch_plugins(
+    bytes: &[u8],
+    source: &str,
+) -> Result<Vec<DshPluginView>, String> {
     let value: Value = serde_yaml::from_slice(bytes)
         .map_err(|error| format!("解析 cordis.patch.yml 失败：{error}"))?;
     let mut plugins = Vec::new();
@@ -566,7 +572,11 @@ pub fn read_credential_ref(credentials: &serde_yaml::Mapping, env_name: &str) ->
         })
 }
 
-pub(super) fn write_credential_ref(credentials: &mut serde_yaml::Mapping, env_name: &str, value: &str) {
+pub(super) fn write_credential_ref(
+    credentials: &mut serde_yaml::Mapping,
+    env_name: &str,
+    value: &str,
+) {
     sanitize_credentials_mapping(credentials);
     let refs = mapping_entry(credentials, "refs");
     refs.insert(
@@ -727,7 +737,9 @@ pub(super) fn read_yaml_mapping(path: &Path) -> Result<serde_yaml::Mapping, Stri
     Ok(read_yaml_state(path)?.0)
 }
 
-pub(super) fn read_yaml_state(path: &Path) -> Result<(serde_yaml::Mapping, Option<Vec<u8>>), String> {
+pub(super) fn read_yaml_state(
+    path: &Path,
+) -> Result<(serde_yaml::Mapping, Option<Vec<u8>>), String> {
     match std::fs::read(path) {
         Ok(bytes) => {
             let value: Value = serde_yaml::from_slice(&bytes)
@@ -781,4 +793,3 @@ pub(super) fn yaml_mutation(
         sensitive,
     })
 }
-

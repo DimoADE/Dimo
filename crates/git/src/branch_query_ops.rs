@@ -240,11 +240,7 @@ impl GitService {
 
     /// Check whether `branch` exists as a local or remote-tracking branch in
     /// `repo_path`, without falling back to `HEAD`.
-    pub fn branch_exists(
-        &self,
-        repo_path: &Path,
-        branch: &str,
-    ) -> Result<bool, GitServiceError> {
+    pub fn branch_exists(&self, repo_path: &Path, branch: &str) -> Result<bool, GitServiceError> {
         self.check_branch_exists(repo_path, branch)
     }
 

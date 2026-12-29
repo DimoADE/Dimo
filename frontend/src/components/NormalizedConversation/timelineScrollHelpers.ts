@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   type ForwardedRef,
@@ -28,7 +29,11 @@ import {
 } from '@/lib/conversationScroll';
 import type { TimelineVirtualEntry } from '@/components/logs/assistantVirtualSlices';
 import {
+  CONVERSATION_TAIL_RESCUE_PASSES,
   ESTIMATED_CONVERSATION_ROW_HEIGHT,
+  conversationTailNeedsRescue,
+  findPreviousUserMessageVirtualIndex,
+  findViewportAnchorVirtualIndex,
   getVirtualWindowTranslateY,
   isConversationNearBottom,
   measureScrollMargin,
@@ -334,8 +339,7 @@ export function shouldUpdatePaintedWindowHeight(input: {
   const anchor = input.windowStart ?? input.scrollMargin;
   const shift = Math.max(0, anchor - input.scrollMargin);
   const nextOverhangs = shift + Math.max(0, input.next) > input.totalSize + 1;
-  const prevOverhung =
-    shift + Math.max(0, input.current) > input.totalSize + 1;
+  const prevOverhung = shift + Math.max(0, input.current) > input.totalSize + 1;
   return nextOverhangs || prevOverhung;
 }
 
@@ -851,4 +855,162 @@ export function remeasureVirtualRowsForUpdate(
   }
   remeasureMountedVirtualRows(list, resizeItem);
   return tailHeight;
+}
+
+export function useTimelineTailRescue(params: {
+  containerRef: RefObject<HTMLDivElement | null>;
+  virtualListRef: RefObject<HTMLDivElement | null>;
+  surfaceActiveRef: MutableRefObject<boolean>;
+  followTailRef: MutableRefObject<boolean>;
+  tailRescuePassesRef: MutableRefObject<number>;
+  tailRescueBudgetRef: MutableRefObject<number>;
+  lastMeasuredWindowHeightRef: MutableRefObject<number>;
+  paintedWindowHeight: number;
+  virtualEntryCount: number;
+  virtualRows: ReadonlyArray<{ index: number }>;
+  rowVirtualizer: Virtualizer<HTMLDivElement, Element>;
+  pinToBottom: (behavior?: ScrollBehavior) => void;
+}) {
+  const {
+    containerRef,
+    virtualListRef,
+    surfaceActiveRef,
+    followTailRef,
+    tailRescuePassesRef,
+    tailRescueBudgetRef,
+    lastMeasuredWindowHeightRef,
+    paintedWindowHeight,
+    virtualEntryCount,
+    virtualRows,
+    rowVirtualizer,
+    pinToBottom,
+  } = params;
+  const tailRescueItemCountRef = useRef(0);
+  const tailRescueWindowHeightRef = useRef(0);
+
+  useLayoutEffect(() => {
+    if (tailRescueItemCountRef.current !== virtualEntryCount) {
+      tailRescueItemCountRef.current = virtualEntryCount;
+      tailRescuePassesRef.current = 0;
+      tailRescueBudgetRef.current = 0;
+    }
+    const effectiveWindowHeight = Math.max(
+      paintedWindowHeight,
+      lastMeasuredWindowHeightRef.current
+    );
+    if (effectiveWindowHeight > tailRescueWindowHeightRef.current + 1) {
+      tailRescueWindowHeightRef.current = effectiveWindowHeight;
+      tailRescuePassesRef.current = 0;
+    }
+    const container = containerRef.current;
+    if (!container || !surfaceActiveRef.current || !container.isConnected) {
+      return;
+    }
+    const needsRescue = conversationTailNeedsRescue({
+      attached: followTailRef.current,
+      viewportHeight: container.clientHeight,
+      itemCount: virtualEntryCount,
+      visibleIndexes: virtualRows.map((row) => row.index),
+    });
+    if (
+      !needsRescue ||
+      tailRescuePassesRef.current >= CONVERSATION_TAIL_RESCUE_PASSES ||
+      tailRescueBudgetRef.current >= CONVERSATION_TAIL_RESCUE_PASSES * 3
+    ) {
+      return;
+    }
+    tailRescuePassesRef.current += 1;
+    tailRescueBudgetRef.current += 1;
+    const list = virtualListRef.current;
+    if (list) {
+      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
+    }
+    pinToBottom('auto');
+  }, [
+    containerRef,
+    followTailRef,
+    lastMeasuredWindowHeightRef,
+    paintedWindowHeight,
+    pinToBottom,
+    rowVirtualizer,
+    surfaceActiveRef,
+    tailRescueBudgetRef,
+    tailRescuePassesRef,
+    virtualEntryCount,
+    virtualListRef,
+    virtualRows,
+  ]);
+}
+
+export function useTimelineImperativeHandle(params: {
+  ref: ForwardedRef<VirtualizedListRef>;
+  containerRef: RefObject<HTMLDivElement | null>;
+  rowVirtualizer: Virtualizer<HTMLDivElement, Element>;
+  scrollBehavior: ScrollBehavior;
+  userMessageIndexes: readonly number[];
+  scrollToBottom: (behavior?: ScrollBehavior) => void;
+  scrollToTimelineIndexWithAlign: (
+    index: number,
+    align: 'start' | 'center' | 'end' | 'auto',
+    shouldDetach?: boolean
+  ) => void;
+  detachFromBottom: () => void;
+  jumpToVirtualIndex: (
+    index: number,
+    align: 'start' | 'center' | 'end' | 'auto'
+  ) => void;
+}) {
+  const {
+    ref,
+    containerRef,
+    rowVirtualizer,
+    scrollBehavior,
+    userMessageIndexes,
+    scrollToBottom,
+    scrollToTimelineIndexWithAlign,
+    detachFromBottom,
+    jumpToVirtualIndex,
+  } = params;
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToBottom(behavior?: ScrollBehavior) {
+        scrollToBottom(behavior ?? scrollBehavior);
+      },
+      scrollToIndex(index, options) {
+        const shouldDetach = (options?.behavior ?? scrollBehavior) === 'smooth';
+        scrollToTimelineIndexWithAlign(
+          index,
+          options?.align ?? 'center',
+          shouldDetach
+        );
+      },
+      scrollToPreviousUserMessage() {
+        const container = containerRef.current;
+        if (!container) return;
+        const anchor = findViewportAnchorVirtualIndex(
+          rowVirtualizer.getVirtualItems(),
+          container.scrollTop,
+          container.clientHeight
+        );
+        const target = findPreviousUserMessageVirtualIndex(
+          userMessageIndexes,
+          anchor
+        );
+        if (target === null) return;
+        detachFromBottom();
+        jumpToVirtualIndex(target, 'center');
+      },
+    }),
+    [
+      containerRef,
+      detachFromBottom,
+      jumpToVirtualIndex,
+      rowVirtualizer,
+      scrollBehavior,
+      scrollToBottom,
+      scrollToTimelineIndexWithAlign,
+      userMessageIndexes,
+    ]
+  );
 }

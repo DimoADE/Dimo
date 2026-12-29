@@ -62,16 +62,22 @@ vi.mock('@/hooks/usePluginHostContributions', () => ({
 
 function makeDockviewApi() {
   const panels: Array<{ id: string; params?: Record<string, unknown> }> = [];
-  const addPanel = vi.fn((options: { id: string; params?: Record<string, unknown> }) => {
-    const panel = {
-      id: options.id,
-      params: options.params ?? {},
-      api: { setActive: vi.fn(), setTitle: vi.fn(), updateParameters: vi.fn() },
-      group: { api: { setVisible: vi.fn() } },
-    };
-    panels.push(panel);
-    return panel;
-  });
+  const addPanel = vi.fn(
+    (options: { id: string; params?: Record<string, unknown> }) => {
+      const panel = {
+        id: options.id,
+        params: options.params ?? {},
+        api: {
+          setActive: vi.fn(),
+          setTitle: vi.fn(),
+          updateParameters: vi.fn(),
+        },
+        group: { api: { setVisible: vi.fn() } },
+      };
+      panels.push(panel);
+      return panel;
+    }
+  );
   return {
     panels,
     getPanel: (id: string) => panels.find((panel) => panel.id === id),

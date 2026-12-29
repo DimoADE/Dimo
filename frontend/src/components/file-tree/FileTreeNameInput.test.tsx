@@ -121,15 +121,13 @@ describe('FileTreePanel inline creation flow', () => {
       .mockReset()
       .mockResolvedValue(undefined);
     vi.mocked(fileTreeApi.saveFile).mockReset().mockResolvedValue(undefined);
-    vi.mocked(fileTreeApi.listDirectoryChildren)
-      .mockReset()
-      .mockResolvedValue({
-        files: [],
-        directories: [],
-        gitignored_files: [],
-        gitignored_directories: [],
-        truncated: false,
-      });
+    vi.mocked(fileTreeApi.listDirectoryChildren).mockReset().mockResolvedValue({
+      files: [],
+      directories: [],
+      gitignored_files: [],
+      gitignored_directories: [],
+      truncated: false,
+    });
   });
 
   it('shows nested badge and creates parent directories before saving a nested new file', async () => {

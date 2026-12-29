@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::AgentKind;
-
 use super::{
     crud::{
         copy_dir_all, locate_skill_entry, place_skill, remove_if_exists, scan_all_skills,
@@ -19,6 +17,7 @@ use super::{
         PluginSkillProjectionStatus, SkillError,
     },
 };
+use crate::AgentKind;
 
 pub const HOST_MULTI_AGENT_PLUGIN_ID: &str = "host.multi-agent";
 pub const HOST_MULTI_AGENT_SKILL_ID: &str = "dimo-bot";
@@ -380,10 +379,7 @@ pub(super) fn sync_bot_home_skills_with_host_dir(
     let target_roots = bot_home_skill_projection_roots(bot_home, agent_id);
     for (top_dot_dir, skills_root) in target_roots {
         std::fs::create_dir_all(&skills_root).map_err(|error| {
-            SkillError::Other(format!(
-                "创建 {} 失败: {error}",
-                display_path(&skills_root)
-            ))
+            SkillError::Other(format!("创建 {} 失败: {error}", display_path(&skills_root)))
         })?;
         let marker = top_dot_dir.join(BOT_SKILL_PROJECTION_MARKER);
         if !marker.is_file() {
@@ -397,10 +393,7 @@ pub(super) fn sync_bot_home_skills_with_host_dir(
                     continue;
                 }
                 let entry_path = entry.path();
-                let is_managed = entry
-                    .file_type()
-                    .map(|ft| ft.is_symlink())
-                    .unwrap_or(false)
+                let is_managed = entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false)
                     || entry_path.join(BOT_SKILL_MANAGED_MARKER).is_file();
                 if is_managed {
                     let _ = remove_if_exists(&entry_path);

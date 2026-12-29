@@ -31,24 +31,11 @@ impl RuntimeModeRank {
             "approval_required" | "approval-required" | "default" | "off" => {
                 Some(Self::ApprovalRequired)
             }
-            "full_access"
-            | "full-access"
-            | "agent-full-access"
-            | "agent_full_access"
-            | "danger-full-access"
-            | "danger_full_access"
-            | "dangerfullaccess"
-            | "yolo"
-            | "bypass_permissions"
-            | "bypass-permissions"
-            | "bypasspermissions"
-            | "always-proceed"
-            | "always_proceed"
-            | "always-approve"
-            | "always_approve"
-            | "allow-all"
-            | "allow_all"
-            | "unrestricted" => Some(Self::FullAccess),
+            "full_access" | "full-access" | "agent-full-access" | "agent_full_access"
+            | "danger-full-access" | "danger_full_access" | "dangerfullaccess" | "yolo"
+            | "bypass_permissions" | "bypass-permissions" | "bypasspermissions"
+            | "always-proceed" | "always_proceed" | "always-approve" | "always_approve"
+            | "allow-all" | "allow_all" | "unrestricted" => Some(Self::FullAccess),
             _ => None,
         }
     }
@@ -240,16 +227,12 @@ pub(crate) fn lookup_mode_label(controls: &AgentSessionControlsSnapshot, mode_id
         .iter()
         .filter(|option| is_mode_config_option(option))
     {
-        if let Some(choice) = option
-            .choices
-            .iter()
-            .find(|choice| {
-                choice
-                    .value
-                    .as_str()
-                    .is_some_and(|val| val.eq_ignore_ascii_case(mode_id))
-            })
-        {
+        if let Some(choice) = option.choices.iter().find(|choice| {
+            choice
+                .value
+                .as_str()
+                .is_some_and(|val| val.eq_ignore_ascii_case(mode_id))
+        }) {
             return choice.label.clone();
         }
     }
@@ -331,7 +314,10 @@ pub(crate) fn select_non_highest_permission_mode_from_controls(
         } else {
             10
         };
-        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
             best = Some((score, trimmed.to_string()));
         }
     };
@@ -351,7 +337,8 @@ pub(crate) fn select_non_highest_permission_mode_from_controls(
         }
     }
 
-    best.map(|(_, id)| id).unwrap_or_else(|| "default".to_string())
+    best.map(|(_, id)| id)
+        .unwrap_or_else(|| "default".to_string())
 }
 
 #[cfg(test)]

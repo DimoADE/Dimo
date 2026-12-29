@@ -221,7 +221,10 @@ describe('Markdown', () => {
     );
 
     const dotImg = await screen.findByRole('img', { name: '配置截图' });
-    expect(dotImg).toHaveAttribute('src', 'asset://C:/Users/alice/.gemini/测试截图.png');
+    expect(dotImg).toHaveAttribute(
+      'src',
+      'asset://C:/Users/alice/.gemini/测试截图.png'
+    );
     fireEvent.click(dotImg);
     expect(panelActionsMock.openFilePreview).toHaveBeenCalledWith(
       'C:/Users/alice/.gemini/测试截图.png',
@@ -229,7 +232,10 @@ describe('Markdown', () => {
     );
 
     const externalImg = await screen.findByRole('img', { name: '外部图片' });
-    expect(externalImg).toHaveAttribute('src', 'asset://D:/外部目录/架构图.png');
+    expect(externalImg).toHaveAttribute(
+      'src',
+      'asset://D:/外部目录/架构图.png'
+    );
 
     const homeImg = await screen.findByRole('img', { name: '主目录图' });
     expect(homeImg).toHaveAttribute('src', 'asset://~/Desktop/中文图.png');

@@ -756,7 +756,6 @@ fn plan_usage_from_status(status: reqwest::StatusCode, agent: &str) -> Option<Pl
     None
 }
 
-
 mod grok;
 use grok::*;
 

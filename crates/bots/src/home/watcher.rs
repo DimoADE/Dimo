@@ -313,7 +313,11 @@ impl BotHomeWatcher {
                 raw_root.parent().map(Path::to_path_buf),
                 normalize_subdir_key(dir_name),
             ),
-            _ => (canonical_root.clone(), Some(raw_root.clone()), String::new()),
+            _ => (
+                canonical_root.clone(),
+                Some(raw_root.clone()),
+                String::new(),
+            ),
         };
 
         let registration_id = NEXT_REGISTRATION_ID.fetch_add(1, Ordering::Relaxed);
@@ -344,8 +348,12 @@ impl BotHomeWatcher {
 
         let task_bot_id = bot_id.clone();
         let task_queue = Arc::clone(&dirty_queue);
-        let debounce_task =
-            tokio::spawn(run_debounce_loop(task_bot_id, debounce, task_queue, event_tx));
+        let debounce_task = tokio::spawn(run_debounce_loop(
+            task_bot_id,
+            debounce,
+            task_queue,
+            event_tx,
+        ));
 
         Ok(Self {
             bot_id,

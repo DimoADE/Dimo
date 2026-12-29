@@ -51,13 +51,14 @@ impl HostRequestSecurity {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToOwned::to_owned);
-        let security_floor = profile
-            .and_then(|p| p.security_floor)
-            .unwrap_or(if expected_host_pubkey.is_some() {
-                SecurityFloor::E2eeRequired
-            } else {
-                SecurityFloor::PlaintextAllowed
-            });
+        let security_floor =
+            profile
+                .and_then(|p| p.security_floor)
+                .unwrap_or(if expected_host_pubkey.is_some() {
+                    SecurityFloor::E2eeRequired
+                } else {
+                    SecurityFloor::PlaintextAllowed
+                });
         Self {
             expected_host_id,
             expected_host_pubkey,
@@ -811,14 +812,9 @@ impl super::HostClientRuntime {
         let is_ssh = selected.and_then(|p| p.provision_kind.as_deref()) == Some("ssh");
         if candidates.len() > 1 {
             let last_good = selected.and_then(|p| p.last_good_origin.as_deref());
-            let (best, _) = select_best_endpoint(
-                &self.client,
-                &candidates,
-                last_good,
-                security,
-                is_ssh,
-            )
-            .await?;
+            let (best, _) =
+                select_best_endpoint(&self.client, &candidates, last_good, security, is_ssh)
+                    .await?;
             return Ok(best);
         }
 
@@ -864,10 +860,7 @@ impl super::HostClientRuntime {
         let last_good = selected
             .as_ref()
             .and_then(|p| p.last_good_origin.as_deref());
-        let is_ssh = selected
-            .as_ref()
-            .and_then(|p| p.provision_kind.as_deref())
-            == Some("ssh");
+        let is_ssh = selected.as_ref().and_then(|p| p.provision_kind.as_deref()) == Some("ssh");
 
         let mut security = HostRequestSecurity::from_profile(
             selected.as_ref(),
@@ -896,9 +889,13 @@ impl super::HostClientRuntime {
         )
         .await?;
 
-        let (capabilities, caps_e2ee) =
-            fetch_capabilities_with_e2ee(&self.client, &origin, &credential.access_token, &security)
-                .await?;
+        let (capabilities, caps_e2ee) = fetch_capabilities_with_e2ee(
+            &self.client,
+            &origin,
+            &credential.access_token,
+            &security,
+        )
+        .await?;
         let verified_e2ee = caps_e2ee.or(grant_e2ee);
         let resolved_host_id =
             super::empty_to_none(capabilities.host_id).or_else(|| Some(host_id.to_string()));
@@ -998,9 +995,8 @@ mod tests {
         use axum::{Json, Router, routing::get};
 
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let health = get(|| async {
-            Json(serde_json::json!({ "status": "ok", "host_id": "studio" }))
-        });
+        let health =
+            get(|| async { Json(serde_json::json!({ "status": "ok", "host_id": "studio" })) });
         let router = Router::new()
             .route("/t/studio/health", health.clone())
             .route("/health", health);
@@ -1134,4 +1130,3 @@ mod tests {
         assert!(!opts.is_ssh);
     }
 }
-

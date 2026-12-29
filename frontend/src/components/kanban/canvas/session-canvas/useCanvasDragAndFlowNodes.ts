@@ -43,6 +43,7 @@ import {
   applyDragOverlayToFlowNode,
   BOARD_DOT_GAP,
   buildCanvasWindowSlotMap,
+  canvasNodeId,
   CARD_HEIGHT,
   CARD_WIDTH,
   computeAlignment,
@@ -117,16 +118,13 @@ export function useCanvasDragAndFlowNodes({
 
   const alignGuidesRef = useRef<readonly AlignmentGuide[]>(EMPTY_ALIGN_GUIDES);
   const alignGuidesListenersRef = useRef(new Set<() => void>());
-  const updateAlignGuides = useCallback(
-    (next: readonly AlignmentGuide[]) => {
-      if (alignGuidesEqual(alignGuidesRef.current, next)) return;
-      alignGuidesRef.current = next;
-      for (const listener of alignGuidesListenersRef.current) {
-        listener();
-      }
-    },
-    []
-  );
+  const updateAlignGuides = useCallback((next: readonly AlignmentGuide[]) => {
+    if (alignGuidesEqual(alignGuidesRef.current, next)) return;
+    alignGuidesRef.current = next;
+    for (const listener of alignGuidesListenersRef.current) {
+      listener();
+    }
+  }, []);
 
   const alignGuidesStore = useMemo<CanvasAlignGuidesStore>(
     () => ({
@@ -195,6 +193,132 @@ export function useCanvasDragAndFlowNodes({
   const pendingDragOverlayRef = useRef<CanvasDragOverlayMap | null>(null);
   const pendingPublishOverlayRef = useRef(false);
   const pendingAlignPositionRef = useRef<{ x: number; y: number } | null>(null);
+  const draggedDomCacheRef = useRef<
+    Map<string, { el: HTMLElement; initialTransform: string }>
+  >(new Map());
+
+  const restoreDraggedDomTransforms = useCallback(() => {
+    const cache = draggedDomCacheRef.current;
+    if (cache.size === 0) return;
+    for (const entry of cache.values()) {
+      if (entry.el.isConnected) {
+        entry.el.style.transform = entry.initialTransform;
+      }
+    }
+    cache.clear();
+  }, []);
+
+  const syncDraggedDomTransformsToNodes = useCallback(
+    (items: readonly SessionCanvasNode[]) => {
+      const cache = draggedDomCacheRef.current;
+      if (cache.size === 0) return;
+      for (const [instanceId, entry] of cache) {
+        if (!entry.el.isConnected) continue;
+        const model = nodeById(items, instanceId);
+        if (!model) {
+          entry.el.style.transform = entry.initialTransform;
+          continue;
+        }
+        const world = flowPositionToWorld(items, model, {
+          x: model.x,
+          y: model.y,
+        });
+        entry.el.style.transform = `translate(${world.x}px,${world.y}px)`;
+      }
+      cache.clear();
+    },
+    []
+  );
+
+  const applyDirectDomDragPositions = useCallback(
+    (
+      items: readonly SessionCanvasNode[],
+      overlay: ReadonlyMap<string, { x: number; y: number }>
+    ) => {
+      const surface = surfaceRef.current;
+      if (!surface || overlay.size === 0) return;
+      const cache = draggedDomCacheRef.current;
+      const byId = new Map<string, SessionCanvasNode>();
+      for (const item of items) {
+        byId.set(item.id, item);
+      }
+
+      const resolveOverlayWorld = (
+        node: SessionCanvasNode
+      ): { x: number; y: number } => {
+        const ownPos = overlay.get(node.id);
+        let x = ownPos ? ownPos.x : node.x;
+        let y = ownPos ? ownPos.y : node.y;
+        let curr = node;
+        for (
+          let hop = 0;
+          hop < 8 && curr.parentId && !curr.expanded;
+          hop += 1
+        ) {
+          const parent = byId.get(curr.parentId);
+          if (!parent) break;
+          const parentPos = overlay.get(parent.id);
+          x += parentPos ? parentPos.x : parent.x;
+          y += parentPos ? parentPos.y : parent.y;
+          curr = parent;
+        }
+        return { x, y };
+      };
+
+      const writeTransform = (instanceId: string, x: number, y: number) => {
+        let entry = cache.get(instanceId);
+        if (!entry || !entry.el.isConnected) {
+          const flowId = canvasNodeId(instanceId);
+          const escapedId =
+            typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(flowId)
+              : flowId.replace(/["\\]/g, '\\$&');
+          const el = surface.querySelector<HTMLElement>(
+            `.react-flow__node[data-id="${escapedId}"]`
+          );
+          if (!el) return;
+          entry = { el, initialTransform: el.style.transform };
+          cache.set(instanceId, entry);
+        }
+        entry.el.style.transform = `translate(${x}px,${y}px)`;
+      };
+
+      let hasMovingGroup = false;
+      for (const [instanceId, pos] of overlay) {
+        const model = byId.get(instanceId);
+        if (model) {
+          if (isGroupNode(model)) hasMovingGroup = true;
+          const world = resolveOverlayWorld(model);
+          writeTransform(instanceId, world.x, world.y);
+        } else {
+          writeTransform(instanceId, pos.x, pos.y);
+        }
+      }
+
+      if (hasMovingGroup) {
+        for (const item of items) {
+          if (overlay.has(item.id) || !item.parentId || item.expanded) continue;
+          let curr: SessionCanvasNode | undefined = item;
+          let affected = false;
+          for (
+            let hop = 0;
+            hop < 8 && curr?.parentId && !curr.expanded;
+            hop += 1
+          ) {
+            if (overlay.has(curr.parentId)) {
+              affected = true;
+              break;
+            }
+            curr = byId.get(curr.parentId);
+          }
+          if (!affected) continue;
+          const world = resolveOverlayWorld(item);
+          writeTransform(item.id, world.x, world.y);
+        }
+      }
+    },
+    [surfaceRef]
+  );
 
   const cancelPendingDragFrame = useCallback(() => {
     if (dragFrameRef.current !== null) {
@@ -217,7 +341,16 @@ export function useCanvasDragAndFlowNodes({
       if (pendingOverlay && pendingOverlay !== dragOverlayRef.current) {
         updateDragOverlay(pendingOverlay);
       }
-      publishCanvasDragPositions(flowStoreRef.current, dragOverlayRef.current);
+      // Single-node and group drags move synchronously via direct DOM
+      // transforms in handleNodesChange, skipping React Flow's per-frame
+      // adoptUserNodes/re-render pipeline. Multi-node drags still sync the
+      // store so the shared selection bounding box tracks smoothly.
+      if (dragOverlayRef.current.size > 1) {
+        publishCanvasDragPositions(
+          flowStoreRef.current,
+          dragOverlayRef.current
+        );
+      }
     }
 
     const alignPos = pendingAlignPositionRef.current;
@@ -245,11 +378,13 @@ export function useCanvasDragAndFlowNodes({
     if (pendingHint) {
       const items = documentRef.current.nodes;
       const model = nodeById(items, pendingHint.instanceId);
-      if (model) {
+      if (model && !model.expanded) {
         const world = flowPositionToWorld(items, model, pendingHint.position);
-        const hint = visualDropHint(
-          computeDropHint(items, pendingHint.instanceId, world)
-        );
+        const rawHint = computeDropHint(items, pendingHint.instanceId, world);
+        const hint =
+          rawHint.type === 'canvas' && !model.parentId
+            ? null
+            : visualDropHint(rawHint);
         setDropHint((current) =>
           dropHintsEqual(current, hint) ? current : hint
         );
@@ -282,6 +417,7 @@ export function useCanvasDragAndFlowNodes({
 
   const resetDragState = useCallback(() => {
     cancelPendingDragFrame();
+    restoreDraggedDomTransforms();
     marqueeSelectingRef.current = false;
     alignPrimaryRef.current = null;
     alignCandidatesRef.current = [];
@@ -301,6 +437,7 @@ export function useCanvasDragAndFlowNodes({
     notifyDragActive,
     marqueeSelectingRef,
     resetPanState,
+    restoreDraggedDomTransforms,
     zoomRef,
     surfaceRef,
     updateAlignGuides,
@@ -469,6 +606,7 @@ export function useCanvasDragAndFlowNodes({
         baseOverlay
       );
       if (nextOverlay !== baseOverlay) {
+        applyDirectDomDragPositions(documentRef.current.nodes, nextOverlay);
         pendingDragOverlayRef.current = nextOverlay;
         pendingPublishOverlayRef.current = true;
         scheduleDragFrame();
@@ -514,7 +652,13 @@ export function useCanvasDragAndFlowNodes({
         });
       }
     },
-    [documentRef, marqueeSelectingRef, scheduleDragFrame, setSelectedIds]
+    [
+      applyDirectDomDragPositions,
+      documentRef,
+      marqueeSelectingRef,
+      scheduleDragFrame,
+      setSelectedIds,
+    ]
   );
 
   const handleNodeDragStart = useCallback(
@@ -580,13 +724,15 @@ export function useCanvasDragAndFlowNodes({
     (_event: unknown, dragged: Node) => {
       const instanceId = parseCanvasNodeId(dragged.id);
       if (!instanceId) return;
+      const model = nodeById(documentRef.current.nodes, instanceId);
+      if (!model || model.expanded) return;
       pendingDragHintRef.current = {
         instanceId,
         position: dragged.position,
       };
       scheduleDragFrame();
     },
-    [scheduleDragFrame]
+    [documentRef, scheduleDragFrame]
   );
 
   const handleNodeDragStop = useCallback(
@@ -629,29 +775,48 @@ export function useCanvasDragAndFlowNodes({
       setDropHint(null);
       setDraggedId(null);
       updateDragOverlay(new Map());
-      if (!instanceId) return;
+      if (!instanceId) {
+        restoreDraggedDomTransforms();
+        return;
+      }
       const committed = applyAlignmentDeltaToOverlay(overlay, commitSnap);
+      let committedNodes: SessionCanvasNode[] | null = null;
       updateNodes((items) => {
         const snapped = applyDragOverlayToCanvasNodes(items, committed);
         const current = nodeById(snapped, instanceId);
-        if (!current) return snapped;
-        if (current.expanded) return snapped;
+        if (!current) {
+          committedNodes = snapped;
+          return snapped;
+        }
+        if (current.expanded) {
+          committedNodes = snapped;
+          return snapped;
+        }
         const world = flowPositionToWorld(snapped, current, {
           x: current.x,
           y: current.y,
         });
-        return applyDropHint(
+        const next = applyDropHint(
           snapped,
           instanceId,
           computeDropHint(snapped, instanceId, world)
         );
+        committedNodes = next;
+        return next;
       });
+      if (committedNodes) {
+        syncDraggedDomTransformsToNodes(committedNodes);
+      } else {
+        restoreDraggedDomTransforms();
+      }
     },
     [
       cancelPendingDragFrame,
       documentRef,
       notifyDragActive,
+      restoreDraggedDomTransforms,
       surfaceRef,
+      syncDraggedDomTransformsToNodes,
       updateAlignGuides,
       updateDragOverlay,
       updateNodes,

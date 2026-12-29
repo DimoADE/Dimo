@@ -844,7 +844,6 @@ fn codex_websockets_supported(document: &Value) -> bool {
     false
 }
 
-
 mod shapes;
 use shapes::*;
 

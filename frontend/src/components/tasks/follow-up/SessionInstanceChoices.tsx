@@ -69,7 +69,7 @@ export function SessionInstanceChoices({
                 </span>
               ) : null}
               {cooldownClock ? (
-                <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                <span className="shrink-0 rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-warning">
                   {t('settings:providerInstances.cooldownBadge', {
                     time: cooldownClock,
                     defaultValue: `限额至 ${cooldownClock}`,
@@ -103,7 +103,7 @@ export function SessionInstanceChoices({
               className={cn(
                 'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
                 autoFailoverEnabled
-                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  ? 'bg-success/15 text-success'
                   : 'bg-muted text-muted-foreground'
               )}
             >

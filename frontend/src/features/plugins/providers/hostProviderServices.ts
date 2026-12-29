@@ -329,7 +329,6 @@ export const defaultEditorOpenerProviderService: EditorOpenerProviderService = {
   },
 };
 
-
 interface MountedEditorRecord {
   readonly id: string;
   readonly editor: unknown;
@@ -1215,4 +1214,3 @@ export function getCodeEditorService(): CodeEditorProviderService {
     defaultCodeEditorProviderService
   );
 }
-

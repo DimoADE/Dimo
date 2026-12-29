@@ -1047,8 +1047,11 @@ export function marketplaceItemToConnectorEntry(
     remote: item.remote ?? existingBuiltin?.remote,
     homepage: item.homepage ?? existingBuiltin?.homepage,
     iconUrl: item.icon_url ?? existingBuiltin?.iconUrl ?? null,
-    latestVersion: item.latest_version ?? existingBuiltin?.latestVersion ?? null,
-    protocols: item.protocols?.length ? item.protocols : existingBuiltin?.protocols,
+    latestVersion:
+      item.latest_version ?? existingBuiltin?.latestVersion ?? null,
+    protocols: item.protocols?.length
+      ? item.protocols
+      : existingBuiltin?.protocols,
     source: 'catalog',
     brandColor: existingBuiltin?.brandColor,
     brandGlyph: existingBuiltin?.brandGlyph,
@@ -1148,7 +1151,11 @@ export function parseCustomSpecJsonObject(
   | { ok: false; kind: 'syntax'; message: string } {
   try {
     const parsed = JSON.parse(rawText);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
       return { ok: false, kind: 'not_object' };
     }
     return { ok: true, spec: parsed as Record<string, JsonValue> };

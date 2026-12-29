@@ -264,10 +264,7 @@ mod tests {
         let store = WsTicketStore::new();
         let issued = store.issue(None, 1_000_000);
         assert_eq!(issued.expires_at_ms, 1_000_000 + DEFAULT_WS_TICKET_TTL_MS);
-        assert_eq!(
-            BASE64_URL.decode(&issued.ticket).expect("b64url").len(),
-            32
-        );
+        assert_eq!(BASE64_URL.decode(&issued.ticket).expect("b64url").len(), 32);
 
         assert_eq!(store.consume(&issued.ticket, None, 1_000_500), Ok(()));
         // Second consume must fail (single-use / replay blocked).
@@ -355,10 +352,7 @@ mod tests {
 
     #[test]
     fn parses_requests_headers_and_ws_protocols() {
-        assert_eq!(
-            parse_ws_ticket_request(b"").unwrap().e2ee_session_id,
-            None
-        );
+        assert_eq!(parse_ws_ticket_request(b"").unwrap().e2ee_session_id, None);
         assert_eq!(
             parse_ws_ticket_request(b"  ").unwrap().e2ee_session_id,
             None

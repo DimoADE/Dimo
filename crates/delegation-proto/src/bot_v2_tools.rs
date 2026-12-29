@@ -538,8 +538,8 @@ mod tests {
             .find(|s| s["name"] == "worker_batch_dispatch")
             .expect("worker_batch_dispatch schema");
         assert_eq!(
-            worker_batch_dispatch["inputSchema"]["properties"]["workers"]["items"]["properties"]
-                ["completion_wake"]["enum"],
+            worker_batch_dispatch["inputSchema"]["properties"]["workers"]["items"]["properties"]["completion_wake"]
+                ["enum"],
             json!(["always", "settled_only", "silent"])
         );
 

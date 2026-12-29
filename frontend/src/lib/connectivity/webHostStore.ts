@@ -150,9 +150,7 @@ function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-function normalizeSecurityFloor(
-  value: unknown
-): SecurityFloor | undefined {
+function normalizeSecurityFloor(value: unknown): SecurityFloor | undefined {
   if (value === 'e2ee_required' || value === 'plaintext_allowed') {
     return value;
   }

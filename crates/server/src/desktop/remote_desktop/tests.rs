@@ -105,7 +105,11 @@ async fn patch_stream_restarts_with_fresh_snapshot_and_surfaces_unexpected_detac
         },
     };
     entry.prepare_reconnect();
-    assert!(entry.build_attach_frame()["request"].get("after_sequence").is_none());
+    assert!(
+        entry.build_attach_frame()["request"]
+            .get("after_sequence")
+            .is_none()
+    );
     assert_eq!(rx.try_recv().unwrap()["kind"], "reconnect");
     let subscriptions = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
         (subscription_id, entry),
@@ -352,8 +356,9 @@ async fn single_ws_multiplexer_shares_one_socket_and_replays_after_sequence_on_r
                     {
                         protos.lock().await.push(proto.to_string());
                     }
-                    upgrade.protocols(["dimo.v1"]).on_upgrade(
-                        move |socket: WebSocket| async move {
+                    upgrade
+                        .protocols(["dimo.v1"])
+                        .on_upgrade(move |socket: WebSocket| async move {
                             let (mut tx, mut rx) = socket.split();
                             let mut seen_subs = 0usize;
                             while let Some(Ok(AxumWsMessage::Text(text))) = rx.next().await {
@@ -364,8 +369,7 @@ async fn single_ws_multiplexer_shares_one_socket_and_replays_after_sequence_on_r
                                     attaches.lock().await.push(req.clone());
                                     let sub_id =
                                         req["subscription_id"].as_str().unwrap().to_string();
-                                    let resource =
-                                        req["resource"].as_str().unwrap().to_string();
+                                    let resource = req["resource"].as_str().unwrap().to_string();
                                     let seq = if conn_num == 1 { 7 } else { 8 };
                                     let event = serde_json::json!({
                                         "type": "event",
@@ -390,8 +394,7 @@ async fn single_ws_multiplexer_shares_one_socket_and_replays_after_sequence_on_r
                                     }
                                 }
                             }
-                        },
-                    )
+                        })
                 }
             }),
         );
@@ -496,9 +499,11 @@ async fn single_ws_multiplexer_shares_one_socket_and_replays_after_sequence_on_r
     // Verify ticket protocol was used and exactly 2 connections total (1 initial + 1 reconnect).
     assert_eq!(ws_connections.load(Ordering::SeqCst), 2);
     let protos_guard = observed_protocols.lock().await;
-    assert!(protos_guard
-        .iter()
-        .all(|p| p.contains("dimo.ticket.single-use-ticket-123")));
+    assert!(
+        protos_guard
+            .iter()
+            .all(|p| p.contains("dimo.ticket.single-use-ticket-123"))
+    );
 
     // Verify reconnect replayed after_sequence == 7 for all 3 subscriptions!
     let attaches_guard = observed_attaches.lock().await;
@@ -619,7 +624,9 @@ async fn ws_ticket_404_falls_back_to_legacy_token_protocol() {
     let seen = observed_proto.lock().await.clone().expect("proto");
     assert!(seen.contains(&expected_proto), "got proto: {seen}");
 
-    registry.disconnect("host-legacy", "active-host-client").await;
+    registry
+        .disconnect("host-legacy", "active-host-client")
+        .await;
     server_task.abort();
 }
 
@@ -631,24 +638,74 @@ async fn bound_json_uses_verified_http_fallback_and_restricts_routes() {
     let alternate = format!("http://{}", fallback.local_addr().unwrap());
     drop(dead);
     let router = Router::new()
-        .route("/health", get(|| async { Json(serde_json::json!({"ok":true,"host_id":"test-host"})) }))
-        .route("/api/v1/mcp-oauth/grants", get(|| async { Json(serde_json::json!({"grants":[]})) }))
-        .route("/api/v1/secrets/{id}/decline", post(|| async { StatusCode::NO_CONTENT }));
+        .route(
+            "/health",
+            get(|| async { Json(serde_json::json!({"ok":true,"host_id":"test-host"})) }),
+        )
+        .route(
+            "/api/v1/mcp-oauth/grants",
+            get(|| async { Json(serde_json::json!({"grants":[]})) }),
+        )
+        .route(
+            "/api/v1/secrets/{id}/decline",
+            post(|| async { StatusCode::NO_CONTENT }),
+        );
     let server = tokio::spawn(async move { axum::serve(fallback, router).await });
     let registry = RemoteDesktopRegistry::new().unwrap();
-    registry.connect_with_options("host-test", "active", &primary, "x".repeat(32), RemoteConnectOptions {
-        candidate_endpoints: vec![alternate.clone()],
-        expected_host_id: Some("test-host".into()),
-        is_ssh: true,
-        ..Default::default()
-    }).await.unwrap();
+    registry
+        .connect_with_options(
+            "host-test",
+            "active",
+            &primary,
+            "x".repeat(32),
+            RemoteConnectOptions {
+                candidate_endpoints: vec![alternate.clone()],
+                expected_host_id: Some("test-host".into()),
+                is_ssh: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     let grants = "/api/v1/mcp-oauth/grants";
-    assert!(registry.request_json("host-other", "active", grants, None, None).await.is_err());
-    let result = registry.request_json("settings-host-test", "active", grants, None, None).await.unwrap();
+    assert!(
+        registry
+            .request_json("host-other", "active", grants, None, None)
+            .await
+            .is_err()
+    );
+    let result = registry
+        .request_json("settings-host-test", "active", grants, None, None)
+        .await
+        .unwrap();
     assert_eq!(result, serde_json::json!({"grants":[]}));
-    assert_eq!(registry.active_route_info("host-test", "active").await.unwrap().0, alternate);
-    assert!(registry.request_json("host-test", "active", "/api/v1/secrets/req-1/decline", Some("POST"), None).await.unwrap().is_null());
-    for path in ["/api/v1/desktop/invoke/test", "/api/v1/secrets/%2e%2e/submit", "//invalid", "/api/v1/mcp-oauth/grants"] {
+    assert_eq!(
+        registry
+            .active_route_info("host-test", "active")
+            .await
+            .unwrap()
+            .0,
+        alternate
+    );
+    assert!(
+        registry
+            .request_json(
+                "host-test",
+                "active",
+                "/api/v1/secrets/req-1/decline",
+                Some("POST"),
+                None
+            )
+            .await
+            .unwrap()
+            .is_null()
+    );
+    for path in [
+        "/api/v1/desktop/invoke/test",
+        "/api/v1/secrets/%2e%2e/submit",
+        "//invalid",
+        "/api/v1/mcp-oauth/grants",
+    ] {
         assert!(super::remote_json_method(path, Some("POST")).is_err());
     }
     server.abort();
@@ -692,13 +749,13 @@ async fn active_route_failover_switches_from_dead_primary_to_healthy_fallback() 
         .route(
             "/api/v1/ws",
             get(|upgrade: WebSocketUpgrade| async move {
-                upgrade.protocols(["dimo.v1"]).on_upgrade(
-                    |mut socket: WebSocket| async move {
+                upgrade
+                    .protocols(["dimo.v1"])
+                    .on_upgrade(|mut socket: WebSocket| async move {
                         while let Some(Ok(AxumWsMessage::Text(text))) = socket.recv().await {
                             let msg: serde_json::Value = serde_json::from_str(&text).unwrap();
                             if msg["type"] == "attach" {
-                                let sub_id =
-                                    msg["request"]["subscription_id"].as_str().unwrap();
+                                let sub_id = msg["request"]["subscription_id"].as_str().unwrap();
                                 let ev = serde_json::json!({
                                     "type": "event",
                                     "subscription_id": sub_id,
@@ -713,8 +770,7 @@ async fn active_route_failover_switches_from_dead_primary_to_healthy_fallback() 
                                     .await;
                             }
                         }
-                    },
-                )
+                    })
             }),
         );
     let fallback_task =
@@ -839,7 +895,16 @@ async fn e2ee_required_security_floor_fails_closed_when_handshake_unavailable() 
 fn pong_deadline_triggers_at_45_seconds() {
     use std::time::Duration;
     let base = tokio::time::Instant::now();
-    assert!(!super::pong_deadline_exceeded(base, base + Duration::from_secs(44)));
-    assert!(super::pong_deadline_exceeded(base, base + Duration::from_secs(45)));
-    assert!(super::pong_deadline_exceeded(base, base + Duration::from_secs(90)));
+    assert!(!super::pong_deadline_exceeded(
+        base,
+        base + Duration::from_secs(44)
+    ));
+    assert!(super::pong_deadline_exceeded(
+        base,
+        base + Duration::from_secs(45)
+    ));
+    assert!(super::pong_deadline_exceeded(
+        base,
+        base + Duration::from_secs(90)
+    ));
 }

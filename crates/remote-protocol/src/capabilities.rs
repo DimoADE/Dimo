@@ -69,4 +69,3 @@ mod tests {
         assert!(encoded_none.get("host_identity_pubkey").is_none());
     }
 }
-

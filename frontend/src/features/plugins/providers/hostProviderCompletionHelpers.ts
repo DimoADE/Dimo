@@ -275,7 +275,6 @@ export interface CodeEditorProviderService {
   ): boolean;
 }
 
-
 export const NORMAL_COMPLETION_DEBOUNCE_MS = 180;
 export const FAST_TRIGGER_COMPLETION_DEBOUNCE_MS = 60;
 
@@ -622,4 +621,3 @@ export function shouldYieldTabToNativeEditor(
 
   return false;
 }
-

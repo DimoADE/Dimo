@@ -1344,7 +1344,6 @@ impl ServerApplicationDomains {
     }
 }
 
-
 mod args_and_catchup;
 
 #[cfg(test)]
@@ -1352,13 +1351,12 @@ mod tests;
 
 #[allow(unused_imports)]
 use args_and_catchup::*;
-
-#[allow(unused_imports)]
-pub use args_and_catchup::{PowerResumeCatchupReport, PowerResumeCatchupRequest};
 #[allow(unused_imports)]
 pub(crate) use args_and_catchup::{
     PowerResumeCatchupExecution, PulseWebhookIngestArgs, ensure_sdk_source_exists,
-    is_webhook_source_kind, map_pulse_error, map_sqlx_error, register_usage_limit_resume_timer_with,
-    require_str_field_aliases, run_power_resume_catchup_with, sync_bot_builtin_automations_with,
-    unwrap_input,
+    is_webhook_source_kind, map_pulse_error, map_sqlx_error,
+    register_usage_limit_resume_timer_with, require_str_field_aliases,
+    run_power_resume_catchup_with, sync_bot_builtin_automations_with, unwrap_input,
 };
+#[allow(unused_imports)]
+pub use args_and_catchup::{PowerResumeCatchupReport, PowerResumeCatchupRequest};

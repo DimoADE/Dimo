@@ -1,4 +1,11 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import {
   NodeResizer,
   type Node,
@@ -8,6 +15,7 @@ import {
 import { Minimize2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SessionMonitorCard } from '@/components/kanban/session-hub/SessionMonitorCard';
+import { confirmCloseWorkspacePanel } from '@/components/panels/previewPanelDirty';
 import {
   WorkspaceTabIcon,
   type WorkspaceTabParams,
@@ -31,6 +39,7 @@ import {
   DETAIL_MIN_WIDTH,
   DRAG_HANDLE_CLASS,
 } from './canvasModel';
+import { useCanvasNodeMorph } from './canvasMorphStore';
 import { useCanvasSession, useSessionCanvasView } from './CanvasViewContext';
 import { setPendingCanvasParentNode } from './canvasWorkspaceBridge';
 import { useCanvasNodeContextMenu } from './useCanvasNodeContextMenu';
@@ -69,14 +78,29 @@ function SessionCanvasDetailNodeContent({
   const { t } = useTranslation(['tasks', 'common', 'panels']);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const {
+    morphStore,
     sessionsReady,
     collapseCard,
+    removeCard,
     previewResize,
     resizeCard,
-    resetCardSize,
   } = useSessionCanvasView();
   const instanceId =
     data.instanceId ?? data.sessionId ?? data.panelId ?? 'detail';
+  const morph = useCanvasNodeMorph(morphStore, instanceId);
+  const expandMorphStyle = useMemo<CSSProperties | undefined>(
+    () =>
+      morph?.kind === 'expand'
+        ? ({
+            '--canvas-morph-dx': `${morph.dx}px`,
+            '--canvas-morph-dy': `${morph.dy}px`,
+            '--canvas-morph-sx': String(morph.sx),
+            '--canvas-morph-sy': String(morph.sy),
+          } as CSSProperties)
+        : undefined,
+    [morph]
+  );
+  const isExpandingMorph = morph?.kind === 'expand';
   const surfaceInfo = useMemo(
     () => ({ instanceId, zIndex }),
     [instanceId, zIndex]
@@ -113,12 +137,21 @@ function SessionCanvasDetailNodeContent({
     },
     [instanceId, resizeCard]
   );
-  const handleResetCardSize = useCallback(() => {
-    resetCardSize(instanceId);
-  }, [instanceId, resetCardSize]);
   const handleCollapseCard = useCallback(() => {
     collapseCard(instanceId);
   }, [collapseCard, instanceId]);
+  const handleRemoveCard = useCallback(() => {
+    if (
+      data.panelComponent &&
+      !confirmCloseWorkspacePanel(
+        data.panelId || instanceId,
+        data.panelComponent
+      )
+    ) {
+      return;
+    }
+    removeCard(instanceId);
+  }, [data.panelComponent, data.panelId, instanceId, removeCard]);
   const handlePanelPointerDownCapture = useCallback(() => {
     setPendingCanvasParentNode(instanceId, 4000);
   }, [instanceId]);
@@ -136,8 +169,8 @@ function SessionCanvasDetailNodeContent({
       data.panelTitle ?? data.panelComponent,
       t
     );
-    const resetSizeLabel = t('hubCanvas.resetCardSize');
-    const collapseLabel = t('hubCanvas.collapseCard');
+    const collapseLabel = t('hubCanvas.collapsePanelCard');
+    const removeLabel = t('hubCanvas.removeCard');
 
     return (
       <div
@@ -162,8 +195,10 @@ function SessionCanvasDetailNodeContent({
         <div
           className={cn(
             'canvas-session-window flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border bg-[var(--surface-card-strong)] transition-colors',
-            selected && 'is-selected'
+            selected && 'is-selected',
+            isExpandingMorph && 'canvas-morph-expanding'
           )}
+          style={expandMorphStyle}
         >
           <div
             data-testid="canvas-node-header"
@@ -211,17 +246,17 @@ function SessionCanvasDetailNodeContent({
                     variant="ghost"
                     size="icon"
                     className="nodrag nopan h-6 w-6 bg-transparent shadow-none hover:bg-transparent"
-                    aria-label={resetSizeLabel}
+                    aria-label={collapseLabel}
                     onClick={(event) => {
                       event.stopPropagation();
-                      handleResetCardSize();
+                      handleCollapseCard();
                     }}
                     onDoubleClick={(event) => event.stopPropagation()}
                   >
                     <Minimize2 className="h-3.5 w-3.5" strokeWidth={2.25} />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{resetSizeLabel}</TooltipContent>
+                <TooltipContent>{collapseLabel}</TooltipContent>
               </Tooltip>
 
               <Tooltip>
@@ -231,17 +266,17 @@ function SessionCanvasDetailNodeContent({
                     variant="ghost"
                     size="icon"
                     className="nodrag nopan h-6 w-6 rounded-full text-muted-foreground hover:bg-background/40 hover:text-foreground"
-                    aria-label={collapseLabel}
+                    aria-label={removeLabel}
                     onClick={(event) => {
                       event.stopPropagation();
-                      handleCollapseCard();
+                      handleRemoveCard();
                     }}
                     onDoubleClick={(event) => event.stopPropagation()}
                   >
                     <X className="h-3.5 w-3.5" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{collapseLabel}</TooltipContent>
+                <TooltipContent>{removeLabel}</TooltipContent>
               </Tooltip>
             </div>
           </div>
@@ -301,15 +336,23 @@ function SessionCanvasDetailNodeContent({
         onResize={handleResize}
         onResizeEnd={handleResizeEnd}
       />
-      <SessionMonitorCard
-        session={session}
-        variant="canvas"
-        selected={selected}
-        slotIndex={slotIndex}
-        onZoom={handleResetCardSize}
-        onClose={handleCollapseCard}
-        onHeaderContextMenu={openContextMenu}
-      />
+      <div
+        className={cn(
+          'h-full w-full',
+          isExpandingMorph && 'canvas-morph-expanding'
+        )}
+        style={expandMorphStyle}
+      >
+        <SessionMonitorCard
+          session={session}
+          variant="canvas"
+          selected={selected}
+          slotIndex={slotIndex}
+          onCollapse={handleCollapseCard}
+          onClose={handleRemoveCard}
+          onHeaderContextMenu={openContextMenu}
+        />
+      </div>
       {contextMenuElement}
     </div>
   );

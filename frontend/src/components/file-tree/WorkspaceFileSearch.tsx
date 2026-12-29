@@ -92,9 +92,7 @@ export function buildScopedIncludePattern(
 
   const combined: string[] = [];
   for (const rawSegment of customPatterns) {
-    const normalized = rawSegment
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '');
+    const normalized = rawSegment.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     if (!normalized) continue;
     if (normalized === scope || normalized.startsWith(`${scope}/`)) {
       combined.push(normalized);
@@ -149,9 +147,7 @@ function matchesFilterPatterns(
   const baseName = normalizedPath.split('/').pop() ?? normalizedPath;
 
   return segments.some((rawSegment) => {
-    const normalized = rawSegment
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '');
+    const normalized = rawSegment.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     if (!normalized) return false;
     if (normalized.includes('*') || normalized.includes('?')) {
       const regex = globSegmentToRegex(normalized);

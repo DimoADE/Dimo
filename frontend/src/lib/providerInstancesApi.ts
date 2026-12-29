@@ -545,7 +545,9 @@ export function createProviderInstancesApi(
               .map((item) => ({
                 agentId: String(item.agentId ?? item.agent_id ?? ''),
                 instanceId: String(
-                  item.instanceId ?? item.instance_id ?? LOCAL_PROVIDER_INSTANCE_ID
+                  item.instanceId ??
+                    item.instance_id ??
+                    LOCAL_PROVIDER_INSTANCE_ID
                 ),
                 resetAt: String(item.resetAt ?? item.reset_at ?? ''),
               }))
@@ -582,7 +584,9 @@ export function createProviderInstancesApi(
             .map((item) => ({
               agentId: String(item.agentId ?? item.agent_id ?? ''),
               instanceId: String(
-                item.instanceId ?? item.instance_id ?? LOCAL_PROVIDER_INSTANCE_ID
+                item.instanceId ??
+                  item.instance_id ??
+                  LOCAL_PROVIDER_INSTANCE_ID
               ),
               resetAt: String(item.resetAt ?? item.reset_at ?? ''),
             }))

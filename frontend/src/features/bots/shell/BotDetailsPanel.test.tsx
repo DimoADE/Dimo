@@ -388,7 +388,9 @@ describe('BotDetailsPanel', () => {
 
     // Level 1 Bot sessions are visible immediately.
     expect(
-      await screen.findByTestId(`bot-session-row-${ACTIVE_SESSION.conversationId}`)
+      await screen.findByTestId(
+        `bot-session-row-${ACTIVE_SESSION.conversationId}`
+      )
     ).toBeInTheDocument();
     expect(
       screen.getByTestId(`bot-session-row-${PREVIOUS_SESSION.conversationId}`)
@@ -396,7 +398,9 @@ describe('BotDetailsPanel', () => {
 
     // Level 2 Workers are collapsed by default.
     expect(
-      screen.queryByTestId(`bot-session-workers-${ACTIVE_SESSION.conversationId}`)
+      screen.queryByTestId(
+        `bot-session-workers-${ACTIVE_SESSION.conversationId}`
+      )
     ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId(`bot-session-worker-row-${WORKER_ACTIVE.id}`)

@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn ensure_non_empty_checkpoint(value: Option<&str>, message: &str) -> Result<(), EngineError> {
+pub(super) fn ensure_non_empty_checkpoint(
+    value: Option<&str>,
+    message: &str,
+) -> Result<(), EngineError> {
     if value.is_some_and(|cp| cp.trim().is_empty()) {
         return Err(EngineError::InvalidRequest(message.to_string()));
     }
@@ -281,7 +284,9 @@ pub(super) async fn get_or_spawn_workspace_server(
         .await
 }
 
-pub(super) async fn find_alive_server_for_provider(spec: &EngineStartSpec) -> Option<Arc<CodexAppServer>> {
+pub(super) async fn find_alive_server_for_provider(
+    spec: &EngineStartSpec,
+) -> Option<Arc<CodexAppServer>> {
     let target = CodexServerCacheKey::from_spec(spec);
     global_codex_servers()
         .find_alive(|key| {
@@ -721,4 +726,3 @@ pub(crate) fn serialize_codex_session_mcp(mcp_servers: &Value) -> Option<Value> 
 
     (!mapped.is_empty()).then_some(Value::Object(mapped))
 }
-

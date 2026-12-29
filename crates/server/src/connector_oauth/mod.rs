@@ -30,7 +30,9 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use bots::{
     BotConnectorService, BotError, BotResult,
-    connectors::{DefaultBotConnectorService, SaveConnectorAccountInput, UpsertConnectorBindingInput},
+    connectors::{
+        DefaultBotConnectorService, SaveConnectorAccountInput, UpsertConnectorBindingInput,
+    },
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use db::models::bot_v2::ConnectorAccountDb;
@@ -49,9 +51,7 @@ use uuid::Uuid;
 
 use crate::{
     connector_providers::BuiltinConnectorProvider,
-    google_setup_run::{
-        ParsedGoogleClientKey, build_enable_apis_url, google_api_id_for_service,
-    },
+    google_setup_run::{ParsedGoogleClientKey, build_enable_apis_url, google_api_id_for_service},
 };
 
 /// Preferred loopback port for deterministic OAuth Redirect URI (`http://127.0.0.1:43821/oauth/callback`).
@@ -109,8 +109,11 @@ pub struct StoredProviderCredentials {
 
 /// Optional async callback invoked once an OAuth flow accepts an offer so `BotRuntime`
 /// can clear persisted pending offers cleanly without tight coupling.
-pub type OfferCleanupHook =
-    Arc<dyn Fn(String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+pub type OfferCleanupHook = Arc<
+    dyn Fn(String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Optional async callback invoked when a Google OAuth loopback callback settles (ok or err),
 /// allowing `BotRuntime` to run live Google readiness checks and update the active `GoogleSetupRun`.
@@ -178,7 +181,11 @@ impl ConnectorOAuthManager {
     }
 
     #[cfg(test)]
-    fn with_timeouts_for_tests(mut self, idle_ttl: Duration, post_callback_grace: Duration) -> Self {
+    fn with_timeouts_for_tests(
+        mut self,
+        idle_ttl: Duration,
+        post_callback_grace: Duration,
+    ) -> Self {
         self.idle_ttl = idle_ttl;
         self.post_callback_grace = post_callback_grace;
         self
@@ -235,7 +242,9 @@ impl ConnectorOAuthManager {
             })?,
         };
         let addr = listener.local_addr().map_err(|err| {
-            BotError::Internal(anyhow::anyhow!("failed to inspect OAuth loopback port: {err}"))
+            BotError::Internal(anyhow::anyhow!(
+                "failed to inspect OAuth loopback port: {err}"
+            ))
         })?;
         let redirect_uri = format!("http://127.0.0.1:{}{OAUTH_CALLBACK_PATH}", addr.port());
         let generation = self.loopback_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -295,7 +304,10 @@ impl ConnectorOAuthManager {
                         let _ = tx.send(());
                     }
                     *guard = None;
-                    tracing::debug!(generation, "shut down idle connector OAuth loopback listener");
+                    tracing::debug!(
+                        generation,
+                        "shut down idle connector OAuth loopback listener"
+                    );
                     break;
                 }
             }
@@ -308,11 +320,11 @@ impl ConnectorOAuthManager {
             let mut sessions = self.sessions.write().await;
             let mut states = Vec::new();
             for session in sessions.values_mut() {
-                if session.status == ConnectorOAuthSessionStatus::Pending && now > session.expires_at
+                if session.status == ConnectorOAuthSessionStatus::Pending
+                    && now > session.expires_at
                 {
                     session.status = ConnectorOAuthSessionStatus::Expired;
-                    session.error =
-                        Some("Authorization timed out. Please try again.".to_string());
+                    session.error = Some("Authorization timed out. Please try again.".to_string());
                     states.push(session.state_token.clone());
                 }
             }
@@ -349,7 +361,9 @@ impl ConnectorOAuthManager {
                     let _ = tx.send(());
                 }
                 *guard = None;
-                tracing::debug!("shut down connector OAuth loopback listener after flow completion");
+                tracing::debug!(
+                    "shut down connector OAuth loopback listener after flow completion"
+                );
             }
         });
     }
@@ -766,13 +780,21 @@ impl ConnectorOAuthManager {
                 .filter(|s| !s.is_empty())
                 .map(|d| format!("{err_code}: {d}"))
                 .unwrap_or_else(|| err_code.to_string());
-            self.mark_session_failed(&session_id, ConnectorOAuthSessionStatus::Failed, detail.clone())
-                .await;
+            self.mark_session_failed(
+                &session_id,
+                ConnectorOAuthSessionStatus::Failed,
+                detail.clone(),
+            )
+            .await;
             if session.provider == BuiltinConnectorProvider::Google {
                 self.notify_google_oauth_complete(&session.bot_id, Err(detail.clone()))
                     .await;
             }
-            return (StatusCode::OK, format!("Authorization declined: {detail}"), false);
+            return (
+                StatusCode::OK,
+                format!("Authorization declined: {detail}"),
+                false,
+            );
         }
 
         let Some(code) = code_param
@@ -781,8 +803,12 @@ impl ConnectorOAuthManager {
             .filter(|s| !s.is_empty())
         else {
             let msg = "Missing authorization code from provider.".to_string();
-            self.mark_session_failed(&session_id, ConnectorOAuthSessionStatus::Failed, msg.clone())
-                .await;
+            self.mark_session_failed(
+                &session_id,
+                ConnectorOAuthSessionStatus::Failed,
+                msg.clone(),
+            )
+            .await;
             if session.provider == BuiltinConnectorProvider::Google {
                 self.notify_google_oauth_complete(&session.bot_id, Err(msg.clone()))
                     .await;
@@ -826,7 +852,11 @@ impl ConnectorOAuthManager {
                     self.notify_google_oauth_complete(&session.bot_id, Err(message.clone()))
                         .await;
                 }
-                (StatusCode::OK, format!("Connection failed: {message}"), false)
+                (
+                    StatusCode::OK,
+                    format!("Connection failed: {message}"),
+                    false,
+                )
             }
         }
     }
@@ -1145,7 +1175,6 @@ mod tests;
 
 #[allow(unused_imports)]
 use providers::*;
-
 #[allow(unused_imports)]
 pub use providers::{
     build_authorize_url, classify_google_http_error, compute_pkce_s256, load_host_google_client,

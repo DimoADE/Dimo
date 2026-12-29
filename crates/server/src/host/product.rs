@@ -76,12 +76,12 @@ impl ServerApplicationDomains {
             }
             DomainCommand::AttentionInboxList => Box::pin(self.attention_inbox()),
             DomainCommand::AttentionInboxDismiss => Box::pin(self.attention_inbox_dismiss(args)),
-            DomainCommand::GetProjectSummaries => {
-                Box::pin(crate::host::project_summary_stream::get_project_summaries(self))
-            }
-            DomainCommand::SubscribeProjectSummaries => Box::pin(
-                crate::host::project_summary_stream::subscribe_project_summaries(self),
+            DomainCommand::GetProjectSummaries => Box::pin(
+                crate::host::project_summary_stream::get_project_summaries(self),
             ),
+            DomainCommand::SubscribeProjectSummaries => {
+                Box::pin(crate::host::project_summary_stream::subscribe_project_summaries(self))
+            }
             DomainCommand::ScratchGet => Box::pin(self.scratch_get(args)),
             DomainCommand::ScratchCreate => Box::pin(self.scratch_create(args)),
             DomainCommand::ScratchUpdate => Box::pin(self.scratch_update(args)),
@@ -144,9 +144,9 @@ impl ServerApplicationDomains {
             DomainCommand::DatabaseMaintenanceStats => {
                 Box::pin(crate::host::database_maintenance::database_maintenance_stats(self))
             }
-            DomainCommand::DatabaseCompactNow => {
-                Box::pin(crate::host::database_maintenance::database_compact_now(self))
-            }
+            DomainCommand::DatabaseCompactNow => Box::pin(
+                crate::host::database_maintenance::database_compact_now(self),
+            ),
             other => Box::pin(async move {
                 Err(ApplicationError::internal(format!(
                     "product command {} has no host implementation",

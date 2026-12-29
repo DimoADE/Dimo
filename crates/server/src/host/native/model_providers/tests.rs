@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    path::Path,
-};
+use std::{collections::BTreeMap, path::Path};
 
 use serde_json::Value;
 
@@ -1901,7 +1898,11 @@ async fn pi_apply_never_writes_placeholder_and_cleans_stale_auth_shadow() {
             .unwrap(),
     )
     .unwrap();
-    assert!(fresh_models["providers"]["local-ollama"].get("apiKey").is_none());
+    assert!(
+        fresh_models["providers"]["local-ollama"]
+            .get("apiKey")
+            .is_none()
+    );
     assert!(
         !fresh_dir.join("auth.json").exists(),
         "apply_pi must not create auth.json when there is no stale entry to clean"
@@ -1933,7 +1934,11 @@ async fn pi_apply_never_writes_placeholder_and_cleans_stale_auth_shadow() {
             .unwrap(),
     )
     .unwrap();
-    assert!(cleaned_models["providers"]["local-ollama"].get("apiKey").is_none());
+    assert!(
+        cleaned_models["providers"]["local-ollama"]
+            .get("apiKey")
+            .is_none()
+    );
 }
 
 #[tokio::test]

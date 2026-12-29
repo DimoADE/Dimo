@@ -179,8 +179,7 @@ impl ServerApplicationDomains {
             .catalog()
             .await
             .map_err(|err| ApplicationError::internal(err.to_string()))?;
-        let registry =
-            plugins::CliExtensionRegistry::from_installed_plugins(&installed, &aliases);
+        let registry = plugins::CliExtensionRegistry::from_installed_plugins(&installed, &aliases);
 
         let resolved = registry
             .resolve_invocation(parsed.target, subcommand)
@@ -214,8 +213,7 @@ impl ServerApplicationDomains {
                 let plugin = installed
                     .iter()
                     .find(|p| {
-                        p.id() == resolved.plugin_id
-                            && p.activation == PluginActivation::Enabled
+                        p.id() == resolved.plugin_id && p.activation == PluginActivation::Enabled
                     })
                     .ok_or_else(|| {
                         ApplicationError::not_found(format!(
@@ -360,8 +358,7 @@ fn map_cli_arguments(
     {
         for (idx, pos_spec) in command.positionals.iter().enumerate() {
             if let Some(val) = pos_values.get(idx) {
-                let coerced =
-                    coerce_flag_value(&pos_spec.name, CliExtensionFlagType::String, val)?;
+                let coerced = coerce_flag_value(&pos_spec.name, CliExtensionFlagType::String, val)?;
                 out.insert(pos_spec.name.clone(), coerced);
             }
         }
@@ -428,30 +425,20 @@ fn coerce_flag_value(
         },
         CliExtensionFlagType::U64 => match value {
             Value::Number(n) if n.as_u64().is_some() => Ok(value.clone()),
-            Value::String(s) => s
-                .trim()
-                .parse::<u64>()
-                .map(|v| json!(v))
-                .map_err(|_| {
-                    ApplicationError::bad_request(format!(
-                        "flag `--{name}` expects unsigned integer, got `{s}`"
-                    ))
-                }),
+            Value::String(s) => s.trim().parse::<u64>().map(|v| json!(v)).map_err(|_| {
+                ApplicationError::bad_request(format!(
+                    "flag `--{name}` expects unsigned integer, got `{s}`"
+                ))
+            }),
             _ => Err(ApplicationError::bad_request(format!(
                 "flag `--{name}` expects unsigned integer"
             ))),
         },
         CliExtensionFlagType::I64 => match value {
             Value::Number(n) if n.as_i64().is_some() => Ok(value.clone()),
-            Value::String(s) => s
-                .trim()
-                .parse::<i64>()
-                .map(|v| json!(v))
-                .map_err(|_| {
-                    ApplicationError::bad_request(format!(
-                        "flag `--{name}` expects integer, got `{s}`"
-                    ))
-                }),
+            Value::String(s) => s.trim().parse::<i64>().map(|v| json!(v)).map_err(|_| {
+                ApplicationError::bad_request(format!("flag `--{name}` expects integer, got `{s}`"))
+            }),
             _ => Err(ApplicationError::bad_request(format!(
                 "flag `--{name}` expects integer"
             ))),
@@ -494,9 +481,7 @@ fn coerce_flag_value(
         },
         CliExtensionFlagType::Json => match value {
             Value::String(s) => serde_json::from_str::<Value>(s).map_err(|err| {
-                ApplicationError::bad_request(format!(
-                    "flag `--{name}` expects valid JSON: {err}"
-                ))
+                ApplicationError::bad_request(format!("flag `--{name}` expects valid JSON: {err}"))
             }),
             other => Ok(other.clone()),
         },
@@ -810,10 +795,7 @@ mod tests {
     fn conflict_error_includes_canonical_addresses_and_pin_hint() {
         let err = map_resolve_error(plugins::CliExtensionResolveError::Conflict {
             namespace: "tools".to_string(),
-            candidates: vec![
-                "acme/tools-a".to_string(),
-                "beta/tools-b".to_string(),
-            ],
+            candidates: vec!["acme/tools-a".to_string(), "beta/tools-b".to_string()],
         });
         let msg = err.to_string();
         assert!(msg.contains("cli_namespace_conflict"));

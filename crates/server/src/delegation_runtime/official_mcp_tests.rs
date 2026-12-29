@@ -54,8 +54,7 @@ async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay
     gate.publish_binding(binding("session"));
 
     let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
-    let relay_cfg =
-        BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
+    let relay_cfg = BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
     let bot_claims = Arc::new(BotSessionTokenRegistry::new());
     let token_registry = Arc::new(TokenRegistry::new());
 
@@ -368,8 +367,8 @@ async fn coordinator_preamble_on_turn_1_and_live_context_delta_only_when_changed
     assert!(turn7.is_empty());
 }
 
-async fn setup_bot_sqlite_fixture()
--> (tempfile::TempDir, SqlitePool, api_types::bot_v2::BotRecord) {
+async fn setup_bot_sqlite_fixture() -> (tempfile::TempDir, SqlitePool, api_types::bot_v2::BotRecord)
+{
     let tmp = tempfile::tempdir().expect("tempdir");
     let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(":memory:")
@@ -407,8 +406,7 @@ async fn cross_tokio_spawn_bot_mcp_isolation_blocks_global_servers_without_task_
     gate.publish_binding(binding("session"));
 
     let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
-    let relay_cfg =
-        BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
+    let relay_cfg = BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
     let bot_claims = Arc::new(BotSessionTokenRegistry::new());
     let token_registry = Arc::new(TokenRegistry::new());
     let bot_registry = Arc::new(BotSessionRegistry::new());
@@ -417,10 +415,7 @@ async fn cross_tokio_spawn_bot_mcp_isolation_blocks_global_servers_without_task_
     let ordinary_conv = Uuid::new_v4();
     bot_registry.register(
         coord_conv,
-        BotSessionIdentity::coordinator(
-            bot_a.id.clone(),
-            Some(PathBuf::from(&bot_a.home_path)),
-        ),
+        BotSessionIdentity::coordinator(bot_a.id.clone(), Some(PathBuf::from(&bot_a.home_path))),
     );
 
     let injector: Arc<dyn DelegationInjector> = Arc::new(
@@ -440,32 +435,23 @@ async fn cross_tokio_spawn_bot_mcp_isolation_blocks_global_servers_without_task_
 
     // Spawn onto an independent Tokio task (no `tokio::task_local!` propagated!).
     let bot_id_a = bot_a.id.clone();
-    let (bot_remotes, bot_stdios, ordinary_remotes, ordinary_stdios) =
-        tokio::spawn(async move {
-            let bot_r = injector
-                .remote_servers_for_conversation_async(coord_conv, Path::new(""), &agent_id)
-                .await;
-            let bot_s = injector
-                .forwarded_stdio_servers_for_conversation_async(
-                    coord_conv,
-                    Path::new(""),
-                    &agent_id,
-                )
-                .await;
-            let ord_r = injector
-                .remote_servers_for_conversation_async(ordinary_conv, Path::new(""), &agent_id)
-                .await;
-            let ord_s = injector
-                .forwarded_stdio_servers_for_conversation_async(
-                    ordinary_conv,
-                    Path::new(""),
-                    &agent_id,
-                )
-                .await;
-            (bot_r, bot_s, ord_r, ord_s)
-        })
-        .await
-        .expect("spawned task");
+    let (bot_remotes, bot_stdios, ordinary_remotes, ordinary_stdios) = tokio::spawn(async move {
+        let bot_r = injector
+            .remote_servers_for_conversation_async(coord_conv, Path::new(""), &agent_id)
+            .await;
+        let bot_s = injector
+            .forwarded_stdio_servers_for_conversation_async(coord_conv, Path::new(""), &agent_id)
+            .await;
+        let ord_r = injector
+            .remote_servers_for_conversation_async(ordinary_conv, Path::new(""), &agent_id)
+            .await;
+        let ord_s = injector
+            .forwarded_stdio_servers_for_conversation_async(ordinary_conv, Path::new(""), &agent_id)
+            .await;
+        (bot_r, bot_s, ord_r, ord_s)
+    })
+    .await
+    .expect("spawned task");
 
     // Bot coordinator MUST get ONLY `/mcp/bot/<bot_id_a>` and ZERO global servers.
     assert_eq!(bot_remotes.len(), 1);
@@ -791,8 +777,7 @@ async fn internal_stdio_mcp_is_always_omitted_while_preserving_bot_relay_and_glo
     gate.publish_binding(binding("session"));
 
     let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
-    let relay_cfg =
-        BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
+    let relay_cfg = BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
     let bot_conv = Uuid::new_v4();
     let ordinary_conv = Uuid::new_v4();
     let bot_sessions = BotSessionLookup::sync(move |conv_id, _| {

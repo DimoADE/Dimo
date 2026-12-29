@@ -102,12 +102,13 @@ export function FileTreeNameInput({
         ) : null}
         <div
           className={`file-tree-name-field${error ? ' is-invalid' : ''}`}
+          data-control-frame=""
           data-invalid={error ? 'true' : undefined}
         >
           <input
             ref={inputRef}
             type="text"
-            className="file-tree-name-input"
+            className="file-tree-name-input bg-transparent"
             aria-label={label}
             aria-invalid={Boolean(error)}
             aria-describedby={error ? errorId : undefined}

@@ -149,7 +149,10 @@ interface MultiRepoFileTreeSectionProps {
     relativePath: string,
     editorType: EditorType
   ) => Promise<void>;
-  onOpenInTerminalForRoot?: (repoRootPath: string, relativePath: string) => void;
+  onOpenInTerminalForRoot?: (
+    repoRootPath: string,
+    relativePath: string
+  ) => void;
   onInvalidateGitQueries: () => void;
   revealTarget: FileTreeRevealTarget | null;
 }

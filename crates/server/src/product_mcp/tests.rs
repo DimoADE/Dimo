@@ -522,9 +522,21 @@ async fn mcp_endpoint_enforces_coordinator_vs_worker_bot_v2_tools() {
             .iter()
             .any(|t| t["name"] == "google_setup_control")
     );
-    assert!(coord_tools.iter().any(|t| t["name"] == "bot_automation_list"));
-    assert!(coord_tools.iter().any(|t| t["name"] == "bot_automation_upsert"));
-    assert!(coord_tools.iter().any(|t| t["name"] == "bot_automation_delete"));
+    assert!(
+        coord_tools
+            .iter()
+            .any(|t| t["name"] == "bot_automation_list")
+    );
+    assert!(
+        coord_tools
+            .iter()
+            .any(|t| t["name"] == "bot_automation_upsert")
+    );
+    assert!(
+        coord_tools
+            .iter()
+            .any(|t| t["name"] == "bot_automation_delete")
+    );
 
     // 2. Coordinator creates an item and dispatches a worker via /mcp.
     let created: Value = client
@@ -743,8 +755,7 @@ async fn mcp_endpoint_rejects_spoofed_conversation_header_and_legacy_tools_for_b
         bot_coordinator_token_permissions(),
     );
     bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
-    bot_sessions
-        .register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+    bot_sessions.register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
 
     let broker = Arc::new(DelegationBroker::new(
         Arc::new(NullSpawner),
@@ -986,8 +997,7 @@ async fn companion_endpoint_accepts_bound_bot_session_token_and_rejects_spoofing
         bot_coordinator_token_permissions(),
     );
     bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
-    bot_sessions
-        .register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+    bot_sessions.register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
 
     let broker = Arc::new(DelegationBroker::new(
         Arc::new(NullSpawner),
@@ -1087,28 +1097,58 @@ async fn companion_endpoint_accepts_bound_bot_session_token_and_rejects_spoofing
 #[tokio::test]
 async fn browser_mcp_tools_exposed_globally_and_gated_for_workers_and_settings() {
     use async_trait::async_trait;
-    use browser_host::{BrowserBounds, BrowserHostError, BrowserService, BrowserSettings, NativeTabs};
+    use browser_host::{
+        BrowserBounds, BrowserHostError, BrowserService, BrowserSettings, NativeTabs,
+    };
 
     struct StubNative;
     #[async_trait]
     impl NativeTabs for StubNative {
-        async fn open(&self, _: &str, _: &str, _: &BrowserBounds, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn navigate(&self, _: &str, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn close(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn set_bounds(&self, _: &str, _: &BrowserBounds) -> Result<(), BrowserHostError> { Ok(()) }
+        async fn open(
+            &self,
+            _: &str,
+            _: &str,
+            _: &BrowserBounds,
+            _: &str,
+        ) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn navigate(&self, _: &str, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn close(&self, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn set_bounds(&self, _: &str, _: &BrowserBounds) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
         async fn eval(&self, _: &str, _: &str) -> Result<String, BrowserHostError> {
             Ok(r#"{"generation":"1.0.1.abc","title":"Demo","url":"https://example.com/","viewport":{"width":1280,"height":800,"dpr":1.0},"tree":"- button \"OK\" [ref=e1]","refsCount":1,"truncated":false}"#.to_owned())
         }
         async fn current_url(&self, _: &str) -> Result<String, BrowserHostError> {
             Ok("https://example.com/".to_owned())
         }
-        async fn go_back(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn go_forward(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn reload(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn set_zoom(&self, _: &str, _: f64) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn open_devtools(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn set_device(&self, _: &str, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
-        async fn inject(&self, _: &str, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+        async fn go_back(&self, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn go_forward(&self, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn reload(&self, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn set_zoom(&self, _: &str, _: f64) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn open_devtools(&self, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn set_device(&self, _: &str, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
+        async fn inject(&self, _: &str, _: &str) -> Result<(), BrowserHostError> {
+            Ok(())
+        }
     }
 
     let browser = Arc::new(BrowserService::new(Arc::new(StubNative), true));
@@ -1368,7 +1408,10 @@ async fn browser_mcp_tools_exposed_globally_and_gated_for_workers_and_settings()
             .as_array()
             .expect("tools")
             .iter()
-            .any(|t| t["name"].as_str().unwrap_or_default().starts_with("browser_"))
+            .any(|t| t["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("browser_"))
     );
 }
 
@@ -1414,8 +1457,7 @@ async fn v1_call_accepts_product_session_and_bot_tokens_and_blocks_spoofing() {
         bot_coordinator_token_permissions(),
     );
     bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
-    bot_sessions
-        .register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+    bot_sessions.register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
 
     // Bound Bot Worker session token.
     let worker_conv = Uuid::new_v4();

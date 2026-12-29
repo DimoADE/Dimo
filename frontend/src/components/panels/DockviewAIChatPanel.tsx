@@ -264,7 +264,10 @@ function WorkspaceSessionTabContent({
         });
       }
 
-      if (isGloballyActiveSessionPanel(panelApi) && detail.working_dir?.trim()) {
+      if (
+        isGloballyActiveSessionPanel(panelApi) &&
+        detail.working_dir?.trim()
+      ) {
         const nextRoot = detail.working_dir.trim();
         const fileTreeState = useFileTreeStore.getState();
         if (fileTreeState.rootPath !== nextRoot) {

@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type ManagedAgentOption } from '@/features/agent-management';
 import { useTranslation } from 'react-i18next';
 import {
@@ -894,4 +888,3 @@ export function Placeholder({ tab }: { tab: LeftTab }) {
     </div>
   );
 }
-

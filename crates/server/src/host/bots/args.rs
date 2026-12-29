@@ -308,7 +308,11 @@ pub(super) struct GroupChatSendArgs {
 pub(super) struct GroupChatSwitchSessionArgs {
     #[serde(alias = "group_id")]
     pub(super) group_id: String,
-    #[serde(alias = "session_id", alias = "conversationId", alias = "conversation_id")]
+    #[serde(
+        alias = "session_id",
+        alias = "conversationId",
+        alias = "conversation_id"
+    )]
     pub(super) session_id: String,
 }
 

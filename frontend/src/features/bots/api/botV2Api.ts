@@ -34,10 +34,7 @@ import type {
   UpdateBotRequest,
   WorkspaceTopologySnapshot,
 } from 'shared/types';
-import {
-  useBackendTransport,
-  type BackendTransport,
-} from '@/lib/transport';
+import { useBackendTransport, type BackendTransport } from '@/lib/transport';
 
 import {
   normalizeBotItemsResponse,
@@ -287,10 +284,9 @@ export function callBotV2Command<C extends BotV2CommandName>(
   command: C,
   args: BotV2CommandMap[C]['args']
 ): Promise<BotV2CommandMap[C]['result']> {
-  return transport.call(
-    command,
-    args as Record<string, unknown>
-  ) as Promise<BotV2CommandMap[C]['result']>;
+  return transport.call(command, args as Record<string, unknown>) as Promise<
+    BotV2CommandMap[C]['result']
+  >;
 }
 
 export function listBots(

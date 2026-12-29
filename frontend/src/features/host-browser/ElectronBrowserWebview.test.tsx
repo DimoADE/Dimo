@@ -48,7 +48,10 @@ import {
   MAX_WEBVIEW_CRASH_RECOVERIES,
   WEBVIEW_POINTER_DOWN_CHANNEL,
 } from './HostedElectronBrowserWebview';
-import { resetBrowserChromeForTests, recordAgentActivity } from './browserChromeStore';
+import {
+  resetBrowserChromeForTests,
+  recordAgentActivity,
+} from './browserChromeStore';
 import { closeBrowserTabOnce } from './browserPanelLifetime';
 import {
   notifyCanvasBrowserViewportChange,

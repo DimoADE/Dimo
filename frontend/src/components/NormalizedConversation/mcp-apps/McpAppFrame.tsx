@@ -3,10 +3,7 @@ import { AppWindow, Maximize2, Minimize2, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
-import {
-  sessionMcpApi,
-  type SanitizedMcpAppCsp,
-} from '@/lib/api/sessionMcp';
+import { sessionMcpApi, type SanitizedMcpAppCsp } from '@/lib/api/sessionMcp';
 import { cn } from '@/lib/utils';
 import {
   buildMcpAppHostContext,
@@ -216,7 +213,10 @@ export function McpAppFrame({
       }
 
       if (id !== undefined) {
-        replyError(-32601, `Unsupported MCP App method: ${method ?? 'unknown'}`);
+        replyError(
+          -32601,
+          `Unsupported MCP App method: ${method ?? 'unknown'}`
+        );
       }
     };
 

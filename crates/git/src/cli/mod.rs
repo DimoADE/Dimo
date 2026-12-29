@@ -1076,7 +1076,6 @@ impl GitCli {
         }
         Ok(files)
     }
-
 }
 
 mod ops;

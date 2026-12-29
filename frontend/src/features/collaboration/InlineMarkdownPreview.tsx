@@ -58,10 +58,13 @@ export function normalizeSingleLineMarkdown(raw: string): string {
 
   // Convert fenced code blocks (` ```lang code ``` ` or truncated ` ```lang code… `)
   // into inline backtick spans so raw triple backticks never leak into previews.
-  text = text.replace(/```[a-zA-Z0-9_+-]*\s*([\s\S]*?)```/g, (_m, inner: string) => {
-    const trimmedInner = inner.trim();
-    return trimmedInner ? `\`${trimmedInner}\`` : '';
-  });
+  text = text.replace(
+    /```[a-zA-Z0-9_+-]*\s*([\s\S]*?)```/g,
+    (_m, inner: string) => {
+      const trimmedInner = inner.trim();
+      return trimmedInner ? `\`${trimmedInner}\`` : '';
+    }
+  );
   text = text.replace(/```[a-zA-Z0-9_+-]*\s*(.+)$/, (_m, inner: string) => {
     const trimmedInner = inner.trim();
     return trimmedInner ? `\`${trimmedInner}\`` : '';
@@ -99,7 +102,11 @@ function parseInlineMarkdown(input: string, depth: number): ReactNode[] {
     const ch = input[i];
 
     // Backslash escape for Markdown punctuation
-    if (ch === '\\' && i + 1 < input.length && /[\\`*_{}[\]()#+\-.!~]/.test(input[i + 1])) {
+    if (
+      ch === '\\' &&
+      i + 1 < input.length &&
+      /[\\`*_{}[\]()#+\-.!~]/.test(input[i + 1])
+    ) {
       plain += input[i + 1];
       i += 2;
       continue;

@@ -395,4 +395,3 @@ export function evaluateSingleFileEsmModule(
   runner(exportsObj);
   return exportsObj;
 }
-

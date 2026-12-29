@@ -548,8 +548,8 @@ async fn first_turn_acp_then_space_post_does_not_duplicate_greeting() {
     let user_json = serde_json::to_string(&agents::ConversationEvent::UserTurnCreated {
         blocks: vec![agents::ConversationInputBlock::Text { text: bootstrap }],
         workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     })
     .unwrap();
     sqlx::query(
@@ -681,8 +681,8 @@ async fn late_cutover_event_and_space_greeting_lists_once() {
             text: "你好".to_string(),
         }],
         workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     })
     .unwrap();
     sqlx::query(
@@ -1462,7 +1462,10 @@ async fn missed_context_keeps_last_15_and_collapses_older_into_one_line() {
         helper.matches("] Person: ").count(),
         MISSED_CONTEXT_VERBATIM
     );
-    assert!(helper.contains("10 earlier messages from Person"), "{helper}");
+    assert!(
+        helper.contains("10 earlier messages from Person"),
+        "{helper}"
+    );
     assert!(helper.contains("read_space_messages"), "{helper}");
 }
 
@@ -2865,8 +2868,8 @@ async fn list_dm_messages_preserves_pre_cutover_and_splices_post_cutover_with_st
             text: "旧版用户消息".to_string(),
         }],
         workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     })
     .unwrap();
     sqlx::query(
@@ -5223,7 +5226,8 @@ impl TurnSteerer for RecordingSteerer {
 }
 
 #[tokio::test]
-async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_but_queues_bot_messages() {
+async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_but_queues_bot_messages()
+ {
     let pool = setup_pool().await;
     let workspace = Uuid::new_v4();
     let bot_a = Uuid::new_v4();
@@ -5346,7 +5350,8 @@ async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_bu
 }
 
 #[tokio::test]
-async fn user_insert_native_steer_bypasses_in_flight_cap_and_write_lease_without_binding_cancelled_input() {
+async fn user_insert_native_steer_bypasses_in_flight_cap_and_write_lease_without_binding_cancelled_input()
+ {
     let pool = setup_pool().await;
     let workspace = Uuid::new_v4();
     let bot_a = Uuid::new_v4();
@@ -5389,7 +5394,11 @@ async fn user_insert_native_steer_bypasses_in_flight_cap_and_write_lease_without
     set_member_write_access(&pool, &member_a, MemberWriteAccess::WriteSerialized)
         .await
         .unwrap();
-    assert!(try_acquire_member_write(&pool, bot_a_sibling).await.unwrap());
+    assert!(
+        try_acquire_member_write(&pool, bot_a_sibling)
+            .await
+            .unwrap()
+    );
     // BotA is busy with an active turn while its sibling session holds the workspace write lease.
     mark_running(&pool, bot_a_sibling).await;
     assert!(
@@ -5714,4 +5723,3 @@ async fn open_tool_call_detected_from_conversation_events_without_legacy_table()
     assert_eq!(ordinal, 2);
     assert_eq!(input_count(&pool, c).await, before_c + 1);
 }
-

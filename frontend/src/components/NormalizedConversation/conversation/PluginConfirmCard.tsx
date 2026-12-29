@@ -292,7 +292,10 @@ export function PluginConfirmCard({
                   className="gap-2 px-2.5 py-1.5 text-xs"
                   onSelect={() => onResolve(request.requestId, true, option.id)}
                 >
-                  <Eye className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  <Eye
+                    className="h-3.5 w-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
                   <span>{option.label}</span>
                 </DropdownMenuItem>
               ))}
@@ -391,9 +394,7 @@ export function PluginConfirmStack({
         }
       })
       .catch((error) => {
-        toast.error(
-          error instanceof Error ? error.message : String(error)
-        );
+        toast.error(error instanceof Error ? error.message : String(error));
       });
   };
 

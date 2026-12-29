@@ -18,7 +18,10 @@ fn load_or_create_host_id_migrates_legacy_e2ee_keypair_without_losing_it() {
     assert!(!host_id.is_empty());
 
     // `host-identity.json` now holds `host_id` cleanly.
-    assert_eq!(read_host_id_file(&legacy_path).as_deref(), Some(host_id.as_str()));
+    assert_eq!(
+        read_host_id_file(&legacy_path).as_deref(),
+        Some(host_id.as_str())
+    );
 
     // Legacy E2EE keypair was atomically preserved to `host-e2ee-identity.json`.
     let migrated_raw =

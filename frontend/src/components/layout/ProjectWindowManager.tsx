@@ -431,10 +431,7 @@ function ProjectNotificationBridge() {
                 }),
             });
           })().catch((error) => {
-            console.error(
-              'Failed to deliver bot desktop notification:',
-              error
-            );
+            console.error('Failed to deliver bot desktop notification:', error);
           });
           return;
         }

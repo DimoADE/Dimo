@@ -871,8 +871,6 @@ function displayToolName(
   return i18n.t('app:turnTool.toolCall');
 }
 
-
-
 type CachedToolEntry = {
   status: string | null | undefined;
   toolName: string;
@@ -1189,4 +1187,3 @@ export function toolBlockToNormalizedEntry(
 
   return entry;
 }
-

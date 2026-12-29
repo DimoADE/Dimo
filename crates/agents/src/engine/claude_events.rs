@@ -285,8 +285,7 @@ pub(super) fn normalize_sidecar_event(
             tool_name: str_or(event, "toolName", "unknown"),
             input: event.get("input").cloned().unwrap_or_else(|| json!({})),
             decision_reason: str_opt(event, "decisionReason"),
-            blocked_path: str_opt(event, "blockedPath")
-                .or_else(|| str_opt(event, "blocked_path")),
+            blocked_path: str_opt(event, "blockedPath").or_else(|| str_opt(event, "blocked_path")),
             options: default_claude_permission_options(),
         }),
         "permission_resolved" => Some(EngineEvent::PermissionResolved {
@@ -487,9 +486,7 @@ pub(super) fn normalize_sidecar_event(
     }
 }
 
-fn parse_context_categories(
-    raw: Option<&Value>,
-) -> Vec<crate::conversation::ContextUsageCategory> {
+fn parse_context_categories(raw: Option<&Value>) -> Vec<crate::conversation::ContextUsageCategory> {
     raw.map(crate::conversation::parse_context_categories)
         .unwrap_or_default()
 }
@@ -1130,15 +1127,13 @@ pub(super) fn classify_claude_tool_call(
     }
     let mut claude_meta = Map::new();
     claude_meta.insert("toolName".to_string(), Value::String(raw_name.to_string()));
-    let resolved_parent = parent_tool_use_id
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            input
-                .get("_parentToolUseId")
-                .or_else(|| input.get("parent_tool_use_id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        });
+    let resolved_parent = parent_tool_use_id.filter(|s| !s.is_empty()).or_else(|| {
+        input
+            .get("_parentToolUseId")
+            .or_else(|| input.get("parent_tool_use_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    });
     if let Some(parent_id) = resolved_parent {
         claude_meta.insert(
             "parentToolUseId".to_string(),

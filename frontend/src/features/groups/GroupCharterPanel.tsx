@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { FilePlus, FolderOpen, RefreshCw, Upload, X } from 'lucide-react';
 import type { BotHomeFileEntry } from 'shared/types';
@@ -154,11 +160,7 @@ export function GroupCharterPanel({
         ),
       });
     },
-    [
-      fileQuery.data,
-      groupId,
-      saveFile,
-    ]
+    [fileQuery.data, groupId, saveFile]
   );
 
   const handleCreateFile = useCallback(
@@ -435,7 +437,9 @@ export function GroupCharterPanel({
               isLoading={fileQuery.isLoading}
               error={fileQuery.error instanceof Error ? fileQuery.error : null}
               isSaving={saveFile.isPending}
-              saveError={saveFile.error instanceof Error ? saveFile.error : null}
+              saveError={
+                saveFile.error instanceof Error ? saveFile.error : null
+              }
               onSave={handleSaveFile}
               canDelete={false}
             />

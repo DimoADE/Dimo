@@ -9,7 +9,10 @@ use crate::{
     output::CliError,
 };
 
-pub async fn dispatch_item(args: &ParsedArgs, client: &HostClient) -> Result<CommandOutput, CliError> {
+pub async fn dispatch_item(
+    args: &ParsedArgs,
+    client: &HostClient,
+) -> Result<CommandOutput, CliError> {
     let sub = args.req_pos(1, "subcommand")?;
     let data = match sub {
         "create" => {
@@ -122,7 +125,11 @@ pub async fn dispatch_worker(
             insert_bot_id(&mut body, args, client);
             body.insert("item_id".to_string(), json!(item_id));
             body.insert("prompt".to_string(), json!(prompt));
-            insert_opt_str(&mut body, "role_label", args.flag_any(&["role", "role-label"]));
+            insert_opt_str(
+                &mut body,
+                "role_label",
+                args.flag_any(&["role", "role-label"]),
+            );
             insert_opt_str(
                 &mut body,
                 "project",
@@ -135,7 +142,11 @@ pub async fn dispatch_worker(
                 body.insert("worktree".to_string(), json!(normalize_worker_worktree(wt)));
             }
             insert_opt_str(&mut body, "worktree_path", args.flag("worktree-path"));
-            insert_opt_str(&mut body, "git_branch", args.flag_any(&["branch", "git-branch"]));
+            insert_opt_str(
+                &mut body,
+                "git_branch",
+                args.flag_any(&["branch", "git-branch"]),
+            );
             insert_opt_str(&mut body, "agent_id", args.flag_any(&["agent", "agent-id"]));
             insert_opt_str(&mut body, "model", args.flag_any(&["model", "model-id"]));
             insert_opt_str(
@@ -199,14 +210,12 @@ pub async fn dispatch_worker(
         }
         "respond" => {
             let worker_run_id = args.req_pos(2, "worker_run_id")?;
-            let raw = args
-                .flag_any(&["payload", "response"])
-                .ok_or_else(|| {
-                    CliError::invalid_args("Missing required flag `--payload <json|@file>`.")
-                })?;
+            let raw = args.flag_any(&["payload", "response"]).ok_or_else(|| {
+                CliError::invalid_args("Missing required flag `--payload <json|@file>`.")
+            })?;
             let resolved_text = crate::args::resolve_payload(raw, "payload")?;
-            let response_val: Value =
-                serde_json::from_str(&resolved_text).unwrap_or_else(|_| Value::String(resolved_text));
+            let response_val: Value = serde_json::from_str(&resolved_text)
+                .unwrap_or_else(|_| Value::String(resolved_text));
             client
                 .call_mcp_tool(
                     "worker_respond",
@@ -228,9 +237,11 @@ pub async fn dispatch_worker(
         }
         "transfer" => {
             let worker_run_id = args.req_pos(2, "worker_run_id")?;
-            let target_bot_id = args
-                .flag_any(&["to-bot", "bot", "target-bot"])
-                .ok_or_else(|| CliError::invalid_args("Missing required flag `--to-bot <bot_id>`."))?;
+            let target_bot_id =
+                args.flag_any(&["to-bot", "bot", "target-bot"])
+                    .ok_or_else(|| {
+                        CliError::invalid_args("Missing required flag `--to-bot <bot_id>`.")
+                    })?;
             let mut body = Map::new();
             body.insert("workerRunId".to_string(), json!(worker_run_id));
             body.insert("targetBotId".to_string(), json!(target_bot_id));
@@ -249,7 +260,10 @@ pub async fn dispatch_worker(
     Ok(CommandOutput::Structured(data))
 }
 
-pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<CommandOutput, CliError> {
+pub async fn dispatch_bot(
+    args: &ParsedArgs,
+    client: &HostClient,
+) -> Result<CommandOutput, CliError> {
     let sub = args.req_pos(1, "subcommand")?;
     let data = match sub {
         "offer" => {
@@ -261,14 +275,22 @@ pub async fn dispatch_bot(args: &ParsedArgs, client: &HostClient) -> Result<Comm
             insert_bot_id(&mut body, args, client);
             body.insert("provider".to_string(), json!(provider));
             body.insert("reason".to_string(), json!(reason));
-            insert_opt_str(&mut body, "connector_kind", args.flag_any(&["kind", "connector-kind"]));
+            insert_opt_str(
+                &mut body,
+                "connector_kind",
+                args.flag_any(&["kind", "connector-kind"]),
+            );
             insert_opt_str(
                 &mut body,
                 "suggested_binding_id",
                 args.flag_any(&["binding", "suggested-binding-id"]),
             );
             insert_opt_str(&mut body, "name", args.flag("name"));
-            insert_opt_str(&mut body, "endpoint_url", args.flag_any(&["endpoint", "endpoint-url"]));
+            insert_opt_str(
+                &mut body,
+                "endpoint_url",
+                args.flag_any(&["endpoint", "endpoint-url"]),
+            );
             if let Some(cfg) = args.json_flag("config")? {
                 body.insert("suggested_config".to_string(), cfg);
             }
@@ -475,7 +497,11 @@ async fn dispatch_google_setup(args: &ParsedArgs, client: &HostClient) -> Result
         body.insert("accounts".to_string(), accounts);
     }
     insert_opt_str(&mut body, "kind", args.flag("kind"));
-    insert_opt_str(&mut body, "project_id", args.flag_any(&["project-id", "project"]));
+    insert_opt_str(
+        &mut body,
+        "project_id",
+        args.flag_any(&["project-id", "project"]),
+    );
     insert_opt_str(&mut body, "browser_page_id", args.flag("browser-page-id"));
     let services = args.flag_all("service");
     if !services.is_empty() {
@@ -536,7 +562,11 @@ async fn dispatch_bot_memory(args: &ParsedArgs, client: &HostClient) -> Result<V
             insert_opt_string(&mut body, "content", args.payload_flag("content")?);
             insert_opt_str(&mut body, "section", args.flag("section"));
             insert_opt_str(&mut body, "topic", args.flag("topic"));
-            insert_opt_str(&mut body, "match_text", args.flag_any(&["match", "match-text"]));
+            insert_opt_str(
+                &mut body,
+                "match_text",
+                args.flag_any(&["match", "match-text"]),
+            );
             insert_opt_string(&mut body, "reason", args.payload_flag("reason")?);
             if args.has_bool("undated") {
                 body.insert("dated".to_string(), json!(false));
@@ -548,10 +578,9 @@ async fn dispatch_bot_memory(args: &ParsedArgs, client: &HostClient) -> Result<V
                 .await
         }
         "search" => {
-            let query = args
-                .pos(3)
-                .or_else(|| args.flag("query"))
-                .ok_or_else(|| CliError::invalid_args("Missing required `<query>` for `bot memory search`."))?;
+            let query = args.pos(3).or_else(|| args.flag("query")).ok_or_else(|| {
+                CliError::invalid_args("Missing required `<query>` for `bot memory search`.")
+            })?;
             let mut body = Map::new();
             insert_bot_id(&mut body, args, client);
             body.insert("query".to_string(), json!(query));
@@ -571,7 +600,10 @@ async fn dispatch_bot_memory(args: &ParsedArgs, client: &HostClient) -> Result<V
     }
 }
 
-async fn dispatch_bot_automation(args: &ParsedArgs, client: &HostClient) -> Result<Value, CliError> {
+async fn dispatch_bot_automation(
+    args: &ParsedArgs,
+    client: &HostClient,
+) -> Result<Value, CliError> {
     let op = args.req_pos(2, "list|upsert|delete")?;
     match op {
         "list" => {

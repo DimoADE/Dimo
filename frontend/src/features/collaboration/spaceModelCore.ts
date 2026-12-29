@@ -6,9 +6,7 @@ import type {
   SpaceSystemEvent,
   SpaceTurnProvisionActivity,
 } from './space/types';
-import {
-  COPY,
-} from './spaceModelCopyAndTags';
+import { COPY } from './spaceModelCopyAndTags';
 
 export function uniqueBotsForGroupMemberPicker(input: {
   directMembers?: readonly SpaceMember[];
@@ -84,7 +82,6 @@ export function uniqueBotsForGroupMemberPicker(input: {
     .filter((entry) => !entry.excluded)
     .map((entry) => entry.member);
 }
-
 
 export type SpaceEnvelopeParties = {
   sender?: string;
@@ -1233,4 +1230,3 @@ export function parseSpaceChangedEvent(
     ...(generation !== undefined ? { generation } : {}),
   };
 }
-

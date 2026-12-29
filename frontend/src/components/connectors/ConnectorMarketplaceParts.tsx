@@ -621,7 +621,6 @@ export function AgentTargetSelector({
   );
 }
 
-
 export function StatusBarConnectorButton() {
   const { t } = useTranslation('settings');
   const [open, setOpen] = useState(false);
@@ -688,4 +687,3 @@ export function StatusBarConnectorButton() {
     </Popover>
   );
 }
-

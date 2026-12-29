@@ -10,20 +10,16 @@ import type {
 } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  botV2Keys,
-  translateConnectorKind,
-  useBotV2Api,
-} from '../api';
+import { botV2Keys, translateConnectorKind, useBotV2Api } from '../api';
 import type { AcceptConnectorOfferInput } from '../api/botV2Api';
 import {
   parseGuidedProviderId,
   type GuidedConnectorProviderId,
 } from '../connectors/guidedConnectorProviders';
 
-export function isGroupOriginOffer(
-  offer: { origin?: { kind?: string; groupId?: string | null } | null }
-): boolean {
+export function isGroupOriginOffer(offer: {
+  origin?: { kind?: string; groupId?: string | null } | null;
+}): boolean {
   return (
     offer.origin?.kind === 'group_chat' ||
     Boolean(offer.origin?.groupId && offer.origin.groupId.trim().length > 0)
@@ -282,7 +278,8 @@ export function SafeMcpOfferCard({
             value={endpointInput}
             onChange={(event) => setEndpointInput(event.target.value)}
             placeholder={t('chat.offer.mcpEndpointPlaceholder', {
-              defaultValue: 'https://mcp.example.com/sse or npx @org/mcp-server',
+              defaultValue:
+                'https://mcp.example.com/sse or npx @org/mcp-server',
             })}
             className="h-8 text-xs"
             disabled={isPending}
@@ -291,10 +288,7 @@ export function SafeMcpOfferCard({
       )}
 
       {errorText && (
-        <div
-          role="alert"
-          className="text-xs text-[var(--status-danger-text)]"
-        >
+        <div role="alert" className="text-xs text-[var(--status-danger-text)]">
           {errorText}
         </div>
       )}

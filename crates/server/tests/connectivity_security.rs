@@ -131,10 +131,7 @@ struct MitmProxyState {
     intercepted_count: Arc<AtomicUsize>,
 }
 
-async fn mitm_handshake_proxy(
-    State(state): State<MitmProxyState>,
-    headers: HeaderMap,
-) -> Response {
+async fn mitm_handshake_proxy(State(state): State<MitmProxyState>, headers: HeaderMap) -> Response {
     state.intercepted_count.fetch_add(1, Ordering::SeqCst);
 
     let client_pub = headers
@@ -374,16 +371,12 @@ async fn relay_mitm_tampered_server_pub_is_rejected() {
     real_handle.abort();
 }
 
-type WsStream = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 type WsHandshakeResponse = tokio_tungstenite::tungstenite::http::Response<Option<Vec<u8>>>;
 type WsConnectResult = Result<(WsStream, WsHandshakeResponse), WebSocketError>;
 
-async fn connect_ws_with_protocols(
-    addr: std::net::SocketAddr,
-    protocols: &str,
-) -> WsConnectResult {
+async fn connect_ws_with_protocols(addr: std::net::SocketAddr, protocols: &str) -> WsConnectResult {
     let mut req = format!("ws://{addr}/api/v1/ws")
         .into_client_request()
         .expect("build ws request");
@@ -468,7 +461,10 @@ async fn ws_ticket_single_use_replay_expiry_and_session_binding() {
     let ticket_1 = issue_ticket(http.clone(), base_url.clone(), sess_a.clone()).await;
     let (mut ws, upgrade_resp) = connect_ws_with_protocols(
         addr,
-        &format!("dimo.v1, dimo.ticket.{}, dimo.e2ee.{sess_a}", ticket_1.ticket),
+        &format!(
+            "dimo.v1, dimo.ticket.{}, dimo.e2ee.{sess_a}",
+            ticket_1.ticket
+        ),
     )
     .await
     .expect("valid bound ws ticket must upgrade");
@@ -485,7 +481,10 @@ async fn ws_ticket_single_use_replay_expiry_and_session_binding() {
     // 2. Replaying the exact same ticket a second time must be rejected with 401 Unauthorized.
     let replay = connect_ws_with_protocols(
         addr,
-        &format!("dimo.v1, dimo.ticket.{}, dimo.e2ee.{sess_a}", ticket_1.ticket),
+        &format!(
+            "dimo.v1, dimo.ticket.{}, dimo.e2ee.{sess_a}",
+            ticket_1.ticket
+        ),
     )
     .await;
     assert_ws_unauthorized(replay, "replayed ws ticket");
@@ -494,19 +493,22 @@ async fn ws_ticket_single_use_replay_expiry_and_session_binding() {
     let ticket_2 = issue_ticket(http.clone(), base_url.clone(), sess_a.clone()).await;
     let wrong_session = connect_ws_with_protocols(
         addr,
-        &format!("dimo.v1, dimo.ticket.{}, dimo.e2ee.{sess_b}", ticket_2.ticket),
+        &format!(
+            "dimo.v1, dimo.ticket.{}, dimo.e2ee.{sess_b}",
+            ticket_2.ticket
+        ),
     )
     .await;
     assert_ws_unauthorized(wrong_session, "mismatched e2ee_session_id");
 
     // 4. Presenting a ticket bound to sess_a WITHOUT dimo.e2ee.<sess_a> must be rejected with 401.
     let ticket_3 = issue_ticket(http.clone(), base_url.clone(), sess_a.clone()).await;
-    let missing_session = connect_ws_with_protocols(
-        addr,
-        &format!("dimo.v1, dimo.ticket.{}", ticket_3.ticket),
-    )
-    .await;
-    assert_ws_unauthorized(missing_session, "missing dimo.e2ee subprotocol for bound ticket");
+    let missing_session =
+        connect_ws_with_protocols(addr, &format!("dimo.v1, dimo.ticket.{}", ticket_3.ticket)).await;
+    assert_ws_unauthorized(
+        missing_session,
+        "missing dimo.e2ee subprotocol for bound ticket",
+    );
 
     server_handle.abort();
 
@@ -956,7 +958,11 @@ async fn single_ws_mux_e2ee_v2_and_ws_ticket_end_to_end() {
 
     // 2. ws-ticket issuance was itself E2EE-encrypted with the established session.
     let ticket_headers = observed.ws_ticket_e2ee_headers.lock().await;
-    assert_eq!(ticket_headers.len(), 1, "expected exactly 1 ws-ticket request");
+    assert_eq!(
+        ticket_headers.len(),
+        1,
+        "expected exactly 1 ws-ticket request"
+    );
     assert_eq!(ticket_headers[0].e2ee_version.as_deref(), Some("v1"));
     assert_eq!(
         ticket_headers[0].e2ee_session.as_deref(),

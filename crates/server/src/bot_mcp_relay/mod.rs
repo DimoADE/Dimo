@@ -510,8 +510,7 @@ pub fn build_no_redirect_http_client() -> Result<reqwest::Client, reqwest::Error
 /// Builds the Axum [`Router`] serving `POST /mcp/bot/{bot_id}` and the shared
 /// stateless plugin HTTP MCP endpoint `POST /mcp/plugin/{server_key}`.
 pub fn bot_mcp_relay_router(state: BotMcpRelayState) -> Router {
-    let shared_plugin_router =
-        shared_plugin_mcp_relay_router(state.shared_plugin_mcp.clone());
+    let shared_plugin_router = shared_plugin_mcp_relay_router(state.shared_plugin_mcp.clone());
     Router::new()
         .route("/mcp/bot/{bot_id}", post(handle_bot_mcp_jsonrpc))
         .with_state(state)
@@ -545,11 +544,10 @@ mod tests;
 use auth_secrets::*;
 #[allow(unused_imports)]
 use handlers::*;
-#[allow(unused_imports)]
-use stdio_pool::*;
-
 pub use shared_plugin_relay::{
     SharedPluginMcpRelayState, SharedPluginMcpSpec, ensure_global_shared_plugin_mcp_relay_url,
-    global_shared_plugin_mcp_relay, is_stateless_plugin_mcp_spec,
-    shared_plugin_mcp_relay_router, start_shared_plugin_mcp_relay,
+    global_shared_plugin_mcp_relay, is_stateless_plugin_mcp_spec, shared_plugin_mcp_relay_router,
+    start_shared_plugin_mcp_relay,
 };
+#[allow(unused_imports)]
+use stdio_pool::*;

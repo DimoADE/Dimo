@@ -58,9 +58,9 @@ describe('sshHostModel', () => {
       'auth'
     );
     expect(classifySshError('Host key verification failed.')).toBe('hostKey');
-    expect(classifySshError('ssh: connect to host port 22: Connection refused')).toBe(
-      'refused'
-    );
+    expect(
+      classifySshError('ssh: connect to host port 22: Connection refused')
+    ).toBe('refused');
     expect(classifySshError('glibc 2.31 is older than 2.34')).toBe('glibc');
     expect(classifySshError('cancelled')).toBe('cancelled');
   });
@@ -142,7 +142,9 @@ describe('SshHostConnectPanel', () => {
       ],
     });
     sshTestMock.mockResolvedValue({ ok: true, os: 'linux', arch: 'x86_64' });
-    connectMock.mockResolvedValue({ profile: { id: 'prof-1', connected: true } });
+    connectMock.mockResolvedValue({
+      profile: { id: 'prof-1', connected: true },
+    });
   });
 
   it('loads saved SSH settings and history, tests connection, and starts provisioning', async () => {

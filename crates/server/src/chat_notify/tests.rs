@@ -220,8 +220,7 @@ async fn resolve_im_credentials_reads_vault_secret_via_connector_account() {
     vault
         .set_secret(
             "dimo:connector:feishu:acc-fs-1",
-            &json!({ "appId": "cli_vault_app", "appSecret": "fs_vault_secret_abcdef" })
-                .to_string(),
+            &json!({ "appId": "cli_vault_app", "appSecret": "fs_vault_secret_abcdef" }).to_string(),
         )
         .await
         .expect("set vault secret");
@@ -258,9 +257,7 @@ async fn ack_reaction_added_and_cleared_on_final_reply_delivery_for_feishu_teleg
     let app = Router::new()
         .route(
             "/open-apis/auth/v3/tenant_access_token/internal",
-            post(|| async {
-                Json(json!({ "code": 0, "tenant_access_token": "tenant-tok-1" }))
-            }),
+            post(|| async { Json(json!({ "code": 0, "tenant_access_token": "tenant-tok-1" })) }),
         )
         .route(
             "/open-apis/im/v1/messages/om_1/reactions",
@@ -549,8 +546,7 @@ async fn feishu_path_injection_and_qq_cq_code_injection_are_rejected() {
             ack_handle: None,
         };
         assert!(
-            build_feishu_reply_request(&target, &payload, "https://open.feishu.cn", "tok")
-                .is_err(),
+            build_feishu_reply_request(&target, &payload, "https://open.feishu.cn", "tok").is_err(),
             "Feishu reply_to_message_id `{bad_id}` must be rejected"
         );
     }

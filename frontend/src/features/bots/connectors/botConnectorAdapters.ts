@@ -351,7 +351,9 @@ export function prepareBotMcpBindingPayload(input: {
         ? trimmed.slice('headers.'.length).trim()
         : trimmed;
     const isSecretParam =
-      param.secret || isForbiddenSecretKey(bare) || isForbiddenSecretKey(trimmed);
+      param.secret ||
+      isForbiddenSecretKey(bare) ||
+      isForbiddenSecretKey(trimmed);
     if (!isSecretParam || !bare) continue;
 
     const location = param.location?.trim().toLowerCase() ?? '';
@@ -489,9 +491,7 @@ export function readMcpTransportLabel(
 ): string | null {
   const cfg = asObject(configJson);
   const rawTransport =
-    typeof cfg.transport === 'string'
-      ? cfg.transport.trim().toLowerCase()
-      : '';
+    typeof cfg.transport === 'string' ? cfg.transport.trim().toLowerCase() : '';
   if (
     rawTransport === 'builtin_provider' ||
     rawTransport === 'native_provider' ||
@@ -752,8 +752,7 @@ export function buildBotImChannelBindingConfig(
     existingPolicy === 'allowlist' ||
     existingPolicy === 'allowlist_with_approval'
   ) {
-    const effectiveAllowlist =
-      senders.length > 0 ? senders : existingAllowlist;
+    const effectiveAllowlist = senders.length > 0 ? senders : existingAllowlist;
     whoCanAsk = {
       policy: existingPolicy,
       allowlist: effectiveAllowlist,

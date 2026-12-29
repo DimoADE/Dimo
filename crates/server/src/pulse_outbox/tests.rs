@@ -46,11 +46,9 @@ fn parse_github_comment_destination_supports_pr_and_commit_with_custom_base() {
     assert!(looks_like_github_comment_target("acme/dimo@deadbeef"));
     assert!(!looks_like_github_comment_target("space:ops"));
 
-    let (url, ep, repo) = parse_github_comment_destination_with_base(
-        "github:acme/dimo#42",
-        "http://127.0.0.1:8888",
-    )
-    .expect("pr destination");
+    let (url, ep, repo) =
+        parse_github_comment_destination_with_base("github:acme/dimo#42", "http://127.0.0.1:8888")
+            .expect("pr destination");
     assert_eq!(
         url,
         "http://127.0.0.1:8888/repos/acme/dimo/issues/42/comments"
@@ -131,10 +129,7 @@ fn ssrf_validator_blocks_private_metadata_and_cross_origin_targets() {
     );
 }
 
-fn sample_outbox_record(
-    target_kind: &str,
-    payload: serde_json::Value,
-) -> super::PulseOutboxRecord {
+fn sample_outbox_record(target_kind: &str, payload: serde_json::Value) -> super::PulseOutboxRecord {
     super::PulseOutboxRecord {
         id: "obx-test-1".to_string(),
         dedupe_key: "dedupe-1".to_string(),
@@ -319,9 +314,7 @@ async fn outbox_im_ack_reply_and_needs_you_lifecycle_uses_vault_and_redacts_erro
     let app = Router::new()
         .route(
             "/open-apis/auth/v3/tenant_access_token/internal",
-            post(|| async {
-                Json(json!({ "code": 0, "tenant_access_token": "tenant-obx-1" }))
-            }),
+            post(|| async { Json(json!({ "code": 0, "tenant_access_token": "tenant-obx-1" })) }),
         )
         .route(
             "/open-apis/im/v1/messages/om_obx_1/reactions",

@@ -25,7 +25,9 @@ async fn main() {
 
 async fn run_cli(raw_args: &[String]) -> i32 {
     let started = Instant::now();
-    let fallback_json = raw_args.iter().any(|a| a == "--json" || a.starts_with("--json="));
+    let fallback_json = raw_args
+        .iter()
+        .any(|a| a == "--json" || a.starts_with("--json="));
     let fallback_pretty = raw_args
         .iter()
         .any(|a| a == "--pretty" || a.starts_with("--pretty="));

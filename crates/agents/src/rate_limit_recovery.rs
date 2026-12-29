@@ -657,8 +657,16 @@ mod tests {
         recovery.mark_account_rate_limited("codex-native", None, future);
         recovery.mark_account_rate_limited("codex", Some("work-b"), past);
 
-        assert!(recovery.account_rate_limited_until("codex", Some("local")).is_some());
-        assert!(recovery.account_rate_limited_until("codex", Some("work-b")).is_none());
+        assert!(
+            recovery
+                .account_rate_limited_until("codex", Some("local"))
+                .is_some()
+        );
+        assert!(
+            recovery
+                .account_rate_limited_until("codex", Some("work-b"))
+                .is_none()
+        );
 
         let candidates = vec![
             "local".to_string(),
@@ -667,7 +675,9 @@ mod tests {
         ];
         // From local (cooling down) -> picks work-a
         assert_eq!(
-            recovery.select_failover_instance("codex", None, &candidates).as_deref(),
+            recovery
+                .select_failover_instance("codex", None, &candidates)
+                .as_deref(),
             Some("work-a")
         );
         // Mark work-a cooling down -> picks work-b

@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type {
-  BotHostEvent,
-  BotRecord,
-  GroupSpaceV2Record,
-} from 'shared/types';
+import type { BotHostEvent, BotRecord, GroupSpaceV2Record } from 'shared/types';
 
 import {
   hydrateBotMetaFromBackend,

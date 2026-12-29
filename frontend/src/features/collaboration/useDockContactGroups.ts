@@ -19,7 +19,10 @@ import {
   type ContactSection,
   type LocalContactGroupsState,
 } from './contactGroups';
-import { DOCK_CHROME_SCOPE, type DockListEntry } from './workspaceBotsDockHelpers';
+import {
+  DOCK_CHROME_SCOPE,
+  type DockListEntry,
+} from './workspaceBotsDockHelpers';
 
 export function useDockContactGroups(params: {
   t: TFunction<'bots'>;
@@ -126,7 +129,10 @@ export function useDockContactGroups(params: {
   );
 
   const buildMoveToFolderMenuItem = useCallback(
-    (entry: DockListEntry, isHidden: boolean): ProductContextMenuItem | null => {
+    (
+      entry: DockListEntry,
+      isHidden: boolean
+    ): ProductContextMenuItem | null => {
       if (state.groups.length === 0 || isHidden) return null;
       const currentSectionId = entry.groupId ?? UNGROUPED_SECTION_ID;
       const moveTargets = [

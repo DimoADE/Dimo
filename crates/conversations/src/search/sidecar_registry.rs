@@ -131,7 +131,10 @@ fn publish_and_drain_cold_start_ops(
 
         let matching_paths: Vec<PathBuf> = cold_guard
             .keys()
-            .filter(|p| p.parent().is_some_and(|dir| canonicalize_dir(dir) == canonical_key))
+            .filter(|p| {
+                p.parent()
+                    .is_some_and(|dir| canonicalize_dir(dir) == canonical_key)
+            })
             .cloned()
             .collect();
         let mut drained = Vec::new();
@@ -346,7 +349,9 @@ pub async fn close_sidecar_for_dir(data_dir: &Path) {
 }
 
 /// Return the set of conversation IDs already indexed in `conversation-search.sqlite`.
-pub(crate) async fn sidecar_indexed_conversation_ids(sidecar: &Arc<SearchSidecar>) -> HashSet<String> {
+pub(crate) async fn sidecar_indexed_conversation_ids(
+    sidecar: &Arc<SearchSidecar>,
+) -> HashSet<String> {
     let Ok(pools) = sidecar.ensure_pools().await else {
         return HashSet::new();
     };

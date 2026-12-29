@@ -142,7 +142,11 @@ impl ConversationSessionService {
         let is_internal_event =
             input.visibility == agents::ConversationInputVisibility::InternalEvent;
         let conversation = self
-            .ensure_conversation(pool, &input, if is_internal_event { "" } else { &display_text })
+            .ensure_conversation(
+                pool,
+                &input,
+                if is_internal_event { "" } else { &display_text },
+            )
             .await?;
         ensure_conversation_has_no_in_flight_turn(pool, &conversation).await?;
         let turn_id = Uuid::new_v4();
@@ -948,12 +952,11 @@ pub(super) async fn record_conversation_checkpoint(
             .and_then(|member| workspace.repo_path_for_workspace_repo(member))
             .unwrap_or_else(|| PathBuf::from(&container_ref));
 
-        let (git_ref, commit_oid, tree_oid, capture_status) = if let Some(existing_oid) =
-            checkpoint
-                .commit_oid
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+        let (git_ref, commit_oid, tree_oid, capture_status) = if let Some(existing_oid) = checkpoint
+            .commit_oid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
             match checkpoint_ref
                 .alias_ref(&repo_path, &turn_ref_name, existing_oid)
@@ -1452,7 +1455,8 @@ mod workspace_lock_tests {
 
     #[test]
     fn checkpoint_diff_summary_omits_embedded_before_and_reads_legacy_and_new_identically() {
-        let before_snapshot = r#"{"ordinal":1,"repos":[{"path":"repo","head":"abc123","patch":"huge diff"}]}"#;
+        let before_snapshot =
+            r#"{"ordinal":1,"repos":[{"path":"repo","head":"abc123","patch":"huge diff"}]}"#;
         let summary_text = "2 files changed (+10, -4)";
 
         let new_diff_summary_json =
@@ -1478,9 +1482,8 @@ mod workspace_lock_tests {
         let from_legacy_with_col =
             read_checkpoint_diff_summary(&legacy_diff_summary_json, Some(before_snapshot))
                 .expect("read legacy row with column");
-        let from_legacy_without_col =
-            read_checkpoint_diff_summary(&legacy_diff_summary_json, None)
-                .expect("read legacy row without column");
+        let from_legacy_without_col = read_checkpoint_diff_summary(&legacy_diff_summary_json, None)
+            .expect("read legacy row without column");
 
         assert_eq!(from_new, from_legacy_with_col);
         assert_eq!(from_new, from_legacy_without_col);

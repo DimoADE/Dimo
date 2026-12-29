@@ -580,7 +580,11 @@ export function FileTreePanel({
             return;
           }
           const node = nodeByPath.get(selectedNodePath);
-          if (node && node.type === 'folder' && expandedFolders.has(node.path)) {
+          if (
+            node &&
+            node.type === 'folder' &&
+            expandedFolders.has(node.path)
+          ) {
             toggleFolder(node.path);
             return;
           }
@@ -588,7 +592,9 @@ export function FileTreePanel({
           while (cursor) {
             const ancestorNode = nodeByPath.get(cursor);
             if (ancestorNode) {
-              setSelection(selectSingleNode(ancestorNode.path, ancestorNode.type));
+              setSelection(
+                selectSingleNode(ancestorNode.path, ancestorNode.type)
+              );
               requestScrollToPath(ancestorNode.path);
               focusNodeButton(ancestorNode.path);
               return;
@@ -818,11 +824,7 @@ export function FileTreePanel({
   );
 
   const handleNodeContextMenu = useCallback(
-    (
-      node: FileTreeNode,
-      isFolder: boolean,
-      event: MouseEvent<HTMLElement>
-    ) => {
+    (node: FileTreeNode, isFolder: boolean, event: MouseEvent<HTMLElement>) => {
       setSelection((prev) =>
         preserveSelectionForContextMenu(prev, node.path, node.type)
       );

@@ -440,7 +440,8 @@ export function useBotChat({
   );
 
   const fallbackMessages = useMemo(
-    () => extractMessagesFromConversationDetail(detailQuery.data, fullToolCalls),
+    () =>
+      extractMessagesFromConversationDetail(detailQuery.data, fullToolCalls),
     [detailQuery.data, fullToolCalls]
   );
 
@@ -795,7 +796,9 @@ export function useBotChat({
         });
       } catch (error) {
         setPendingSentTurn(null);
-        setOptimisticMessages((prev) => prev.filter((msg) => msg.id !== tempId));
+        setOptimisticMessages((prev) =>
+          prev.filter((msg) => msg.id !== tempId)
+        );
         throw error;
       }
     },

@@ -15,9 +15,9 @@ use bots::{
 };
 use chrono::Duration;
 use db::models::bot_v2::{
-    BotConnectorBindingDb, BotItemDb, BotWorkerRunDb, CompleteMemoryTidyRunRow,
-    ConnectorAccountDb, MemoryTidyRunDb, NewBotRow, NewBotWorkerRunRow, NewMemoryTidyRunRow,
-    UpdateBotWorkerRunRow, UpsertBotConnectorBindingRow, UpsertConnectorAccountRow,
+    BotConnectorBindingDb, BotItemDb, BotWorkerRunDb, CompleteMemoryTidyRunRow, ConnectorAccountDb,
+    MemoryTidyRunDb, NewBotRow, NewBotWorkerRunRow, NewMemoryTidyRunRow, UpdateBotWorkerRunRow,
+    UpsertBotConnectorBindingRow, UpsertConnectorAccountRow,
 };
 use pulse::{LookAroundAutomationConfig, MemoryTidyUpAutomationConfig};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -189,9 +189,8 @@ async fn memory_tidy_up_dispatch_runs_runner_and_updates_automation_file() {
     assert_eq!(record.status, MemoryTidyRunStatus::Committed);
     let updated_memory = fs::read_to_string(dir.path().join("MEMORY.md")).expect("read memory");
     assert!(updated_memory.contains("Tidy completed."));
-    let updated_auto =
-        read_automation_record(&dir.path().join(MEMORY_TIDY_UP_AUTOMATION_REL_PATH))
-            .expect("read updated tidy automation");
+    let updated_auto = read_automation_record(&dir.path().join(MEMORY_TIDY_UP_AUTOMATION_REL_PATH))
+        .expect("read updated tidy automation");
     assert!(updated_auto.last_run_at.is_some());
     assert_eq!(updated_auto.consecutive_failures, 0);
 }
@@ -436,8 +435,7 @@ async fn server_look_around_inspector_quiet_heartbeat_for_clean_bot() {
         .expect("create fresh needs_you item");
 
     // Waiting item with future deadline -> quiet.
-    let future_deadline =
-        (now + Duration::hours(6)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let future_deadline = (now + Duration::hours(6)).to_rfc3339_opts(SecondsFormat::Millis, true);
     item_service
         .create_item(CreateBotItemRequest {
             bot_id: "bot-clean".into(),
@@ -612,8 +610,7 @@ async fn server_look_around_inspector_quiet_heartbeat_for_clean_bot() {
 }
 
 #[tokio::test]
-async fn server_look_around_inspector_detects_all_issue_classes_and_deduplicates_across_ticks()
-{
+async fn server_look_around_inspector_detects_all_issue_classes_and_deduplicates_across_ticks() {
     let pool = setup_pool().await;
     let engine = PulseEngine::new(pool.clone());
     let dir = ScratchDir::new("look-findings");
@@ -641,8 +638,7 @@ async fn server_look_around_inspector_detects_all_issue_classes_and_deduplicates
         })
         .await
         .expect("create needs_you item");
-    let four_hours_ago =
-        (now - Duration::hours(4)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let four_hours_ago = (now - Duration::hours(4)).to_rfc3339_opts(SecondsFormat::Millis, true);
     sqlx::query("UPDATE bot_items SET updated_at = ? WHERE id = ?")
         .bind(&four_hours_ago)
         .bind(&needs_you_item.id)
@@ -718,8 +714,7 @@ async fn server_look_around_inspector_detects_all_issue_classes_and_deduplicates
         })
         .await
         .expect("create blocked waiting item");
-    let thirty_hours_ago =
-        (now - Duration::hours(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let thirty_hours_ago = (now - Duration::hours(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
     sqlx::query("UPDATE bot_items SET updated_at = ? WHERE id = ?")
         .bind(&thirty_hours_ago)
         .bind(&blocked_waiting.id)
@@ -1036,23 +1031,17 @@ async fn usage_limit_resume_wakes_due_worker_and_restores_parent_item() {
     assert_eq!(paused.status, BotWorkerStatus::UsageLimitPaused);
 
     // Before reset_at: nothing resumes.
-    let before = dispatch_usage_limit_resume_with(
-        &pool,
-        adapter.clone(),
-        reset_at - Duration::minutes(1),
-    )
-    .await
-    .expect("check before reset");
+    let before =
+        dispatch_usage_limit_resume_with(&pool, adapter.clone(), reset_at - Duration::minutes(1))
+            .await
+            .expect("check before reset");
     assert!(before.is_empty());
 
     // At/after reset_at: worker wakes up and parent item returns to Working.
-    let resumed = dispatch_usage_limit_resume_with(
-        &pool,
-        adapter.clone(),
-        reset_at + Duration::seconds(5),
-    )
-    .await
-    .expect("resume due worker");
+    let resumed =
+        dispatch_usage_limit_resume_with(&pool, adapter.clone(), reset_at + Duration::seconds(5))
+            .await
+            .expect("resume due worker");
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0].id, worker.id);
     assert_eq!(resumed[0].status, BotWorkerStatus::Running);
@@ -1092,7 +1081,11 @@ async fn group_v2_pulse_dispatch_mode_honors_broadcast_log_only_and_specific_sea
             id: "grp-pulse-1".into(),
             slug: "pulse-group".into(),
             name: "Pulse Group".into(),
-            home_path: dir.path().join("grp-pulse-1").to_string_lossy().into_owned(),
+            home_path: dir
+                .path()
+                .join("grp-pulse-1")
+                .to_string_lossy()
+                .into_owned(),
             governance_mode: GroupGovernanceMode::SupervisorLed,
             tag_hue: None,
             status: BotStatus::Active,
@@ -1158,7 +1151,10 @@ async fn group_v2_pulse_dispatch_mode_honors_broadcast_log_only_and_specific_sea
         },
     )
     .expect("specific seat plan");
-    assert_eq!(specific_plan, GroupPulseV2Plan::DirectSeats(vec![qa.clone()]));
+    assert_eq!(
+        specific_plan,
+        GroupPulseV2Plan::DirectSeats(vec![qa.clone()])
+    );
 
     let missing_err = resolve_group_v2_pulse_plan(
         "grp-pulse-1",
@@ -1198,9 +1194,7 @@ async fn group_v2_pulse_dispatch_mode_honors_broadcast_log_only_and_specific_sea
 
 #[tokio::test]
 async fn compute_busy_pulse_rule_ids_detects_bot_v2_coordinator_and_group_v2_in_flight_turns() {
-    use api_types::pulse::{
-        BotConversationScope, BotMailboxPolicy, PulseEvalMode, PulseRuleSpec,
-    };
+    use api_types::pulse::{BotConversationScope, BotMailboxPolicy, PulseEvalMode, PulseRuleSpec};
     use db::bot_v2_migration::{
         MigrationEntityKind, ensure_migration_state_table, upsert_migration_mapping,
     };
@@ -1395,9 +1389,18 @@ async fn compute_busy_pulse_rule_ids_detects_bot_v2_coordinator_and_group_v2_in_
         .expect("save rule-group-log-only");
 
     let busy = compute_busy_pulse_rule_ids_with(&pool, &engine, None).await;
-    assert!(busy.contains("rule-bot-busy"), "Bot V2 running Coordinator must be busy");
-    assert!(!busy.contains("rule-bot-idle"), "Idle Bot V2 must not be busy");
-    assert!(busy.contains("rule-group-busy"), "Group V2 running seat must be busy");
+    assert!(
+        busy.contains("rule-bot-busy"),
+        "Bot V2 running Coordinator must be busy"
+    );
+    assert!(
+        !busy.contains("rule-bot-idle"),
+        "Idle Bot V2 must not be busy"
+    );
+    assert!(
+        busy.contains("rule-group-busy"),
+        "Group V2 running seat must be busy"
+    );
     assert!(
         !busy.contains("rule-group-log-only"),
         "BroadcastLogOnly group rule never wakes turns and must not be marked busy"
@@ -1466,8 +1469,7 @@ async fn dispatch_group_v2_seat_turn_uses_global_default_agent_and_skips_inactiv
         .expect("active group + active bot must produce a dispatched turn");
     assert_eq!(dispatched.bot_id, bot.id);
 
-    let conv_uuid =
-        Uuid::parse_str(&dispatched.conversation_id).expect("valid conversation uuid");
+    let conv_uuid = Uuid::parse_str(&dispatched.conversation_id).expect("valid conversation uuid");
     let session = Session::find_by_id(&domains.pool, conv_uuid)
         .await
         .expect("query session")
@@ -1804,7 +1806,10 @@ async fn drain_bot_mailbox_skips_paused_and_archived_bots_and_groups() {
         .drain_bot_mailbox(&active_bot.id)
         .await
         .expect("drain_bot_mailbox for paused group should skip cleanly");
-    assert_eq!(drained_grp, 0, "paused group mailbox item must not dispatch");
+    assert_eq!(
+        drained_grp, 0,
+        "paused group mailbox item must not dispatch"
+    );
     assert!(
         domains
             .pulse_engine

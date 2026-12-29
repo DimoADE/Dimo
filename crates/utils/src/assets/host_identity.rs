@@ -96,7 +96,10 @@ pub(super) fn has_valid_e2ee_identity_file(path: &Path) -> bool {
 /// Returns `Ok(true)` if this call created `path`, `Ok(false)` if a regular file
 /// already existed at `path`, or `Err` on write failure (including when `path` is
 /// occupied by a directory).
-pub(super) fn write_bytes_create_new_atomic_synced(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+pub(super) fn write_bytes_create_new_atomic_synced(
+    path: &Path,
+    bytes: &[u8],
+) -> std::io::Result<bool> {
     use std::io::Write as _;
 
     if path.is_dir() {
@@ -159,9 +162,7 @@ pub(super) fn write_bytes_create_new_atomic_synced(path: &Path, bytes: &[u8]) ->
             }
             match open_opts.open(path) {
                 Ok(mut file) => {
-                    if let Err(write_err) =
-                        file.write_all(bytes).and_then(|()| file.sync_all())
-                    {
+                    if let Err(write_err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
                         let _ = std::fs::remove_file(path);
                         return Err(write_err);
                     }
@@ -169,11 +170,7 @@ pub(super) fn write_bytes_create_new_atomic_synced(path: &Path, bytes: &[u8]) ->
                     Ok(true)
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if path.is_dir() {
-                        Err(error)
-                    } else {
-                        Ok(false)
-                    }
+                    if path.is_dir() { Err(error) } else { Ok(false) }
                 }
                 Err(_) => Err(link_err),
             }
@@ -187,7 +184,9 @@ pub(super) fn write_bytes_create_new_atomic_synced(path: &Path, bytes: &[u8]) ->
 ///
 /// Propagates any non-`NotFound` read error or migration write failure so callers
 /// never overwrite `host-identity.json` if the legacy keypair was not safely preserved.
-pub(super) fn migrate_legacy_e2ee_keypair_if_present(host_identity_file: &Path) -> std::io::Result<()> {
+pub(super) fn migrate_legacy_e2ee_keypair_if_present(
+    host_identity_file: &Path,
+) -> std::io::Result<()> {
     if host_identity_file.file_name().and_then(|n| n.to_str()) != Some("host-identity.json") {
         return Ok(());
     }
@@ -432,4 +431,3 @@ pub(super) fn restrict_owner_read_write(path: &Path) {
     #[cfg(not(unix))]
     let _ = path;
 }
-

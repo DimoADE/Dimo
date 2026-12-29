@@ -289,10 +289,10 @@ export class ElectronTransport implements BackendTransport {
     }
     const initialStatus: ElectronSidecarStatus =
       typeof window !== 'undefined' && window.dimoDesktop
-        ? (typeof window.dimoDesktop.getSidecarStatus === 'function'
+        ? ((typeof window.dimoDesktop.getSidecarStatus === 'function'
             ? window.dimoDesktop.getSidecarStatus()
             : window.dimoDesktop.sidecarStatus) ??
-          (this.web ? 'running' : 'stopped')
+          (this.web ? 'running' : 'stopped'))
         : this.web
           ? 'running'
           : 'stopped';

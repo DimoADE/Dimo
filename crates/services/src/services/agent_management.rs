@@ -396,9 +396,7 @@ impl AgentManagementApplicationService {
             retired: membership.retired,
             platform_supported,
             operation,
-            installation_present: installation
-                .and_then(|row| row.current_lock_id)
-                .is_some(),
+            installation_present: installation.and_then(|row| row.current_lock_id).is_some(),
             required_components,
             authentication,
             authentication_required,

@@ -195,7 +195,10 @@ impl ClaudeSidecarPool {
     pub fn acquire_with_evictions(
         &self,
         key: &ClaudePoolKey,
-    ) -> (Option<Arc<ClaudeSidecarClient>>, Vec<Arc<ClaudeSidecarClient>>) {
+    ) -> (
+        Option<Arc<ClaudeSidecarClient>>,
+        Vec<Arc<ClaudeSidecarClient>>,
+    ) {
         let now = Instant::now();
         let mut evicted = Vec::new();
         let mut matched = None;
@@ -530,7 +533,12 @@ mod tests {
         use crate::engine::{ClaudeNativeDriver, NativeEngineDriver};
 
         let dir = tempfile::tempdir().expect("dir");
-        let spec = make_spec(Some("inst-reset"), "sk-key-reset", dir.path(), "workspace-write");
+        let spec = make_spec(
+            Some("inst-reset"),
+            "sk-key-reset",
+            dir.path(),
+            "workspace-write",
+        );
         let pool = Arc::new(ClaudeSidecarPool::new(4, Duration::from_secs(600)));
         let driver = ClaudeNativeDriver::with_pool(Arc::clone(&pool));
 
@@ -542,7 +550,8 @@ mod tests {
             !busy_sidecar.is_reusable_for_pool(),
             "sidecar with an active turn must never be reusable for pool"
         );
-        let busy_handle = driver.bind_existing_sidecar(spec.clone(), Arc::clone(&busy_sidecar), None);
+        let busy_handle =
+            driver.bind_existing_sidecar(spec.clone(), Arc::clone(&busy_sidecar), None);
         driver.shutdown(busy_handle).await.expect("shutdown busy");
         assert_eq!(
             pool.idle_len(),
@@ -600,9 +609,16 @@ mod tests {
 
         let clean_sidecar = ClaudeSidecarClient::connect_over_io(client_in, client_out, None, true);
         let handle = driver.bind_existing_sidecar(spec.clone(), Arc::clone(&clean_sidecar), None);
-        driver.shutdown(handle).await.expect("shutdown idle sidecar");
+        driver
+            .shutdown(handle)
+            .await
+            .expect("shutdown idle sidecar");
 
-        assert_eq!(pool.idle_len(), 1, "reset idle sidecar should enter warm pool");
+        assert_eq!(
+            pool.idle_len(),
+            1,
+            "reset idle sidecar should enter warm pool"
+        );
         assert!(clean_sidecar.is_alive());
         assert!(clean_sidecar.latest_cache_status().is_none());
         assert!(clean_sidecar.latest_rate_limits().is_none());
@@ -615,7 +631,10 @@ mod tests {
         }
 
         // Re-acquiring via `driver.start(spec)` must re-invoke `initialize` on the pooled sidecar!
-        let reacquired = driver.start(spec).await.expect("start reuses pooled sidecar");
+        let reacquired = driver
+            .start(spec)
+            .await
+            .expect("start reuses pooled sidecar");
         assert_eq!(pool.idle_len(), 0);
         {
             let seen = methods_seen.lock().unwrap_or_else(|e| e.into_inner());

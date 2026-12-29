@@ -756,7 +756,11 @@ export function KanbanSessionConversationPlacementProvider({
         if (savedScrollTopByKeyRef.current.has(key)) {
           pendingScrollRestoreKeysRef.current.add(key);
         }
-        attachPlacementContainer(record, target, savedScrollTopByKeyRef.current);
+        attachPlacementContainer(
+          record,
+          target,
+          savedScrollTopByKeyRef.current
+        );
         evictExcessInactivePortals(key);
         bumpVersion();
         return;

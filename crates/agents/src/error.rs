@@ -112,9 +112,8 @@ mod tests {
 
     #[test]
     fn session_busy_is_a_turn_failure_code() {
-        let error = AgentError::SessionBusy(
-            "thread-store conflict: already has an active writer".into(),
-        );
+        let error =
+            AgentError::SessionBusy("thread-store conflict: already has an active writer".into());
         assert_eq!(error.turn_failure_code(), Some("session_busy"));
         assert!(error.to_string().contains("already has an active writer"));
     }

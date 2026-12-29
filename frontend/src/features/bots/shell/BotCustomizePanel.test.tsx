@@ -239,32 +239,36 @@ describe('BotCustomizePanel', () => {
   });
 
   it('supports inline SOUL.md loading and direct saving', async () => {
-    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
-      switch (command) {
-        case 'bot_v2.workspace_topology':
-          return TOPOLOGY;
-        case 'bot_v2.home_read_file':
-          return {
-            relativePath: String(args?.relativePath ?? 'SOUL.md'),
-            content: '# Release Ops\nBe concise.',
-            sha256: 'sha-1',
-            sizeBytes: 25,
-          };
-        case 'bot_v2.home_write_file':
-          return {
-            relativePath: String(args?.relativePath ?? 'SOUL.md'),
-            content: String(args?.content ?? ''),
-            sha256: 'sha-2',
-            sizeBytes: String(args?.content ?? '').length,
-          };
-        default:
-          return [];
+    const call = vi.fn(
+      async (command: string, args?: Record<string, unknown>) => {
+        switch (command) {
+          case 'bot_v2.workspace_topology':
+            return TOPOLOGY;
+          case 'bot_v2.home_read_file':
+            return {
+              relativePath: String(args?.relativePath ?? 'SOUL.md'),
+              content: '# Release Ops\nBe concise.',
+              sha256: 'sha-1',
+              sizeBytes: 25,
+            };
+          case 'bot_v2.home_write_file':
+            return {
+              relativePath: String(args?.relativePath ?? 'SOUL.md'),
+              content: String(args?.content ?? ''),
+              sha256: 'sha-2',
+              sizeBytes: String(args?.content ?? '').length,
+            };
+          default:
+            return [];
+        }
       }
-    });
+    );
 
     renderCustomizePanel(BOT, call);
 
-    expect(screen.getByTestId('bot-customize-soul-section')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-customize-soul-section')
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole('textbox', { name: 'SOUL.md content' })
     ).not.toBeInTheDocument();

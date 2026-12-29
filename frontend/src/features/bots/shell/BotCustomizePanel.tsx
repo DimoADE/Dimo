@@ -562,9 +562,7 @@ export function BotCustomizePanel({
                 disabled={isSaving || !name.trim()}
                 onClick={() => void saveProfile()}
               >
-                {isSaving
-                  ? t('editDialog.submitting')
-                  : t('editDialog.submit')}
+                {isSaving ? t('editDialog.submitting') : t('editDialog.submit')}
               </Button>
             ) : null}
           </div>

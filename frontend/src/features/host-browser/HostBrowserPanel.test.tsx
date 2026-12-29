@@ -156,16 +156,16 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'tab.create',
-          input: expect.objectContaining({
-            url: 'https://baidu.com/',
-            bounds: expect.objectContaining({
-              width: expect.any(Number),
-              height: expect.any(Number),
-              visible: false,
-            }),
+        operation: 'tab.create',
+        input: expect.objectContaining({
+          url: 'https://baidu.com/',
+          bounds: expect.objectContaining({
+            width: expect.any(Number),
+            height: expect.any(Number),
+            visible: false,
           }),
-        });
+        }),
+      });
     });
 
     backendCall.mockClear();
@@ -182,9 +182,9 @@ describe('HostBrowserPanel', () => {
     );
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'tab.navigate',
-          input: { tabId: 'tab-1', url: 'https://example.com/about' },
-        });
+        operation: 'tab.navigate',
+        input: { tabId: 'tab-1', url: 'https://example.com/about' },
+      });
     });
     await user.click(
       screen.getByRole('button', {
@@ -267,7 +267,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       );
     });
 
@@ -291,18 +292,18 @@ describe('HostBrowserPanel', () => {
     window.dispatchEvent(new Event('resize'));
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'surface.set',
-          input: {
-            tabId: 'tab-1',
-            bounds: expect.objectContaining({
-              x: 400,
-              y: 80,
-              width: 800,
-              height: 500,
-              visible: true,
-            }),
-          },
-        });
+        operation: 'surface.set',
+        input: {
+          tabId: 'tab-1',
+          bounds: expect.objectContaining({
+            x: 400,
+            y: 80,
+            width: 800,
+            height: 500,
+            visible: true,
+          }),
+        },
+      });
     });
 
     rect = {
@@ -316,16 +317,16 @@ describe('HostBrowserPanel', () => {
     window.dispatchEvent(new Event('resize'));
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'surface.set',
-          input: {
-            tabId: 'tab-1',
-            bounds: expect.objectContaining({
-              x: 200,
-              width: 600,
-              visible: true,
-            }),
-          },
-        });
+        operation: 'surface.set',
+        input: {
+          tabId: 'tab-1',
+          bounds: expect.objectContaining({
+            x: 200,
+            width: 600,
+            visible: true,
+          }),
+        },
+      });
     });
   });
 
@@ -847,7 +848,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       );
     });
     const surface = screen.getByTestId('host-browser-surface');
@@ -875,12 +877,12 @@ describe('HostBrowserPanel', () => {
     );
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'surface.set',
-          input: {
-            tabId: 'tab-hide',
-            bounds: expect.objectContaining({ visible: false }),
-          },
-        });
+        operation: 'surface.set',
+        input: {
+          tabId: 'tab-hide',
+          bounds: expect.objectContaining({ visible: false }),
+        },
+      });
     });
   });
 
@@ -904,7 +906,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       );
     });
     useLayoutStore.setState({
@@ -916,18 +919,19 @@ describe('HostBrowserPanel', () => {
     unmount();
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'surface.set',
-          input: {
-            tabId: 'tab-keep',
-            bounds: expect.objectContaining({ visible: false }),
-          },
-        });
+        operation: 'surface.set',
+        input: {
+          tabId: 'tab-keep',
+          bounds: expect.objectContaining({ visible: false }),
+        },
+      });
     });
     await new Promise((resolve) => {
       window.setTimeout(resolve, 80);
     });
     expect(backendCall).not.toHaveBeenCalledWith(
-      'browser.dispatch', expect.objectContaining({ operation: 'tab.close' })
+      'browser.dispatch',
+      expect.objectContaining({ operation: 'tab.close' })
     );
   });
 
@@ -988,7 +992,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     const pick = screen.getByRole('button', { name: label('pick') });
@@ -1003,7 +1008,8 @@ describe('HostBrowserPanel', () => {
     );
     expect(pickIcon?.getAttribute('class')).toContain('var(--live-read)');
     expect(backendCall).toHaveBeenCalledWith(
-      'browser.dispatch', expect.objectContaining({ operation: 'pick.start' })
+      'browser.dispatch',
+      expect.objectContaining({ operation: 'pick.start' })
     );
     for (const handler of backendListen.handlers) {
       handler({
@@ -1042,17 +1048,20 @@ describe('HostBrowserPanel', () => {
     expect(pick).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'pick.cloak' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'pick.cloak' })
       )
     );
     expect(backendCall).not.toHaveBeenCalledWith(
-      'browser.dispatch', expect.objectContaining({ operation: 'pick.cancel' })
+      'browser.dispatch',
+      expect.objectContaining({ operation: 'pick.cancel' })
     );
     await user.click(pick);
     expect(pick).toHaveAttribute('aria-pressed', 'false');
     expect(pickIcon?.getAttribute('class')).not.toContain('var(--live-read)');
     expect(backendCall).toHaveBeenCalledWith(
-      'browser.dispatch', expect.objectContaining({ operation: 'pick.cancel' })
+      'browser.dispatch',
+      expect.objectContaining({ operation: 'pick.cancel' })
     );
   });
 
@@ -1084,7 +1093,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     backendCall.mockClear();
@@ -1097,12 +1107,13 @@ describe('HostBrowserPanel', () => {
     });
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'surface.set',
-            input: expect.objectContaining({
-              bounds: expect.objectContaining({ visible: false }),
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'surface.set',
+          input: expect.objectContaining({
+            bounds: expect.objectContaining({ visible: false }),
+          }),
+        })
       )
     );
     const freezeIndex = backendCall.mock.calls.findIndex(
@@ -1145,7 +1156,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     const surface = screen.getByTestId('host-browser-surface');
@@ -1180,15 +1192,16 @@ describe('HostBrowserPanel', () => {
     await waitFor(
       () =>
         expect(backendCall).toHaveBeenCalledWith(
-          'browser.dispatch', expect.objectContaining({
-              operation: 'surface.set',
-              input: expect.objectContaining({
-                bounds: expect.objectContaining({
-                  visible: true,
-                  width: 800,
-                }),
+          'browser.dispatch',
+          expect.objectContaining({
+            operation: 'surface.set',
+            input: expect.objectContaining({
+              bounds: expect.objectContaining({
+                visible: true,
+                width: 800,
               }),
-            })
+            }),
+          })
         ),
       { timeout: 2000 }
     );
@@ -1197,9 +1210,9 @@ describe('HostBrowserPanel', () => {
         args?.operation === 'surface.set' &&
         args?.input?.bounds?.visible === true
     );
-    expect(
-      shown.some(([, args]) => args?.input?.bounds?.width === 1200)
-    ).toBe(false);
+    expect(shown.some(([, args]) => args?.input?.bounds?.width === 1200)).toBe(
+      false
+    );
     await waitFor(() =>
       expect(
         screen.getByTestId('host-browser-surface').querySelector('img')
@@ -1235,7 +1248,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     const surface = screen.getByTestId('host-browser-surface');
@@ -1259,7 +1273,8 @@ describe('HostBrowserPanel', () => {
     });
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'surface.freeze' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'surface.freeze' })
       )
     );
     await waitFor(() => {
@@ -1270,12 +1285,13 @@ describe('HostBrowserPanel', () => {
     });
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'surface.set',
-            input: expect.objectContaining({
-              bounds: expect.objectContaining({ visible: false }),
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'surface.set',
+          input: expect.objectContaining({
+            bounds: expect.objectContaining({ visible: false }),
+          }),
+        })
       )
     );
   });
@@ -1308,7 +1324,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     const surface = screen.getByTestId('host-browser-surface');
@@ -1332,12 +1349,13 @@ describe('HostBrowserPanel', () => {
     });
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'surface.set',
-            input: expect.objectContaining({
-              bounds: expect.objectContaining({ visible: false }),
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'surface.set',
+          input: expect.objectContaining({
+            bounds: expect.objectContaining({ visible: false }),
+          }),
+        })
       )
     );
   });
@@ -1370,7 +1388,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     const surface = screen.getByTestId('host-browser-surface');
@@ -1413,16 +1432,18 @@ describe('HostBrowserPanel', () => {
     );
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'surface.set',
-            input: expect.objectContaining({
-              bounds: expect.objectContaining({ visible: false }),
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'surface.set',
+          input: expect.objectContaining({
+            bounds: expect.objectContaining({ visible: false }),
+          }),
+        })
       )
     );
     expect(backendCall).not.toHaveBeenCalledWith(
-      'browser.dispatch', expect.objectContaining({ operation: 'surface.freeze' })
+      'browser.dispatch',
+      expect.objectContaining({ operation: 'surface.freeze' })
     );
   });
 
@@ -1462,7 +1483,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
     const surface = screen.getByTestId('host-browser-surface');
@@ -1580,9 +1602,10 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'userdata.history.list',
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'userdata.history.list',
+        })
       )
     );
 
@@ -1598,12 +1621,13 @@ describe('HostBrowserPanel', () => {
     await user.click(options[0]);
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'tab.create',
-            input: expect.objectContaining({
-              url: 'https://console.example.internal/login',
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'tab.create',
+          input: expect.objectContaining({
+            url: 'https://console.example.internal/login',
+          }),
+        })
       )
     );
 
@@ -1619,13 +1643,14 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'userdata.credentials.fill',
-            input: expect.objectContaining({
-              tabId: 'tab-cred',
-              credentialId: 'cred-1',
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'userdata.credentials.fill',
+          input: expect.objectContaining({
+            tabId: 'tab-cred',
+            credentialId: 'cred-1',
+          }),
+        })
       )
     );
   });
@@ -1654,7 +1679,8 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
 
@@ -1668,9 +1694,9 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'tab.close',
-          input: { tabId: 'tab-orphan' },
-        })
+        operation: 'tab.close',
+        input: { tabId: 'tab-orphan' },
+      })
     );
   });
 
@@ -1713,12 +1739,13 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({
-            operation: 'tab.create',
-            input: expect.objectContaining({
-              url: 'https://example.com/tickets',
-            }),
-          })
+        'browser.dispatch',
+        expect.objectContaining({
+          operation: 'tab.create',
+          input: expect.objectContaining({
+            url: 'https://example.com/tickets',
+          }),
+        })
       )
     );
 
@@ -1727,9 +1754,9 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'tab.close',
-          input: { tabId: 'tab-fresh' },
-        })
+        operation: 'tab.close',
+        input: { tabId: 'tab-fresh' },
+      })
     );
   });
 
@@ -1831,7 +1858,8 @@ describe('HostBrowserPanel', () => {
     await user.type(screen.getByRole('combobox'), 'github.com{enter}');
     await waitFor(() => {
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       );
     });
 
@@ -1849,9 +1877,9 @@ describe('HostBrowserPanel', () => {
     unmount();
 
     expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-        operation: 'tab.close',
-        input: { tabId: 'tab-closed-stale-layout' },
-      });
+      operation: 'tab.close',
+      input: { tabId: 'tab-closed-stale-layout' },
+    });
 
     expect(
       recallBrowserSurface(
@@ -2004,7 +2032,8 @@ describe('HostBrowserPanel', () => {
 
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith(
-        'browser.dispatch', expect.objectContaining({ operation: 'tab.create' })
+        'browser.dispatch',
+        expect.objectContaining({ operation: 'tab.create' })
       )
     );
 
@@ -2022,9 +2051,9 @@ describe('HostBrowserPanel', () => {
     });
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'tab.reload',
-          input: { tabId: 'tab-shortcut' },
-        })
+        operation: 'tab.reload',
+        input: { tabId: 'tab-shortcut' },
+      })
     );
 
     emitHostEvent({
@@ -2046,9 +2075,9 @@ describe('HostBrowserPanel', () => {
     });
     await waitFor(() =>
       expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-          operation: 'tab.zoom',
-          input: { tabId: 'tab-shortcut', factor: 1 },
-        })
+        operation: 'tab.zoom',
+        input: { tabId: 'tab-shortcut', factor: 1 },
+      })
     );
 
     emitHostEvent({
@@ -2111,17 +2140,17 @@ describe('HostBrowserPanel', () => {
 
       await waitFor(() => {
         expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
-            operation: 'tab.create',
-            input: expect.objectContaining({
-              url: 'https://github.com/',
-              openInUi: false,
-              bounds: expect.objectContaining({
-                visible: true,
-                width: 320,
-                height: 240,
-              }),
+          operation: 'tab.create',
+          input: expect.objectContaining({
+            url: 'https://github.com/',
+            openInUi: false,
+            bounds: expect.objectContaining({
+              visible: true,
+              width: 320,
+              height: 240,
             }),
-          });
+          }),
+        });
       });
     } finally {
       Object.defineProperty(window, 'dimoDesktop', {
@@ -2179,8 +2208,7 @@ describe('HostBrowserPanel', () => {
         const createCalls = backendCall.mock.calls.filter(
           ([cmd, args]) =>
             cmd === 'browser.dispatch' &&
-            (args as { operation?: string })?.operation ===
-              'tab.create'
+            (args as { operation?: string })?.operation === 'tab.create'
         );
         expect(createCalls).toHaveLength(1);
         expect(screen.getByRole('combobox')).toHaveValue('https://github.com/');
@@ -2253,8 +2281,7 @@ describe('HostBrowserPanel', () => {
       const closeCalls = backendCall.mock.calls.filter(
         ([cmd, args]) =>
           cmd === 'browser.dispatch' &&
-          (args as { operation?: string })?.operation ===
-            'tab.close'
+          (args as { operation?: string })?.operation === 'tab.close'
       );
       expect(closeCalls).toHaveLength(0);
     } finally {

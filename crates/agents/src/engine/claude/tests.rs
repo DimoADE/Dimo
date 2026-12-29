@@ -69,7 +69,8 @@ async fn claude_native_driver_handles_permissions_questions_subagents_cache_ttl_
                     assert!(req["params"]["sessionId"].is_null());
                     assert_eq!(req["params"]["resume"], false);
                     let pid = req["params"]["promptId"].as_str().unwrap_or("").to_string();
-                    let res = json!({ "accepted": true, "promptId": pid, "sessionId": "claude-sess-1" });
+                    let res =
+                        json!({ "accepted": true, "promptId": pid, "sessionId": "claude-sess-1" });
                     send_reply(&mut server_write, &id, res).await;
 
                     let mock_events = [
@@ -90,7 +91,8 @@ async fn claude_native_driver_handles_permissions_questions_subagents_cache_ttl_
                 "permission/respond" => {
                     assert_eq!(req["params"]["permissionId"], "perm-1");
                     assert_eq!(req["params"]["approved"], true);
-                    let res = json!({ "resolved": true, "permissionId": "perm-1", "behavior": "allow" });
+                    let res =
+                        json!({ "resolved": true, "permissionId": "perm-1", "behavior": "allow" });
                     send_reply(&mut server_write, &id, res).await;
                 }
                 "question/respond" => {

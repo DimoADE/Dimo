@@ -181,10 +181,7 @@ export function ConnectorMigrationModal({
     <Dialog open={open} onOpenChange={onOpenChange} className="max-w-xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
-          <ShieldCheck
-            className="h-4 w-4 text-foreground"
-            aria-hidden="true"
-          />
+          <ShieldCheck className="h-4 w-4 text-foreground" aria-hidden="true" />
           {t('migration.title')}
         </DialogTitle>
         <DialogDescription>{t('migration.description')}</DialogDescription>

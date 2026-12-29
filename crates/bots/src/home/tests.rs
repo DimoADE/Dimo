@@ -953,7 +953,11 @@ async fn delete_home_file_deletes_user_files_and_rejects_host_managed_files() {
         .await
         .expect("delete collection/note.md");
     assert!(deleted);
-    assert!(!Path::new(&bot.home_path).join("collection/note.md").exists());
+    assert!(
+        !Path::new(&bot.home_path)
+            .join("collection/note.md")
+            .exists()
+    );
 
     let event = rx.try_recv().expect("BotHomeFileChanged event");
     assert_eq!(
@@ -1112,11 +1116,19 @@ async fn duplicate_bot_names_and_leftover_slug_dirs_use_unique_bot_id_directorie
         .await
         .unwrap();
     assert_eq!(
-        service.read_home_file(&zh_a.id, SOUL_FILE).await.unwrap().content,
+        service
+            .read_home_file(&zh_a.id, SOUL_FILE)
+            .await
+            .unwrap()
+            .content,
         "# 代码助手 A\n"
     );
     assert_eq!(
-        service.read_home_file(&zh_b.id, SOUL_FILE).await.unwrap().content,
+        service
+            .read_home_file(&zh_b.id, SOUL_FILE)
+            .await
+            .unwrap()
+            .content,
         "# 代码助手 B\n"
     );
 
@@ -1132,7 +1144,10 @@ async fn duplicate_bot_names_and_leftover_slug_dirs_use_unique_bot_id_directorie
         .await
         .expect("rename bot");
     assert_eq!(renamed.home_path, en_a.home_path);
-    assert_eq!(Path::new(&renamed.home_path), service.bots_root().join(&en_a.id));
+    assert_eq!(
+        Path::new(&renamed.home_path),
+        service.bots_root().join(&en_a.id)
+    );
 
     // Delete keeping home dir, then recreate with the exact same name & slug -> zero collision.
     assert!(service.delete_bot(&en_a.id, false).await.unwrap());
@@ -1146,7 +1161,10 @@ async fn duplicate_bot_names_and_leftover_slug_dirs_use_unique_bot_id_directorie
         .await
         .expect("recreate bot with freed slug");
     assert_ne!(recreated.id, en_a.id);
-    assert_eq!(Path::new(&recreated.home_path), service.bots_root().join(&recreated.id));
+    assert_eq!(
+        Path::new(&recreated.home_path),
+        service.bots_root().join(&recreated.id)
+    );
 }
 
 #[tokio::test]
@@ -1169,10 +1187,17 @@ async fn legacy_home_path_remains_readable_writable_exportable_and_safely_deleta
     let legacy_bots_root = temp.path().join("legacy-home").join(".dimo").join("bots");
     let legacy_bot_dir = legacy_bots_root.join("legacy-ops");
     fs::create_dir_all(legacy_bot_dir.join(COLLECTION_DIR)).unwrap();
-    fs::write(legacy_bot_dir.join(SOUL_FILE), "# Legacy Ops\nExisting soul.\n").unwrap();
+    fs::write(
+        legacy_bot_dir.join(SOUL_FILE),
+        "# Legacy Ops\nExisting soul.\n",
+    )
+    .unwrap();
     fs::write(legacy_bot_dir.join(MEMORY_FILE), "# Legacy Memory\n").unwrap();
-    fs::write(legacy_bot_dir.join(CONNECTORS_FILE), r#"{"schemaVersion":1,"bindings":[]}"#)
-        .unwrap();
+    fs::write(
+        legacy_bot_dir.join(CONNECTORS_FILE),
+        r#"{"schemaVersion":1,"bindings":[]}"#,
+    )
+    .unwrap();
 
     let new_data_dir = temp.path().join("custom-data");
     let new_bots_root = bots_root_for_data_dir(&new_data_dir);
@@ -1248,8 +1273,16 @@ async fn legacy_home_path_remains_readable_writable_exportable_and_safely_deleta
             .await
             .expect("delete legacy bot with home dir")
     );
-    assert!(!legacy_bot_dir.exists(), "legacy bot home directory should be deleted");
-    assert!(BotDb::get_by_id(&pool, &legacy_row.id).await.unwrap().is_none());
+    assert!(
+        !legacy_bot_dir.exists(),
+        "legacy bot home directory should be deleted"
+    );
+    assert!(
+        BotDb::get_by_id(&pool, &legacy_row.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Importing the exported bundle lands in `<new_data_dir>/bots/<imported.id>` (not slug, not legacy).
     let imported = service
@@ -1365,7 +1398,8 @@ async fn skill_projection_dirs_are_hidden_from_listing_watcher_and_bundle_export
         let projected_skill = home.join(dot).join("skills/dimo-bot");
         fs::create_dir_all(&projected_skill).unwrap();
         fs::write(
-            home.join(dot).join(crate::home::BOT_SKILL_PROJECTION_MARKER),
+            home.join(dot)
+                .join(crate::home::BOT_SKILL_PROJECTION_MARKER),
             "dimo-bot-home-skill-projection\n",
         )
         .unwrap();

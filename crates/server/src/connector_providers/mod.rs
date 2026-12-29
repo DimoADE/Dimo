@@ -250,7 +250,11 @@ mod tests {
 
         let all = list_tools(
             BuiltinConnectorProvider::Google,
-            &["gmail".to_string(), "calendar".to_string(), "drive".to_string()],
+            &[
+                "gmail".to_string(),
+                "calendar".to_string(),
+                "drive".to_string(),
+            ],
         );
         let all_names: Vec<&str> = all
             .iter()
@@ -264,7 +268,10 @@ mod tests {
 
     #[test]
     fn slack_linear_github_tools_gate_by_selected_services() {
-        let slack_read = list_tools(BuiltinConnectorProvider::Slack, &["channels_read".to_string()]);
+        let slack_read = list_tools(
+            BuiltinConnectorProvider::Slack,
+            &["channels_read".to_string()],
+        );
         let slack_names: Vec<&str> = slack_read
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))

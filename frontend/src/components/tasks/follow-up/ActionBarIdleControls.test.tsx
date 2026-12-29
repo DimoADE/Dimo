@@ -5,7 +5,6 @@ import { ActionBarIdleControls } from './ActionBarIdleControls';
 
 const CLEAR_REVIEW_LABEL = '\u6e05\u9664\u5ba1\u67e5';
 const SEND_LABEL = '\u53d1\u9001';
-const RESOLVE_CONFLICT_LABEL = '\u89e3\u51b3\u51b2\u7a81';
 
 function renderIdleControls(
   props: Partial<Parameters<typeof ActionBarIdleControls>[0]> = {}
@@ -17,7 +16,6 @@ function renderIdleControls(
       isSendingFollowUp={false}
       canSendFollowUp={true}
       hasComments={false}
-      hasConflictResolutionInstructions={false}
       onSendFollowUp={vi.fn()}
       onClearComments={vi.fn()}
       {...props}
@@ -95,30 +93,13 @@ describe('ActionBarIdleControls', () => {
     });
   });
 
-  it('uses conflict label and keeps it while sending', () => {
-    const { rerender } = renderIdleControls({
-      hasConflictResolutionInstructions: true,
+  it('shows spinner while sending', () => {
+    renderIdleControls({
+      isSendingFollowUp: true,
     });
 
-    expect(
-      screen.getByRole('button', { name: RESOLVE_CONFLICT_LABEL })
-    ).toBeInTheDocument();
-
-    rerender(
-      <ActionBarIdleControls
-        isEditable={true}
-        isAwaitingNewSessionConfirmation={false}
-        isSendingFollowUp={true}
-        canSendFollowUp={true}
-        hasComments={false}
-        hasConflictResolutionInstructions={true}
-        onSendFollowUp={vi.fn()}
-        onClearComments={vi.fn()}
-      />
-    );
-
     const sendButton = screen.getByRole('button', {
-      name: RESOLVE_CONFLICT_LABEL,
+      name: SEND_LABEL,
     });
     expect(sendButton.querySelector('.animate-spin')).toBeInTheDocument();
   });

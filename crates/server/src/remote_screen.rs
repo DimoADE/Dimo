@@ -4,12 +4,7 @@
 //! `/api/v1/remote-screen/ws`, streams hardware-encoded H.264 Annex-B frames with latest-frame-wins
 //! backpressure, and forwards normalized pointer/keyboard events to the helper's stdin.
 
-use std::{
-    path::PathBuf,
-    process::Stdio,
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 use application::ConversationRepository;
 use axum::{
@@ -156,7 +151,8 @@ fn resolve_helper_binary() -> Option<PathBuf> {
             PathBuf::from("electron/resources/bin/dimo-screen-helper.exe"),
             PathBuf::from("tools/dimo-screen-helper-win/target/release/dimo-screen-helper.exe"),
             manifest_dir.join("../../electron/resources/bin/dimo-screen-helper.exe"),
-            manifest_dir.join("../../tools/dimo-screen-helper-win/target/release/dimo-screen-helper.exe"),
+            manifest_dir
+                .join("../../tools/dimo-screen-helper-win/target/release/dimo-screen-helper.exe"),
         ]
     } else {
         vec![
@@ -187,7 +183,10 @@ fn clamped_stream_params(query: &StreamQuery) -> (String, Option<String>, u32, u
         .map(ToOwned::to_owned);
     let max_width = query.max_width.unwrap_or(1920).clamp(320, 3840);
     let fps = query.fps.unwrap_or(90).clamp(15, 120);
-    let bitrate = query.bitrate.unwrap_or(10_000_000).clamp(500_000, 30_000_000);
+    let bitrate = query
+        .bitrate
+        .unwrap_or(10_000_000)
+        .clamp(500_000, 30_000_000);
     (source_kind, source_id, max_width, fps, bitrate)
 }
 
@@ -509,7 +508,8 @@ async fn run_remote_screen_session(socket: WebSocket, helper: PathBuf, query: St
                     waiting_for_keyframe = true;
                     if last_kf_req.elapsed() >= Duration::from_millis(250) {
                         last_kf_req = tokio::time::Instant::now();
-                        let _ = keyframe_stdin_tx.try_send(r#"{"type":"requestKeyFrame"}"#.to_string());
+                        let _ =
+                            keyframe_stdin_tx.try_send(r#"{"type":"requestKeyFrame"}"#.to_string());
                     }
                 }
             }

@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) async fn find_active_turn_id(pool: &sqlx::SqlitePool, conversation_id: Uuid) -> Option<Uuid> {
+pub(super) async fn find_active_turn_id(
+    pool: &sqlx::SqlitePool,
+    conversation_id: Uuid,
+) -> Option<Uuid> {
     ConversationTurnRecord::list_for_conversation(pool, conversation_id)
         .await
         .ok()?

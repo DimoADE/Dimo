@@ -169,29 +169,30 @@ impl AgentConnectionRunner {
         if capability_snapshot.steering {
             capability_snapshot.delivery_channel = crate::conversation::DeliveryChannel::Native;
         }
-        capability_snapshot.authentication = if AcpAuthStatusAdapter::is_advertised(&raw_capabilities) {
-            let cache_key = auth_status_cache_key(&self.snapshot);
-            let now = Instant::now();
-            if let Some(cached) = lookup_cached_auth_status(&cache_key, now) {
-                Some(cached.into())
-            } else {
-                let auth_timeout = ACP_BIND_AUTH_STATUS_TIMEOUT
-                    .min(Duration::from_secs(AUTH_STATUS_TIMEOUT_SECS));
-                let observed = AcpAuthStatusAdapter::observe_if_advertised(
-                    &conn,
-                    &raw_capabilities,
-                    1,
-                    auth_timeout,
-                )
-                .await;
-                if let Some(ref obs) = observed {
-                    store_cached_auth_status(cache_key, obs, Instant::now());
+        capability_snapshot.authentication =
+            if AcpAuthStatusAdapter::is_advertised(&raw_capabilities) {
+                let cache_key = auth_status_cache_key(&self.snapshot);
+                let now = Instant::now();
+                if let Some(cached) = lookup_cached_auth_status(&cache_key, now) {
+                    Some(cached.into())
+                } else {
+                    let auth_timeout = ACP_BIND_AUTH_STATUS_TIMEOUT
+                        .min(Duration::from_secs(AUTH_STATUS_TIMEOUT_SECS));
+                    let observed = AcpAuthStatusAdapter::observe_if_advertised(
+                        &conn,
+                        &raw_capabilities,
+                        1,
+                        auth_timeout,
+                    )
+                    .await;
+                    if let Some(ref obs) = observed {
+                        store_cached_auth_status(cache_key, obs, Instant::now());
+                    }
+                    observed.map(Into::into)
                 }
-                observed.map(Into::into)
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         *self.capabilities.write().await = capability_snapshot.clone();
         let supports_load_session = initialize_response.agent_capabilities.load_session;
         let supports_resume_session = initialize_response
@@ -677,8 +678,7 @@ mod tests {
         store_cached_auth_status(key_a.clone(), &authed, now);
 
         assert_eq!(
-            lookup_cached_auth_status(&key_a, now + Duration::from_secs(10))
-                .map(|obs| obs.state),
+            lookup_cached_auth_status(&key_a, now + Duration::from_secs(10)).map(|obs| obs.state),
             Some(crate::AuthenticationObservationState::Authenticated)
         );
         assert!(lookup_cached_auth_status(&key_b, now).is_none());

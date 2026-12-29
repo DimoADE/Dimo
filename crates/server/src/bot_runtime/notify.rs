@@ -48,8 +48,13 @@ pub struct BotNotificationResult {
     pub level: String,
 }
 
-fn parse_notification_level(raw: Option<&str>) -> Result<(&'static str, DesktopAttentionKind), BotError> {
-    let normalized = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("info");
+fn parse_notification_level(
+    raw: Option<&str>,
+) -> Result<(&'static str, DesktopAttentionKind), BotError> {
+    let normalized = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("info");
     match normalized.to_ascii_lowercase().as_str() {
         "info" | "notice" => Ok(("info", DesktopAttentionKind::Notice)),
         "success" | "completed" | "done" => Ok(("success", DesktopAttentionKind::Completed)),

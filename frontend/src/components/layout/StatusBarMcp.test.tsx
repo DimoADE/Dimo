@@ -435,19 +435,13 @@ describe('StatusBarMcp', () => {
         computer: {
           status: 'conflict',
           canonicalKey: null,
-          candidates: [
-            'acme/alt-computer',
-            'dimo/dimo-plugin-computer-use',
-          ],
+          candidates: ['acme/alt-computer', 'dimo/dimo-plugin-computer-use'],
         },
       },
       conflicts: [
         {
           namespace: 'computer',
-          candidates: [
-            'acme/alt-computer',
-            'dimo/dimo-plugin-computer-use',
-          ],
+          candidates: ['acme/alt-computer', 'dimo/dimo-plugin-computer-use'],
           disambiguationCommand:
             'dimo plugin cli-alias set computer <publisher>/<plugin-id>',
         },

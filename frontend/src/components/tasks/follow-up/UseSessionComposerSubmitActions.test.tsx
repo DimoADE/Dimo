@@ -6,7 +6,6 @@ const profile = { executor: 'codex' as const };
 
 function renderSubmitActions({
   localMessage = 'continue',
-  conflictResolutionInstructions = 'conflicts',
   reviewMarkdown = 'review',
   attachedImagePaths = ['vibe://image'],
   effectiveExecutorProfile = profile,
@@ -24,7 +23,6 @@ function renderSubmitActions({
   const result = renderHook(() =>
     useSessionComposerSubmitActions({
       localMessage,
-      conflictResolutionInstructions,
       reviewMarkdown,
       attachedImagePaths,
       effectiveExecutorProfile,
@@ -69,11 +67,11 @@ describe('useSessionComposerSubmitActions', () => {
     expect(clearStopping).toHaveBeenCalledOnce();
     expect(cancelDebouncedSave).toHaveBeenCalledOnce();
     expect(queueMessage).toHaveBeenCalledWith(
-      'conflicts\n\nreview\n\ncontinue',
+      'review\n\ncontinue',
       profile,
       ['vibe://image'],
       [],
-      'conflicts\n\nreview\n\ncontinue'
+      'review\n\ncontinue'
     );
     expect(saveToScratch).toHaveBeenCalledWith('', profile, []);
     expect(saveToScratch.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -95,7 +93,6 @@ describe('useSessionComposerSubmitActions', () => {
       onAfterQueueCleanup,
     } = renderSubmitActions({
       localMessage: '',
-      conflictResolutionInstructions: null,
       reviewMarkdown: '',
       attachedImagePaths: [],
       effectiveExecutorProfile: null,
@@ -167,11 +164,11 @@ describe('useSessionComposerSubmitActions', () => {
     expect(onSubmitFollowUp).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(queueMessage).toHaveBeenCalledWith(
-        'conflicts\n\nreview\n\nedited queued text',
+        'review\n\nedited queued text',
         profile,
         ['vibe://image'],
         [],
-        'conflicts\n\nreview\n\nedited queued text'
+        'review\n\nedited queued text'
       )
     );
   });
@@ -190,7 +187,6 @@ describe('useSessionComposerSubmitActions', () => {
     const { result } = renderHook(() =>
       useSessionComposerSubmitActions({
         localMessage: 'edited message before claim',
-        conflictResolutionInstructions: null,
         reviewMarkdown: '',
         attachedImagePaths: ['vibe://attached-1'],
         effectiveExecutorProfile: profile,
@@ -231,7 +227,6 @@ describe('useSessionComposerSubmitActions', () => {
     const { result } = renderHook(() =>
       useSessionComposerSubmitActions({
         localMessage: 'insert now',
-        conflictResolutionInstructions: null,
         reviewMarkdown: '',
         attachedImagePaths: [],
         effectiveExecutorProfile: profile,
@@ -265,7 +260,6 @@ describe('useSessionComposerSubmitActions', () => {
     const { result } = renderHook(() =>
       useSessionComposerSubmitActions({
         localMessage: 'edited queued item',
-        conflictResolutionInstructions: null,
         reviewMarkdown: '',
         attachedImagePaths: [],
         effectiveExecutorProfile: profile,
@@ -299,4 +293,3 @@ describe('useSessionComposerSubmitActions', () => {
     );
   });
 });
-

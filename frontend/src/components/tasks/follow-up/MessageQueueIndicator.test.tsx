@@ -222,4 +222,3 @@ describe('MessageQueueIndicator', () => {
     expect(onDelay).toHaveBeenCalledWith(normalMsg, 600);
   });
 });
-

@@ -295,7 +295,9 @@ it('renders multi-repo member badge and expands to show member statuses', async 
 
   expect(screen.getByText('api-core')).toBeInTheDocument();
   expect(screen.getByText('/managed/feature/api-core')).toBeInTheDocument();
-  expect(screen.getByText(/有未提交改动|Uncommitted changes/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/有未提交改动|Uncommitted changes/)
+  ).toBeInTheDocument();
 
   expect(screen.getByText('shared-lib')).toBeInTheDocument();
   expect(screen.getByText(/存在冲突|Conflicts/)).toBeInTheDocument();

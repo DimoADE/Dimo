@@ -1,6 +1,20 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowRightLeft, ExternalLink, GitBranch, Send, Server, Square, X } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  ExternalLink,
+  GitBranch,
+  Send,
+  Server,
+  Square,
+  X,
+} from 'lucide-react';
 import type { BotWorkerRunRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -249,12 +263,17 @@ export function WorkerInspectorDrawer({
             <span className="font-medium text-foreground">
               {t('workers.inspector.worktreeLabel')}{' '}
             </span>
-            <span className="font-mono break-all">{liveWorker.worktreePath}</span>
+            <span className="font-mono break-all">
+              {liveWorker.worktreePath}
+            </span>
           </div>
         )}
 
         {feedbackMessage && (
-          <p className="text-xs text-[var(--status-success-text)]" role="status">
+          <p
+            className="text-xs text-[var(--status-success-text)]"
+            role="status"
+          >
             {feedbackMessage}
           </p>
         )}

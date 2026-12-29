@@ -1,4 +1,8 @@
-export type GuidedConnectorProviderId = 'google' | 'slack' | 'linear' | 'github';
+export type GuidedConnectorProviderId =
+  | 'google'
+  | 'slack'
+  | 'linear'
+  | 'github';
 
 export type SlackConfigTokenKind = 'refresh' | 'access' | null;
 
@@ -167,7 +171,8 @@ export const GUIDED_CONNECTOR_PROVIDERS: readonly GuidedConnectorProviderMeta[] 
           defaultLabel: 'Workspace Search',
           descriptionKey:
             'chat.guidedConnector.services.slack.search.description',
-          defaultDescription: 'Search messages across accessible Slack channels',
+          defaultDescription:
+            'Search messages across accessible Slack channels',
           defaultSelected: false,
         },
       ],

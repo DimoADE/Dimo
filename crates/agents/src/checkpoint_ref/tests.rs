@@ -14,9 +14,15 @@ async fn init_temp_repo() -> tempfile::TempDir {
     run_git(dir.path(), None, &["init"], &[], t)
         .await
         .expect("git init");
-    run_git(dir.path(), None, &["config", "user.name", "Test User"], &[], t)
-        .await
-        .expect("git config user.name");
+    run_git(
+        dir.path(),
+        None,
+        &["config", "user.name", "Test User"],
+        &[],
+        t,
+    )
+    .await
+    .expect("git config user.name");
     run_git(
         dir.path(),
         None,
@@ -255,7 +261,10 @@ async fn l2_timeout_or_cancellation_leaves_zero_orphan_objects_in_git_objects() 
         .await;
 
     assert!(
-        matches!(outcome, CaptureOutcome::Skipped(CaptureSkipReason::Timeout { .. })),
+        matches!(
+            outcome,
+            CaptureOutcome::Skipped(CaptureSkipReason::Timeout { .. })
+        ),
         "expected Timeout skip, got {outcome:?}"
     );
     assert_eq!(
@@ -624,7 +633,9 @@ async fn private_ref_namespace_survives_gc_invisible_to_branch_and_reads_legacy_
         .await
         .expect("list both new and legacy refs");
     assert!(
-        listed.iter().any(|h| h.ref_name == legacy_ref && h.turn_ordinal == 7),
+        listed
+            .iter()
+            .any(|h| h.ref_name == legacy_ref && h.turn_ordinal == 7),
         "legacy ref must be discovered by list_checkpoints: {listed:?}"
     );
     checkpoints
@@ -694,15 +705,9 @@ async fn lfs_safe_skips_oversized_and_submodules_and_gracefully_degrades_non_git
     let repo = init_temp_repo().await;
     let root = repo.path();
     let t = Duration::from_secs(10);
-    run_git(
-        root,
-        None,
-        &["config", "filter.lfs.clean", "false"],
-        &[],
-        t,
-    )
-    .await
-    .expect("set failing lfs clean");
+    run_git(root, None, &["config", "filter.lfs.clean", "false"], &[], t)
+        .await
+        .expect("set failing lfs clean");
     run_git(
         root,
         None,
@@ -712,8 +717,11 @@ async fn lfs_safe_skips_oversized_and_submodules_and_gracefully_degrades_non_git
     )
     .await
     .expect("set failing lfs smudge");
-    std::fs::write(root.join(".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
-        .expect("write gitattributes");
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .expect("write gitattributes");
     std::fs::write(root.join("asset.bin"), b"raw-lfs-bytes").expect("write lfs-like file");
     std::fs::write(root.join("huge.dat"), vec![b'Z'; 2048]).expect("write oversized file");
 
@@ -1025,7 +1033,10 @@ async fn prune_groups_by_turn_ordinal_so_dual_aliased_turns_retain_full_cap() {
         .prune(root, conv_id, 30)
         .await
         .expect("prune keeping 30 turns");
-    assert_eq!(deleted, 10, "expected 5 oldest turns x 2 refs = 10 deleted refs");
+    assert_eq!(
+        deleted, 10,
+        "expected 5 oldest turns x 2 refs = 10 deleted refs"
+    );
 
     let remaining = checkpoints
         .list_checkpoints(root, conv_id)
@@ -1074,7 +1085,10 @@ fn raw_workspace_backup_restores_removed_symlinks() {
     assert!(std::fs::symlink_metadata(&link_path).is_err());
 
     let errors = backup.restore_all(root);
-    assert!(errors.is_empty(), "expected clean symlink restore, got {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "expected clean symlink restore, got {errors:?}"
+    );
     let meta = std::fs::symlink_metadata(&link_path).expect("restored symlink metadata");
     assert!(meta.file_type().is_symlink());
     assert_eq!(std::fs::read_link(&link_path).expect("read_link"), target);

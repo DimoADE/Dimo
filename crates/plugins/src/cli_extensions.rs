@@ -1074,12 +1074,15 @@ fn parse_command_spec(
     let timeout_seconds = match object.get("timeoutSeconds") {
         None | Some(Value::Null) => None,
         Some(raw) => {
-            let secs = raw.as_u64().filter(|value| (5..=300).contains(value)).ok_or_else(|| {
-                PluginError::coded(
-                    "cli_command_invalid",
-                    format!("{cmd_path}.timeoutSeconds must be an integer between 5 and 300"),
-                )
-            })?;
+            let secs = raw
+                .as_u64()
+                .filter(|value| (5..=300).contains(value))
+                .ok_or_else(|| {
+                    PluginError::coded(
+                        "cli_command_invalid",
+                        format!("{cmd_path}.timeoutSeconds must be an integer between 5 and 300"),
+                    )
+                })?;
             Some(secs)
         }
     };

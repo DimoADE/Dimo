@@ -1199,4 +1199,3 @@ async fn resolve_needs_you_reject_transitions_item_to_dismissed() {
     assert_eq!(resolved.status, BotItemStatus::Dismissed);
     assert_eq!(resolved.needs_you_reason, None);
 }
-

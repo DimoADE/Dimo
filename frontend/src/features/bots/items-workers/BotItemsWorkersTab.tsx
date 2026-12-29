@@ -56,9 +56,8 @@ export function BotItemsWorkersTab({
 }: BotItemsWorkersTabProps) {
   const { t } = useTranslation('bots');
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
-  const [transferTarget, setTransferTarget] = useState<WorkerSessionEntry | null>(
-    null
-  );
+  const [transferTarget, setTransferTarget] =
+    useState<WorkerSessionEntry | null>(null);
   const [pendingWorkerId, setPendingWorkerId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 

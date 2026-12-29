@@ -47,6 +47,7 @@ impl HostPluginConfirmHost {
         }
     }
 
+    #[cfg(test)]
     pub fn resolve(&self, request_id: &str, approved: bool, choice: Option<String>) -> bool {
         if let Some(snapshot) = self.prompts.answer(request_id, approved, choice.clone()) {
             self.events.emit(
@@ -82,9 +83,8 @@ impl PluginConfirmHost for HostPluginConfirmHost {
         let request_id = Uuid::new_v4().to_string();
         let timeout = request.effective_timeout();
         let created_at_ms = now_ms();
-        let expires_at_ms = created_at_ms.saturating_add(
-            i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX),
-        );
+        let expires_at_ms =
+            created_at_ms.saturating_add(i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX));
         let conversation_id = request
             .conversation_id
             .as_deref()

@@ -351,7 +351,11 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
     ) -> Result<ConversationInputView, ApplicationError> {
         let conversation_id = request.conversation_id;
         let input_id = request.input_id;
-        let reordered = self.inputs.reorder(request).await.map_err(map_input_error)?;
+        let reordered = self
+            .inputs
+            .reorder(request)
+            .await
+            .map_err(map_input_error)?;
         if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
             tracing::warn!(
                 %conversation_id,

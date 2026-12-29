@@ -172,7 +172,9 @@ pub(super) async fn ensure_pulse_engine_ready(
     })?;
     ensure_pulse_schema(engine.store().pool())
         .await
-        .map_err(|err| BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}")))?;
+        .map_err(|err| {
+            BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}"))
+        })?;
     Ok(engine)
 }
 
@@ -188,11 +190,9 @@ pub(super) async fn handle_bot_automation_list(
             .map_err(|err| {
                 BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}"))
             })?;
-        let rules = engine
-            .store()
-            .list_rules(None)
-            .await
-            .map_err(|err| BotMcpToolError::Internal(format!("failed to list pulse rules: {err}")))?;
+        let rules = engine.store().list_rules(None).await.map_err(|err| {
+            BotMcpToolError::Internal(format!("failed to list pulse rules: {err}"))
+        })?;
         for rule in rules {
             if !is_builtin_pulse_rule(&rule) && rule_targets_bot(&rule, &claims.bot_id) {
                 custom_views.push(format_custom_automation_view(&rule, &claims.bot_id));
@@ -241,7 +241,9 @@ pub(super) async fn handle_bot_automation_upsert(
                     BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}"))
                 })?;
             let all = ctx.memory.list_automations(&claims.bot_id).await?;
-            let tidy = all.iter().find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
+            let tidy = all
+                .iter()
+                .find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
             let look_around = all.iter().find(|item| item.kind == BUILTIN_LOOK_AROUND_ID);
             crate::pulse_runtime::sync_bot_builtin_automations_with(
                 engine,
@@ -264,11 +266,9 @@ pub(super) async fn handle_bot_automation_upsert(
     // Case 2: Custom Pulse automation scoped strictly to this Bot.
     let engine = ensure_pulse_engine_ready(ctx).await?;
     let existing_rule = if let Some(ref rule_id) = requested_id {
-        let found = engine
-            .store()
-            .get_rule(rule_id)
-            .await
-            .map_err(|err| BotMcpToolError::Internal(format!("failed to load pulse rule: {err}")))?;
+        let found = engine.store().get_rule(rule_id).await.map_err(|err| {
+            BotMcpToolError::Internal(format!("failed to load pulse rule: {err}"))
+        })?;
         if let Some(ref rule) = found {
             if is_builtin_pulse_rule(rule) {
                 return Err(BotMcpToolError::InvalidInput(format!(
@@ -517,15 +517,12 @@ pub(super) fn apply_trigger_update(
                 ),
                 _ => (None, None, false),
             };
-            let expression = cron
-                .map(str::to_string)
-                .or(prev_expr)
-                .ok_or_else(|| {
-                    BotMcpToolError::InvalidInput(
-                        "`cron` expression is required for cron automations (e.g. '0 8 * * *')"
-                            .to_string(),
-                    )
-                })?;
+            let expression = cron.map(str::to_string).or(prev_expr).ok_or_else(|| {
+                BotMcpToolError::InvalidInput(
+                    "`cron` expression is required for cron automations (e.g. '0 8 * * *')"
+                        .to_string(),
+                )
+            })?;
             let tz = timezone
                 .map(str::to_string)
                 .or(prev_tz)
@@ -537,7 +534,8 @@ pub(super) fn apply_trigger_update(
                 catch_up_once: true,
             });
             spec.filter.source_kinds = vec![EventSourceKind::TimeCron];
-            spec.filter.event_types = vec![default_event_type_for_source_kind(EventSourceKind::TimeCron).to_string()];
+            spec.filter.event_types =
+                vec![default_event_type_for_source_kind(EventSourceKind::TimeCron).to_string()];
         }
         "interval" => {
             let prev_secs = match &spec.temporal {

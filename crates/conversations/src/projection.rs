@@ -1009,9 +1009,7 @@ pub(super) fn session_stats_from_metrics(
         let usage = m.usage.as_ref()?;
         let max = usage.context_window_max?;
         let used = usage.context_used.unwrap_or(
-            usage.input_tokens
-                + usage.cache_creation_input_tokens
-                + usage.cache_read_input_tokens,
+            usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens,
         );
         (max > 0 && used > 0).then_some((used, max))
     });
@@ -1050,9 +1048,7 @@ fn session_stats_from_turns(turns: &[&MessageTurn]) -> Option<SessionStats> {
         let usage = turn.usage.as_ref()?;
         let max = usage.context_window_max?;
         let used = usage.context_used.unwrap_or(
-            usage.input_tokens
-                + usage.cache_creation_input_tokens
-                + usage.cache_read_input_tokens,
+            usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens,
         );
         (max > 0 && used > 0).then_some((used, max))
     });
@@ -1115,8 +1111,7 @@ pub(super) fn conversation_event_from_record(record: &ConversationEventRecord) -
 
 #[cfg(test)]
 mod context_usage_tests {
-    use agents::conversation::ContextUsageCategory;
-    use agents::{TurnRole, TurnUsage};
+    use agents::{TurnRole, TurnUsage, conversation::ContextUsageCategory};
 
     use super::*;
 

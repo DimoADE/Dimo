@@ -92,7 +92,9 @@ export function usePluginConfirmations() {
         }
         PluginConfirmDialog.remove();
         // If already resolved by an inline conversation surface, skip duplicate RPC.
-        if (!(request.requestId in usePluginConfirmStore.getState().pendingById)) {
+        if (
+          !(request.requestId in usePluginConfirmStore.getState().pendingById)
+        ) {
           return;
         }
         const approved = decision?.approved === true;

@@ -946,7 +946,10 @@ mod unit_tests {
 
         // Lead hands off to @dev -> chain_depth becomes 1, Round 2 starts.
         let adv1 = scheduler
-            .complete_turn(&RemoteBotSeat::local("bot-lead"), "Over to @dev to check logs.")
+            .complete_turn(
+                &RemoteBotSeat::local("bot-lead"),
+                "Over to @dev to check logs.",
+            )
             .expect("handoff to dev");
         match adv1 {
             RoundAdvance::NextRoundStarted {
@@ -967,9 +970,7 @@ mod unit_tests {
             .expect("chain_limit escalation");
         match adv2 {
             RoundAdvance::EscalatedToSupervisor {
-                round_number,
-                turn,
-                ..
+                round_number, turn, ..
             } => {
                 assert_eq!(round_number, 3);
                 assert_eq!(turn.seat, RemoteBotSeat::local("bot-sup"));

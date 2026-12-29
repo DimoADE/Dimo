@@ -94,7 +94,11 @@ export function readHostVisualTheme(): VisualThemeTokens {
     rootStyle.colorScheme.includes('dark');
 
   const background = formatCssColorToken(
-    readToken(style, ['--conv-surface-card', '--surface-content', '--background']),
+    readToken(style, [
+      '--conv-surface-card',
+      '--surface-content',
+      '--background',
+    ]),
     DEFAULT_VISUAL_THEME.background
   );
   const foreground = formatCssColorToken(
@@ -110,7 +114,11 @@ export function readHostVisualTheme(): VisualThemeTokens {
     card
   );
   const mutedForeground = formatCssColorToken(
-    readToken(style, ['--conv-text-secondary', '--text-muted', '--muted-foreground']),
+    readToken(style, [
+      '--conv-text-secondary',
+      '--text-muted',
+      '--muted-foreground',
+    ]),
     DEFAULT_VISUAL_THEME.mutedForeground
   );
   const border = formatCssColorToken(
@@ -152,10 +160,7 @@ export function readHostVisualTheme(): VisualThemeTokens {
     readToken(style, ['--conv-tool-pending', '--warning']),
     accent
   );
-  const info = formatCssColorToken(
-    readToken(style, ['--info']),
-    primary
-  );
+  const info = formatCssColorToken(readToken(style, ['--info']), primary);
   const radius =
     readToken(style, ['--radius-element', '--radius']) ||
     DEFAULT_VISUAL_THEME.radius;
@@ -226,7 +231,10 @@ export function useVisualTheme(): VisualThemeTokens {
   );
 
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    if (
+      typeof document === 'undefined' ||
+      typeof MutationObserver === 'undefined'
+    ) {
       return;
     }
     const sync = () => {

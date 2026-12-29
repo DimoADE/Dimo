@@ -7,14 +7,15 @@ import {
   syncVirtualListGeometryNow,
   syncVirtualWindowGeometryBeforePaint,
   useTimelineExternalScrollEvents,
+  useTimelineImperativeHandle,
   useTimelinePortalReattach,
+  useTimelineTailRescue,
   type TimelineRemeasureSnapshot,
   type UseTimelineScrollControllerProps,
 } from './timelineScrollHelpers';
 import {
   useCallback,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -29,14 +30,11 @@ import { buildTimelineVirtualEntries } from '@/components/logs/assistantVirtualS
 
 import {
   CONVERSATION_OPEN_SETTLE_PASSES,
-  CONVERSATION_TAIL_RESCUE_PASSES,
   USER_MESSAGE_SCROLL_INSET_PX,
   cancelVirtualizerFollowScroll,
   captureTimelineReadingAnchor,
   conversationFollowIntent,
   conversationTailFollowAction,
-  conversationTailNeedsRescue,
-  findPreviousUserMessageVirtualIndex,
   findViewportAnchorVirtualIndex,
   isConversationNearBottom,
   isVirtualizerJumpActive,
@@ -107,8 +105,6 @@ export function useTimelineScrollController({
   } | null>(null);
   const tailRescuePassesRef = useRef(0);
   const tailRescueBudgetRef = useRef(0);
-  const tailRescueItemCountRef = useRef(0);
-  const tailRescueWindowHeightRef = useRef(0);
   const rowsRemeasuredThisFrameRef = useRef(false);
   const rowsRemeasureResetRafRef = useRef<number | null>(null);
   const lastMeasuredWindowHeightRef = useRef(0);
@@ -676,9 +672,15 @@ export function useTimelineScrollController({
       ) {
         scheduleTimelinePinSettle({
           remainingPasses: 2,
-          containerRef, virtualListRef, virtualWindowRef, followTailRef,
-          lastScrollTopRef, lastScrollHeightRef, pinToBottomRafRef,
-          rowVirtualizer, runProgrammaticScroll,
+          containerRef,
+          virtualListRef,
+          virtualWindowRef,
+          followTailRef,
+          lastScrollTopRef,
+          lastScrollHeightRef,
+          pinToBottomRafRef,
+          rowVirtualizer,
+          runProgrammaticScroll,
         });
       }
     },
@@ -959,7 +961,8 @@ export function useTimelineScrollController({
       }
       const nextWidth = container.clientWidth;
       const widthChanged = Math.abs(nextWidth - viewportWidth) > 0.5;
-      const heightChanged = prevHeight > 0 && Math.abs(nextHeight - prevHeight) > 1;
+      const heightChanged =
+        prevHeight > 0 && Math.abs(nextHeight - prevHeight) > 1;
       viewportWidth = nextWidth;
       const windowResized =
         win != null && entries.some((e) => e.target === win);
@@ -1385,93 +1388,32 @@ export function useTimelineScrollController({
     virtualRows,
   ]);
 
-  useLayoutEffect(() => {
-    if (tailRescueItemCountRef.current !== virtualEntries.length) {
-      tailRescueItemCountRef.current = virtualEntries.length;
-      tailRescuePassesRef.current = 0;
-      tailRescueBudgetRef.current = 0;
-    }
-    const effectiveWindowHeight = Math.max(
-      paintedWindowHeight,
-      lastMeasuredWindowHeightRef.current
-    );
-    if (effectiveWindowHeight > tailRescueWindowHeightRef.current + 1) {
-      tailRescueWindowHeightRef.current = effectiveWindowHeight;
-      tailRescuePassesRef.current = 0;
-    }
-    const container = containerRef.current;
-    if (!container || !surfaceActiveRef.current || !container.isConnected) {
-      return;
-    }
-    const needsRescue = conversationTailNeedsRescue({
-      attached: followTailRef.current,
-      viewportHeight: container.clientHeight,
-      itemCount: virtualEntries.length,
-      visibleIndexes: virtualRows.map((row) => row.index),
-    });
-    if (
-      !needsRescue ||
-      tailRescuePassesRef.current >= CONVERSATION_TAIL_RESCUE_PASSES ||
-      tailRescueBudgetRef.current >= CONVERSATION_TAIL_RESCUE_PASSES * 3
-    ) {
-      return;
-    }
-    tailRescuePassesRef.current += 1;
-    tailRescueBudgetRef.current += 1;
-    const list = virtualListRef.current;
-    if (list) {
-      remeasureMountedVirtualRows(list, rowVirtualizer.resizeItem);
-    }
-    pinToBottom('auto');
-  }, [
+  useTimelineTailRescue({
+    containerRef,
+    virtualListRef,
+    surfaceActiveRef,
+    followTailRef,
+    tailRescuePassesRef,
+    tailRescueBudgetRef,
+    lastMeasuredWindowHeightRef,
     paintedWindowHeight,
-    pinToBottom,
-    rowVirtualizer,
-    virtualEntries.length,
+    virtualEntryCount: virtualEntries.length,
     virtualRows,
-  ]);
+    rowVirtualizer,
+    pinToBottom,
+  });
 
-  useImperativeHandle(
+  useTimelineImperativeHandle({
     ref,
-    () => ({
-      scrollToBottom(behavior?: ScrollBehavior) {
-        scrollToBottom(behavior ?? scrollBehavior);
-      },
-      scrollToIndex(index, options) {
-        const shouldDetach = (options?.behavior ?? scrollBehavior) === 'smooth';
-        scrollToTimelineIndexWithAlign(
-          index,
-          options?.align ?? 'center',
-          shouldDetach
-        );
-      },
-      scrollToPreviousUserMessage() {
-        const container = containerRef.current;
-        if (!container) return;
-        const anchor = findViewportAnchorVirtualIndex(
-          rowVirtualizer.getVirtualItems(),
-          container.scrollTop,
-          container.clientHeight
-        );
-        const target = findPreviousUserMessageVirtualIndex(
-          userMessageIndexes,
-          anchor
-        );
-        if (target === null) return;
-        detachFromBottom();
-        jumpToVirtualIndex(target, 'center');
-      },
-    }),
-    [
-      detachFromBottom,
-      jumpToVirtualIndex,
-      rowVirtualizer,
-      scrollBehavior,
-      scrollToBottom,
-      scrollToTimelineIndexWithAlign,
-      userMessageIndexes,
-    ]
-  );
+    containerRef,
+    rowVirtualizer,
+    scrollBehavior,
+    userMessageIndexes,
+    scrollToBottom,
+    scrollToTimelineIndexWithAlign,
+    detachFromBottom,
+    jumpToVirtualIndex,
+  });
 
   useEffect(() => {
     const root = containerRef.current;

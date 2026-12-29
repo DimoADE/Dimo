@@ -431,7 +431,9 @@ describe('WebTransportBootstrap', () => {
               [HEADER_E2EE_HOST_ID]: 'host_v2_boot',
               [HEADER_E2EE_HOST_PUB]: hostPubB64Url,
               [HEADER_E2EE_TS]: String(nowSec),
-              [HEADER_E2EE_SERVER_SIG]: bytesToBase64Url(new Uint8Array(sigBuf)),
+              [HEADER_E2EE_SERVER_SIG]: bytesToBase64Url(
+                new Uint8Array(sigBuf)
+              ),
             },
           });
         }
@@ -463,11 +465,7 @@ describe('WebTransportBootstrap', () => {
       })
     );
 
-    window.history.replaceState(
-      {},
-      '',
-      '?host=https://remote-box.example.com'
-    );
+    window.history.replaceState({}, '', '?host=https://remote-box.example.com');
     render(
       <WebTransportBootstrap>
         <ConnectedApp />

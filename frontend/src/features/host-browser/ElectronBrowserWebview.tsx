@@ -2,10 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Moon, Pin, PinOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getDesktopShell } from '@/lib/desktopShell';
-import {
-  getAgentActivity,
-  subscribeBrowserChrome,
-} from './browserChromeStore';
+import { getAgentActivity, subscribeBrowserChrome } from './browserChromeStore';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
 import {
   AUDIBLE_RECHECK_INTERVAL_MS,

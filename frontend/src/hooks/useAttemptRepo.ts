@@ -2,10 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo } from 'react';
 import { attemptsApi } from '@/lib/api';
 import { configuredBackendTransport } from '@/lib/backendTransport';
-import type {
-  RepoWithTargetBranch,
-  WorkspaceReposChanged,
-} from 'shared/types';
+import type { RepoWithTargetBranch, WorkspaceReposChanged } from 'shared/types';
 
 const WORKSPACE_REPOS_CHANGED_EVENT = 'workspace-repos-changed';
 

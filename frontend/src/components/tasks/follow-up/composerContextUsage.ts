@@ -195,8 +195,7 @@ export function deriveComposerContextUsageSummary(
         const usedTokens =
           directUsed ?? (promptFallback > 0 ? promptFallback : null);
         if (usedTokens !== null) {
-          const estimated =
-            usage.context_estimated ?? directUsed === null;
+          const estimated = usage.context_estimated ?? directUsed === null;
           return buildSummary({
             usedTokens,
             windowTokens,

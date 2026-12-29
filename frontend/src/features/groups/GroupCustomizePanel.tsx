@@ -463,9 +463,7 @@ export function GroupCustomizePanel({
                             className="text-[var(--status-danger-text)] hover:text-[var(--status-danger-text)]"
                             data-testid={`group-member-remove-${membership.botId}`}
                             disabled={updateGroup.isPending}
-                            onClick={() =>
-                              handleRemoveMember(membership.botId)
-                            }
+                            onClick={() => handleRemoveMember(membership.botId)}
                           >
                             {t('groups.members.removeFromGroup')}
                           </Button>

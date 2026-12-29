@@ -214,11 +214,13 @@ fn resolve_workspace_image_dir_for_members(
 }
 
 async fn resolve_workspace_image_dir(
-    pool: &sqlx::SqlitePool,
+    domains: &ServerApplicationDomains,
     workspace: &Workspace,
-) -> Result<Option<PathBuf>, sqlx::Error> {
+) -> Result<Option<PathBuf>, ApplicationError> {
     let members =
-        WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(&domains.pool, workspace.id)
+            .await
+            .map_err(internal_error)?;
     Ok(resolve_workspace_image_dir_for_members(workspace, &members))
 }
 
@@ -246,9 +248,7 @@ pub(super) async fn upload_for_workspace(
     TaskImage::associate_many_dedup(&domains.pool, workspace.task_id, &[image.id])
         .await
         .map_err(internal_error)?;
-    if let Some(workspace_path) = resolve_workspace_image_dir(&domains.pool, &workspace)
-        .await
-        .map_err(internal_error)?
+    if let Some(workspace_path) = resolve_workspace_image_dir(domains, &workspace).await?
         && workspace_path.is_dir()
     {
         domains
@@ -352,10 +352,7 @@ pub(super) async fn workspace_metadata(
     if !metadata.exists {
         return serialize(metadata);
     }
-    if let Some(workspace_root) = resolve_workspace_image_dir(&domains.pool, &workspace)
-        .await
-        .map_err(internal_error)?
-    {
+    if let Some(workspace_root) = resolve_workspace_image_dir(domains, &workspace).await? {
         let stored_file_name = image
             .as_ref()
             .map(|record| record.file_path.as_str())

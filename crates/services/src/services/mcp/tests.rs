@@ -1108,14 +1108,19 @@ fn official_search_merge_preserves_live_results_deduplicates_and_guards_snapshot
     let installed = BTreeSet::from(["ai.keenable/web-search".to_string()]);
 
     // Even with max_items == 3 (same as snapshot.len()), live results are kept first and deduped.
-    let merged = merge_official_search_results(online.clone(), snapshot.clone(), None, 3, &installed);
+    let merged =
+        merge_official_search_results(online.clone(), snapshot.clone(), None, 3, &installed);
     let ids = merged
         .iter()
         .map(|item| item.server_id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(
         ids,
-        vec!["ai.keenable/web-search", "io.example/duplicate", "snapshot-1"]
+        vec![
+            "ai.keenable/web-search",
+            "io.example/duplicate",
+            "snapshot-1"
+        ]
     );
     assert_eq!(merged[0].status.as_deref(), Some("connected"));
     assert_eq!(merged[1].status.as_deref(), Some("available"));

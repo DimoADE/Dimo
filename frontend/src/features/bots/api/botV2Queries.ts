@@ -36,7 +36,9 @@ import {
 export const botV2Keys = {
   all: ['bot_v2'] as const,
   bots: (status?: BotStatus | null) =>
-    status ? (['bot_v2', 'bots', status] as const) : (['bot_v2', 'bots'] as const),
+    status
+      ? (['bot_v2', 'bots', status] as const)
+      : (['bot_v2', 'bots'] as const),
   bot: (botId: string) => ['bot_v2', 'bot', botId] as const,
   itemsRoot: (botId: string) => ['bot_v2', 'items', botId] as const,
   items: (botId: string, status?: BotItemStatus | null) =>
@@ -188,7 +190,9 @@ export function useCreateBotMutation() {
       queryClient.setQueriesData<BotRecord[]>(
         { queryKey: ['bot_v2', 'bots'] },
         (existing) =>
-          existing ? [created, ...existing.filter((b) => b.id !== created.id)] : [created]
+          existing
+            ? [created, ...existing.filter((b) => b.id !== created.id)]
+            : [created]
       );
     },
   });
@@ -198,8 +202,13 @@ export function useUpdateBotMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ botId, request }: { botId: string; request: UpdateBotRequest }) =>
-      api.updateBot(botId, request),
+    mutationFn: ({
+      botId,
+      request,
+    }: {
+      botId: string;
+      request: UpdateBotRequest;
+    }) => api.updateBot(botId, request),
     onSuccess: (updated) => {
       queryClient.setQueryData<BotRecord>(botV2Keys.bot(updated.id), updated);
       queryClient.setQueriesData<BotRecord[]>(
@@ -229,12 +238,16 @@ export function pruneDeletedBotFromCaches(
   queryClient.setQueriesData<BotRecord[]>(
     { queryKey: ['bot_v2', 'bots'] },
     (existing) =>
-      Array.isArray(existing) ? existing.filter((b) => b.id !== botId) : existing
+      Array.isArray(existing)
+        ? existing.filter((b) => b.id !== botId)
+        : existing
   );
   queryClient.setQueriesData<BotRecord[]>(
     { queryKey: ['bot_v2', 'list'] },
     (existing) =>
-      Array.isArray(existing) ? existing.filter((b) => b.id !== botId) : existing
+      Array.isArray(existing)
+        ? existing.filter((b) => b.id !== botId)
+        : existing
   );
   queryClient.setQueriesData<CachedGroupDetailShape>(
     { queryKey: ['group_v2', 'detail'] },
@@ -268,8 +281,13 @@ export function useDeleteBotMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ botId, deleteHomeDir }: { botId: string; deleteHomeDir?: boolean }) =>
-      api.deleteBot(botId, deleteHomeDir),
+    mutationFn: ({
+      botId,
+      deleteHomeDir,
+    }: {
+      botId: string;
+      deleteHomeDir?: boolean;
+    }) => api.deleteBot(botId, deleteHomeDir),
     onSuccess: (_deleted, { botId }) => {
       pruneDeletedBotFromCaches(queryClient, botId);
     },
@@ -281,7 +299,8 @@ export function useCreateBotItemMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (request: CreateBotItemRequest) => api.createBotItem(request),
-    onSuccess: (created) => patchItemInBotCaches(queryClient, created.botId, created),
+    onSuccess: (created) =>
+      patchItemInBotCaches(queryClient, created.botId, created),
   });
 }
 
@@ -290,7 +309,8 @@ export function useUpdateBotItemMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (request: UpdateBotItemRequest) => api.updateBotItem(request),
-    onSuccess: (updated) => patchItemInBotCaches(queryClient, updated.botId, updated),
+    onSuccess: (updated) =>
+      patchItemInBotCaches(queryClient, updated.botId, updated),
   });
 }
 
@@ -440,10 +460,14 @@ export function useAcceptConnectorOfferMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: AcceptConnectorOfferInput) => api.acceptConnectorOffer(input),
+    mutationFn: (input: AcceptConnectorOfferInput) =>
+      api.acceptConnectorOffer(input),
     onSuccess: (binding) => {
       void queryClient.invalidateQueries({
-        queryKey: botV2Keys.connectorBindings(binding.ownerKind, binding.ownerId),
+        queryKey: botV2Keys.connectorBindings(
+          binding.ownerKind,
+          binding.ownerId
+        ),
       });
     },
   });

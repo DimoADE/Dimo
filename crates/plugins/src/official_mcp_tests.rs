@@ -641,11 +641,27 @@ fn superagent_mcp_exposes_workflow_pulse_and_dynamic_features() {
     assert!(tools.iter().any(|t| t.name == "request_secret"));
 
     let coordinator_tools = advertised_mcp_tools("bot-coordinator", 0);
-    assert!(coordinator_tools.iter().any(|t| t.name == "worker_dispatch"));
-    assert!(coordinator_tools.iter().any(|t| t.name == "bot_item_create"));
+    assert!(
+        coordinator_tools
+            .iter()
+            .any(|t| t.name == "worker_dispatch")
+    );
+    assert!(
+        coordinator_tools
+            .iter()
+            .any(|t| t.name == "bot_item_create")
+    );
     assert!(coordinator_tools.iter().any(|t| t.name == "memory_write"));
-    assert!(coordinator_tools.iter().any(|t| t.name == "connector_offer"));
-    assert!(coordinator_tools.iter().any(|t| t.name == "workspace_topology"));
+    assert!(
+        coordinator_tools
+            .iter()
+            .any(|t| t.name == "connector_offer")
+    );
+    assert!(
+        coordinator_tools
+            .iter()
+            .any(|t| t.name == "workspace_topology")
+    );
 
     let worker_tools = advertised_mcp_tools("bot-worker", 0);
     assert!(worker_tools.iter().any(|t| t.name == "memory_read"));

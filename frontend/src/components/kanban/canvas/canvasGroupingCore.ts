@@ -1158,7 +1158,6 @@ export function dropOnTarget(
   return groupSelection(next, new Set([draggedId, targetId]));
 }
 
-
 export function isDetachedSessionWindow(node: SessionCanvasNode): boolean {
   return (
     isSessionNode(node) &&

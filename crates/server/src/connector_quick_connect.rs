@@ -12,8 +12,8 @@
 use std::{process::Stdio, sync::Arc, time::Duration};
 
 use api_types::bot_v2::{
-    ConnectorAccountStatus, ConnectorAuthKind, ConnectorOwnerKind, ConnectorProviderProbeResponse,
-    ConnectorQuickConnectRequest, ConnectorQuickConnectResponse, ConnectorOAuthStartRequest,
+    ConnectorAccountStatus, ConnectorAuthKind, ConnectorOAuthStartRequest, ConnectorOwnerKind,
+    ConnectorProviderProbeResponse, ConnectorQuickConnectRequest, ConnectorQuickConnectResponse,
 };
 use bots::{BotConnectorService, BotError, BotResult};
 use chrono::Utc;
@@ -108,9 +108,9 @@ pub async fn probe_provider(
         .await
         .ok()
         .and_then(|bindings| {
-            bindings.into_iter().find(|b| {
-                b.enabled && b.binding_id.eq_ignore_ascii_case(provider.as_str())
-            })
+            bindings
+                .into_iter()
+                .find(|b| b.enabled && b.binding_id.eq_ignore_ascii_case(provider.as_str()))
         })
         .and_then(|binding| {
             binding
@@ -497,9 +497,7 @@ async fn start_github_device_login(
     let bot_id_owned = bot_id.to_string();
     tokio::spawn(async move {
         // Drain remaining output lines in the background so pipes never block `gh`.
-        tokio::spawn(async move {
-            while line_rx.recv().await.is_some() {}
-        });
+        tokio::spawn(async move { while line_rx.recv().await.is_some() {} });
 
         let wait_result = tokio::time::timeout(GH_DEVICE_LOGIN_MAX_DURATION, child.wait()).await;
         match wait_result {
@@ -715,12 +713,8 @@ async fn start_linear_dcr_oauth(
     inheritable_by_workers: bool,
 ) -> BotResult<ConnectorQuickConnectResponse> {
     let redirect_uri = oauth.ensure_redirect_uri().await?;
-    let client_id = resolve_or_register_linear_dcr_client(
-        oauth.http_client(),
-        vault,
-        &redirect_uri,
-    )
-    .await?;
+    let client_id =
+        resolve_or_register_linear_dcr_client(oauth.http_client(), vault, &redirect_uri).await?;
 
     let started = oauth
         .start_custom_oauth(
@@ -930,9 +924,8 @@ async fn start_slack_manifest_oauth(
     // 2. Ensure loopback redirect URI and auto-create a dedicated Slack App via Manifest API.
     let redirect_uri = oauth.ensure_redirect_uri().await?;
     let manifest = build_slack_app_manifest(bot_name, &redirect_uri, &selected_services);
-    let manifest_str = serde_json::to_string(&manifest).map_err(|err| {
-        BotError::Internal(anyhow::anyhow!("serialize Slack manifest: {err}"))
-    })?;
+    let manifest_str = serde_json::to_string(&manifest)
+        .map_err(|err| BotError::Internal(anyhow::anyhow!("serialize Slack manifest: {err}")))?;
 
     let create_resp = oauth
         .http_client()
@@ -1151,7 +1144,11 @@ mod tests {
         let manifest = build_slack_app_manifest(
             "A Very Long Assistant Bot Name Exceeding Thirty Five Characters",
             "http://127.0.0.1:43821/oauth/callback",
-            &["channels_read".to_string(), "chat_write".to_string(), "search".to_string()],
+            &[
+                "channels_read".to_string(),
+                "chat_write".to_string(),
+                "search".to_string(),
+            ],
         );
         let name = manifest["display_information"]["name"].as_str().unwrap();
         assert!(name.chars().count() <= 35);
@@ -1159,13 +1156,12 @@ mod tests {
             manifest["oauth_config"]["redirect_urls"][0],
             "http://127.0.0.1:43821/oauth/callback"
         );
-        let bot_scopes = manifest["oauth_config"]["scopes"]["bot"].as_array().unwrap();
+        let bot_scopes = manifest["oauth_config"]["scopes"]["bot"]
+            .as_array()
+            .unwrap();
         assert!(bot_scopes.iter().any(|v| v == "chat:write"));
         assert!(bot_scopes.iter().any(|v| v == "channels:read"));
-        assert_eq!(
-            manifest["oauth_config"]["scopes"]["user"][0],
-            "search:read"
-        );
+        assert_eq!(manifest["oauth_config"]["scopes"]["user"][0], "search:read");
     }
 
     #[test]

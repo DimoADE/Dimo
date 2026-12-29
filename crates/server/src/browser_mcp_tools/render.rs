@@ -117,10 +117,7 @@ fn render_snapshot_result(result: &Value) -> Vec<Value> {
         .pointer("/viewport/dpr")
         .and_then(Value::as_f64)
         .unwrap_or(1.0);
-    let refs_count = result
-        .get("refsCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let refs_count = result.get("refsCount").and_then(Value::as_u64).unwrap_or(0);
     let truncated_note = if result.get("truncated").and_then(Value::as_bool) == Some(true) {
         " (tree truncated to budget)"
     } else {
@@ -332,7 +329,10 @@ fn render_act_result(verb: &str, result: &Value) -> Result<Vec<Value>, String> {
 pub(super) fn render_eval_result(result: &Value) -> Vec<Value> {
     let tab_id = result.get("tabId").and_then(Value::as_str).unwrap_or("");
     let inner = result.get("result").unwrap_or(result);
-    let kind = inner.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+    let kind = inner
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     let url = inner.get("url").and_then(Value::as_str).unwrap_or("");
     let truncated = inner
         .get("truncated")

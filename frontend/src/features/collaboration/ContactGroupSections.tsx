@@ -134,7 +134,8 @@ export function ContactGroupSections<E extends { key: string }>({
             data-collapsed={isCollapsed ? 'true' : 'false'}
             data-ungrouped={section.ungrouped ? 'true' : undefined}
             onDragOver={(event) => {
-              if (!event.dataTransfer?.types.includes(CONTACT_DRAG_TYPE)) return;
+              if (!event.dataTransfer?.types.includes(CONTACT_DRAG_TYPE))
+                return;
               event.preventDefault();
               event.stopPropagation();
               event.dataTransfer.dropEffect = 'move';
@@ -143,7 +144,11 @@ export function ContactGroupSections<E extends { key: string }>({
               }
             }}
             onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              if (
+                !event.currentTarget.contains(
+                  event.relatedTarget as Node | null
+                )
+              ) {
                 setDropTarget((current) =>
                   current === section.id ? null : current
                 );

@@ -479,9 +479,7 @@ describe('GuidedConnectorSetupCard', () => {
     ).toBeInTheDocument();
 
     // Collapsed token fallback expands on click and connects cleanly.
-    expect(
-      screen.queryByTestId('guided-token-fallback-form-slack')
-    ).toBeNull();
+    expect(screen.queryByTestId('guided-token-fallback-form-slack')).toBeNull();
     await user.click(screen.getByTestId('guided-toggle-token-fallback-slack'));
     await user.type(
       screen.getByTestId('guided-direct-token-input-slack'),

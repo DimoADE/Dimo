@@ -173,9 +173,12 @@ pub(crate) fn is_mutating_git_command(args: &[OsString]) -> bool {
         ["stash"] => true,
         ["remote", sub] => !matches!(*sub, "get-url" | "show"),
         ["remote"] => false,
-        ["branch", ..] => !rest_flags
-            .iter()
-            .any(|flag| matches!(*flag, "-l" | "--list" | "--show-current" | "-a" | "--all" | "-r" | "--remotes")),
+        ["branch", ..] => !rest_flags.iter().any(|flag| {
+            matches!(
+                *flag,
+                "-l" | "--list" | "--show-current" | "-a" | "--all" | "-r" | "--remotes"
+            )
+        }),
         ["tag", ..] => !rest_flags
             .iter()
             .any(|flag| matches!(*flag, "-l" | "--list" | "-v" | "--verify")),

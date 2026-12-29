@@ -1268,7 +1268,9 @@ async fn steering_edit_locked_queued_input_unlocks_and_dispatches_without_deadlo
         .await
         .expect("annotate edit state");
     assert!(
-        views.iter().all(|view| !view.is_editing && !view.blocked_by_edit),
+        views
+            .iter()
+            .all(|view| !view.is_editing && !view.blocked_by_edit),
         "edit lock on promoted msg2 must be cleared"
     );
     fx.service
@@ -1345,5 +1347,3 @@ async fn steering_edit_locked_queued_input_unlocks_and_dispatches_without_deadlo
         .await
         .expect("cleanup native turn");
 }
-
-

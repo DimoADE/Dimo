@@ -1,12 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef } from 'react';
-import type {
-  DragEvent,
-  MouseEvent,
-  PointerEvent,
-  RefObject,
-} from 'react';
+import type { DragEvent, MouseEvent, PointerEvent, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus } from 'lucide-react';
+import { ChevronRight, Plus } from 'lucide-react';
 import {
   observeElementRect as defaultObserveElementRect,
   useVirtualizer,
@@ -320,7 +315,13 @@ export function FileTreeNodeList({
                 : 'fileTreeMenu.newFolder'
           )}
           value={name}
-          placeholder={inputConfig.fallbackName}
+          placeholder={
+            rename
+              ? inputConfig.fallbackName
+              : isFile
+                ? t('fileTreeMenu.newFilePlaceholder')
+                : t('fileTreeMenu.newFolderPlaceholder')
+          }
           selectName={rename}
           error={error}
           depth={depth}
@@ -454,8 +455,9 @@ export function FileTreeNodeList({
           {isFolder && canExpand ? (
             <span
               className={`file-tree-chevron${isExpanded ? ' is-open' : ''}`}
+              aria-hidden
             >
-              {'>'}
+              <ChevronRight size={12} strokeWidth={1.8} aria-hidden />
             </span>
           ) : (
             <span className="file-tree-spacer" aria-hidden />

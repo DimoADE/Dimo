@@ -133,9 +133,18 @@ export function GuidedServiceIcon({
               fill="#EA4335"
               d="M4 6.5v11a1.5 1.5 0 0 0 1.5 1.5H7V10.5l5 3.75 5-3.75V19h1.5a1.5 1.5 0 0 0 1.5-1.5v-11A1.5 1.5 0 0 0 17.6 5.3L12 9.5 6.4 5.3A1.5 1.5 0 0 0 4 6.5z"
             />
-            <path fill="#4285F4" d="M4 6.5V17.5A1.5 1.5 0 0 0 5.5 19H7V10.5L4 8.25V6.5z" />
-            <path fill="#34A853" d="M20 6.5V17.5A1.5 1.5 0 0 1 18.5 19H17V10.5l3-2.25V6.5z" />
-            <path fill="#FBBC05" d="M17 10.5V6.75l1.6-1.2A1.5 1.5 0 0 1 20 6.5v1.75l-3 2.25z" />
+            <path
+              fill="#4285F4"
+              d="M4 6.5V17.5A1.5 1.5 0 0 0 5.5 19H7V10.5L4 8.25V6.5z"
+            />
+            <path
+              fill="#34A853"
+              d="M20 6.5V17.5A1.5 1.5 0 0 1 18.5 19H17V10.5l3-2.25V6.5z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M17 10.5V6.75l1.6-1.2A1.5 1.5 0 0 1 20 6.5v1.75l-3 2.25z"
+            />
           </svg>
         </span>
       );
@@ -180,7 +189,10 @@ export function GuidedServiceIcon({
                 fill="#4285F4"
                 d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"
               />
-              <path fill="#FFFFFF" d="M8 11h8v1.5H8zm0 3h8v1.5H8zm0 3h5v1.5H8z" />
+              <path
+                fill="#FFFFFF"
+                d="M8 11h8v1.5H8zm0 3h8v1.5H8zm0 3h5v1.5H8z"
+              />
             </svg>
           </span>
           <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]">
@@ -208,7 +220,8 @@ export function GuidedServiceIcon({
   );
 
   if (providerId === 'slack') {
-    if (serviceId === 'channels_read') return wrap(<Hash className={iconClass} />);
+    if (serviceId === 'channels_read')
+      return wrap(<Hash className={iconClass} />);
     if (serviceId === 'chat_write')
       return wrap(<MessageSquare className={iconClass} />);
     return wrap(<Search className={iconClass} />);

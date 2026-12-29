@@ -322,10 +322,14 @@ describe('BotHomeFilesTab', () => {
       .closest('[role="treeitem"]');
     expect(skillsItem).not.toBeNull();
     expect(
-      skillsItem?.querySelector('[data-home-tree-dir-icon] .home-tree-folder-closed')
+      skillsItem?.querySelector(
+        '[data-home-tree-dir-icon] .home-tree-folder-closed'
+      )
     ).not.toBeNull();
     expect(
-      skillsItem?.querySelector('[data-home-tree-dir-icon] .home-tree-folder-open')
+      skillsItem?.querySelector(
+        '[data-home-tree-dir-icon] .home-tree-folder-open'
+      )
     ).not.toBeNull();
     const skillsChevron = skillsItem?.querySelector(
       '.astryx-tree-list-chevron'
@@ -385,9 +389,7 @@ describe('BotHomeFilesTab', () => {
     if (triageChevron?.classList.contains('collapsed')) {
       await user.click(triageChevron as HTMLElement);
     }
-    await user.click(
-      within(tree).getByRole('button', { name: /SKILL\.md/i })
-    );
+    await user.click(within(tree).getByRole('button', { name: /SKILL\.md/i }));
     const breadcrumb = await screen.findByTestId('home-file-breadcrumb');
     expect(within(breadcrumb).getByText('skills')).toBeInTheDocument();
     expect(within(breadcrumb).getByText('triage')).toBeInTheDocument();
@@ -542,7 +544,9 @@ describe('BotHomeFilesTab', () => {
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('home-files-more-actions'));
-    await user.click(await screen.findByRole('menuitem', { name: /^export$/i }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: /^export$/i })
+    );
     const exportPathInput = screen.getByLabelText(/export destination/i);
     await user.clear(exportPathInput);
     await user.type(exportPathInput, '/tmp/custom.dimo-bot.zip');
@@ -557,7 +561,9 @@ describe('BotHomeFilesTab', () => {
     expect(await screen.findByText(/exported 7 files to/i)).toBeInTheDocument();
 
     await user.click(screen.getByTestId('home-files-more-actions'));
-    await user.click(await screen.findByRole('menuitem', { name: /^import$/i }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: /^import$/i })
+    );
     await user.type(
       screen.getByLabelText(/import archive/i),
       '/tmp/shared.dimo-bot.zip'
@@ -707,11 +713,9 @@ describe('BotHomeFilesTab', () => {
       'Upload files to bot collection'
     ) as HTMLInputElement;
 
-    const tsFile = new File(
-      ['export const answer = 42;\n'],
-      'helper.ts',
-      { type: 'video/mp2t' }
-    );
+    const tsFile = new File(['export const answer = 42;\n'], 'helper.ts', {
+      type: 'video/mp2t',
+    });
     await user.upload(uploadInput, tsFile);
 
     await waitFor(() => {
@@ -782,7 +786,9 @@ describe('BotHomeFilesTab', () => {
       {},
       { timeout: 3000 }
     );
-    expect(screen.getByRole('alert')).toHaveTextContent('Disk temporarily busy');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Disk temporarily busy'
+    );
 
     // Retry once (fails 2nd time), then switch files and assert error resets cleanly
     await user.click(retryButton);
@@ -792,7 +798,9 @@ describe('BotHomeFilesTab', () => {
         expect.objectContaining({ relativePath: 'SOUL.md' })
       );
     });
-    expect(screen.getByRole('alert')).toHaveTextContent('Disk temporarily busy');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Disk temporarily busy'
+    );
 
     const tree = screen.getByRole('tree', { name: 'Bot files' });
     await user.click(within(tree).getByRole('button', { name: /MEMORY\.md/i }));
@@ -840,11 +848,15 @@ describe('BotHomeFilesTab', () => {
       await within(tree).findByRole('button', { name: /AGENTS\.md/i })
     );
     await screen.findByTestId('host-managed-readonly-badge');
-    expect(screen.queryByTestId('home-file-delete-btn')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('home-file-delete-btn')
+    ).not.toBeInTheDocument();
 
     await user.click(within(tree).getByRole('button', { name: /bot\.json/i }));
     await screen.findByRole('textbox', { name: 'Editor for bot.json' });
-    expect(screen.queryByTestId('home-file-delete-btn')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('home-file-delete-btn')
+    ).not.toBeInTheDocument();
 
     // Deletable file triggers confirmation dialog and calls bot_v2.home_delete_file
     await user.click(within(tree).getByRole('button', { name: /notes\.md/i }));
@@ -898,7 +910,9 @@ describe('BotHomeFilesTab', () => {
 
     // Bundle import uses native host file picker (pickHostFile) instead of <input type="file">
     await user.click(screen.getByTestId('home-files-more-actions'));
-    await user.click(await screen.findByRole('menuitem', { name: /^import$/i }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: /^import$/i })
+    );
     expect(
       screen.queryByTestId('bundle-import-file-input')
     ).not.toBeInTheDocument();
@@ -926,7 +940,9 @@ describe('BotHomeFilesTab', () => {
 
     // Bundle export supports native host save path picker (pickHostSavePath)
     await user.click(screen.getByTestId('home-files-more-actions'));
-    await user.click(await screen.findByRole('menuitem', { name: /^export$/i }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: /^export$/i })
+    );
     await user.click(screen.getByTestId('bundle-export-choose-path'));
     expect(hostFsMocks.pickHostSavePath).toHaveBeenCalledWith({
       title: 'Export bot backup (.zip)',
@@ -993,4 +1009,3 @@ describe('BotHomeFilesTab', () => {
     );
   });
 });
-

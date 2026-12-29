@@ -186,8 +186,9 @@ fn write_identity_file_create_new(path: &Path, json: &str) -> std::io::Result<bo
             }
             match open_opts.open(path) {
                 Ok(mut file) => {
-                    if let Err(write_err) =
-                        file.write_all(json.as_bytes()).and_then(|()| file.sync_all())
+                    if let Err(write_err) = file
+                        .write_all(json.as_bytes())
+                        .and_then(|()| file.sync_all())
                     {
                         let _ = std::fs::remove_file(path);
                         return Err(write_err);
@@ -195,11 +196,7 @@ fn write_identity_file_create_new(path: &Path, json: &str) -> std::io::Result<bo
                     Ok(true)
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if path.is_dir() {
-                        Err(error)
-                    } else {
-                        Ok(false)
-                    }
+                    if path.is_dir() { Err(error) } else { Ok(false) }
                 }
                 Err(_) => Err(link_err),
             }
@@ -417,13 +414,8 @@ impl HostIdentity {
         server_pub_b64: &str,
         unix_ts: u64,
     ) -> String {
-        let transcript = build_e2ee_v2_transcript(
-            host_id,
-            session_id,
-            client_pub_b64,
-            server_pub_b64,
-            unix_ts,
-        );
+        let transcript =
+            build_e2ee_v2_transcript(host_id, session_id, client_pub_b64, server_pub_b64, unix_ts);
         let sig = self.keypair.sign(transcript.as_bytes());
         BASE64_URL.encode(sig.as_ref())
     }
@@ -467,7 +459,9 @@ pub fn build_e2ee_v2_transcript(
     server_pub_b64: &str,
     unix_ts: u64,
 ) -> String {
-    format!("{E2EE_V2_DOMAIN_PREFIX}.{host_id}.{session_id}.{client_pub_b64}.{server_pub_b64}.{unix_ts}")
+    format!(
+        "{E2EE_V2_DOMAIN_PREFIX}.{host_id}.{session_id}.{client_pub_b64}.{server_pub_b64}.{unix_ts}"
+    )
 }
 
 /// Verifies an E2EE v2 Ed25519 handshake signature against a raw 32-byte public key.
@@ -477,8 +471,8 @@ pub fn verify_e2ee_v2_signature(
     transcript: &str,
     sig_b64: &str,
 ) -> Result<(), String> {
-    let pubkey_bytes =
-        decode_b64_flexible(pubkey_b64).ok_or_else(|| "invalid Host public key encoding".to_string())?;
+    let pubkey_bytes = decode_b64_flexible(pubkey_b64)
+        .ok_or_else(|| "invalid Host public key encoding".to_string())?;
     if pubkey_bytes.len() != 32 {
         return Err(format!(
             "invalid Host Ed25519 public key length: expected 32 bytes, got {}",
@@ -486,8 +480,8 @@ pub fn verify_e2ee_v2_signature(
         ));
     }
 
-    let sig_bytes =
-        decode_b64_flexible(sig_b64).ok_or_else(|| "invalid E2EE v2 signature encoding".to_string())?;
+    let sig_bytes = decode_b64_flexible(sig_b64)
+        .ok_or_else(|| "invalid E2EE v2 signature encoding".to_string())?;
     if sig_bytes.len() != 64 {
         return Err(format!(
             "invalid Ed25519 signature length: expected 64 bytes, got {}",
@@ -530,13 +524,8 @@ mod tests {
         let server_pub = "BServerPubKeyBase64Example==";
         let unix_ts = 1_730_000_000u64;
 
-        let sig = identity.sign_e2ee_v2_handshake(
-            host_id,
-            session_id,
-            client_pub,
-            server_pub,
-            unix_ts,
-        );
+        let sig =
+            identity.sign_e2ee_v2_handshake(host_id, session_id, client_pub, server_pub, unix_ts);
         let pub_b64 = identity.public_key_b64url();
         let transcript =
             build_e2ee_v2_transcript(host_id, session_id, client_pub, server_pub, unix_ts);
@@ -574,13 +563,8 @@ mod tests {
         assert!(verify_e2ee_v2_signature(&pub_b64, &bad_host_id, &sig).is_err());
 
         // Tampered unix_ts must fail.
-        let bad_ts = build_e2ee_v2_transcript(
-            host_id,
-            session_id,
-            client_pub,
-            server_pub,
-            unix_ts + 1,
-        );
+        let bad_ts =
+            build_e2ee_v2_transcript(host_id, session_id, client_pub, server_pub, unix_ts + 1);
         assert!(verify_e2ee_v2_signature(&pub_b64, &bad_ts, &sig).is_err());
 
         // Wrong Host identity key must fail.
@@ -629,13 +613,19 @@ mod tests {
 
         let migrated_1 =
             HostIdentity::load_or_create_at(&e2ee_path_1).expect("migrate legacy keypair 1");
-        assert_eq!(migrated_1.public_key_b64url(), original_1.public_key_b64url());
+        assert_eq!(
+            migrated_1.public_key_b64url(),
+            original_1.public_key_b64url()
+        );
         assert!(e2ee_path_1.exists());
 
         let host_id_1 = utils::assets::load_or_create_host_id(dir1.path()).expect("mint host_id 1");
         let reloaded_1 =
             HostIdentity::load_or_create_at(&e2ee_path_1).expect("reload migrated keypair 1");
-        assert_eq!(reloaded_1.public_key_b64url(), original_1.public_key_b64url());
+        assert_eq!(
+            reloaded_1.public_key_b64url(),
+            original_1.public_key_b64url()
+        );
         assert_eq!(
             utils::assets::load_or_create_host_id(dir1.path()).expect("reload host_id 1"),
             host_id_1
@@ -653,7 +643,10 @@ mod tests {
         assert!(e2ee_path_2.exists());
         let migrated_2 =
             HostIdentity::load_or_create_at(&e2ee_path_2).expect("load preserved keypair 2");
-        assert_eq!(migrated_2.public_key_b64url(), original_2.public_key_b64url());
+        assert_eq!(
+            migrated_2.public_key_b64url(),
+            original_2.public_key_b64url()
+        );
         assert_eq!(
             utils::assets::load_or_create_host_id(dir2.path()).expect("reload host_id 2"),
             host_id_2

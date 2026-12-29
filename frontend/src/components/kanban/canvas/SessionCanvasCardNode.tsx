@@ -21,6 +21,7 @@ import { sessionTitleIsCjk } from '@/lib/sessionTitle';
 import { cn } from '@/lib/utils';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 import { CanvasNodeHandles } from './CanvasNodeHandles';
+import { useCanvasNodeMorph } from './canvasMorphStore';
 import { useCanvasSession, useSessionCanvasView } from './CanvasViewContext';
 import { setPendingCanvasParentNode } from './canvasWorkspaceBridge';
 import { useCanvasNodeContextMenu } from './useCanvasNodeContextMenu';
@@ -208,6 +209,7 @@ function SessionCanvasCardNodeContent({
 }: NodeProps<SessionCanvasCardFlowNode>) {
   const { t } = useTranslation(['tasks', 'common', 'panels']);
   const {
+    morphStore,
     sessionsReady,
     expandCard,
     removeCard,
@@ -217,6 +219,8 @@ function SessionCanvasCardNodeContent({
   } = useSessionCanvasView();
   const instanceId =
     data.instanceId ?? data.sessionId ?? data.panelId ?? 'card';
+  const morph = useCanvasNodeMorph(morphStore, instanceId);
+  const isCollapseLanding = morph?.kind === 'collapse-land';
   const session = useCanvasSession(data.sessionId);
   const { openContextMenu, contextMenuElement } = useCanvasNodeContextMenu({
     instanceId,
@@ -291,7 +295,8 @@ function SessionCanvasCardNodeContent({
         <div
           className={cn(
             'canvas-node-context-menu canvas-board-units canvas-session-card h-full w-full rounded-lg',
-            selected && 'is-selected'
+            selected && 'is-selected',
+            isCollapseLanding && 'canvas-morph-collapsing'
           )}
         >
           <div
@@ -451,7 +456,8 @@ function SessionCanvasCardNodeContent({
           'canvas-node-context-menu canvas-board-units canvas-session-card h-full w-full rounded-lg',
           selected && 'is-selected',
           attention === 'running' && 'is-running',
-          attention === 'review' && 'is-reviewing'
+          attention === 'review' && 'is-reviewing',
+          isCollapseLanding && 'canvas-morph-collapsing'
         )}
       >
         <SessionHubListItem

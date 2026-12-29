@@ -819,7 +819,9 @@ describe('resolveFileTreeKeyIntent', () => {
       resolveFileTreeKeyIntent(keyInput({ key: 'a', isEditingInput: true }))
     ).toBeNull();
     expect(
-      resolveFileTreeKeyIntent(keyInput({ key: 'ArrowDown', isEditingInput: true }))
+      resolveFileTreeKeyIntent(
+        keyInput({ key: 'ArrowDown', isEditingInput: true })
+      )
     ).toBeNull();
   });
 });

@@ -69,7 +69,11 @@ describe('deriveComposerContextUsageSummary', () => {
             { name: 'Free space', tokens: 520_000n, deferred: false },
             { name: 'Messages', tokens: 425_000n, deferred: false },
             { name: 'Memory files', tokens: 0n, deferred: false },
-            { name: 'System tools (deferred)', tokens: 15_500n, deferred: true },
+            {
+              name: 'System tools (deferred)',
+              tokens: 15_500n,
+              deferred: true,
+            },
             { name: 'MCP tools (deferred)', tokens: 32_200n, deferred: true },
             { name: 'Unused deferred', tokens: 0n, deferred: true },
           ],
@@ -86,9 +90,24 @@ describe('deriveComposerContextUsageSummary', () => {
       critical: false,
       estimated: false,
       countedRows: [
-        { name: 'Free space', tokens: 520_000, percentage: 52, deferred: false },
-        { name: 'Messages', tokens: 425_000, percentage: 42.5, deferred: false },
-        { name: 'System prompt', tokens: 9_000, percentage: 0.9, deferred: false },
+        {
+          name: 'Free space',
+          tokens: 520_000,
+          percentage: 52,
+          deferred: false,
+        },
+        {
+          name: 'Messages',
+          tokens: 425_000,
+          percentage: 42.5,
+          deferred: false,
+        },
+        {
+          name: 'System prompt',
+          tokens: 9_000,
+          percentage: 0.9,
+          deferred: false,
+        },
         { name: 'Memory files', tokens: 0, percentage: 0, deferred: false },
       ],
       deferredRows: [

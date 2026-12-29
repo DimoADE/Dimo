@@ -254,8 +254,7 @@ function sanitizeImportedRelativePath(rawPath: string): string | null {
   if (
     segments.length === 0 ||
     segments.some(
-      (segment) =>
-        segment === '.' || segment === '..' || segment.includes('\0')
+      (segment) => segment === '.' || segment === '..' || segment.includes('\0')
     )
   ) {
     return null;
@@ -266,7 +265,10 @@ function sanitizeImportedRelativePath(rawPath: string): string | null {
 function isFileEntry(
   entry: WebkitFileSystemEntry
 ): entry is WebkitFileSystemFileEntry {
-  return entry.isFile && typeof (entry as WebkitFileSystemFileEntry).file === 'function';
+  return (
+    entry.isFile &&
+    typeof (entry as WebkitFileSystemFileEntry).file === 'function'
+  );
 }
 
 function isDirectoryEntry(
@@ -781,12 +783,7 @@ export function useFileTreeDragAndDrop({
       activeBatchPathsRef.current = null;
       setDropTargetPath(null);
     },
-    [
-      clearHoverExpandTimer,
-      moveDraggedItems,
-      stopEdgeAutoScroll,
-      workspacePath,
-    ]
+    [clearHoverExpandTimer, moveDraggedItems, stopEdgeAutoScroll, workspacePath]
   );
 
   const beginPointerDrag = useCallback(
@@ -928,7 +925,10 @@ export function useFileTreeDragAndDrop({
 
       try {
         const extracted = await extractDroppedItems(entries, fallbackFiles);
-        if (extracted.files.length === 0 && extracted.directories.length === 0) {
+        if (
+          extracted.files.length === 0 &&
+          extracted.directories.length === 0
+        ) {
           return;
         }
 

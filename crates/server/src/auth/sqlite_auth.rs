@@ -223,10 +223,8 @@ impl ServerAuth for SqliteServerAuth {
             return Err(AuthStoreError::PairingExpired);
         }
         let pairing_id: String = row.try_get("id")?;
-        let scopes: Vec<String> =
-            serde_json::from_str(row.try_get("scopes_json")?).map_err(|error| {
-                sqlx::Error::Protocol(format!("invalid pairing scopes: {error}"))
-            })?;
+        let scopes: Vec<String> = serde_json::from_str(row.try_get("scopes_json")?)
+            .map_err(|error| sqlx::Error::Protocol(format!("invalid pairing scopes: {error}")))?;
         let preset = infer_preset(&scopes);
         let client_kind = request
             .client_kind
@@ -916,8 +914,7 @@ impl ServerAuth for SqliteServerAuth {
             access_token,
             scopes,
         };
-        let credential_json =
-            serde_json::to_string(&credential).expect("credential serializes");
+        let credential_json = serde_json::to_string(&credential).expect("credential serializes");
 
         let claimed = sqlx::query(
             "UPDATE server_device_connect_requests

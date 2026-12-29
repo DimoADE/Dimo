@@ -605,4 +605,3 @@ pub async fn remove_space_collection_item_with(
 
     Ok(())
 }
-

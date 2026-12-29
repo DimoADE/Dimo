@@ -91,13 +91,15 @@ impl ServerApplicationDomains {
         let dir_names = disambiguate_member_dir_names(&disambiguation_inputs);
         let validated_repos: Vec<CreateWorkspaceRepoMember> = loaded_repos
             .iter()
-            .map(|(repo, target_branch, is_primary)| CreateWorkspaceRepoMember {
-                repo_id: repo.id,
-                target_branch: target_branch.clone(),
-                member_dir_name: dir_names.get(&repo.id).cloned(),
-                source_project_id: Some(project_id),
-                is_primary: *is_primary,
-            })
+            .map(
+                |(repo, target_branch, is_primary)| CreateWorkspaceRepoMember {
+                    repo_id: repo.id,
+                    target_branch: target_branch.clone(),
+                    member_dir_name: dir_names.get(&repo.id).cloned(),
+                    source_project_id: Some(project_id),
+                    is_primary: *is_primary,
+                },
+            )
             .collect();
         let workspace_title = derive_workspace_seed_title(name, initial_prompt);
         let task = Task::create(
@@ -212,7 +214,9 @@ impl ServerApplicationDomains {
         let primary_project = Project::find_by_id(&self.pool, project_id)
             .await
             .map_err(internal_error)?
-            .ok_or_else(|| ApplicationError::not_found(format!("Project {project_id} not found")))?;
+            .ok_or_else(|| {
+                ApplicationError::not_found(format!("Project {project_id} not found"))
+            })?;
 
         let mut resolved_members: Vec<ResolvedBundleMember> = Vec::new();
         let mut pre_issues: Vec<BundlePreflightIssue> = Vec::new();
@@ -368,7 +372,13 @@ impl ServerApplicationDomains {
 
         let disambiguation_inputs: Vec<(Uuid, PathBuf, String)> = resolved_members
             .iter()
-            .map(|member| (member.repo.id, member.repo.path.clone(), member.repo.name.clone()))
+            .map(|member| {
+                (
+                    member.repo.id,
+                    member.repo.path.clone(),
+                    member.repo.name.clone(),
+                )
+            })
             .collect();
         let dir_names = disambiguate_member_dir_names(&disambiguation_inputs);
 

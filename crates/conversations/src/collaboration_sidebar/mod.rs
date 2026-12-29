@@ -871,7 +871,6 @@ fn parse_space_dm_row(
     dm_row_is_visible(&message).then_some(message)
 }
 
-
 mod dm_history;
 pub use dm_history::*;
 
@@ -880,6 +879,7 @@ mod sessions;
 #[cfg(test)]
 mod tests;
 
-pub use self::groups::*;
-pub use self::sessions::{create_thread_session, list_thread_sessions};
-
+pub use self::{
+    groups::*,
+    sessions::{create_thread_session, list_thread_sessions},
+};

@@ -2,9 +2,8 @@
 
 use serde_json::{Value, json};
 
-use crate::connector_oauth::StoredProviderCredentials;
-
 use super::{optional_str, optional_u64, required_str, truncate_chars};
+use crate::connector_oauth::StoredProviderCredentials;
 
 pub fn list_tools(selected_services: &[String]) -> Vec<Value> {
     let mut tools = Vec::new();
@@ -187,7 +186,8 @@ pub async fn call_tool(
             if let Some(thread_ts) = optional_str(args, "thread_ts") {
                 payload["thread_ts"] = json!(thread_ts);
             }
-            let body = slack_api_post(client, &creds.access_token, "chat.postMessage", &payload).await?;
+            let body =
+                slack_api_post(client, &creds.access_token, "chat.postMessage", &payload).await?;
             Ok(json!({
                 "ok": true,
                 "channel": body.get("channel"),
@@ -276,8 +276,8 @@ async fn parse_slack_response(method: &str, resp: reqwest::Response) -> Result<V
             truncate_chars(&text, 400)
         ));
     }
-    let body: Value =
-        serde_json::from_str(&text).map_err(|err| format!("Slack `{method}` invalid JSON: {err}"))?;
+    let body: Value = serde_json::from_str(&text)
+        .map_err(|err| format!("Slack `{method}` invalid JSON: {err}"))?;
     if body.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = body
             .get("error")

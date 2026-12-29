@@ -39,7 +39,10 @@ import {
 import type { createWorkflowApi } from './workflowApi';
 import type { createWorkflowSourceApi } from './workflowSourceApi';
 
-export type StudioTriggerStep = Extract<StudioWorkflowStep, { kind: 'trigger' }>;
+export type StudioTriggerStep = Extract<
+  StudioWorkflowStep,
+  { kind: 'trigger' }
+>;
 
 export type UnnamedTaskPrompt =
   | { intent: 'leave' }
@@ -116,7 +119,6 @@ export function createStarterWorkflow(
   };
 }
 
-
 export async function syncStudioTriggersToPulse(params: {
   published: WorkflowVersionView;
   studio: StudioWorkflowDefinition;
@@ -124,8 +126,19 @@ export async function syncStudioTriggersToPulse(params: {
   sourceRuleId: string | null;
   projectId: string | null;
   pulseClient: ReturnType<typeof createPulseApi>;
-}): Promise<{ count: number; updatedRuleIds: Record<string, string>; firstRuleId: string | null }> {
-  const { published, studio, savedRuleIds, sourceRuleId, projectId, pulseClient } = params;
+}): Promise<{
+  count: number;
+  updatedRuleIds: Record<string, string>;
+  firstRuleId: string | null;
+}> {
+  const {
+    published,
+    studio,
+    savedRuleIds,
+    sourceRuleId,
+    projectId,
+    pulseClient,
+  } = params;
   const triggers = studio.steps.filter(
     (step): step is StudioTriggerStep => step.kind === 'trigger'
   );
@@ -143,10 +156,7 @@ export async function syncStudioTriggersToPulse(params: {
       spec: buildWorkflowTriggerRuleSpec({
         studio: {
           ...studio,
-          steps: [
-            trigger,
-            ...studio.steps.filter((s) => s.id !== trigger.id),
-          ],
+          steps: [trigger, ...studio.steps.filter((s) => s.id !== trigger.id)],
         },
         workflowId: published.definitionId,
         pinnedVersion: Math.max(1, Number(published.version)),
@@ -174,7 +184,11 @@ export async function executePersistStudioWorkflow(params: {
   workflowClient: ReturnType<typeof createWorkflowApi>;
   definitionsRef: { current: WorkflowDefinitionSummary[] };
   setSourcePath: (path: string) => void;
-  focusViewedWorkflow: (path: string, name: string, definitionId: string | null) => void;
+  focusViewedWorkflow: (
+    path: string,
+    name: string,
+    definitionId: string | null
+  ) => void;
   setActiveVersion: (v: WorkflowVersionView) => void;
   setSelectedDefinitionId: (id: string) => void;
   setSavedDefinition: (def: StudioWorkflowDefinition) => void;
@@ -183,7 +197,10 @@ export async function executePersistStudioWorkflow(params: {
   setErrorMessage: (msg: string | null) => void;
   setSaving: (v: boolean) => void;
   setPublishing: (v: boolean) => void;
-  syncTriggersToPulse: (published: WorkflowVersionView, studio: StudioWorkflowDefinition) => Promise<number>;
+  syncTriggersToPulse: (
+    published: WorkflowVersionView,
+    studio: StudioWorkflowDefinition
+  ) => Promise<number>;
   t: TFunction;
 }): Promise<WorkflowVersionView | null> {
   const {
@@ -259,9 +276,7 @@ export async function executePersistStudioWorkflow(params: {
 
     let syncedCount = 0;
     if (target.steps.some((step) => step.kind === 'trigger')) {
-      syncedCount = await syncTriggersToPulse(published, target).catch(
-        () => 0
-      );
+      syncedCount = await syncTriggersToPulse(published, target).catch(() => 0);
     }
 
     const nextList = await workflowClient

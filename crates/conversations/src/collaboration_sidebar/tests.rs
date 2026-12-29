@@ -799,7 +799,10 @@ async fn extra_bot_session_nests_under_primary_and_lists_in_history() {
     assert_eq!(created.kind, "dm");
     assert_ne!(created.conversation_id, conversation.to_string());
 
-    let pulse_id = format!("pulse:{}:topic", identity::parse_direct_member_id(&parent).unwrap());
+    let pulse_id = format!(
+        "pulse:{}:topic",
+        identity::parse_direct_member_id(&parent).unwrap()
+    );
     sqlx::query(
         "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at, parent_thread_id)
          VALUES (?, 'direct', 'pulse', ?, '2026-11-27T00:00:00Z', ?)",
@@ -817,7 +820,12 @@ async fn extra_bot_session_nests_under_primary_and_lists_in_history() {
     assert_eq!(dms[0].thread_id, parent);
     assert_eq!(dms[0].sessions.len(), 1);
     assert_eq!(dms[0].sessions[0].thread_id, created.thread_id);
-    assert!(!dms[0].sessions.iter().any(|session| session.thread_id == pulse_id));
+    assert!(
+        !dms[0]
+            .sessions
+            .iter()
+            .any(|session| session.thread_id == pulse_id)
+    );
 
     let history = list_thread_sessions(&pool, workspace, &created.thread_id)
         .await

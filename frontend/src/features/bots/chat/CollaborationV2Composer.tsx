@@ -581,7 +581,10 @@ export function CollaborationV2Composer({
             }}
           />
 
-          {isWorking && onStop && !draft.trim() && attachedImages.length === 0 ? (
+          {isWorking &&
+          onStop &&
+          !draft.trim() &&
+          attachedImages.length === 0 ? (
             <ComposerPrimaryActionButton
               action="stop"
               label={stopLabel ?? sendLabel}

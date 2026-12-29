@@ -94,7 +94,10 @@ export function WorkerTimelineDrawer({
   };
 
   return (
-    <Dialog open={Boolean(conversationId)} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={Boolean(conversationId)}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <DialogContent
         data-testid="worker-timeline-drawer"
         className="sm:max-w-[680px] max-h-[80vh] flex flex-col"
@@ -133,20 +136,27 @@ export function WorkerTimelineDrawer({
                 ? t('workers.timelineDrawer.copied')
                 : t('workers.timelineDrawer.copyLink')}
             </Button>
-            {!isRemoteHost && workspaceId && conversationId && onOpenInWorkspace && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                data-testid="worker-timeline-open-workspace"
-                onClick={() =>
-                  onOpenInWorkspace(workspaceId, conversationId, targetProjectId)
-                }
-              >
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                {t('workers.timelineDrawer.openInWorkspace')}
-              </Button>
-            )}
+            {!isRemoteHost &&
+              workspaceId &&
+              conversationId &&
+              onOpenInWorkspace && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  data-testid="worker-timeline-open-workspace"
+                  onClick={() =>
+                    onOpenInWorkspace(
+                      workspaceId,
+                      conversationId,
+                      targetProjectId
+                    )
+                  }
+                >
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  {t('workers.timelineDrawer.openInWorkspace')}
+                </Button>
+              )}
           </DialogDescription>
         </DialogHeader>
 

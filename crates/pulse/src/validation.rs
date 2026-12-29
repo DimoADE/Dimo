@@ -309,11 +309,7 @@ fn validate_target_spec(
                 ));
             }
             if *conversation_scope == BotConversationScope::BoundThread
-                && thread_id
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .is_empty()
+                && thread_id.as_deref().map(str::trim).unwrap_or("").is_empty()
             {
                 violations.push(violation(
                     format!("{base}.threadId"),

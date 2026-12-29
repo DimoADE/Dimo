@@ -390,7 +390,10 @@ fn spawn_product_mcp_router(
         .route("/health", get(|| async { StatusCode::OK }))
         .route("/mcp", post(mcp_jsonrpc))
         .route("/internal/companion", post(companion))
-        .route("/internal/secrets/{secret_ref}", get(resolve_internal_secret))
+        .route(
+            "/internal/secrets/{secret_ref}",
+            get(resolve_internal_secret),
+        )
         .route(
             "/api/v1/call/{command}",
             post(v1_call).layer(DefaultBodyLimit::max(
@@ -679,10 +682,11 @@ async fn companion(
                 .authorize(bearer, TokenFeature::Collaboration)
                 .is_some()
         {
-            let bot_claims = state
-                .bot_sessions
-                .lookup_token(bearer)
-                .or_else(|| state.bot_sessions.lookup_conversation(entry.parent_conversation_id));
+            let bot_claims = state.bot_sessions.lookup_token(bearer).or_else(|| {
+                state
+                    .bot_sessions
+                    .lookup_conversation(entry.parent_conversation_id)
+            });
             if let Some(resp) = try_handle_bot_v2_space_collaborate(
                 &state,
                 bot_claims,
@@ -723,13 +727,9 @@ async fn companion(
         && product != "session"
         && let BrokerMessage::Collaborate(ref req) = message
         && is_bot_v2_space_tool(&req.name)
-        && let Some(resp) = try_handle_bot_v2_space_collaborate(
-            &state,
-            None,
-            &req.name,
-            req.arguments.clone(),
-        )
-        .await
+        && let Some(resp) =
+            try_handle_bot_v2_space_collaborate(&state, None, &req.name, req.arguments.clone())
+                .await
     {
         return Ok(Json(resp));
     }
@@ -954,9 +954,8 @@ mod jsonrpc;
 #[path = "tests.rs"]
 mod mcp_http_tests;
 
-#[allow(unused_imports)]
-use jsonrpc::*;
-
 #[cfg(test)]
 pub(crate) use jsonrpc::remote_mcp_jsonrpc;
 pub(crate) use jsonrpc::remote_mcp_jsonrpc_with_auth;
+#[allow(unused_imports)]
+use jsonrpc::*;

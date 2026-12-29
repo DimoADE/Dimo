@@ -1334,7 +1334,9 @@ export function useFileTreeItemActions({
             Array.from(selectedPaths).map((path) => ({
               path,
               isFolder:
-                path === selectedNodePath ? selectedNodeType === 'folder' : false,
+                path === selectedNodePath
+                  ? selectedNodeType === 'folder'
+                  : false,
             }))
           );
         } else {

@@ -105,7 +105,9 @@ pub(in crate::manager) fn uses_synthetic_yolo_mode(agent_kind: Option<AgentKind>
     matches!(agent_kind, Some(AgentKind::Omp | AgentKind::Antigravity))
 }
 
-pub(in crate::manager) fn synthetic_yolo_backing_mode(agent_kind: Option<AgentKind>) -> &'static str {
+pub(in crate::manager) fn synthetic_yolo_backing_mode(
+    agent_kind: Option<AgentKind>,
+) -> &'static str {
     match agent_kind {
         Some(AgentKind::Antigravity) => ANTIGRAVITY_BACKING_MODE_ID,
         _ => "default",
@@ -118,8 +120,7 @@ pub(in crate::manager) fn wire_mode_matches_synthetic_yolo(
 ) -> bool {
     let backing = synthetic_yolo_backing_mode(agent_kind);
     wire_mode.eq_ignore_ascii_case(backing)
-        || (agent_kind == Some(AgentKind::Antigravity)
-            && wire_mode.eq_ignore_ascii_case("default"))
+        || (agent_kind == Some(AgentKind::Antigravity) && wire_mode.eq_ignore_ascii_case("default"))
 }
 
 pub(in crate::manager) fn raw_wire_mode_from_acp(
@@ -147,7 +148,9 @@ pub(in crate::manager) fn raw_wire_mode_from_acp(
     })
 }
 
-fn preferred_antigravity_fallback_mode<'a>(candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+fn preferred_antigravity_fallback_mode<'a>(
+    candidates: impl Iterator<Item = &'a str>,
+) -> Option<String> {
     let mut first_non_plan: Option<&str> = None;
     let mut first_any: Option<&str> = None;
     for candidate in candidates {
@@ -235,7 +238,11 @@ pub(in crate::manager) fn normalize_agent_session_modes(
     }
     ensure_synthetic_yolo_session_mode(modes);
     if agent_kind == Some(AgentKind::Antigravity)
-        && modes.current_mode_id.0.as_ref().eq_ignore_ascii_case("default")
+        && modes
+            .current_mode_id
+            .0
+            .as_ref()
+            .eq_ignore_ascii_case("default")
         && !modes
             .available_modes
             .iter()
@@ -302,7 +309,11 @@ pub(in crate::manager) fn normalize_agent_mode_config_options(
                 continue;
             }
             if let SessionConfigKind::Select(select) = &mut option.kind
-                && select.current_value.0.as_ref().eq_ignore_ascii_case("default")
+                && select
+                    .current_value
+                    .0
+                    .as_ref()
+                    .eq_ignore_ascii_case("default")
             {
                 let fallback = match &select.options {
                     SessionConfigSelectOptions::Ungrouped(choices) => {

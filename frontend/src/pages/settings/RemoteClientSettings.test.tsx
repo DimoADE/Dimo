@@ -330,7 +330,9 @@ describe('RemoteClientSettings', () => {
     expect(screen.getByRole('heading', { name: '连接记录' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'SSH' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'WireGuard' })).toBeVisible();
-    expect(screen.queryByTestId('ssh-host-connect-panel')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('ssh-host-connect-panel')
+    ).not.toBeInTheDocument();
     expect(screen.queryByTestId('provisioner-surface')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'SSH' }));
@@ -425,7 +427,9 @@ describe('RemoteClientSettings', () => {
       await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     await user.click(await within(savedMissing).findByText('WG Lab'));
-    await user.click(within(savedMissing).getByRole('button', { name: '连接' }));
+    await user.click(
+      within(savedMissing).getByRole('button', { name: '连接' })
+    );
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         '请先启用 WIREGUARD 再连接这台 Host。'
@@ -863,7 +867,9 @@ describe('RemoteClientSettings', () => {
       render(<RemoteClientSettings />);
 
       // Verify manual connect popover has no cloud-relay toggle and submits unmodified origin
-      await user.click(await screen.findByRole('button', { name: '连接 Host' }));
+      await user.click(
+        await screen.findByRole('button', { name: '连接 Host' })
+      );
       const manualPopover = document.querySelector(
         '.settings-manual-connect'
       ) as HTMLElement;

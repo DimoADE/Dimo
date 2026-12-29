@@ -136,40 +136,41 @@ export function useAccountHostDirectory(
     };
   }, []);
 
-  const refresh = useCallback(async (): Promise<AccountDirectoryFetchResult> => {
-    const seq = ++seqRef.current;
-    setIsLoading(true);
-    setStatus((current) => (current === 'ok' ? 'ok' : 'loading'));
+  const refresh =
+    useCallback(async (): Promise<AccountDirectoryFetchResult> => {
+      const seq = ++seqRef.current;
+      setIsLoading(true);
+      setStatus((current) => (current === 'ok' ? 'ok' : 'loading'));
 
-    const result = await fetchAccountDirectoryHosts();
-    if (!mountedRef.current || seq !== seqRef.current) {
+      const result = await fetchAccountDirectoryHosts();
+      if (!mountedRef.current || seq !== seqRef.current) {
+        return result;
+      }
+
+      if (result.status === 'ok') {
+        setStatus('ok');
+        setHosts(attachRouteBadges(result.hosts));
+        setErrorMessage(null);
+        setUnsupportedReason(null);
+      } else if (result.status === 'signed_out') {
+        setStatus('signed_out');
+        setHosts([]);
+        setErrorMessage(null);
+        setUnsupportedReason(null);
+      } else if (result.status === 'unsupported') {
+        setStatus('unsupported');
+        setHosts([]);
+        setErrorMessage(null);
+        setUnsupportedReason(result.reason ?? null);
+      } else {
+        setStatus('error');
+        setHosts([]);
+        setErrorMessage(result.message);
+        setUnsupportedReason(null);
+      }
+      setIsLoading(false);
       return result;
-    }
-
-    if (result.status === 'ok') {
-      setStatus('ok');
-      setHosts(attachRouteBadges(result.hosts));
-      setErrorMessage(null);
-      setUnsupportedReason(null);
-    } else if (result.status === 'signed_out') {
-      setStatus('signed_out');
-      setHosts([]);
-      setErrorMessage(null);
-      setUnsupportedReason(null);
-    } else if (result.status === 'unsupported') {
-      setStatus('unsupported');
-      setHosts([]);
-      setErrorMessage(null);
-      setUnsupportedReason(result.reason ?? null);
-    } else {
-      setStatus('error');
-      setHosts([]);
-      setErrorMessage(result.message);
-      setUnsupportedReason(null);
-    }
-    setIsLoading(false);
-    return result;
-  }, []);
+    }, []);
 
   useEffect(() => {
     if (!enabled) {

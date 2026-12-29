@@ -295,10 +295,7 @@ export function GroupChatPanelView(props: any) {
                               }}
                               className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-[hsl(var(--destructive)/0.12)] hover:text-[hsl(var(--destructive))] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40 group-hover/session:opacity-100"
                             >
-                              <Trash2
-                                className="h-3 w-3"
-                                aria-hidden="true"
-                              />
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
                             </button>
                           ) : null}
                         </div>
@@ -640,8 +637,9 @@ export function GroupChatPanelView(props: any) {
                           }
                           onStatusChange={handleTurnStatusChange}
                           forwardedTo={
-                            forwardsByMessageId[`${turn.botId}:${turn.turnId}`] ??
-                            null
+                            forwardsByMessageId[
+                              `${turn.botId}:${turn.turnId}`
+                            ] ?? null
                           }
                           onReplyContextMenu={openMemberReplyContextMenu}
                           onAvatarContextMenu={openMemberAvatarContextMenu}
@@ -659,7 +657,8 @@ export function GroupChatPanelView(props: any) {
                   onDismissWakeFailure={handleDismissWakeFailure}
                   onRetryWakeFailure={(failure) => {
                     const targetBot = botsById.get(failure.botId);
-                    const handle = targetBot?.slug || targetBot?.name || failure.botId;
+                    const handle =
+                      targetBot?.slug || targetBot?.name || failure.botId;
                     handleDismissWakeFailure(failure.id);
                     void handleSend(
                       t('chat.internalWakeRetryGroupPrompt', {

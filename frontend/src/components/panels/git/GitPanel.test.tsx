@@ -1049,7 +1049,9 @@ describe('GitPanel multi-repo bundle', () => {
     expect(
       screen.getByTestId('git-repo-changed-count-repo-linked')
     ).toHaveTextContent('6');
-    expect(screen.queryByTestId('git-repo-conflict-icon-repo-primary')).toBeNull();
+    expect(
+      screen.queryByTestId('git-repo-conflict-icon-repo-primary')
+    ).toBeNull();
     expect(
       screen.getByTestId('git-repo-conflict-icon-repo-linked')
     ).toBeInTheDocument();
@@ -1063,7 +1065,9 @@ describe('GitPanel multi-repo bundle', () => {
     );
 
     fireEvent.click(screen.getByTestId('git-member-repo-option-repo-primary'));
-    expect(gitPanelMocks.setSelectedRepoId).toHaveBeenCalledWith('repo-primary');
+    expect(gitPanelMocks.setSelectedRepoId).toHaveBeenCalledWith(
+      'repo-primary'
+    );
   });
 
   it('pushes all committed repos sequentially without aborting when one repo fails', async () => {
@@ -1169,9 +1173,7 @@ describe('BundleCreatePrDialog', () => {
     expect(
       screen.getByTestId('bundle-pr-repo-row-repo-linked')
     ).toBeInTheDocument();
-    expect(
-      screen.queryByTestId('bundle-pr-repo-row-repo-clean')
-    ).toBeNull();
+    expect(screen.queryByTestId('bundle-pr-repo-row-repo-clean')).toBeNull();
 
     fireEvent.click(screen.getByTestId('bundle-create-pr-submit'));
 
@@ -1254,9 +1256,9 @@ describe('BundleCreatePrDialog', () => {
         screen.getByTestId('bundle-pr-repo-row-repo-primary')
       ).toHaveTextContent('gh auth required');
       expect(
-        within(
-          screen.getByTestId('bundle-pr-repo-row-repo-linked')
-        ).getByRole('link')
+        within(screen.getByTestId('bundle-pr-repo-row-repo-linked')).getByRole(
+          'link'
+        )
       ).toHaveAttribute('href', 'https://github.com/org/backend/pull/99');
     });
 
@@ -1369,7 +1371,9 @@ describe('BundleCreatePrDialog', () => {
           onOpenChange={vi.fn()}
           workspaceId="ws-1"
           defaultTitle="feat: empty"
-          repoStatuses={[makeMemberStatus('repo-clean', 'shared', { ahead: 0 })]}
+          repoStatuses={[
+            makeMemberStatus('repo-clean', 'shared', { ahead: 0 }),
+          ]}
         />
       </HotkeysProvider>
     );

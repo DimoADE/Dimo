@@ -22,7 +22,6 @@ describe('session composer submit helpers', () => {
     expect(
       hasFollowUpContent({
         message: '   ',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -30,7 +29,6 @@ describe('session composer submit helpers', () => {
     expect(
       hasFollowUpContent({
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -38,15 +36,6 @@ describe('session composer submit helpers', () => {
     expect(
       hasFollowUpContent({
         message: '',
-        conflictMarkdown: 'resolve conflicts',
-        reviewMarkdown: '',
-        imageCount: 0,
-      })
-    ).toBe(true);
-    expect(
-      hasFollowUpContent({
-        message: '',
-        conflictMarkdown: null,
         reviewMarkdown: 'review notes',
         imageCount: 0,
       })
@@ -54,7 +43,6 @@ describe('session composer submit helpers', () => {
     expect(
       hasFollowUpContent({
         message: '',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 1,
       })
@@ -171,7 +159,6 @@ describe('session composer submit helpers', () => {
         isAwaitingNewSessionConfirmation: false,
         isNewSessionMode: false,
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -184,7 +171,6 @@ describe('session composer submit helpers', () => {
         isAwaitingNewSessionConfirmation: false,
         isNewSessionMode: false,
         message: '',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -196,7 +182,6 @@ describe('session composer submit helpers', () => {
         isAwaitingNewSessionConfirmation: false,
         isNewSessionMode: false,
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -208,7 +193,6 @@ describe('session composer submit helpers', () => {
         isAwaitingNewSessionConfirmation: false,
         isNewSessionMode: false,
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -220,7 +204,6 @@ describe('session composer submit helpers', () => {
         isAwaitingNewSessionConfirmation: true,
         isNewSessionMode: false,
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -232,7 +215,6 @@ describe('session composer submit helpers', () => {
         isAwaitingNewSessionConfirmation: false,
         isNewSessionMode: true,
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -245,7 +227,6 @@ describe('session composer submit helpers', () => {
         isNewSessionMode: false,
         sessionBindReady: false,
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         imageCount: 0,
       })
@@ -317,14 +298,13 @@ describe('session composer submit helpers', () => {
     expect(
       buildQueuedFollowUp({
         message: 'continue',
-        conflictMarkdown: 'conflicts',
         reviewMarkdown: 'review',
         images: ['vibe://image-1'],
         executorProfile: profile,
       })
     ).toEqual({
-      message: 'conflicts\n\nreview\n\ncontinue',
-      displayMessage: 'conflicts\n\nreview\n\ncontinue',
+      message: 'review\n\ncontinue',
+      displayMessage: 'review\n\ncontinue',
       images: ['vibe://image-1'],
       executorProfile: profile,
       pluginActions: [],
@@ -333,7 +313,6 @@ describe('session composer submit helpers', () => {
     expect(
       buildQueuedFollowUp({
         message: '/status',
-        conflictMarkdown: 'ignored',
         reviewMarkdown: 'ignored',
         images: [],
         executorProfile: profile,
@@ -349,7 +328,6 @@ describe('session composer submit helpers', () => {
     expect(
       buildQueuedFollowUp({
         message: '',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         images: [],
         executorProfile: profile,
@@ -358,7 +336,6 @@ describe('session composer submit helpers', () => {
     expect(
       buildQueuedFollowUp({
         message: 'continue',
-        conflictMarkdown: null,
         reviewMarkdown: '',
         images: [],
         executorProfile: null,
@@ -376,7 +353,6 @@ describe('session composer submit helpers', () => {
     expect(
       buildQueuedFollowUp({
         message: `Review ${fileCommand} with $plan`,
-        conflictMarkdown: null,
         reviewMarkdown: '',
         images: [],
         executorProfile: profile,
@@ -400,7 +376,6 @@ describe('session composer submit helpers', () => {
     expect(
       buildQueuedFollowUp({
         message: `${action}生成季度复盘`,
-        conflictMarkdown: null,
         reviewMarkdown: '',
         images: [],
         executorProfile: profile,

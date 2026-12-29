@@ -68,8 +68,8 @@ describe('SessionMonitorCard', () => {
     );
   });
 
-  it('replaces the execution-area action with reset-size and enables input on canvas', () => {
-    const onZoom = vi.fn();
+  it('separates collapse and remove actions and enables input on canvas', () => {
+    const onCollapse = vi.fn();
     const onClose = vi.fn();
     const session = createSession();
 
@@ -78,7 +78,7 @@ describe('SessionMonitorCard', () => {
         <SessionMonitorCard
           session={session}
           variant="canvas"
-          onZoom={onZoom}
+          onCollapse={onCollapse}
           onClose={onClose}
         />
       </TooltipProvider>
@@ -87,12 +87,14 @@ describe('SessionMonitorCard', () => {
     expect(
       screen.queryByRole('button', { name: '移入执行区' })
     ).not.toBeInTheDocument();
-    const reset = screen.getByRole('button', { name: '恢复默认大小' });
-    expect(reset).not.toHaveClass('raised-control');
-    expect(reset).toHaveAttribute('data-variant', 'ghost');
-    expect(reset).toHaveAttribute('data-icon-only', '');
-    expect(reset.querySelector('.lucide-minimize-2')).not.toBeNull();
-    expect(reset).not.toHaveClass('text-[var(--primary-control-foreground)]');
+    const collapse = screen.getByRole('button', { name: '收起会话' });
+    expect(collapse).not.toHaveClass('raised-control');
+    expect(collapse).toHaveAttribute('data-variant', 'ghost');
+    expect(collapse).toHaveAttribute('data-icon-only', '');
+    expect(collapse.querySelector('.lucide-minimize-2')).not.toBeNull();
+    expect(collapse).not.toHaveClass(
+      'text-[var(--primary-control-foreground)]'
+    );
     expect(container.firstElementChild).toHaveClass('canvas-session-window');
     expect(container.querySelector('.nowheel')).toHaveClass(
       'canvas-session-thread',
@@ -104,9 +106,10 @@ describe('SessionMonitorCard', () => {
     expect(container.firstElementChild).not.toHaveClass('is-selected');
     expect(container.firstElementChild).not.toHaveClass('ring-2');
     expect(container.firstElementChild).not.toHaveClass('border-transparent');
-    fireEvent.click(reset);
-    expect(onZoom).toHaveBeenCalledWith(session);
-    fireEvent.click(screen.getByRole('button', { name: '收起会话' }));
+    fireEvent.click(collapse);
+    expect(onCollapse).toHaveBeenCalledWith(session);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '从画布移除' }));
     expect(onClose).toHaveBeenCalledWith(session);
     expect(screen.getByTestId('session-conversation')).toHaveAttribute(
       'data-interactive',
@@ -243,13 +246,15 @@ describe('SessionMonitorCard', () => {
     );
   });
 
-  it('collapses from a double-click on the canvas title bar', () => {
+  it('collapses from a double-click on the canvas title bar without removing the card', () => {
+    const onCollapse = vi.fn();
     const onClose = vi.fn();
     const { container } = render(
       <TooltipProvider>
         <SessionMonitorCard
           session={createSession()}
           variant="canvas"
+          onCollapse={onCollapse}
           onClose={onClose}
         />
       </TooltipProvider>
@@ -257,7 +262,8 @@ describe('SessionMonitorCard', () => {
     fireEvent.doubleClick(
       container.querySelector('.canvas-card-drag-handle') as HTMLElement
     );
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('enables markViewed on focus within an unselected canvas card and marks review-ready sessions viewed on pointer down', async () => {

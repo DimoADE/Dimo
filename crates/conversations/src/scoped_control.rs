@@ -461,9 +461,8 @@ mod tests {
         after_sequence: i64,
         sequence: Arc<AtomicI64>,
         calls: Arc<AtomicUsize>,
-    ) -> impl FnMut() -> std::future::Ready<
-        Result<ScopedConversationWait, ScopedConversationControlError>,
-    > {
+    ) -> impl FnMut() -> std::future::Ready<Result<ScopedConversationWait, ScopedConversationControlError>>
+    {
         move || {
             calls.fetch_add(1, Ordering::SeqCst);
             let last_sequence = sequence.load(Ordering::SeqCst);

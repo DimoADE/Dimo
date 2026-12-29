@@ -3,11 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::{
-    AgentError,
-    engine::NativeEngineDriver,
-    idle_compaction::CacheTier,
-};
+use crate::{AgentError, engine::NativeEngineDriver, idle_compaction::CacheTier};
 
 fn is_insufficient_balance_or_quota(lower: &str) -> bool {
     lower.contains("insufficient balance")
@@ -310,10 +306,7 @@ pub(crate) fn build_permission_details(
 pub(super) fn build_question_elicitation_payload(
     questions: &Value,
 ) -> (String, Value, Vec<(String, String)>, bool) {
-    if questions
-        .get("elicitationForm")
-        .and_then(Value::as_bool)
-        == Some(true)
+    if questions.get("elicitationForm").and_then(Value::as_bool) == Some(true)
         && let Some(schema) = questions.get("requestedSchema").filter(|v| v.is_object())
     {
         let message = questions

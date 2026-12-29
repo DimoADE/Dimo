@@ -773,7 +773,9 @@ export function SessionSettingsSummary({
           trigger={
             <DetailHoverRow
               label={t('sessionModeSelector.title')}
-              value={activeMode?.label ?? t('sessionModeSelector.fallbackLabel')}
+              value={
+                activeMode?.label ?? t('sessionModeSelector.fallbackLabel')
+              }
               highlightWarning={Boolean(
                 activeMode && isUnrestrictedMode(activeMode)
               )}

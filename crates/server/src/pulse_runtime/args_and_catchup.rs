@@ -139,7 +139,9 @@ pub(crate) fn unwrap_input(args: &Value) -> &Value {
     args.get("input").unwrap_or(args)
 }
 
-pub(super) fn decode_args<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, ApplicationError> {
+pub(super) fn decode_args<T: serde::de::DeserializeOwned>(
+    value: &Value,
+) -> Result<T, ApplicationError> {
     serde_json::from_value(value.clone())
         .map_err(|err| ApplicationError::bad_request(err.to_string()))
 }

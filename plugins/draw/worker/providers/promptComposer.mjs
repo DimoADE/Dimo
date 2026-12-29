@@ -138,6 +138,7 @@ export function buildEffectivePrompt({
   prompt = '',
   privateSkills = [],
   annotations = [],
+  conversationHistory = [],
   mode = 'generate',
   negativePrompt = '',
 } = {}) {
@@ -147,6 +148,11 @@ export function buildEffectivePrompt({
     : [];
   const validAnnotations = Array.isArray(annotations)
     ? annotations.filter((item) => item && typeof item === 'object')
+    : [];
+  const historyLines = Array.isArray(conversationHistory)
+    ? conversationHistory
+        .map((entry) => String(entry ?? '').trim())
+        .filter(Boolean)
     : [];
 
   const annotationLines = validAnnotations
@@ -166,9 +172,10 @@ export function buildEffectivePrompt({
 
   const hasSkillRules = resolvedSkills.some((s) => Boolean(s.rules));
   const hasAnnotations = annotationLines.length > 0;
+  const hasHistory = historyLines.length > 0;
 
-  // Fast path: no skills, no annotations -> zero boilerplate leaked.
-  if (!hasSkillRules && !hasAnnotations) {
+  // Fast path: first turn with no skills and no annotations -> zero boilerplate leaked.
+  if (!hasSkillRules && !hasAnnotations && !hasHistory) {
     const cleanPrompt = basePrompt || (mode === 'upscale' ? UPSCALE_FALLBACK_PROMPT : '');
     return {
       prompt: cleanPrompt,
@@ -183,8 +190,14 @@ export function buildEffectivePrompt({
 
   const sections = [];
 
+  if (hasHistory) {
+    sections.push(
+      `Previous Conversation Context (maintain subject, style, and reference consistency unless explicitly changed):\n${historyLines.join('\n')}`,
+    );
+  }
+
   if (basePrompt) {
-    sections.push(basePrompt);
+    sections.push(hasHistory ? `Current Request:\n${basePrompt}` : basePrompt);
   } else if (mode === 'upscale') {
     sections.push(UPSCALE_FALLBACK_PROMPT);
   }

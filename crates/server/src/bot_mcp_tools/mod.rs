@@ -35,6 +35,11 @@ use bots::{
 use chrono::Utc;
 use db::models::pulse::ensure_pulse_schema;
 use delegation::{TokenPermissions, mode_limit::OrchestrationModeLimit};
+/// Canonical Bot v2 MCP tool names, read-only tool list, and strict JSON schemas
+/// shared between Host (`server`) and `dimo-mcp`.
+pub use delegation_proto::{
+    BOT_V2_READ_ONLY_TOOLS, BOT_V2_TOOL_NAMES, bot_v2_tool_schemas, is_bot_v2_tool,
+};
 use serde_json::{Value, json};
 use tokio::sync::RwLock as AsyncRwLock;
 use utils::secret_scanner::SecretScanner;
@@ -42,11 +47,6 @@ use uuid::Uuid;
 
 /// `HostEventBus` channel name for Bot v2 push events (`BotHostEvent`).
 pub use crate::host::events::BOT_V2_HOST_EVENT;
-/// Canonical Bot v2 MCP tool names, read-only tool list, and strict JSON schemas
-/// shared between Host (`server`) and `dimo-mcp`.
-pub use delegation_proto::{
-    BOT_V2_READ_ONLY_TOOLS, BOT_V2_TOOL_NAMES, bot_v2_tool_schemas, is_bot_v2_tool,
-};
 
 /// Scope strings enforced by least-privilege `bot_coordinator_scopes()` and `bot_worker_scopes()`.
 pub const SCOPE_BOT_ITEM_READ: &str = "bot.item.read";
@@ -331,10 +331,7 @@ impl BotMcpToolsContext {
         self
     }
 
-    pub fn with_space_collaboration_handler(
-        mut self,
-        handler: SpaceCollaborationHandler,
-    ) -> Self {
+    pub fn with_space_collaboration_handler(mut self, handler: SpaceCollaborationHandler) -> Self {
         self.space_collaboration_handler = Some(handler);
         self
     }

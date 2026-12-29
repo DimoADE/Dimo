@@ -115,10 +115,7 @@ function createMockTransport(
   return { transport, call };
 }
 
-function renderWithProviders(
-  ui: React.ReactNode,
-  transport: BackendTransport
-) {
+function renderWithProviders(ui: React.ReactNode, transport: BackendTransport) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -308,7 +305,9 @@ describe('BotConnectorsTab', () => {
       within(dialog).getByText(/applies only to this bot/i)
     ).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('button', { name: /^connect$/i }));
+    await user.click(
+      within(dialog).getByRole('button', { name: /^connect$/i })
+    );
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
@@ -359,7 +358,9 @@ describe('BotConnectorsTab', () => {
     const dialog = await screen.findByRole('dialog');
     const tokenInput = within(dialog).getByPlaceholderText(/ghp_/i);
     await user.type(tokenInput, 'ghp_stdio_secret_value');
-    await user.click(within(dialog).getByRole('button', { name: /^connect$/i }));
+    await user.click(
+      within(dialog).getByRole('button', { name: /^connect$/i })
+    );
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
@@ -416,9 +417,7 @@ describe('BotConnectorsTab', () => {
     const panel = await screen.findByTestId('mcp-policy-panel-github-mcp');
 
     // 1. Toggle inheritableByWorkers -> true.
-    await user.click(
-      within(panel).getByLabelText(/allow workers to inherit/i)
-    );
+    await user.click(within(panel).getByLabelText(/allow workers to inherit/i));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.connector_binding_upsert', {
         ownerKind: 'bot',
@@ -847,9 +846,7 @@ describe('BotConnectorsTab', () => {
     });
 
     const qrDialog = await screen.findByTestId('bot-weixin-qr-dialog');
-    expect(
-      within(qrDialog).getByText('Link WeChat iLink')
-    ).toBeInTheDocument();
+    expect(within(qrDialog).getByText('Link WeChat iLink')).toBeInTheDocument();
     await waitFor(() => {
       expect(qrDialog.querySelector('img')).toHaveAttribute(
         'src',

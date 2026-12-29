@@ -73,11 +73,11 @@ pub(crate) use crate::host::events::BOT_V2_HOST_EVENT;
 use crate::{
     COLLABORATION_SPACE_CHANGED_EVENT,
     delegation_runtime::{
-        BotSessionIdentity, register_bot_coordinator_session_with_origin, with_bot_session_mcp_scope,
+        BotSessionIdentity, register_bot_coordinator_session_with_origin,
+        with_bot_session_mcp_scope,
     },
     domains::ServerApplicationDomains,
 };
-
 
 mod bot_group_dispatch;
 mod builtin_bot;
@@ -89,19 +89,17 @@ mod builtin_bot_dispatch_tests;
 
 #[allow(unused_imports)]
 use builtin_bot::*;
-#[allow(unused_imports)]
-use look_around::*;
-
 pub(crate) use builtin_bot::{
     GroupPulseV2Plan, compute_busy_pulse_rule_ids_with, dispatch_builtin_look_around_with,
     dispatch_builtin_memory_tidy_up_with, dispatch_usage_limit_resume_with,
     record_group_v2_pulse_broadcast_log, resolve_group_v2_pulse_plan,
 };
 #[allow(unused_imports)]
+use look_around::*;
+#[allow(unused_imports)]
 pub(crate) use look_around::{
     LookAroundDispatchOutcome, LookAroundInspector, LookAroundThresholds,
-    ServerLookAroundInspector, resolve_fallback_agent_id,
-    resolve_fallback_agent_id_with_default,
+    ServerLookAroundInspector, resolve_fallback_agent_id, resolve_fallback_agent_id_with_default,
 };
 
 impl ServerApplicationDomains {

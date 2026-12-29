@@ -675,7 +675,10 @@ mod tests {
 
     #[test]
     fn mcp_exposure_mode_defaults_to_auto_and_roundtrips_snake_case() {
-        assert_eq!(Config::default().mcp_exposure_mode, super::McpExposureMode::Auto);
+        assert_eq!(
+            Config::default().mcp_exposure_mode,
+            super::McpExposureMode::Auto
+        );
 
         let mut saved = serde_json::to_value(Config::default()).expect("serialize");
         saved

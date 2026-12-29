@@ -824,7 +824,8 @@ async fn tampered_ownership_manifest_path_traversal_is_rejected_and_never_delete
 }
 
 #[tokio::test]
-async fn delete_bundle_preserves_preexisting_branch_even_with_delete_branches_and_no_keep_unmerged() {
+async fn delete_bundle_preserves_preexisting_branch_even_with_delete_branches_and_no_keep_unmerged()
+{
     let (pool, git, temp) = (
         setup_test_pool().await,
         GitService::new(),

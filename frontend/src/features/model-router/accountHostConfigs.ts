@@ -343,7 +343,8 @@ function hasTerminalRelayLeaseFailure(
   if (!accountKey || !terminalRelayLeaseFailure) return false;
   const accountMatches =
     terminalRelayLeaseFailure.accountKey === accountKey ||
-    terminalRelayLeaseFailure.accountKey === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY ||
+    terminalRelayLeaseFailure.accountKey ===
+      ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY ||
     accountKey === ACTIVE_TOKEN_FALLBACK_ACCOUNT_KEY;
   if (!accountMatches) return false;
   return (
@@ -488,10 +489,7 @@ export async function syncCurrentHostRelayLease(options?: {
     }
   }
   const force = options?.force ?? true;
-  if (
-    !force &&
-    hasFreshIssuedRelayLease(resolvedAccountKey, identity.hostId)
-  ) {
+  if (!force && hasFreshIssuedRelayLease(resolvedAccountKey, identity.hostId)) {
     return true;
   }
   const cachedHost = storeState.hosts.find((item) =>

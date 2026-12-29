@@ -610,10 +610,12 @@ impl ConversationAgentEventRecorder {
                 }
                 continue;
             }
-            if matches!(mapped.event, ConversationEvent::AvailableCommandsUpdated { .. })
-                && self
-                    .is_duplicate_available_commands(mapped.conversation_id, &normalized_json)
-                    .await?
+            if matches!(
+                mapped.event,
+                ConversationEvent::AvailableCommandsUpdated { .. }
+            ) && self
+                .is_duplicate_available_commands(mapped.conversation_id, &normalized_json)
+                .await?
             {
                 tracing::debug!(
                     conversation_id = %mapped.conversation_id,
@@ -789,7 +791,6 @@ impl ConversationAgentEventRecorder {
         }
         Ok(batch)
     }
-
 }
 
 mod post_commit;

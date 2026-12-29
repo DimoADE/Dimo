@@ -6192,10 +6192,13 @@ var MIN_ZOOM = 0.1;
 var MAX_ZOOM = 2;
 var NODE_WIDTH = 316;
 var NODE_HEIGHT = 236;
-var GRID_COL_STEP = 356;
-var GRID_ROW_STEP = 266;
-var RIGHT_PAN_SLOP_PX = 3;
+var RIGHT_PAN_SLOP_PX = 2;
 var MARQUEE_SLOP_PX = 3;
+var DOT_BASE_GAP = 28;
+function wrapTileOffset(offset, period) {
+  const mod = (offset % period + period) % period;
+  return mod - period;
+}
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
@@ -6224,17 +6227,24 @@ function InfiniteCanvas({
   const [compareOpen, setCompareOpen] = useState10(false);
   const [compareSplit, setCompareSplit] = useState10(50);
   const [highlightId, setHighlightId] = useState10(null);
-  const [isPanning, setIsPanning] = useState10(false);
   const [spacePressed, setSpacePressed] = useState10(false);
   const [draggingNodeId, setDraggingNodeId] = useState10(null);
   const [marqueeRect, setMarqueeRect] = useState10(null);
   const canvasRef = useRef5(null);
+  const worldRef = useRef5(null);
+  const dotSvgRef = useRef5(null);
+  const dotPatternRef = useRef5(null);
+  const dotCircleRef = useRef5(null);
+  const zoomLabelRef = useRef5(null);
+  const dotPatternZoomRef = useRef5(Number.NaN);
   const viewportRef = useRef5(viewport);
   const nodesRef = useRef5(nodes);
   const selectedIdsRef = useRef5(selectedIds);
+  const batchActionRef = useRef5(onBatchAction);
   const spacePressedRef = useRef5(false);
   const suppressContextMenuRef = useRef5(false);
   const persistTimerRef = useRef5(null);
+  const wheelSyncTimerRef = useRef5(null);
   const pulseTimerRef = useRef5(null);
   const panStateRef = useRef5({
     active: false,
@@ -6245,6 +6255,10 @@ function InfiniteCanvas({
     startY: 0,
     origVx: 0,
     origVy: 0,
+    pendingX: 0,
+    pendingY: 0,
+    hasPending: false,
+    rafId: null,
     moved: false
   });
   const dragNodeRef = useRef5({
@@ -6265,21 +6279,70 @@ function InfiniteCanvas({
     baseSelected: /* @__PURE__ */ new Set(),
     moved: false
   });
-  viewportRef.current = viewport;
   nodesRef.current = nodes;
   selectedIdsRef.current = selectedIds;
+  batchActionRef.current = onBatchAction;
+  const applyViewportDom = useCallback5((nextVp) => {
+    viewportRef.current = nextVp;
+    const world = worldRef.current;
+    if (world) {
+      world.style.transform = `translate3d(${nextVp.x}px, ${nextVp.y}px, 0) scale(${nextVp.zoom})`;
+    }
+    const svg = dotSvgRef.current;
+    if (svg) {
+      const dotGap2 = Math.max(16, DOT_BASE_GAP * nextVp.zoom);
+      if (dotPatternZoomRef.current !== nextVp.zoom) {
+        dotPatternZoomRef.current = nextVp.zoom;
+        const pad = Math.ceil(dotGap2);
+        const radius = Math.max(0.65, Math.min(1.6, 0.9 * nextVp.zoom));
+        const halfGap = dotGap2 / 2;
+        const pattern = dotPatternRef.current;
+        if (pattern) {
+          pattern.setAttribute("width", String(dotGap2));
+          pattern.setAttribute("height", String(dotGap2));
+        }
+        const circle = dotCircleRef.current;
+        if (circle) {
+          circle.setAttribute("cx", String(halfGap));
+          circle.setAttribute("cy", String(halfGap));
+          circle.setAttribute("r", String(radius));
+        }
+        svg.style.width = `calc(100% + ${pad}px)`;
+        svg.style.height = `calc(100% + ${pad}px)`;
+      }
+      const modX = wrapTileOffset(nextVp.x, dotGap2);
+      const modY = wrapTileOffset(nextVp.y, dotGap2);
+      svg.style.transform = `translate3d(${modX}px, ${modY}px, 0)`;
+    }
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${Math.round(nextVp.zoom * 100)}%`;
+    }
+  }, []);
   useEffect7(() => {
+    dotPatternZoomRef.current = Number.NaN;
+    applyViewportDom(record.viewport);
     setViewport(record.viewport);
     setNodes(record.nodes);
     setFilter(record.canvasFilter ?? "all");
     setSelectedIds(/* @__PURE__ */ new Set());
     setBatchSelectMode(false);
     setCompareOpen(false);
-  }, [record.id]);
+  }, [record.id, applyViewportDom]);
   useEffect7(() => {
     if (!dragNodeRef.current.active) {
       setNodes(record.nodes);
     }
+    const validIds = new Set(record.nodes.map((n) => n.imageId));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = /* @__PURE__ */ new Set();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
   }, [record.nodes]);
   useEffect7(() => {
     setFilter(record.canvasFilter ?? "all");
@@ -6287,7 +6350,12 @@ function InfiniteCanvas({
   useEffect7(() => {
     return () => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      if (wheelSyncTimerRef.current) clearTimeout(wheelSyncTimerRef.current);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+      if (panStateRef.current.rafId !== null) {
+        window.cancelAnimationFrame(panStateRef.current.rafId);
+        panStateRef.current.rafId = null;
+      }
     };
   }, []);
   const schedulePersist = useCallback5(
@@ -6337,13 +6405,14 @@ function InfiniteCanvas({
         y: Math.round(rect.height / 2 - (target.y + h / 2) * z),
         zoom: z
       };
+      applyViewportDom(nextVp);
       setViewport(nextVp);
       schedulePersist({ viewport: nextVp });
       setHighlightId(imageId);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
       pulseTimerRef.current = setTimeout(() => setHighlightId(null), 1400);
     },
-    [schedulePersist]
+    [applyViewportDom, schedulePersist]
   );
   useEffect7(() => {
     if (!focusImageId) return;
@@ -6359,6 +6428,14 @@ function InfiniteCanvas({
       } else if (e.key === "Escape") {
         setSelectedIds(/* @__PURE__ */ new Set());
         setBatchSelectMode(false);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && !e.metaKey && !e.ctrlKey && !e.altKey && selectedIdsRef.current.size > 0) {
+        if (canvasRef.current?.querySelector(".dimo-draw-anno-overlay")) return;
+        if (document.querySelector(".dimo-draw-modal-backdrop")) return;
+        e.preventDefault();
+        const ids = Array.from(selectedIdsRef.current);
+        setSelectedIds(/* @__PURE__ */ new Set());
+        setBatchSelectMode(false);
+        batchActionRef.current("delete", ids);
       }
     };
     const onKeyUp = (e) => {
@@ -6389,6 +6466,7 @@ function InfiniteCanvas({
       if (target?.closest(".dimo-draw-anno-overlay, .dimo-draw-compare-float")) return;
       e.preventDefault();
       const current = viewportRef.current;
+      let nextVp;
       if (e.ctrlKey || e.metaKey) {
         const rect = el.getBoundingClientRect();
         const mx = e.clientX - rect.left;
@@ -6397,28 +6475,31 @@ function InfiniteCanvas({
         const pinchBoost = e.ctrlKey && mac ? 10 : 1;
         const wheelDelta = -e.deltaY * modeScale * pinchBoost;
         const nextZoom = clampZoom(current.zoom * Math.pow(2, wheelDelta));
-        const nextVp = {
+        nextVp = {
           x: Math.round(mx - (mx - current.x) / current.zoom * nextZoom),
           y: Math.round(my - (my - current.y) / current.zoom * nextZoom),
           zoom: nextZoom
         };
-        setViewport(nextVp);
-        schedulePersist({ viewport: nextVp });
       } else {
         const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
         const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
-        const nextVp = {
+        nextVp = {
           ...current,
           x: Math.round(current.x - dx),
           y: Math.round(current.y - dy)
         };
-        setViewport(nextVp);
-        schedulePersist({ viewport: nextVp });
       }
+      applyViewportDom(nextVp);
+      if (wheelSyncTimerRef.current) clearTimeout(wheelSyncTimerRef.current);
+      wheelSyncTimerRef.current = setTimeout(() => {
+        wheelSyncTimerRef.current = null;
+        setViewport(viewportRef.current);
+      }, 140);
+      schedulePersist({ viewport: nextVp });
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [schedulePersist]);
+  }, [applyViewportDom, schedulePersist]);
   const toggleSelect = (imageId) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -6428,30 +6509,108 @@ function InfiniteCanvas({
     });
   };
   useEffect7(() => {
-    const finishRightPan = (e) => {
+    const flushPendingPan = () => {
       const p = panStateRef.current;
-      if (!p.active || p.button !== 2) return;
-      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      if (!p.hasPending) return;
+      p.hasPending = false;
+      applyViewportDom({
+        ...viewportRef.current,
+        x: p.pendingX,
+        y: p.pendingY
+      });
+    };
+    const endPan = () => {
+      const p = panStateRef.current;
+      if (!p.active) return;
+      if (p.rafId !== null) {
+        window.cancelAnimationFrame(p.rafId);
+        p.rafId = null;
+      }
       const moved = p.moved;
+      const button = p.button;
+      const capturedPointerId = p.captured ? p.pointerId : null;
+      if (moved) {
+        flushPendingPan();
+      }
       p.active = false;
       p.captured = false;
       p.pointerId = null;
+      p.hasPending = false;
+      if (capturedPointerId !== null) {
+        try {
+          if (canvasRef.current?.hasPointerCapture?.(capturedPointerId)) {
+            canvasRef.current.releasePointerCapture(capturedPointerId);
+          }
+        } catch {
+        }
+      }
+      canvasRef.current?.removeAttribute("data-panning");
       if (moved) {
-        suppressContextMenuRef.current = true;
-        window.setTimeout(() => {
-          suppressContextMenuRef.current = false;
-        }, 120);
-        setIsPanning(false);
+        if (button === 2) {
+          suppressContextMenuRef.current = true;
+          window.setTimeout(() => {
+            suppressContextMenuRef.current = false;
+          }, 120);
+        }
+        setViewport(viewportRef.current);
         schedulePersist({ viewport: viewportRef.current });
       }
     };
-    window.addEventListener("pointerup", finishRightPan, true);
-    window.addEventListener("pointercancel", finishRightPan, true);
-    return () => {
-      window.removeEventListener("pointerup", finishRightPan, true);
-      window.removeEventListener("pointercancel", finishRightPan, true);
+    const onWindowPointerMove = (e) => {
+      const p = panStateRef.current;
+      if (!p.active) return;
+      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      if (p.button === 2 && (e.buttons & 2) === 0) {
+        endPan();
+        return;
+      }
+      const dx = e.clientX - p.startX;
+      const dy = e.clientY - p.startY;
+      if (!p.moved) {
+        if (Math.hypot(dx, dy) <= RIGHT_PAN_SLOP_PX) return;
+        p.moved = true;
+        canvasRef.current?.setAttribute("data-panning", "true");
+        if (!p.captured && p.pointerId !== null) {
+          p.captured = true;
+          try {
+            canvasRef.current?.setPointerCapture(p.pointerId);
+          } catch {
+            p.captured = false;
+          }
+        }
+        p.pendingX = Math.round(p.origVx + dx);
+        p.pendingY = Math.round(p.origVy + dy);
+        p.hasPending = true;
+        flushPendingPan();
+        return;
+      }
+      p.pendingX = Math.round(p.origVx + dx);
+      p.pendingY = Math.round(p.origVy + dy);
+      p.hasPending = true;
+      if (p.rafId === null) {
+        p.rafId = window.requestAnimationFrame(() => {
+          p.rafId = null;
+          flushPendingPan();
+        });
+      }
     };
-  }, [schedulePersist]);
+    const onWindowPointerUp = (e) => {
+      const p = panStateRef.current;
+      if (!p.active) return;
+      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      endPan();
+    };
+    window.addEventListener("pointermove", onWindowPointerMove, true);
+    window.addEventListener("pointerup", onWindowPointerUp, true);
+    window.addEventListener("pointercancel", onWindowPointerUp, true);
+    window.addEventListener("blur", endPan);
+    return () => {
+      window.removeEventListener("pointermove", onWindowPointerMove, true);
+      window.removeEventListener("pointerup", onWindowPointerUp, true);
+      window.removeEventListener("pointercancel", onWindowPointerUp, true);
+      window.removeEventListener("blur", endPan);
+    };
+  }, [applyViewportDom, schedulePersist]);
   const handlePointerDown = (e) => {
     const target = e.target;
     if (target?.closest(
@@ -6461,6 +6620,9 @@ function InfiniteCanvas({
     }
     if (e.button === 2 || e.button === 0 && spacePressedRef.current) {
       if (e.button === 0) e.preventDefault();
+      if (panStateRef.current.rafId !== null) {
+        window.cancelAnimationFrame(panStateRef.current.rafId);
+      }
       panStateRef.current = {
         active: true,
         button: e.button,
@@ -6470,19 +6632,25 @@ function InfiniteCanvas({
         startY: e.clientY,
         origVx: viewportRef.current.x,
         origVy: viewportRef.current.y,
+        pendingX: viewportRef.current.x,
+        pendingY: viewportRef.current.y,
+        hasPending: false,
+        rafId: null,
         moved: false
       };
       if (e.button === 0) {
-        setIsPanning(true);
+        canvasRef.current?.setAttribute("data-panning", "true");
         panStateRef.current.captured = true;
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
+          panStateRef.current.captured = false;
         }
       }
       return;
     }
     if (e.button !== 0) return;
+    canvasRef.current?.focus({ preventScroll: true });
     const nodeEl = target?.closest("[data-draw-node-id]");
     if (nodeEl) {
       const nodeId = nodeEl.dataset.drawNodeId || "";
@@ -6527,38 +6695,7 @@ function InfiniteCanvas({
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const handlePointerMove = (e) => {
-    if (panStateRef.current.active) {
-      const p = panStateRef.current;
-      if (p.button === 2 && (e.buttons & 2) === 0) {
-        p.active = false;
-        if (p.moved) {
-          setIsPanning(false);
-          schedulePersist({ viewport: viewportRef.current });
-        }
-        return;
-      }
-      const dx = e.clientX - p.startX;
-      const dy = e.clientY - p.startY;
-      if (!p.moved) {
-        if (Math.hypot(dx, dy) <= RIGHT_PAN_SLOP_PX) return;
-        p.moved = true;
-        setIsPanning(true);
-        if (!p.captured) {
-          p.captured = true;
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-          }
-        }
-      }
-      e.preventDefault();
-      setViewport((prev) => ({
-        ...prev,
-        x: Math.round(p.origVx + dx),
-        y: Math.round(p.origVy + dy)
-      }));
-      return;
-    }
+    if (panStateRef.current.active) return;
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       const z = viewportRef.current.zoom;
@@ -6610,23 +6747,6 @@ function InfiniteCanvas({
     }
   };
   const handlePointerUp = (e) => {
-    if (panStateRef.current.active) {
-      const p = panStateRef.current;
-      const moved = p.moved;
-      p.active = false;
-      p.captured = false;
-      p.pointerId = null;
-      if (moved) {
-        if (p.button === 2) {
-          suppressContextMenuRef.current = true;
-          window.setTimeout(() => {
-            suppressContextMenuRef.current = false;
-          }, 120);
-        }
-        setIsPanning(false);
-        schedulePersist({ viewport: viewportRef.current });
-      }
-    }
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       dragNodeRef.current.active = false;
@@ -6652,6 +6772,11 @@ function InfiniteCanvas({
     e.preventDefault();
     if (suppressContextMenuRef.current) {
       e.stopPropagation();
+      return;
+    }
+    if (selectedIdsRef.current.size > 0) {
+      const selected = Array.from(selectedIdsRef.current);
+      onOpenContextMenu(e, selected[0], { source: "canvas", selectedIds: selected });
     }
   };
   const zoomBy = (delta) => {
@@ -6660,6 +6785,7 @@ function InfiniteCanvas({
     const nextZoom = clampZoom(current.zoom + delta);
     if (!el) {
       const nextVp2 = { ...current, zoom: nextZoom };
+      applyViewportDom(nextVp2);
       setViewport(nextVp2);
       schedulePersist({ viewport: nextVp2 });
       return;
@@ -6672,11 +6798,13 @@ function InfiniteCanvas({
       y: Math.round(cy - (cy - current.y) / current.zoom * nextZoom),
       zoom: nextZoom
     };
+    applyViewportDom(nextVp);
     setViewport(nextVp);
     schedulePersist({ viewport: nextVp });
   };
   const resetZoom = () => {
     const nextVp = { ...viewportRef.current, zoom: 1 };
+    applyViewportDom(nextVp);
     setViewport(nextVp);
     schedulePersist({ viewport: nextVp });
   };
@@ -6699,17 +6827,36 @@ function InfiniteCanvas({
         y: Math.round((rect.height - bh * zoom) / 2 - minY * zoom),
         zoom
       };
+      applyViewportDom(nextVp);
       setViewport(nextVp);
       schedulePersist({ viewport: nextVp });
     },
-    [visibleNodes, schedulePersist]
+    [applyViewportDom, visibleNodes, schedulePersist]
   );
   const autoArrange = () => {
-    const arranged = nodesRef.current.map((n, idx) => ({
-      ...n,
-      x: idx % 2 * GRID_COL_STEP,
-      y: Math.floor(idx / 2) * GRID_ROW_STEP
-    }));
+    const gapX = 20;
+    const gapY = 24;
+    const maxCols = 4;
+    let cursorX = 64;
+    let cursorY = 64;
+    let rowMaxH = 0;
+    let col = 0;
+    const arranged = nodesRef.current.map((n) => {
+      const item = galleryById[n.imageId];
+      const w = n.width || NODE_WIDTH;
+      const h = item && item.width > 0 && item.height > 0 ? Math.round(w * (item.height / item.width)) : n.height || NODE_HEIGHT;
+      if (col >= maxCols) {
+        col = 0;
+        cursorX = 64;
+        cursorY += rowMaxH + gapY;
+        rowMaxH = 0;
+      }
+      const nextNode = { ...n, x: Math.round(cursorX), y: Math.round(cursorY) };
+      cursorX += w + gapX;
+      rowMaxH = Math.max(rowMaxH, h);
+      col += 1;
+      return nextNode;
+    });
     setNodes(arranged);
     schedulePersist({ nodes: arranged }, true);
     fitView(arranged);
@@ -6722,17 +6869,20 @@ function InfiniteCanvas({
     setSelectedIds(/* @__PURE__ */ new Set());
     setBatchSelectMode(false);
   };
-  const dotGap = Math.max(16, 28 * viewport.zoom);
-  const dotRadius = Math.max(0.65, Math.min(1.6, 0.9 * viewport.zoom));
-  const dotOffsetX = (viewport.x % dotGap + dotGap) % dotGap;
-  const dotOffsetY = (viewport.y % dotGap + dotGap) % dotGap;
+  const liveVp = viewportRef.current;
+  const dotGap = Math.max(16, DOT_BASE_GAP * liveVp.zoom);
+  const dotPad = Math.ceil(dotGap);
+  const dotRadius = Math.max(0.65, Math.min(1.6, 0.9 * liveVp.zoom));
+  const dotModX = wrapTileOffset(liveVp.x, dotGap);
+  const dotModY = wrapTileOffset(liveVp.y, dotGap);
   const selectedList = Array.from(selectedIds);
   const showBatchDock = selectedList.length > 0;
   return /* @__PURE__ */ jsxs10(
     "section",
     {
       ref: canvasRef,
-      className: `dimo-draw-canvas ${isPanning ? "panning" : ""} ${spacePressed ? "space-pan" : ""} ${batchSelectMode ? "batch-mode" : ""}`,
+      tabIndex: -1,
+      className: `dimo-draw-canvas ${spacePressed ? "space-pan" : ""} ${batchSelectMode ? "batch-mode" : ""}`,
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
@@ -6740,52 +6890,34 @@ function InfiniteCanvas({
       onContextMenu: handleCanvasContextMenu,
       "aria-label": "\u65E0\u9650\u753B\u5E03",
       children: [
-        /* @__PURE__ */ jsxs10("svg", { className: "dimo-draw-canvas-dots", "aria-hidden": "true", children: [
-          /* @__PURE__ */ jsx10("defs", { children: /* @__PURE__ */ jsx10(
-            "pattern",
-            {
-              id: "dimo-draw-dot-pattern",
-              x: dotOffsetX,
-              y: dotOffsetY,
-              width: dotGap,
-              height: dotGap,
-              patternUnits: "userSpaceOnUse",
-              children: /* @__PURE__ */ jsx10("circle", { cx: dotGap / 2, cy: dotGap / 2, r: dotRadius })
-            }
-          ) }),
-          /* @__PURE__ */ jsx10("rect", { width: "100%", height: "100%", fill: "url(#dimo-draw-dot-pattern)" })
-        ] }),
-        /* @__PURE__ */ jsx10("div", { className: "dimo-draw-hud-tl", children: /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-hud-pill", children: [
-          /* @__PURE__ */ jsxs10(
-            "span",
-            {
-              className: "dimo-draw-tnum",
-              style: { fontWeight: 600, color: "var(--draw-text-strong)" },
-              children: [
-                visibleNodes.length,
-                " \u5F20"
-              ]
-            }
-          ),
-          /* @__PURE__ */ jsx10(
-            "button",
-            {
-              type: "button",
-              className: `dimo-draw-hud-filter ${filter === "all" ? "active" : ""}`,
-              onClick: () => handleFilterChange("all"),
-              children: "\u5168\u90E8"
-            }
-          ),
-          /* @__PURE__ */ jsx10(
-            "button",
-            {
-              type: "button",
-              className: `dimo-draw-hud-filter ${filter === "starred" ? "active" : ""}`,
-              onClick: () => handleFilterChange("starred"),
-              children: "\u5DF2\u6536\u85CF"
-            }
-          )
-        ] }) }),
+        /* @__PURE__ */ jsx10("div", { className: "dimo-draw-canvas-dots-wrap", "aria-hidden": "true", children: /* @__PURE__ */ jsxs10(
+          "svg",
+          {
+            ref: dotSvgRef,
+            className: "dimo-draw-canvas-dots",
+            style: {
+              width: `calc(100% + ${dotPad}px)`,
+              height: `calc(100% + ${dotPad}px)`,
+              transform: `translate3d(${dotModX}px, ${dotModY}px, 0)`
+            },
+            children: [
+              /* @__PURE__ */ jsx10("defs", { children: /* @__PURE__ */ jsx10(
+                "pattern",
+                {
+                  ref: dotPatternRef,
+                  id: "dimo-draw-dot-pattern",
+                  x: "0",
+                  y: "0",
+                  width: dotGap,
+                  height: dotGap,
+                  patternUnits: "userSpaceOnUse",
+                  children: /* @__PURE__ */ jsx10("circle", { ref: dotCircleRef, cx: dotGap / 2, cy: dotGap / 2, r: dotRadius })
+                }
+              ) }),
+              /* @__PURE__ */ jsx10("rect", { width: "100%", height: "100%", fill: "url(#dimo-draw-dot-pattern)" })
+            ]
+          }
+        ) }),
         visibleNodes.length === 0 ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-canvas-empty", children: [
           /* @__PURE__ */ jsx10("div", { style: { fontWeight: 500, color: "var(--draw-text-strong)" }, children: filter === "starred" ? "\u6682\u65E0\u5DF2\u6536\u85CF\u56FE\u7247" : "\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA" }),
           /* @__PURE__ */ jsx10("div", { children: filter === "starred" ? "\u53EF\u5207\u6362\u56DE\u300C\u5168\u90E8\u300D\u67E5\u770B\u672C\u8BB0\u5F55\u6240\u6709\u751F\u6210\u4EA7\u7269" : "\u5728\u53F3\u4FA7\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u751F\u6210\u7684\u56FE\u7247\u5C06\u5E73\u94FA\u4E8E\u6B64\uFF1B\u53F3\u952E\u62D6\u52A8\u753B\u5E03\u3001\u5DE6\u952E\u6846\u9009\u3001Ctrl+\u6EDA\u8F6E\u7F29\u653E" })
@@ -6793,9 +6925,10 @@ function InfiniteCanvas({
         /* @__PURE__ */ jsx10(
           "div",
           {
+            ref: worldRef,
             className: "dimo-draw-canvas-world",
             style: {
-              transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`
+              transform: `translate3d(${liveVp.x}px, ${liveVp.y}px, 0) scale(${liveVp.zoom})`
             },
             children: visibleNodes.map((node) => {
               const item = galleryById[node.imageId];
@@ -6823,7 +6956,8 @@ function InfiniteCanvas({
                     e.preventDefault();
                     e.stopPropagation();
                     if (suppressContextMenuRef.current) return;
-                    onOpenContextMenu(e, item.id);
+                    const targetIds = selectedIdsRef.current.has(item.id) && selectedIdsRef.current.size > 1 ? Array.from(selectedIdsRef.current) : [item.id];
+                    onOpenContextMenu(e, item.id, { source: "canvas", selectedIds: targetIds });
                   },
                   children: /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-node-media", children: [
                     imgUrl ? /* @__PURE__ */ jsx10("img", { src: imgUrl, alt: item.title, draggable: false }) : null,
@@ -6971,12 +7105,13 @@ function InfiniteCanvas({
           /* @__PURE__ */ jsxs10(
             "button",
             {
+              ref: zoomLabelRef,
               type: "button",
               className: "dimo-draw-dock-btn dimo-draw-tnum",
               title: "\u91CD\u7F6E\u4E3A 100%",
               onClick: resetZoom,
               children: [
-                Math.round(viewport.zoom * 100),
+                Math.round(liveVp.zoom * 100),
                 "%"
               ]
             }
@@ -7020,6 +7155,18 @@ function InfiniteCanvas({
             }
           ),
           /* @__PURE__ */ jsx10("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsx10(
+            "button",
+            {
+              type: "button",
+              className: `dimo-draw-dock-btn dimo-draw-dock-icon ${filter === "starred" ? "active" : ""}`,
+              title: filter === "starred" ? "\u5F53\u524D\u4EC5\u663E\u793A\u5DF2\u6536\u85CF\uFF08\u70B9\u51FB\u663E\u793A\u5168\u90E8\uFF09" : "\u4EC5\u663E\u793A\u5DF2\u6536\u85CF",
+              "aria-label": filter === "starred" ? "\u5207\u6362\u4E3A\u663E\u793A\u5168\u90E8\u56FE\u7247" : "\u5207\u6362\u4E3A\u4EC5\u663E\u793A\u5DF2\u6536\u85CF\u56FE\u7247",
+              "aria-pressed": filter === "starred",
+              onClick: () => handleFilterChange(filter === "starred" ? "all" : "starred"),
+              children: /* @__PURE__ */ jsx10(StarIcon, { size: 14, filled: filter === "starred" })
+            }
+          ),
           /* @__PURE__ */ jsxs10(
             "button",
             {
@@ -7074,7 +7221,7 @@ function InfiniteCanvas({
                 onBatchAction("batch-edit", selectedList);
                 handleClearSelection();
               },
-              children: "\u88C5\u5165\u9644\u4EF6 Drawer \u6539\u56FE"
+              children: "\u6539\u56FE"
             }
           ),
           /* @__PURE__ */ jsx10(
@@ -7099,6 +7246,23 @@ function InfiniteCanvas({
                 handleClearSelection();
               },
               children: "\u5BFC\u51FA\u5230\u5DE5\u4F5C\u533A"
+            }
+          ),
+          /* @__PURE__ */ jsx10("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs10(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-dock-btn dimo-draw-dock-btn-danger",
+              title: "\u4ECE\u753B\u5E03\u5220\u9664\u6240\u9009\u56FE\u7247 (Delete / Backspace)",
+              onClick: () => {
+                onBatchAction("delete", selectedList);
+                handleClearSelection();
+              },
+              children: [
+                /* @__PURE__ */ jsx10(TrashIcon, { size: 13 }),
+                "\u5220\u9664"
+              ]
             }
           ),
           /* @__PURE__ */ jsx10(
@@ -7468,7 +7632,7 @@ function StudioView({
             ] })
           ] }),
           /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-chat-stream", ref: streamRef, children: [
-            record.messages.length === 0 ? /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-chat-empty", children: [
+            record.messages.length === 0 && !generatingInfo ? /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-chat-empty", children: [
               "\u65B0\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA\u3002\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u6216\u5728\u4E0B\u65B9\u914D\u7F6E\u53C2\u6570\u4E0E\u63D2\u5165",
               " ",
               /* @__PURE__ */ jsxs11("span", { className: "dimo-draw-skill-token", children: [
@@ -7486,17 +7650,14 @@ function StudioView({
                 return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-user-turn", children: [
                   msg.attachments && msg.attachments.length > 0 ? /* @__PURE__ */ jsx11("div", { className: "dimo-draw-sent-attachments", children: msg.attachments.map((att, idx) => {
                     const src = att.previewUrl || (att.annotatedPreviewBlobId ? resolveImageUrl(att.annotatedPreviewBlobId) : "") || (att.imageId && galleryById[att.imageId] ? resolveImageUrl(galleryById[att.imageId]) : "") || resolveImageUrl(att.blobId);
-                    return /* @__PURE__ */ jsxs11(
+                    return /* @__PURE__ */ jsx11(
                       "button",
                       {
                         type: "button",
                         className: "dimo-draw-sent-thumb",
                         title: att.label,
                         onClick: () => panToImage(att.imageId),
-                        children: [
-                          src ? /* @__PURE__ */ jsx11("img", { src, alt: att.label }) : null,
-                          /* @__PURE__ */ jsx11("span", { className: "dimo-draw-sent-label", children: att.label })
-                        ]
+                        children: src ? /* @__PURE__ */ jsx11("img", { src, alt: att.label }) : null
                       },
                       `${msg.id}_att_${idx}`
                     );
@@ -8320,6 +8481,51 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
   const toastTimerRef = useRef7(null);
   const saveTimerRef = useRef7(null);
   const pendingSnapshotRef = useRef7(null);
+  const optimisticMessagesRef = useRef7(/* @__PURE__ */ new Map());
+  const preserveLocalInFlight = useCallback6((serverRec) => {
+    let next = serverRec;
+    const pending = pendingSnapshotRef.current;
+    if (pending && pending.recordId === serverRec.id) {
+      next = {
+        ...next,
+        ...pending.patch,
+        params: pending.patch.params ? { ...next.params, ...pending.patch.params } : next.params,
+        viewport: pending.patch.viewport ? { ...next.viewport, ...pending.patch.viewport } : next.viewport
+      };
+    }
+    const inFlight = optimisticMessagesRef.current.get(serverRec.id);
+    if (inFlight && inFlight.length > 0) {
+      const existingIds = new Set(next.messages.map((m) => m.id));
+      const missing = inFlight.filter((m) => !existingIds.has(m.id));
+      if (missing.length > 0) {
+        next = { ...next, messages: [...next.messages, ...missing] };
+      }
+    }
+    return next;
+  }, []);
+  const mergeServerRecords = useCallback6(
+    (serverList) => {
+      setRecords((prev) => {
+        const merged = serverList.map((rec) => preserveLocalInFlight(rec));
+        const localEmptyMsgs = optimisticMessagesRef.current.get("rec_local_empty");
+        if (localEmptyMsgs && localEmptyMsgs.length > 0 && !merged.some((r) => r.id === "rec_local_empty")) {
+          const prevLocal = prev.find((r) => r.id === "rec_local_empty") ?? makeFallbackRecord();
+          merged.unshift(preserveLocalInFlight(prevLocal));
+        }
+        return merged;
+      });
+    },
+    [preserveLocalInFlight]
+  );
+  const mergeSingleServerRecord = useCallback6(
+    (serverRec) => {
+      const next = preserveLocalInFlight(serverRec);
+      setRecords(
+        (prev) => prev.some((r) => r.id === next.id) ? prev.map((r) => r.id === next.id ? next : r) : [next, ...prev]
+      );
+    },
+    [preserveLocalInFlight]
+  );
   const showToast = useCallback6((text, kind = "info") => {
     setToast({ text, kind });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -8359,7 +8565,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       const data = await invokeWorker("draw.bootstrap", {}) ?? {};
       if (data.config) setConfig(normalizeDrawConfig(data.config));
       const recs = Array.isArray(data.records) ? data.records : [];
-      setRecords(recs);
+      mergeServerRecords(recs);
       setActiveRecordId((prev) => prev && recs.some((r) => r.id === prev) ? prev : recs[0]?.id ?? null);
       const rawGallery = data.gallery;
       const flatGallery = Array.isArray(rawGallery) ? rawGallery : [
@@ -8380,7 +8586,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     } finally {
       setLoading(false);
     }
-  }, [invokeWorker, showToast]);
+  }, [invokeWorker, mergeServerRecords, showToast]);
   useEffect10(() => {
     void loadBootstrap();
     return () => {
@@ -8404,7 +8610,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
   useEffect10(() => {
     if (activeTab === "records") {
       void invokeWorker("draw.records.list", {}).then((res) => {
-        if (Array.isArray(res?.records)) setRecords(res.records);
+        if (Array.isArray(res?.records)) mergeServerRecords(res.records);
       }).catch(() => {
       });
     } else if (activeTab === "gallery") {
@@ -8413,7 +8619,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       }).catch(() => {
       });
     }
-  }, [activeTab, invokeWorker, mergeGalleryItems]);
+  }, [activeTab, invokeWorker, mergeGalleryItems, mergeServerRecords]);
   const flushPendingSnapshot = useCallback6(async () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -8462,9 +8668,13 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     [imageMap, blobUrls]
   );
   const upsertRecord = useCallback6((rec) => {
-    setRecords((prev) => prev.some((r) => r.id === rec.id) ? prev.map((r) => r.id === rec.id ? rec : r) : [rec, ...prev]);
-    setActiveRecordId(rec.id);
-  }, []);
+    const next = preserveLocalInFlight(rec);
+    setRecords((prev) => {
+      const cleaned = prev.filter((r) => r.id !== "rec_local_empty" || r.id === next.id);
+      return cleaned.some((r) => r.id === next.id) ? cleaned.map((r) => r.id === next.id ? next : r) : [next, ...cleaned];
+    });
+    setActiveRecordId(next.id);
+  }, [preserveLocalInFlight]);
   const handleCreateRecord = useCallback6(
     async (overrides) => {
       await flushPendingSnapshot();
@@ -8507,7 +8717,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     };
     const onFocus = () => {
       void invokeWorker("draw.records.list", {}).then((res) => {
-        if (Array.isArray(res?.records)) setRecords(res.records);
+        if (Array.isArray(res?.records)) mergeServerRecords(res.records);
       }).catch(() => {
       });
     };
@@ -8519,7 +8729,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       window.removeEventListener("dimo-draw:config-updated", onConfigUpdated);
       window.removeEventListener("focus", onFocus);
     };
-  }, [handleCreateRecord, invokeWorker]);
+  }, [handleCreateRecord, invokeWorker, mergeServerRecords]);
   const handleOpenRecord = useCallback6(
     async (recordId, focusId) => {
       await flushPendingSnapshot();
@@ -8532,12 +8742,12 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       }
       try {
         const res = await invokeWorker("draw.records.get", { recordId });
-        if (res?.record) setRecords((prev) => prev.map((r) => r.id === res.record.id ? res.record : r));
+        if (res?.record) mergeSingleServerRecord(res.record);
         if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
       } catch {
       }
     },
-    [flushPendingSnapshot, invokeWorker, mergeGalleryItems]
+    [flushPendingSnapshot, invokeWorker, mergeGalleryItems, mergeSingleServerRecord]
   );
   const handleRenameRecord = useCallback6(
     async (recordId, title) => {
@@ -8546,12 +8756,12 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       setRecords((prev) => prev.map((r) => r.id === recordId ? { ...r, title: clean } : r));
       try {
         const res = await invokeWorker("draw.records.rename", { recordId, title: clean });
-        if (res?.record) setRecords((prev) => prev.map((r) => r.id === recordId ? res.record : r));
+        if (res?.record) mergeSingleServerRecord(res.record);
       } catch (err) {
         showToast(`\u91CD\u547D\u540D\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [invokeWorker, showToast]
+    [invokeWorker, mergeSingleServerRecord, showToast]
   );
   const handleDeleteRecord = useCallback6(
     async (recordId) => {
@@ -8738,14 +8948,26 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
         } : {}
       };
       const statusLabel = validBatch.length > 0 ? `\u6279\u91CF\u751F\u6210\u4E2D\uFF08${validBatch.length} \u9879\uFF09\u2026` : mode === "inpaint" ? "\u5C40\u90E8\u91CD\u7ED8\u4E2D\u2026" : mode === "edit" ? "\u6539\u56FE\u751F\u6210\u4E2D\u2026" : "\u6B63\u5728\u751F\u6210\u56FE\u50CF\u2026";
+      const clearOptimistic = () => {
+        const existing = optimisticMessagesRef.current.get(targetRecordId);
+        if (!existing) return;
+        const remaining = existing.filter((m) => m.id !== optimisticUserMsgId);
+        if (remaining.length > 0) optimisticMessagesRef.current.set(targetRecordId, remaining);
+        else optimisticMessagesRef.current.delete(targetRecordId);
+      };
+      const currentInFlight = optimisticMessagesRef.current.get(targetRecordId) ?? [];
+      optimisticMessagesRef.current.set(targetRecordId, [...currentInFlight, optimisticUserMsg]);
       setComposerText("");
       setDraftSkillIds([]);
       setPendingAttachments([]);
-      setRecords(
-        (prev) => prev.map(
-          (r) => r.id !== targetRecordId ? r : { ...r, messages: [...r.messages, optimisticUserMsg] }
-        )
-      );
+      setRecords((prev) => {
+        if (prev.some((r) => r.id === targetRecordId)) {
+          return prev.map(
+            (r) => r.id !== targetRecordId ? r : { ...r, messages: [...r.messages, optimisticUserMsg] }
+          );
+        }
+        return [{ ...activeRecord, messages: [...activeRecord.messages, optimisticUserMsg] }, ...prev];
+      });
       setBusy(true);
       setGeneratingInfo({ recordId: targetRecordId, startedAt: Date.now(), label: statusLabel });
       try {
@@ -8756,6 +8978,7 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
             params: activeRecord.params,
             mode: snapshotAttachments.length > 0 ? "edit" : "generate"
           });
+          clearOptimistic();
           if (res2?.record) upsertRecord(res2.record);
           if (res2?.imageMap) mergeGalleryItems(Object.values(res2.imageMap));
           if (res2?.newImages?.length) {
@@ -8778,6 +9001,7 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
           annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl,
           parentImageId: annoAtt?.imageId ?? snapshotAttachments[0]?.imageId
         });
+        clearOptimistic();
         if (res?.record) upsertRecord(res.record);
         if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
         if (res?.newImages?.length) {
@@ -8786,11 +9010,12 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
           setFocusTrigger((n) => n + 1);
         }
       } catch (err) {
+        clearOptimistic();
         const msg = err instanceof Error ? err.message : String(err);
         setRecords(
           (prev) => prev.map(
             (r) => r.id !== targetRecordId ? r : { ...r, messages: r.messages.filter((m) => m.id !== optimisticUserMsgId) }
-          )
+          ).filter((r) => !(r.id === "rec_local_empty" && r.messages.length === 0))
         );
         setComposerText((curr) => curr ? curr : trimmed);
         setPendingAttachments((curr) => curr.length > 0 ? curr : snapshotAttachments);
@@ -8798,11 +9023,12 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
         showToast(msg, "error");
         if (msg.includes("\u7ED8\u56FE\u5DE5\u574A") || msg.includes("\u6A21\u578B API") || msg.includes("\u670D\u52A1\u5546")) setActiveTab("settings");
       } finally {
+        clearOptimistic();
         setBusy(false);
         setGeneratingInfo(null);
       }
     },
-    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
+    [activeRecord, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
   );
   const handleSendAnnotations = useCallback6(
     (payload) => {
@@ -8829,6 +9055,19 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
   const handleBatchCanvasAction = useCallback6(
     async (action, imageIds) => {
       if (imageIds.length === 0) return;
+      if (action === "delete") {
+        const removeSet = new Set(imageIds);
+        const nextNodes = activeRecord.nodes.filter((n) => !removeSet.has(n.imageId));
+        const removedCount = activeRecord.nodes.length - nextNodes.length;
+        if (removedCount <= 0) return;
+        if (annotatingImageId && removeSet.has(annotatingImageId)) {
+          setAnnotatingImageId(null);
+        }
+        handleSnapshotChange({ nodes: nextNodes });
+        await flushPendingSnapshot();
+        showToast(removedCount === 1 ? "\u5DF2\u4ECE\u753B\u5E03\u5220\u9664\u8BE5\u56FE\u7247" : `\u5DF2\u4ECE\u753B\u5E03\u5220\u9664 ${removedCount} \u5F20\u56FE\u7247`);
+        return;
+      }
       if (action === "export") {
         await handleExportImages(imageIds);
         return;
@@ -8872,7 +9111,7 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
         setBusy(false);
       }
     },
-    [activeRecord.id, activeRecord.params, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, handleExportImages, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
+    [activeRecord.id, activeRecord.nodes, activeRecord.params, annotatingImageId, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, flushPendingSnapshot, handleExportImages, handleSnapshotChange, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
   );
   const handleReferenceAsset = useCallback6(
     (item) => {
@@ -8890,18 +9129,32 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
     },
     [resolveImageUrl, showToast]
   );
-  const handleOpenContextMenu = useCallback6((e, imageId) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 280));
-    setContextMenu({ x, y, imageId });
-  }, []);
+  const handleOpenContextMenu = useCallback6(
+    (e, imageId, opts) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
+      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 320));
+      setContextMenu({
+        x,
+        y,
+        imageId,
+        source: opts?.source,
+        selectedIds: opts?.selectedIds
+      });
+    },
+    []
+  );
   const handleCtxAction = async (kind) => {
     if (!contextMenu) return;
-    const { imageId } = contextMenu;
+    const { imageId, selectedIds: ctxSelectedIds } = contextMenu;
     const item = imageMap[imageId];
     setContextMenu(null);
+    if (kind === "delete-canvas") {
+      const targetIds = ctxSelectedIds && ctxSelectedIds.length > 0 ? ctxSelectedIds : [imageId];
+      await handleBatchCanvasAction("delete", targetIds);
+      return;
+    }
     if (!item) return;
     if (kind === "copy") {
       const src = resolveImageUrl(item);
@@ -9206,7 +9459,26 @@ ${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")
             /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("export"), className: "dimo-draw-ctx-item", children: [
               /* @__PURE__ */ jsx13(ExternalIcon, { size: 13 }),
               "\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55"
-            ] })
+            ] }),
+            contextMenu.source === "canvas" ? (() => {
+              const delCount = contextMenu.selectedIds && contextMenu.selectedIds.length > 1 ? contextMenu.selectedIds.length : 1;
+              return /* @__PURE__ */ jsxs13(Fragment6, { children: [
+                /* @__PURE__ */ jsx13("div", { className: "dimo-draw-ctx-sep" }),
+                /* @__PURE__ */ jsxs13(
+                  "button",
+                  {
+                    type: "button",
+                    role: "menuitem",
+                    onClick: () => void handleCtxAction("delete-canvas"),
+                    className: "dimo-draw-ctx-item dimo-draw-ctx-item-danger",
+                    children: [
+                      /* @__PURE__ */ jsx13(TrashIcon, { size: 13 }),
+                      delCount > 1 ? `\u4ECE\u753B\u5E03\u5220\u9664 (${delCount} \u5F20)` : "\u4ECE\u753B\u5E03\u5220\u9664"
+                    ]
+                  }
+                )
+              ] });
+            })() : null
           ]
         }
       );
@@ -9794,7 +10066,7 @@ var DRAW_PLUGIN_CSS = `
   cursor: col-resize;
 }
 .dimo-draw-root .dimo-draw-resizer {
-  width: 12px;
+  width: 9px;
   flex-shrink: 0;
   cursor: col-resize;
   display: flex;
@@ -9806,7 +10078,7 @@ var DRAW_PLUGIN_CSS = `
   touch-action: none;
 }
 .dimo-draw-root .dimo-draw-resizer-grip {
-  width: 3px;
+  width: 1px;
   height: calc(100% - 24px);
   border-radius: 9999px;
   background: var(--draw-border-strong);
@@ -9814,10 +10086,11 @@ var DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-resizer:hover .dimo-draw-resizer-grip {
   background: var(--draw-text-subtle);
+  width: 2px;
 }
 .dimo-draw-root .dimo-draw-resizer.active .dimo-draw-resizer-grip {
   background: var(--draw-ink-primary);
-  width: 4px;
+  width: 2px;
 }
 .dimo-draw-root .dimo-draw-chat {
   width: 400px; min-width: 320px; max-width: 680px; flex-shrink: 0;
@@ -9896,17 +10169,12 @@ var DRAW_PLUGIN_CSS = `
 .dimo-draw-root .dimo-draw-user-turn { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: 100%; }
 .dimo-draw-root .dimo-draw-sent-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 92%; }
 .dimo-draw-root .dimo-draw-sent-thumb {
-  position: relative; width: 72px; height: 48px; border-radius: 9px; overflow: hidden; padding: 0;
-  border: 1px solid var(--draw-border-subtle); background: var(--draw-surface-frame);
-  cursor: pointer; transition: opacity 140ms ease-out;
+  position: relative; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; padding: 0;
+  border: 1px solid var(--draw-border-subtle); background: var(--draw-surface-raised);
+  cursor: pointer; transition: opacity 140ms ease-out, border-color 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-sent-thumb:hover { opacity: 0.88; }
+.dimo-draw-root .dimo-draw-sent-thumb:hover { opacity: 0.92; border-color: var(--draw-border-strong); }
 .dimo-draw-root .dimo-draw-sent-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.dimo-draw-root .dimo-draw-sent-label {
-  position: absolute; inset: auto 3px 3px 3px; background: rgba(18, 18, 18, 0.76);
-  color: #ffffff; font-size: 9px; padding: 1px 4px; border-radius: 4px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
-}
 .dimo-draw-root .dimo-draw-msg-bubble {
   max-width: 92%; background: var(--draw-surface-bubble); border-radius: 16px 16px 5px 16px;
   padding: 9px 12px; font-size: 13px; color: var(--draw-text-strong);
@@ -10369,7 +10637,9 @@ var DRAW_PLUGIN_CSS = `
   border: none;
 }
 .dimo-draw-root .dimo-draw-canvas.space-pan { cursor: grab; }
+.dimo-draw-root .dimo-draw-canvas[data-panning="true"],
 .dimo-draw-root .dimo-draw-canvas.panning { cursor: grabbing; }
+.dimo-draw-root .dimo-draw-canvas[data-panning="true"] .dimo-draw-canvas-world { pointer-events: none; }
 .dimo-draw-root .dimo-draw-marquee {
   position: absolute;
   pointer-events: none;
@@ -10378,9 +10648,16 @@ var DRAW_PLUGIN_CSS = `
   border: 1px solid hsl(var(--primary, 0 0% 10.6%) / 0.45);
   border-radius: 4px;
 }
+.dimo-draw-root .dimo-draw-canvas-dots-wrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
 .dimo-draw-root .dimo-draw-canvas-dots {
-  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
-  display: block;
+  position: absolute; top: 0; left: 0; pointer-events: none;
+  display: block; transform-origin: 0 0; will-change: transform;
 }
 .dimo-draw-root .dimo-draw-canvas-dots circle {
   fill: var(--draw-canvas-dot);
@@ -10473,6 +10750,8 @@ var DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-dock-btn:hover { background: var(--draw-surface-control-hover); color: var(--draw-text-strong); }
 .dimo-draw-root .dimo-draw-dock-btn.active { background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg); }
+.dimo-draw-root .dimo-draw-dock-btn-danger { color: var(--draw-status-danger); }
+.dimo-draw-root .dimo-draw-dock-btn-danger:hover { background: var(--draw-status-danger-bg); color: var(--draw-status-danger); }
 .dimo-draw-root .dimo-draw-dock-icon { width: 30px; padding: 0; justify-content: center; }
 .dimo-draw-root .dimo-draw-dock-sep { width: 1px; height: 16px; background: var(--draw-border-subtle); margin: 0 3px; flex-shrink: 0; }
 
@@ -11319,6 +11598,8 @@ var DRAW_PLUGIN_CSS = `
   border-radius: 7px; cursor: pointer; display: flex; align-items: center; gap: 8px; text-align: left;
 }
 .dimo-draw-root .dimo-draw-ctx-item:hover { background: var(--draw-surface-control); }
+.dimo-draw-root .dimo-draw-ctx-item-danger { color: var(--draw-status-danger); }
+.dimo-draw-root .dimo-draw-ctx-item-danger:hover { background: var(--draw-status-danger-bg); color: var(--draw-status-danger); }
 .dimo-draw-root .dimo-draw-ctx-sep { height: 1px; background: var(--draw-border-subtle); margin: 3px 6px; }
 .dimo-draw-root .dimo-draw-toast {
   position: absolute; bottom: 64px; right: 18px; background: var(--draw-surface-popover);

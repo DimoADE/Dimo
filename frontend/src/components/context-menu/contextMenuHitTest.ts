@@ -126,9 +126,7 @@ export function placeContextSubmenu({
   const minTop = margin;
   const maxTop = viewportHeight - margin - submenuHeight;
   const clampedTop =
-    maxTop < minTop
-      ? minTop
-      : Math.min(Math.max(trigger.top, minTop), maxTop);
+    maxTop < minTop ? minTop : Math.min(Math.max(trigger.top, minTop), maxTop);
 
   return { side, offsetY: Math.round(clampedTop - trigger.top) };
 }

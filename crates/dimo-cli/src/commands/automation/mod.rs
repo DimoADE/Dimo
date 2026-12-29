@@ -187,10 +187,8 @@ async fn pulse_catalog(args: &ParsedArgs, client: &HostClient) -> Result<Value, 
     let deck = client
         .call_command("pulse_deck_snapshot", json!({ "projectId": project_id }))
         .await?;
-    let schemas_op = crate::client::derive_command_operation_id(
-        &client.config().operation_id,
-        "schemas",
-    );
+    let schemas_op =
+        crate::client::derive_command_operation_id(&client.config().operation_id, "schemas");
     let schemas = client
         .call_command_with_operation_id("pulse_event_schema_list", &schemas_op, json!({}))
         .await?;
@@ -250,7 +248,10 @@ async fn pulse_event_define(args: &ParsedArgs, client: &HostClient) -> Result<Va
             "Missing required flag `--event-type <domain.entity.action>` (or `--file`).",
         ));
     }
-    let summary = str_prop(&raw, &["summary"]).unwrap_or("").trim().to_string();
+    let summary = str_prop(&raw, &["summary"])
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let json_schema = raw
         .get("json_schema")
         .or_else(|| raw.get("jsonSchema"))
@@ -262,7 +263,9 @@ async fn pulse_event_define(args: &ParsedArgs, client: &HostClient) -> Result<Va
         "summary": summary,
         "jsonSchema": json_schema,
     });
-    client.call_command("pulse_event_schema_define", host_args).await
+    client
+        .call_command("pulse_event_schema_define", host_args)
+        .await
 }
 
 async fn pulse_event_emit(args: &ParsedArgs, client: &HostClient) -> Result<Value, CliError> {
@@ -480,7 +483,10 @@ async fn save_pulse_rule(
     input_map.insert("spec".into(), spec);
 
     let mut host_data = client
-        .call_command("pulse_rule_save", json!({ "input": Value::Object(input_map) }))
+        .call_command(
+            "pulse_rule_save",
+            json!({ "input": Value::Object(input_map) }),
+        )
         .await?;
     redact_secrets(&mut host_data);
     if host_data.is_object() && host_data.get("rule").is_none() && host_data.get("id").is_some() {
@@ -673,7 +679,6 @@ async fn pulse_subscribe(args: &ParsedArgs, client: &HostClient) -> Result<Value
         ))),
     }
 }
-
 
 mod workflow;
 pub use workflow::*;

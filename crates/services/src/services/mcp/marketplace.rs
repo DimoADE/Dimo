@@ -198,10 +198,9 @@ pub async fn search_marketplace_with_category(
             if q.trim().is_empty() {
                 return Ok(snapshot_items);
             }
-            let online =
-                search_official_registry(&q, limit.unwrap_or(50).clamp(1, 100))
-                    .await
-                    .unwrap_or_default();
+            let online = search_official_registry(&q, limit.unwrap_or(50).clamp(1, 100))
+                .await
+                .unwrap_or_default();
             Ok(merge_official_search_results(
                 online,
                 snapshot_items,

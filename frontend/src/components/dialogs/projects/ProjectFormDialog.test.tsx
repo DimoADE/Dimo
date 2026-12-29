@@ -756,7 +756,9 @@ describe('ProjectFormDialog', () => {
     const user = userEvent.setup();
     const slowPreview: {
       resolve:
-        | ((value: Awaited<ReturnType<typeof projectsApi.previewImport>>) => void)
+        | ((
+            value: Awaited<ReturnType<typeof projectsApi.previewImport>>
+          ) => void)
         | null;
     } = { resolve: null };
 
@@ -813,4 +815,3 @@ describe('ProjectFormDialog', () => {
     });
   });
 });
-

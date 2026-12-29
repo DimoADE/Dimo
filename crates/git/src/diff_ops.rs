@@ -1,8 +1,4 @@
-use std::{
-    fs::File,
-    io::Read as _,
-    path::Path,
-};
+use std::{fs::File, io::Read as _, path::Path};
 
 use git2::{Delta, DiffFindOptions, DiffOptions, ObjectType, Repository};
 use utils::diff::{Diff, DiffChangeKind, FileDiffDetails, compute_line_change_counts};
@@ -114,9 +110,7 @@ impl GitService {
                     &branch_oid.to_string(),
                     path_filter_owned.as_ref(),
                 )
-                .map_err(|e| {
-                    GitServiceError::InvalidRepository(format!("git diff failed: {e}"))
-                })
+                .map_err(|e| GitServiceError::InvalidRepository(format!("git diff failed: {e}")))
             }
             DiffTarget::Commit {
                 repo_path,
@@ -139,9 +133,7 @@ impl GitService {
                     &commit_oid.to_string(),
                     path_filter_owned.as_ref(),
                 )
-                .map_err(|e| {
-                    GitServiceError::InvalidRepository(format!("git diff failed: {e}"))
-                })
+                .map_err(|e| GitServiceError::InvalidRepository(format!("git diff failed: {e}")))
             }
         }
     }
@@ -349,10 +341,7 @@ impl GitService {
                         if let Some(ref c) = content {
                             budget.consume(c.len());
                         }
-                        (
-                            details.and_then(|f| f.file_name),
-                            content,
-                        )
+                        (details.and_then(|f| f.file_name), content)
                     }
                 };
 
@@ -374,10 +363,7 @@ impl GitService {
                         if let Some(ref c) = content {
                             budget.consume(c.len());
                         }
-                        (
-                            details.and_then(|f| f.file_name),
-                            content,
-                        )
+                        (details.and_then(|f| f.file_name), content)
                     }
                 };
 
@@ -694,7 +680,9 @@ mod tests {
     use tempfile::TempDir;
     use utils::diff::DiffChangeKind;
 
-    use crate::{Commit, DiffTarget, GitCli, GitService, MAX_DIFF_TOTAL_BYTES, cli::StatusDiffOptions};
+    use crate::{
+        Commit, DiffTarget, GitCli, GitService, MAX_DIFF_TOTAL_BYTES, cli::StatusDiffOptions,
+    };
 
     fn configure_identity(repo_path: &Path) {
         let repo = Repository::open(repo_path).expect("open repo");
@@ -745,8 +733,11 @@ mod tests {
             )
             .expect("write tracked");
         }
-        fs::write(repo_path.join("to_rename.txt"), "alpha\nbeta\ngamma\ndelta\n")
-            .expect("write rename src");
+        fs::write(
+            repo_path.join("to_rename.txt"),
+            "alpha\nbeta\ngamma\ndelta\n",
+        )
+        .expect("write rename src");
         fs::write(repo_path.join("asset.bin"), [0u8, 1, 2, 3, 255, 0, 42]).expect("write bin");
         service.commit(&repo_path, "seed").expect("seed commit");
 
@@ -788,8 +779,7 @@ mod tests {
                 .expect("diff_status");
             assert!(
                 status_entries.iter().any(|e| {
-                    e.path == "renamed_dest.txt"
-                        && e.old_path.as_deref() == Some("to_rename.txt")
+                    e.path == "renamed_dest.txt" && e.old_path.as_deref() == Some("to_rename.txt")
                 }),
                 "untracked rename must be detected in memory; got {status_entries:?}"
             );
@@ -893,7 +883,7 @@ mod tests {
 
     #[test]
     fn get_tracked_diffs_ignores_crlf_checkpoint_mismatch_and_reconciles_untracked_checkpoint_files()
-    {
+     {
         let tmp = TempDir::new().expect("tempdir");
         let repo_path = tmp.path().to_path_buf();
         let repo = Repository::init(&repo_path).expect("init repo");
@@ -909,8 +899,7 @@ mod tests {
         cli.git(&repo_path, ["add", "tracked.txt"]).expect("stage");
         cli.git(&repo_path, ["commit", "-m", "initial"])
             .expect("commit");
-        fs::write(repo_path.join("tracked.txt"), "line1\r\nline2\r\n")
-            .expect("write crlf tracked");
+        fs::write(repo_path.join("tracked.txt"), "line1\r\nline2\r\n").expect("write crlf tracked");
         // Refresh the normal index so `.git/index` stat-matches the CRLF file to HEAD's LF blob.
         let _ = cli.git(&repo_path, ["status", "--porcelain"]);
 

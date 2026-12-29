@@ -16,26 +16,26 @@ const {
   fitAddonInstances,
   webglAddonInstances,
 } = vi.hoisted(() => ({
-    backendCall: vi.fn(),
-    backendListen: vi.fn(),
-    terminalInstances: [] as Array<{
-      emitData: (data: string) => void;
-      emitResize: (size: { cols: number; rows: number }) => void;
-      dispose: ReturnType<typeof vi.fn>;
-      write: ReturnType<typeof vi.fn>;
-      refresh: ReturnType<typeof vi.fn>;
-      scrollToBottom: ReturnType<typeof vi.fn>;
-      scrollToLine: ReturnType<typeof vi.fn>;
-      buffer: { active: { baseY: number; viewportY: number } };
-    }>,
-    fitAddonInstances: [] as Array<{
-      fit: ReturnType<typeof vi.fn>;
-    }>,
-    webglAddonInstances: [] as Array<{
-      onContextLoss: ReturnType<typeof vi.fn>;
-      dispose: ReturnType<typeof vi.fn>;
-    }>,
-  }));
+  backendCall: vi.fn(),
+  backendListen: vi.fn(),
+  terminalInstances: [] as Array<{
+    emitData: (data: string) => void;
+    emitResize: (size: { cols: number; rows: number }) => void;
+    dispose: ReturnType<typeof vi.fn>;
+    write: ReturnType<typeof vi.fn>;
+    refresh: ReturnType<typeof vi.fn>;
+    scrollToBottom: ReturnType<typeof vi.fn>;
+    scrollToLine: ReturnType<typeof vi.fn>;
+    buffer: { active: { baseY: number; viewportY: number } };
+  }>,
+  fitAddonInstances: [] as Array<{
+    fit: ReturnType<typeof vi.fn>;
+  }>,
+  webglAddonInstances: [] as Array<{
+    onContextLoss: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }>,
+}));
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: vi.fn(function MockTerminal() {
@@ -550,7 +550,9 @@ describe('useHostTerminal', () => {
       });
       vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
-      const { rerender, unmount } = render(<TerminalHarness isVisible={true} />);
+      const { rerender, unmount } = render(
+        <TerminalHarness isVisible={true} />
+      );
       await act(async () => {
         await Promise.resolve();
         await Promise.resolve();

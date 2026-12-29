@@ -4,10 +4,7 @@ import { HotkeysProvider } from 'react-hotkeys-hook';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
-import type {
-  McpMarketplaceItem,
-  McpMarketplaceServerDetail,
-} from '@/lib/api';
+import type { McpMarketplaceItem, McpMarketplaceServerDetail } from '@/lib/api';
 
 import {
   buildDefaultParameterValues,
@@ -311,7 +308,9 @@ describe('ConnectorMarketplace Official MCP Registry discovery', () => {
       within(dialog).getByText('Optional Keenable API key for remote HTTP.')
     ).toBeVisible();
 
-    await user.click(within(dialog).getByRole('button', { name: /^Connect$/i }));
+    await user.click(
+      within(dialog).getByRole('button', { name: /^Connect$/i })
+    );
 
     await waitFor(() => {
       expect(mocks.install).toHaveBeenCalledWith({
@@ -383,14 +382,12 @@ describe('ConnectorMarketplace Official MCP Registry discovery', () => {
 
   it('degrades gracefully to local catalog results when official_registry is unreachable', async () => {
     const user = userEvent.setup();
-    mocks.search.mockImplementation(
-      async (params: { providerId?: string }) => {
-        if (params.providerId === 'official_registry') {
-          throw new Error('Network unreachable');
-        }
-        return [];
+    mocks.search.mockImplementation(async (params: { providerId?: string }) => {
+      if (params.providerId === 'official_registry') {
+        throw new Error('Network unreachable');
       }
-    );
+      return [];
+    });
 
     renderMarketplace();
     const searchInput = await screen.findByPlaceholderText('Search apps');

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    AccountRelayLease, ERR_NEED_COMMAND, HOST_EVENT_BUS, HostTunnelStore, PendingSetup,
-    RelayState, RelaySyncMode, SavedTunnel, account_lease_changed, attach_event_bus,
+    AccountRelayLease, ERR_NEED_COMMAND, HOST_EVENT_BUS, HostTunnelStore, PendingSetup, RelayState,
+    RelaySyncMode, SavedTunnel, account_lease_changed, attach_event_bus,
     build_lease_rejected_payload, build_pairing_beacon_payload, clear_rejected_account_lease,
     decide_relay_sync_mode, emit_lease_rejected_event, merge_host_reachability,
     migrate_legacy_relay_domain, pending_setup_ready, relay::terminal_lease_rejection,
@@ -256,9 +256,7 @@ fn confirm_succeeds_when_pending_was_already_promoted() {
     let relay = RelayState {
         status: "connected".to_string(),
         error: None,
-        connected_key: Some(
-            "203.0.113.10:17891:vbx_tun_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
-        ),
+        connected_key: Some("203.0.113.10:17891:vbx_tun_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
     };
     assert!(pending_setup_ready(&store, &relay).is_ok());
 }

@@ -100,18 +100,68 @@ function computeCanvasCardSize(width, height, ratio) {
   const aspect = w / h;
   return aspect >= 1
     ? { width: 320, height: Math.max(160, Math.min(320, Math.round(320 / aspect))) }
-    : { width: Math.max(180, Math.min(320, Math.round(320 * aspect))), height: 320 };
+    : { width: Math.max(200, Math.min(320, Math.round(360 * aspect))), height: 360 };
 }
 
-function allocateNonOverlappingPosition(existingNodes, startIndex) {
-  for (let idx = Math.max(0, startIndex), guard = 0; guard < 1000; idx += 1, guard += 1) {
-    const pos = computeGridNodePosition(idx, 356, 266, 2);
-    if (!existingNodes.some((n) => Math.abs((Number(n.x) || 0) - pos.x) < 24 && Math.abs((Number(n.y) || 0) - pos.y) < 24)) {
-      return { pos, nextIndex: idx + 1 };
+const CANVAS_CARD_GAP_X = 20;
+const CANVAS_CARD_GAP_Y = 24;
+const CANVAS_ROW_WRAP_COUNT = 4;
+
+function rectsOverlap(a, b, pad = 10) {
+  return (
+    a.x < b.x + b.width + pad &&
+    a.x + a.width + pad > b.x &&
+    a.y < b.y + b.height + pad &&
+    a.y + a.height + pad > b.y
+  );
+}
+
+function allocateAdjacentNodePosition(existingNodes, cardSize) {
+  if (!Array.isArray(existingNodes) || existingNodes.length === 0) {
+    return { x: 64, y: 64 };
+  }
+  const normalized = existingNodes.map((n) => ({
+    x: Number(n.x) || 0,
+    y: Number(n.y) || 0,
+    width: Math.max(120, Number(n.width) || 240),
+    height: Math.max(120, Number(n.height) || 240),
+  }));
+
+  const last = normalized[normalized.length - 1];
+  const rowTolerance = 48;
+  const sameRow = normalized.filter((n) => Math.abs(n.y - last.y) <= rowTolerance);
+
+  const candidates = [];
+  if (sameRow.length < CANVAS_ROW_WRAP_COUNT) {
+    const rightMost = sameRow.reduce((acc, n) => Math.max(acc, n.x + n.width), last.x + last.width);
+    candidates.push({ x: Math.round(rightMost + CANVAS_CARD_GAP_X), y: Math.round(last.y) });
+  }
+  const rowMinX = Math.min(...sameRow.map((n) => n.x));
+  const rowMaxBottom = Math.max(...sameRow.map((n) => n.y + n.height));
+  candidates.push({ x: Math.round(rowMinX), y: Math.round(rowMaxBottom + CANVAS_CARD_GAP_Y) });
+
+  for (const cand of candidates) {
+    const box = { x: cand.x, y: cand.y, width: cardSize.width, height: cardSize.height };
+    if (!normalized.some((n) => rectsOverlap(box, n))) {
+      return cand;
     }
   }
-  const fallbackIdx = Math.max(0, startIndex) + 1000;
-  return { pos: computeGridNodePosition(fallbackIdx, 356, 266, 2), nextIndex: fallbackIdx + 1 };
+
+  // Fallback: place to the right of the rightmost node on the canvas
+  const globalMaxRight = Math.max(...normalized.map((n) => n.x + n.width));
+  return { x: Math.round(globalMaxRight + CANVAS_CARD_GAP_X), y: Math.round(last.y) };
+}
+
+function sliceActiveContextMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  let resetIdx = -1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role === 'system' && list[i]?.kind === 'context-reset') {
+      resetIdx = i;
+      break;
+    }
+  }
+  return resetIdx >= 0 ? list.slice(resetIdx + 1) : list;
 }
 
 function resolveBlobDiskPath(paths, blobId) {
@@ -441,16 +491,77 @@ export function createDrawWorkerController(options = {}) {
 
   async function placeOutputsOnCanvas(recordId, existingNodes, outputs, batchId) {
     const currentNodes = [...(existingNodes || [])];
-    let nextSlotIdx = currentNodes.length;
     for (const out of outputs) {
       const cardSize = computeCanvasCardSize(out.width, out.height, out.ratio);
-      const { pos, nextIndex } = allocateNonOverlappingPosition(currentNodes, nextSlotIdx);
-      nextSlotIdx = nextIndex;
+      const pos = allocateAdjacentNodePosition(currentNodes, cardSize);
       currentNodes.push(await drawStore.addCanvasNode(recordId, {
         imageId: out.id, x: pos.x, y: pos.y, width: cardSize.width, height: cardSize.height, batchId,
       }));
     }
     return currentNodes;
+  }
+
+  async function extractConversationContext(record, hasExplicitAttachments) {
+    const active = sliceActiveContextMessages(record?.messages);
+    if (active.length === 0) {
+      return { historyLines: [], carriedAttachments: [] };
+    }
+
+    const userTurns = active.filter((m) => m?.role === 'user' && typeof m.text === 'string' && m.text.trim());
+    const recentUserTurns = userTurns.slice(-8);
+    const historyLines = recentUserTurns.map((m, idx) => `- Turn ${idx + 1}: ${m.text.trim().slice(0, 260)}`);
+
+    // Carry forward visual context when user continues a multi-turn conversation without re-attaching images:
+    // prioritize the earliest user-provided reference image AND the most recent generated output.
+    const carriedAttachments = [];
+    if (!hasExplicitAttachments) {
+      const seenBlobs = new Set();
+      const pushRef = (entry) => {
+        if (!entry?.blobId || seenBlobs.has(entry.blobId)) return;
+        seenBlobs.add(entry.blobId);
+        carriedAttachments.push(entry);
+      };
+
+      // 1. Original user-uploaded/attached reference image in active context
+      for (const msg of active) {
+        if (msg?.role !== 'user' || !Array.isArray(msg.attachments)) continue;
+        for (const att of msg.attachments) {
+          if (att?.blobId) {
+            pushRef({
+              kind: att.kind || 'asset',
+              ...(att.imageId ? { imageId: att.imageId } : {}),
+              blobId: att.blobId,
+              label: att.label || '初始参考图',
+              role: 'source',
+            });
+            break;
+          }
+        }
+        if (carriedAttachments.length > 0) break;
+      }
+
+      // 2. Most recent generated output image in active context (so follow-ups like "再做一张" / "改个颜色" stay visually grounded)
+      for (let i = active.length - 1; i >= 0; i -= 1) {
+        const items = active[i]?.outputContainer?.items;
+        if (!Array.isArray(items)) continue;
+        const doneItem = [...items].reverse().find((it) => it?.status === 'done' && it.imageId);
+        if (doneItem?.imageId) {
+          const gal = await drawStore.getGalleryItem(doneItem.imageId);
+          if (gal?.blobId) {
+            pushRef({
+              kind: 'asset',
+              imageId: gal.id,
+              blobId: gal.blobId,
+              label: gal.title || '上一轮产物',
+              role: carriedAttachments.length === 0 ? 'source' : 'style',
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    return { historyLines, carriedAttachments };
   }
 
   // ---------------------------------------------------------------------------
@@ -461,13 +572,13 @@ export function createDrawWorkerController(options = {}) {
     config, recordId, assistantMessageId, prompt, params = {}, attachments = [],
     skillIds = [], mode = 'generate', annotations = [], maskDataUrl, maskPath,
     maskBlobId: rawMaskBlobId, annotatedPreviewDataUrl, annotatedPreviewBlobId: rawPreviewBlobId,
-    parentImageId: explicitParentImageId, signal,
+    parentImageId: explicitParentImageId, conversationHistory = [], carriedAttachments = [], signal,
   }) {
     const rawPrompt = typeof prompt === 'string' ? prompt.trim() : '';
     const validatedAnnotations = validateAndNormalizeAnnotations(annotations);
-    const effectiveMode = mode || (rawMaskBlobId || maskDataUrl || maskPath || validatedAnnotations.length > 0 ? 'inpaint' : 'generate');
+    const baseMode = mode || (rawMaskBlobId || maskDataUrl || maskPath || validatedAnnotations.length > 0 ? 'inpaint' : 'generate');
     const normParams = normalizeGenerationParams(params);
-    const { profile, model } = resolveProviderAndModel(config, effectiveMode, normParams.profileId, normParams.modelId);
+    const { profile, model } = resolveProviderAndModel(config, baseMode, normParams.profileId, normParams.modelId);
 
     const normalizedSkills = (await privateSkillsStore.resolveTokens(rawPrompt, skillIds)).skills.map(normalizeSkillOut);
     const resolvedSkillIds = normalizedSkills.map((s) => s.id);
@@ -493,10 +604,24 @@ export function createDrawWorkerController(options = {}) {
       });
     }
 
-    const parentImageId = explicitParentImageId || ingestedAttachments.find((a) => a.imageId)?.imageId || undefined;
+    // Build model request references: explicit attachments take precedence; otherwise carry active context references when model supports editing
+    const maxRefs = Math.max(0, Number(model.capabilities?.maxReferenceImages) || 0);
+    const supportsContextRefEdit = Boolean(model.capabilities?.imageEdit || model.capabilities?.maskInpaint) && maxRefs > 0;
+    const contextRefs =
+      ingestedAttachments.length === 0 && supportsContextRefEdit && Array.isArray(carriedAttachments) && carriedAttachments.length > 0
+        ? carriedAttachments.slice(0, Math.min(2, maxRefs))
+        : [];
+    const effectiveMode =
+      baseMode === 'generate' && contextRefs.length > 0 ? 'edit' : baseMode;
+    const requestReferences = (ingestedAttachments.length > 0 ? ingestedAttachments : contextRefs).map((a) => ({
+      blobId: a.blobId,
+      role: a.role,
+    }));
+
+    const parentImageId = explicitParentImageId || ingestedAttachments.find((a) => a.imageId)?.imageId || contextRefs.find((a) => a.imageId)?.imageId || undefined;
     const composed = buildEffectivePrompt({
       prompt: rawPrompt, privateSkills: normalizedSkills, annotations: validatedAnnotations,
-      mode: effectiveMode, negativePrompt: normParams.negativePrompt,
+      conversationHistory, mode: effectiveMode, negativePrompt: normParams.negativePrompt,
     });
 
     const maxBatchCount = Math.max(1, Number(model.capabilities?.maxBatchCount) || 1);
@@ -510,7 +635,7 @@ export function createDrawWorkerController(options = {}) {
     const baseReq = {
       mode: effectiveMode, prompt: composed.prompt, negativePrompt: composed.negativePrompt || undefined,
       ratio: normParams.ratio, resolution: normParams.resolution, transparentBg: normParams.transparentBg,
-      editStrength: normParams.editStrength, references: ingestedAttachments.map((a) => ({ blobId: a.blobId, role: a.role })),
+      editStrength: normParams.editStrength, references: requestReferences,
       ...(maskIngested?.blobId ? { maskBlobId: maskIngested.blobId } : {}),
       ...(previewIngested?.blobId ? { annotatedPreviewBlobId: previewIngested.blobId } : {}),
       ...(validatedAnnotations.length > 0 ? { annotations: validatedAnnotations } : {}),
@@ -690,12 +815,16 @@ export function createDrawWorkerController(options = {}) {
       if (missing.length > 0) displayPrompt = displayPrompt ? `${missing.join(' ')} ${displayPrompt}` : missing.join(' ');
     }
 
+    const hasExplicitAttachments = Array.isArray(input.attachments) && input.attachments.length > 0;
+    const convCtx = await extractConversationContext(record, hasExplicitAttachments);
+
     const job = await executeSingleGenerationJob({
       config, recordId: record.id, assistantMessageId, prompt: rawPrompt, params,
       attachments: input.attachments || [], skillIds: input.skillIds || [], mode,
       annotations: input.annotations || [], maskDataUrl: input.maskDataUrl, maskPath: input.maskPath,
       maskBlobId: input.maskBlobId, annotatedPreviewDataUrl: input.annotatedPreviewDataUrl,
-      annotatedPreviewBlobId: input.annotatedPreviewBlobId, parentImageId: input.parentImageId, signal,
+      annotatedPreviewBlobId: input.annotatedPreviewBlobId, parentImageId: input.parentImageId,
+      conversationHistory: convCtx.historyLines, carriedAttachments: convCtx.carriedAttachments, signal,
     });
 
     const userAttachments = job.ingestedAttachments.map(({ role: _r, ...att }) => att);

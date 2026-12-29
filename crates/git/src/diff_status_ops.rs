@@ -295,7 +295,8 @@ fn reconcile_untracked_and_renames(
     for (idx, entry) in entries.iter_mut().enumerate() {
         if matches!(entry.change, ChangeType::Deleted) && untracked_set.contains(&entry.path) {
             consumed_untracked.insert(entry.path.clone());
-            let old_bytes = read_tree_blob_bounded(&repo, &odb, &base_tree, &entry.path, &mut budget);
+            let old_bytes =
+                read_tree_blob_bounded(&repo, &odb, &base_tree, &entry.path, &mut budget);
             let new_bytes = read_worktree_file_bounded(worktree_path, &entry.path, &mut budget);
             match (old_bytes, new_bytes) {
                 (Some(old), Some(new)) if bytes_equal_for_diff(&old, &new, ignore_cr_at_eol) => {

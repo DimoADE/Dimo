@@ -738,7 +738,11 @@ describe('PermissionRequestCard', () => {
 });
 
 describe('detectOutsideWorkspaceLinkTarget', () => {
-  const makeProject = (id: string, name: string, root_path: string): Project => ({
+  const makeProject = (
+    id: string,
+    name: string,
+    root_path: string
+  ): Project => ({
     id,
     name,
     root_path,
@@ -936,7 +940,9 @@ describe('detectOutsideWorkspaceLinkTarget', () => {
       extractPermissionTargetPath(
         {
           grantRoot: '/external/api-service',
-          changes: [{ path: '/external/api-service/src/lib.rs', kind: 'update' }],
+          changes: [
+            { path: '/external/api-service/src/lib.rs', kind: 'update' },
+          ],
         },
         null
       )
@@ -948,7 +954,9 @@ describe('detectOutsideWorkspaceLinkTarget', () => {
     expect(
       extractPermissionTargetPath(
         {
-          changes: [{ path: '/external/api-service/src/lib.rs', kind: 'update' }],
+          changes: [
+            { path: '/external/api-service/src/lib.rs', kind: 'update' },
+          ],
         },
         null
       )
@@ -1032,7 +1040,9 @@ describe('detectOutsideWorkspaceLinkTarget', () => {
         request={fileEditRequest({
           permission_id: 'perm-codex-diffless',
           details: {
-            changes: [{ path: '/external/diffless-dir/app.ts', kind: 'update' }],
+            changes: [
+              { path: '/external/diffless-dir/app.ts', kind: 'update' },
+            ],
           },
         })}
         workingDir="/workspace/frontend"
@@ -1129,4 +1139,3 @@ describe('detectOutsideWorkspaceLinkTarget', () => {
     expect(onRespond).not.toHaveBeenCalled();
   });
 });
-

@@ -1,10 +1,17 @@
-import { Component, type ComponentType, type MouseEventHandler, type ReactNode } from 'react';
+import {
+  Component,
+  type ComponentType,
+  type MouseEventHandler,
+  type ReactNode,
+} from 'react';
 import { FileWarning } from 'lucide-react';
 import { ZoomableImagePreview } from '@/components/previews/ZoomableImagePreview';
 import type { MarkdownPreviewMode } from '@/utils/markdownPreviewMode';
 import i18n from '@/i18n';
 
-export function previewMarkdownScroller(root: HTMLElement | null): HTMLElement | null {
+export function previewMarkdownScroller(
+  root: HTMLElement | null
+): HTMLElement | null {
   if (!root) {
     return null;
   }
@@ -193,4 +200,3 @@ export function setBoundedPreviewState<T>(
     map.delete(oldestKey);
   }
 }
-

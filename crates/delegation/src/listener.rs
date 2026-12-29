@@ -96,7 +96,10 @@ impl DelegationListener {
         C: AsyncRead + AsyncWrite + Unpin,
     {
         let message: BrokerMessage = read_frame(conn).await?;
-        if matches!(message, BrokerMessage::Ask(_) | BrokerMessage::RequestSecret(_)) {
+        if matches!(
+            message,
+            BrokerMessage::Ask(_) | BrokerMessage::RequestSecret(_)
+        ) {
             let response = match message {
                 BrokerMessage::Ask(req) => BrokerResponse::Payload(
                     match self

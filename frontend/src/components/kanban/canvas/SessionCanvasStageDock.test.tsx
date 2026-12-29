@@ -171,13 +171,19 @@ describe('SessionCanvasStageDock & ViewportPanel', () => {
     // Crisp 2D elevation on solid surface (no heavy 3D perspective/preserve-3d or backdrop-blur-md)
     expect(board2Card.className).not.toContain('backdrop-blur-md');
     expect(board2Card.style.transformStyle).toBe('');
-    expect(board2Card.style.transform).toBe('translate3d(0, 0, 0) scale(0.985)');
+    expect(board2Card.style.transform).toBe(
+      'translate3d(0, 0, 0) scale(0.985)'
+    );
     expect(board2Card.style.transformOrigin).toBe('left center');
 
     fireEvent.mouseEnter(board2Card);
-    expect(board2Card.style.transform).toBe('translate3d(0, -3px, 0) scale(1.02)');
+    expect(board2Card.style.transform).toBe(
+      'translate3d(0, -3px, 0) scale(1.02)'
+    );
     fireEvent.mouseLeave(board2Card);
-    expect(board2Card.style.transform).toBe('translate3d(0, 0, 0) scale(0.985)');
+    expect(board2Card.style.transform).toBe(
+      'translate3d(0, 0, 0) scale(0.985)'
+    );
 
     // Switch canvas
     await user.click(screen.getByRole('button', { name: '调试画布' }));

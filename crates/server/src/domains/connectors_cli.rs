@@ -135,7 +135,12 @@ impl ServerApplicationDomains {
 
         let resolved =
             resolve_callable_binding(&self.pool, provider, effective_bot_id.as_deref()).await?;
-        authorize_tool_call(provider, &resolved.binding, &resolved.selected_services, tool_name)?;
+        authorize_tool_call(
+            provider,
+            &resolved.binding,
+            &resolved.selected_services,
+            tool_name,
+        )?;
 
         let outcome = connector_providers::call_tool(
             &self.pool,
@@ -356,17 +361,13 @@ async fn connector_list_from_pool(
         let resolved = find_provider_binding(pool, provider, bot_id).await?;
         match resolved {
             Some(res) => {
-                let account_label = res
-                    .account
-                    .as_ref()
-                    .map(|a| a.label.clone())
-                    .or_else(|| {
-                        res.binding
-                            .config_json
-                            .get("accountLabel")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    });
+                let account_label = res.account.as_ref().map(|a| a.label.clone()).or_else(|| {
+                    res.binding
+                        .config_json
+                        .get("accountLabel")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
                 let tools = if res.connected {
                     connector_providers::list_tools(provider, &res.selected_services)
                 } else {
@@ -648,9 +649,10 @@ mod tests {
         let pool = test_pool().await;
 
         // 1. Missing binding -> NotFound
-        let missing = resolve_callable_binding(&pool, BuiltinConnectorProvider::Linear, Some("bot-1"))
-            .await
-            .expect_err("missing binding");
+        let missing =
+            resolve_callable_binding(&pool, BuiltinConnectorProvider::Linear, Some("bot-1"))
+                .await
+                .expect_err("missing binding");
         assert_eq!(missing.envelope().code, ErrorCode::NotFound);
 
         // 2. Disabled binding -> Forbidden
@@ -662,9 +664,10 @@ mod tests {
             false,
         )
         .await;
-        let disabled = resolve_callable_binding(&pool, BuiltinConnectorProvider::Linear, Some("bot-1"))
-            .await
-            .expect_err("disabled binding");
+        let disabled =
+            resolve_callable_binding(&pool, BuiltinConnectorProvider::Linear, Some("bot-1"))
+                .await
+                .expect_err("disabled binding");
         assert_eq!(disabled.envelope().code, ErrorCode::Forbidden);
 
         // 3. Enabled binding with read-only service rejects write tool -> Forbidden
@@ -701,7 +704,10 @@ mod tests {
 
     #[test]
     fn principal_enforces_bot_isolation() {
-        let bot_principal = Principal::remote("dimo-bot-coordinator:bot-a", ["application.call".to_owned()]);
+        let bot_principal = Principal::remote(
+            "dimo-bot-coordinator:bot-a",
+            ["application.call".to_owned()],
+        );
         assert_eq!(
             resolve_effective_bot_id(&bot_principal, None).unwrap(),
             Some("bot-a".to_owned())

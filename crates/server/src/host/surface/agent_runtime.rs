@@ -825,10 +825,12 @@ impl ServerApplicationDomains {
                 .await;
             Ok(sandbox_roots)
         } else {
-            Ok(self
-                .conversations
-                .host
-                .resolve_additional_directories(workspace, &container, &members, &working_dir_str))
+            Ok(self.conversations.host.resolve_additional_directories(
+                workspace,
+                &container,
+                &members,
+                &working_dir_str,
+            ))
         }
     }
 

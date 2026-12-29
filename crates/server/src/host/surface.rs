@@ -221,9 +221,8 @@ impl ServerApplicationDomains {
                 let instance_id =
                     crate::host::management::instance_scope::extract_provider_instance_id(&args);
                 let agent_id = extract_optional_agent_id(&args);
-                let view =
-                    super::native_commands::dispatch_native_config_write(store.pool(), args)
-                        .await?;
+                let view = super::native_commands::dispatch_native_config_write(store.pool(), args)
+                    .await?;
                 if let Some(agent_id) = agent_id {
                     self.after_agent_native_model_change(
                         &agent_id,
@@ -461,9 +460,8 @@ impl ServerApplicationDomains {
                 Ok(view)
             }
             DomainCommand::DshProviderDelete => {
-                let view =
-                    super::native_commands::dispatch_dsh_provider_delete(store.pool(), args)
-                        .await?;
+                let view = super::native_commands::dispatch_dsh_provider_delete(store.pool(), args)
+                    .await?;
                 let agent_id = AgentId::parse("deepseek_harness").map_err(internal_error)?;
                 self.after_agent_native_model_change(&agent_id, None, "DeepSeek Provider 已删除")
                     .await;
@@ -525,9 +523,8 @@ impl ServerApplicationDomains {
                 super::native_commands::dispatch_pi_configuration(store.pool()).await
             }
             DomainCommand::PiCredentialsSave => {
-                let view =
-                    super::native_commands::dispatch_pi_credentials_save(store.pool(), args)
-                        .await?;
+                let view = super::native_commands::dispatch_pi_credentials_save(store.pool(), args)
+                    .await?;
                 let agent_id = AgentId::parse("pi").map_err(internal_error)?;
                 self.after_agent_native_model_change(&agent_id, None, "Pi 凭据已更改")
                     .await;

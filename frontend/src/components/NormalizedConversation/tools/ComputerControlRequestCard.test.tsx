@@ -1,6 +1,15 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BackendTransportProvider, type BackendTransport } from '@/lib/transport';
+import {
+  BackendTransportProvider,
+  type BackendTransport,
+} from '@/lib/transport';
 import { usePluginConfirmStore } from '@/stores/usePluginConfirmStore';
 import { PluginConfirmStack } from '../conversation/PluginConfirmCard';
 import type { ToolResultBlock, ToolUseBlock } from '../messageTurnBlocks';
@@ -18,8 +27,10 @@ vi.mock('react-i18next', () => ({
         'computerControlRequest.title': '窗口控制授权申请',
         'computerControlRequest.wholeScreenTitle': '整个屏幕',
         'computerControlRequest.reasonLabel': '申请原因',
-        'computerControlRequest.revokeHint': '可随时在状态栏或按急停快捷键撤销授权',
-        'computerControlRequest.confirmBelowHint': '请在下方授权卡片中点击允许或拒绝',
+        'computerControlRequest.revokeHint':
+          '可随时在状态栏或按急停快捷键撤销授权',
+        'computerControlRequest.confirmBelowHint':
+          '请在下方授权卡片中点击允许或拒绝',
         'computerControlRequest.scope.window': '单个窗口',
         'computerControlRequest.scope.screen': '整个屏幕',
         'computerControlRequest.level.read': '仅读取',
@@ -64,7 +75,9 @@ function makeToolResult(data: unknown, isError = false): ToolResultBlock {
   };
 }
 
-function makeTransport(callMock = vi.fn().mockResolvedValue(true)): BackendTransport {
+function makeTransport(
+  callMock = vi.fn().mockResolvedValue(true)
+): BackendTransport {
   return {
     environment: 'desktop',
     call: callMock,
@@ -87,7 +100,9 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
     const canonicalUse = makeToolUse(
       'dimo x dimo/dimo-plugin-computer-use request-control --screen --level read --reason "Inspect screen" --json'
     );
-    const otherUse = makeToolUse('dimo x computer snapshot --target-id w1 --json');
+    const otherUse = makeToolUse(
+      'dimo x computer snapshot --target-id w1 --json'
+    );
 
     expect(isComputerControlRequestTool(shortUse)).toBe(true);
     expect(isComputerControlRequestTool(canonicalUse)).toBe(true);
@@ -154,16 +169,18 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
       'src',
       'data:image/png;base64,iVBORw0KGgo='
     );
-    expect(screen.getByTestId('computer-confirm-target-name')).toHaveTextContent(
-      'Calculator'
-    );
+    expect(
+      screen.getByTestId('computer-confirm-target-name')
+    ).toHaveTextContent('Calculator');
     expect(screen.getByText(/Standard Calculator/)).toBeInTheDocument();
     expect(screen.queryByText('PID 4242')).not.toBeInTheDocument();
     expect(screen.queryByText(/急停/)).not.toBeInTheDocument();
     expect(screen.queryByText('点击保存按钮')).not.toBeInTheDocument();
 
     // Primary split-button half resolves with the primary control option.
-    expect(screen.getByRole('button', { name: '允许控制' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '允许控制' })
+    ).toBeInTheDocument();
     // Secondary option & deny live inside the split-button dropdown menu.
     const expandBtn = screen.getByRole('button', { name: '展开更多选项' });
     fireEvent.pointerDown(expandBtn, { button: 0, ctrlKey: false });
@@ -171,9 +188,7 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
     const readMenuItem = await screen.findByRole('menuitem', {
       name: '仅允许读取',
     });
-    expect(
-      screen.getByRole('menuitem', { name: '拒绝' })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '拒绝' })).toBeInTheDocument();
     fireEvent.click(readMenuItem);
 
     await waitFor(() => {
@@ -221,7 +236,9 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
 
     // Without composer dock mounted, inline card renders full interactive buttons.
     expect(screen.getByTestId('plugin-confirm-card')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '允许控制' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '允许控制' })
+    ).toBeInTheDocument();
 
     // Once composer dock registers the conversation surface, inline card switches to non-duplicate status banner.
     let unregister: () => void = () => undefined;
@@ -239,7 +256,9 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
     expect(
       screen.getByTestId('computer-control-request-card')
     ).toBeInTheDocument();
-    expect(screen.getByText('请在下方授权卡片中点击允许或拒绝')).toBeInTheDocument();
+    expect(
+      screen.getByText('请在下方授权卡片中点击允许或拒绝')
+    ).toBeInTheDocument();
     act(() => {
       unregister();
     });
@@ -271,9 +290,9 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
       </BackendTransportProvider>
     );
 
-    expect(screen.getByTestId('computer-control-request-status')).toHaveTextContent(
-      '已授权 · 仅读取'
-    );
+    expect(
+      screen.getByTestId('computer-control-request-status')
+    ).toHaveTextContent('已授权 · 仅读取');
     expect(screen.getByText('Browser')).toBeInTheDocument();
     expect(screen.getByText(/Dashboard/)).toBeInTheDocument();
 
@@ -296,8 +315,8 @@ describe('ComputerControlRequestCard & PluginConfirmStack', () => {
       </BackendTransportProvider>
     );
 
-    expect(screen.getByTestId('computer-control-request-status')).toHaveTextContent(
-      '已拒绝'
-    );
+    expect(
+      screen.getByTestId('computer-control-request-status')
+    ).toHaveTextContent('已拒绝');
   });
 });

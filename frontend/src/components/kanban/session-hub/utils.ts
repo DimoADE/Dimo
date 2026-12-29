@@ -1,7 +1,4 @@
-import type {
-  ExecutorProfileId,
-  LinkedWorktreeRepoInput,
-} from 'shared/types';
+import type { ExecutorProfileId, LinkedWorktreeRepoInput } from 'shared/types';
 import type { SessionStatus } from '@/lib/api';
 import { getAgentName } from '@/components/agents/AgentIcon';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';

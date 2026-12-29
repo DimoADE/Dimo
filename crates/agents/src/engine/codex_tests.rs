@@ -699,12 +699,9 @@ fn file_change_approval_respects_available_decisions_and_falls_back_when_absent(
         "turnId": "turn-fc",
         "availableDecisions": ["accept", "cancel"]
     });
-    let (_, _, event) = parse_codex_server_request(
-        "item/fileChange/requestApproval",
-        &json!("fc-1"),
-        &params,
-    )
-    .expect("fileChange approval");
+    let (_, _, event) =
+        parse_codex_server_request("item/fileChange/requestApproval", &json!("fc-1"), &params)
+            .expect("fileChange approval");
     match event {
         EngineEvent::PermissionRequested { options, .. } => {
             let ids: Vec<_> = options.iter().map(|o| o.id.as_str()).collect();
@@ -724,10 +721,7 @@ fn file_change_approval_respects_available_decisions_and_falls_back_when_absent(
     );
 
     // Absent or empty availableDecisions falls back to default options.
-    let default_ids: Vec<_> = codex_approval_options()
-        .into_iter()
-        .map(|o| o.id)
-        .collect();
+    let default_ids: Vec<_> = codex_approval_options().into_iter().map(|o| o.id).collect();
     assert_eq!(
         file_change_approval_options(&json!({}))
             .into_iter()
@@ -772,7 +766,10 @@ fn mcp_tool_approval_elicitation_becomes_a_permission_card() {
             // does not trigger host-wide connection auto-approve.
             for id in ["accept", "acceptForSession", "acceptAlways"] {
                 let opt = options.iter().find(|o| o.id == id).expect(id);
-                assert_eq!(opt.kind, crate::permissions::AgentPermissionOptionKind::AllowOnce);
+                assert_eq!(
+                    opt.kind,
+                    crate::permissions::AgentPermissionOptionKind::AllowOnce
+                );
                 assert!(
                     !crate::permissions::AgentPermissionResponse::selected(id)
                         .should_persist_auto_approve(&options)
@@ -1487,4 +1484,3 @@ async fn codex_send_prompt_attaches_network_access_when_dimo_cli_bin_present() {
     );
     assert_eq!(turns[1]["sandboxPolicy"], json!({ "type": "readOnly" }));
 }
-

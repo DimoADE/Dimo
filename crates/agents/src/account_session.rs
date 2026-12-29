@@ -874,7 +874,10 @@ mod tests {
 
         let agent = AgentId::parse("antigravity").unwrap();
         let env = std::collections::HashMap::new();
-        assert_eq!(resolve_account_label_with_env(Some(&home), &agent, &env).await, None);
+        assert_eq!(
+            resolve_account_label_with_env(Some(&home), &agent, &env).await,
+            None
+        );
 
         let _ = tokio::fs::remove_dir_all(&home).await;
     }
@@ -907,7 +910,9 @@ mod tests {
             custom_gemini.to_string_lossy().into_owned(),
         );
         assert_eq!(
-            resolve_account_label_with_env(Some(&root), &agent, &env).await.as_deref(),
+            resolve_account_label_with_env(Some(&root), &agent, &env)
+                .await
+                .as_deref(),
             Some("acp@gmail.com")
         );
 

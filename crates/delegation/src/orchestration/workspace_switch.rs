@@ -46,7 +46,10 @@ impl OrchestrationService {
             .await
             .map_err(|e| OrchestrationError::Internal(e.to_string()))?
             .ok_or_else(|| {
-                OrchestrationError::NotFound(format!("workspace {} not found", session.workspace_id))
+                OrchestrationError::NotFound(format!(
+                    "workspace {} not found",
+                    session.workspace_id
+                ))
             })?;
         let project = Project::find_by_id(pool, current_workspace.project_id)
             .await
@@ -140,7 +143,10 @@ impl OrchestrationService {
             .await
             .map_err(|e| OrchestrationError::Internal(e.to_string()))?
             .ok_or_else(|| {
-                OrchestrationError::NotFound(format!("workspace {} not found", session.workspace_id))
+                OrchestrationError::NotFound(format!(
+                    "workspace {} not found",
+                    session.workspace_id
+                ))
             })?;
         let project_id = current_workspace.project_id;
 
@@ -268,7 +274,11 @@ impl OrchestrationService {
                     )
                     .await;
                 }
-                (prepared.workspace_id, prepared.created_worktree, created_task_id)
+                (
+                    prepared.workspace_id,
+                    prepared.created_worktree,
+                    created_task_id,
+                )
             }
             other => {
                 return Err(OrchestrationError::BadRequest(format!(

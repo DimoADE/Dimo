@@ -1,8 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn manager_event_sender_never_drops_terminal_or_control_events_when_bounded_channel_full()
-{
+async fn manager_event_sender_never_drops_terminal_or_control_events_when_bounded_channel_full() {
     let (event_tx, mut event_rx) = manager_event_channel();
     let connection_id = AgentConnectionId::new();
     let session_id = AgentSessionId::new();

@@ -49,8 +49,12 @@ describe('ContactGroupSections rename chrome', () => {
     expect(
       chevron!.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    expect(header.querySelector('.collaboration-contact-section-count')).toBeNull();
-    expect(header.querySelector('.collaboration-contact-section-kbd')?.textContent).toBe('↵');
+    expect(
+      header.querySelector('.collaboration-contact-section-count')
+    ).toBeNull();
+    expect(
+      header.querySelector('.collaboration-contact-section-kbd')?.textContent
+    ).toBe('↵');
   });
 
   it('ignores the first blur while a menu is still restoring focus', () => {

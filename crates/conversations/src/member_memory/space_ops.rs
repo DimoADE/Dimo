@@ -413,7 +413,10 @@ pub async fn ask_space_memory(
             });
             let view = view_space_memory(pool, space_id, explicit_member_id).await?;
             return Ok(MemoryAskResponse {
-                reply: format!("Removed memory #{}: {}", target_fact.id, target_fact.content),
+                reply: format!(
+                    "Removed memory #{}: {}",
+                    target_fact.id, target_fact.content
+                ),
                 changes,
                 matched_facts: Vec::new(),
                 view,

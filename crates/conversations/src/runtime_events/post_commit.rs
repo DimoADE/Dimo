@@ -334,7 +334,10 @@ impl ConversationAgentEventRecorder {
         }
     }
 
-    pub(super) fn observe_space_mid_turn(&mut self, mapped: &MappedConversationEventRecord) -> bool {
+    pub(super) fn observe_space_mid_turn(
+        &mut self,
+        mapped: &MappedConversationEventRecord,
+    ) -> bool {
         match &mapped.event {
             ConversationEvent::UserTurnCreated { .. } | ConversationEvent::UserTurnStarted => {
                 self.pending_step_text.remove(&mapped.conversation_id);
@@ -502,7 +505,6 @@ impl ConversationAgentEventRecorder {
         }
     }
 }
-
 
 pub(super) fn should_drain_queued_inputs_after_terminal(event: &ConversationEvent) -> bool {
     let ConversationEvent::TurnFailed { error } = event else {
@@ -680,10 +682,12 @@ pub enum RuntimeEventRecordError {
     Conversation(#[from] ConversationServiceError),
 }
 
-pub(super) type RecorderFlushSender = mpsc::UnboundedSender<(Uuid, tokio::sync::oneshot::Sender<()>)>;
+pub(super) type RecorderFlushSender =
+    mpsc::UnboundedSender<(Uuid, tokio::sync::oneshot::Sender<()>)>;
 
-pub(super) static ACTIVE_RECORDER_FLUSHERS: std::sync::LazyLock<std::sync::Mutex<Vec<RecorderFlushSender>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+pub(super) static ACTIVE_RECORDER_FLUSHERS: std::sync::LazyLock<
+    std::sync::Mutex<Vec<RecorderFlushSender>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 /// Flush any buffered streaming deltas for `conversation_id` across active persistence loops
 /// before detaching or switching its ACP session (Step 3A #15).
@@ -852,4 +856,3 @@ pub(super) fn start_agent_event_persistence_loop(
         }
     })
 }
-

@@ -188,7 +188,10 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
         title: suppliedTitle ?? fileName,
       };
     }
-    const generated = buildGeneratedVisualPath(suppliedCode ?? '', workspacePath);
+    const generated = buildGeneratedVisualPath(
+      suppliedCode ?? '',
+      workspacePath
+    );
     return {
       ...generated,
       title: suppliedTitle?.trim() || generated.title,
@@ -263,7 +266,11 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
   );
 
   useEffect(() => {
-    if (!needsAsyncImageInlining || !hasBeenVisible || fileLoadState !== 'ready') {
+    if (
+      !needsAsyncImageInlining ||
+      !hasBeenVisible ||
+      fileLoadState !== 'ready'
+    ) {
       return;
     }
 
@@ -272,7 +279,8 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
       html: rawHtml,
       htmlFilePath: suppliedFilePath,
       workspacePath,
-      loadAsset: (path, maxBytes) => fileTreeApi.readBinaryAsset(path, maxBytes),
+      loadAsset: (path, maxBytes) =>
+        fileTreeApi.readBinaryAsset(path, maxBytes),
     }).then((result) => {
       if (cancelled) return;
       setFilePrepared({
@@ -330,7 +338,11 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       const node = shellRef.current as PopoverCapableElement | null;
-      if (node && typeof node.hidePopover === 'function' && node.hasAttribute('popover')) {
+      if (
+        node &&
+        typeof node.hidePopover === 'function' &&
+        node.hasAttribute('popover')
+      ) {
         try {
           node.hidePopover();
         } catch {
@@ -421,9 +433,15 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
   }, []);
 
   const cacheKey = useMemo(() => {
-    const base = suppliedFilePath || resolvedMeta.filePath || resolvedMeta.title;
+    const base =
+      suppliedFilePath || resolvedMeta.filePath || resolvedMeta.title;
     return `${base}:${rawHtml.length}`;
-  }, [rawHtml.length, resolvedMeta.filePath, resolvedMeta.title, suppliedFilePath]);
+  }, [
+    rawHtml.length,
+    resolvedMeta.filePath,
+    resolvedMeta.title,
+    suppliedFilePath,
+  ]);
 
   if (fileLoadState === 'error' && !rawHtml.trim()) {
     if (silentOnError) {

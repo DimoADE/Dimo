@@ -105,7 +105,7 @@ describe('dimoCliCardModel', () => {
       expect(envBin?.flags.mode).toBe('steer');
 
       const wrapped = parseDimoCliCommand(
-        'bash -lc \'cd /repo && DIMO_HOST_URL=http://127.0.0.1:4123 dimo worktree switch feat/cli-first --json | jq .\''
+        "bash -lc 'cd /repo && DIMO_HOST_URL=http://127.0.0.1:4123 dimo worktree switch feat/cli-first --json | jq .'"
       );
       expect(wrapped?.commandKey).toBe('worktree switch');
       expect(wrapped?.positionalArgs).toEqual(['feat/cli-first']);
@@ -364,7 +364,9 @@ describe('dimoCliCardModel', () => {
         pluginId: 'dimo-plugin-computer-use',
       });
       expect(canonical?.subcommand).toBe('click');
-      expect(canonical?.commandKey).toBe('x dimo/dimo-plugin-computer-use click');
+      expect(canonical?.commandKey).toBe(
+        'x dimo/dimo-plugin-computer-use click'
+      );
       expect(canonical?.flags).toEqual({
         window: 'win_1',
         ref: 'e12',
@@ -581,23 +583,26 @@ describe('dimoCliCardModel', () => {
         command:
           'dimo worktree create --project proj_1 --branch feat/auth --base-ref main --agent codex --prompt "Implement auth" --json',
       });
-      expect(mapDimoCliToSyntheticDelegation(worktreeCreateDelegation)).toEqual({
-        name: 'delegate_task',
-        input: {
-          target: { agent_id: 'codex' },
-          agent_id: 'codex',
-          agent_type: 'codex',
-          task: 'Implement auth',
-          prompt: 'Implement auth',
-          project_id: 'proj_1',
-          branch: 'feat/auth',
-          base_ref: 'main',
-        },
-      });
+      expect(mapDimoCliToSyntheticDelegation(worktreeCreateDelegation)).toEqual(
+        {
+          name: 'delegate_task',
+          input: {
+            target: { agent_id: 'codex' },
+            agent_id: 'codex',
+            agent_type: 'codex',
+            task: 'Implement auth',
+            prompt: 'Implement auth',
+            project_id: 'proj_1',
+            branch: 'feat/auth',
+            base_ref: 'main',
+          },
+        }
+      );
       expect(isHostDelegationTool(worktreeCreateDelegation)).toBe(true);
 
       const plainWorktreeCreate = use('Bash', {
-        command: 'dimo worktree create --project proj_1 --branch feat/auth --json',
+        command:
+          'dimo worktree create --project proj_1 --branch feat/auth --json',
       });
       expect(mapDimoCliToSyntheticDelegation(plainWorktreeCreate)).toBeNull();
       expect(isHostDelegationTool(plainWorktreeCreate)).toBe(false);

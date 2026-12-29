@@ -1176,15 +1176,14 @@ pub(crate) fn resolve_launch_mode_and_overrides(
             let label = lookup_mode_label(controls, mode_id);
             agents::score_highest_permission_mode(mode_id, &label).is_some()
         });
-        if explicit_is_highest
-            && let Some(ref key) = explicit_mode_key
-        {
+        if explicit_is_highest && let Some(ref key) = explicit_mode_key {
             options.remove(key);
         }
         let has_safe_explicit_mode = explicit_mode.is_some() && !explicit_is_highest;
-        let live_default_is_highest = extract_live_mode_from_controls(controls).is_some_and(
-            |(id, label)| agents::score_highest_permission_mode(&id, &label).is_some(),
-        );
+        let live_default_is_highest =
+            extract_live_mode_from_controls(controls).is_some_and(|(id, label)| {
+                agents::score_highest_permission_mode(&id, &label).is_some()
+            });
         if !has_safe_explicit_mode && (live_default_is_highest || explicit_is_highest) {
             Some(select_non_highest_permission_mode_from_controls(controls))
         } else {

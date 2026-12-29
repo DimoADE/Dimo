@@ -744,7 +744,10 @@ impl BrowserService {
             .ok_or_else(|| BrowserHostError::new("browser_no_such_tab", format!("no tab {tab_id}")))
     }
 
-    pub(crate) fn resolve_tab_id(&self, explicit: Option<&str>) -> Result<String, BrowserHostError> {
+    pub(crate) fn resolve_tab_id(
+        &self,
+        explicit: Option<&str>,
+    ) -> Result<String, BrowserHostError> {
         if let Some(tab_id) = explicit.map(str::trim).filter(|id| !id.is_empty()) {
             let _ = self.tab(tab_id)?;
             return Ok(tab_id.to_owned());
@@ -828,7 +831,12 @@ impl BrowserService {
         }));
     }
 
-    pub(crate) fn set_dialog_disposition(&self, tab_id: &str, action: String, text: Option<String>) {
+    pub(crate) fn set_dialog_disposition(
+        &self,
+        tab_id: &str,
+        action: String,
+        text: Option<String>,
+    ) {
         if let Some(record) = self
             .tabs
             .lock()
@@ -865,9 +873,9 @@ impl BrowserService {
         profile_id: &str,
     ) -> Result<(), BrowserHostError> {
         let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
-        let record = tabs
-            .get_mut(tab_id)
-            .ok_or_else(|| BrowserHostError::new("browser_no_such_tab", format!("no tab {tab_id}")))?;
+        let record = tabs.get_mut(tab_id).ok_or_else(|| {
+            BrowserHostError::new("browser_no_such_tab", format!("no tab {tab_id}"))
+        })?;
         record.tab.profile_id = profile_id.to_owned();
         Ok(())
     }
@@ -904,9 +912,42 @@ impl BrowserService {
     }
 }
 
+pub(crate) fn slugify_profile_id(raw: &str) -> String {
+    let mut slug = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "profile".to_owned()
+    } else {
+        trimmed.chars().take(40).collect()
+    }
+}
+
+pub(super) fn required_string(input: &Value, key: &str) -> Result<String, BrowserHostError> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| BrowserHostError::new("browser_invalid", format!("{key} is required")))
+}
+
+pub(super) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 mod dispatch;
 pub use dispatch::dispatch;
-pub(crate) use dispatch::slugify_profile_id;
 #[allow(unused_imports)]
 use dispatch::*;
 

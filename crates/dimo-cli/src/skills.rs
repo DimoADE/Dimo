@@ -272,5 +272,8 @@ fn parse_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, Option<
             }
         }
     }
-    (name.unwrap_or_else(|| fallback_name.to_string()), description)
+    (
+        name.unwrap_or_else(|| fallback_name.to_string()),
+        description,
+    )
 }

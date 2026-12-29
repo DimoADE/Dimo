@@ -31,7 +31,8 @@ describe('extractLiveThoughtLine', () => {
   });
 
   it('strips inline markdown syntax from the preview', () => {
-    const thought = '### Checking `AstryxMarkdown` and [links](https://example.com) now';
+    const thought =
+      '### Checking `AstryxMarkdown` and [links](https://example.com) now';
     expect(extractLiveThoughtLine(thought)).toBe(
       'Checking AstryxMarkdown and links now'
     );

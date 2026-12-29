@@ -36,11 +36,8 @@ fn classifies_503_and_model_unavailable_codes_as_service_error() {
 
 #[test]
 fn only_quota_and_rate_limit_errors_attach_plan_usage() {
-    let service_err = super::ConversationError::new(
-        "thread-store conflict",
-        Some("internal_error".into()),
-        None,
-    );
+    let service_err =
+        super::ConversationError::new("thread-store conflict", Some("internal_error".into()), None);
     assert!(!service_err.is_quota_or_rate_limit());
 
     let busy_err = super::ConversationError::new(

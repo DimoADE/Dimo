@@ -515,12 +515,15 @@ pub(crate) fn classify_subagent_tool_call(
         .and_then(|c| c.get("subagent"))
         .and_then(Value::as_object)
     {
-        let act = non_empty_str(codex_sub, &["activity", "activityKind"])
-            .map(str::to_ascii_lowercase);
+        let act =
+            non_empty_str(codex_sub, &["activity", "activityKind"]).map(str::to_ascii_lowercase);
         let is_started = matches!(act.as_deref(), Some("started"))
             || (act.is_none()
-                && non_empty_str(codex_sub, &["threadId", "agentThreadId", "path", "agentPath"])
-                    .is_some());
+                && non_empty_str(
+                    codex_sub,
+                    &["threadId", "agentThreadId", "path", "agentPath"],
+                )
+                .is_some());
         if !is_started {
             return None;
         }
@@ -612,8 +615,8 @@ pub(crate) fn classify_subagent_tool_call(
             | "collabagenttoolcall"
             | "collabtoolcall"
     );
-    let name_is_agent_or_task =
-        matches!(canonical.as_str(), "agent" | "task") && (subagent_type_from_input.is_some() || has_prompt_or_desc);
+    let name_is_agent_or_task = matches!(canonical.as_str(), "agent" | "task")
+        && (subagent_type_from_input.is_some() || has_prompt_or_desc);
     let input_is_collab = input_obj
         .and_then(|obj| non_empty_str(obj, &["type"]))
         .is_some_and(|t| {
@@ -644,7 +647,14 @@ pub(crate) fn classify_subagent_tool_call(
         .and_then(|obj| {
             non_empty_str(
                 obj,
-                &["description", "Role", "objective", "title", "prompt", "Prompt"],
+                &[
+                    "description",
+                    "Role",
+                    "objective",
+                    "title",
+                    "prompt",
+                    "Prompt",
+                ],
             )
         })
         .map(clamp_subagent_title)
@@ -653,7 +663,11 @@ pub(crate) fn classify_subagent_tool_call(
     let title = description
         .clone()
         .or_else(|| role.as_deref().map(clamp_subagent_title))
-        .or_else(|| subagent_type_from_input.as_deref().map(clamp_subagent_title))
+        .or_else(|| {
+            subagent_type_from_input
+                .as_deref()
+                .map(clamp_subagent_title)
+        })
         .or_else(|| {
             let trimmed = raw_name.trim();
             (!trimmed.is_empty()).then(|| clamp_subagent_title(trimmed))
@@ -817,4 +831,3 @@ pub fn classify_standard_tool_call(raw_name: &str, input: &Value) -> EngineToolC
         meta: None,
     }
 }
-

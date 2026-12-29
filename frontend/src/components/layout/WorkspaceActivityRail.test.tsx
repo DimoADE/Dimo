@@ -167,9 +167,10 @@ describe('WorkspaceActivityRail', () => {
     rerender(
       <WorkspaceActivityRail isEditorAreaVisible onToggleEditorArea={vi.fn()} />
     );
-    expect(
-      screen.getByTestId('workspace-sidebar-side-toggle')
-    ).toHaveAttribute('aria-label', '将侧边栏移到左侧');
+    expect(screen.getByTestId('workspace-sidebar-side-toggle')).toHaveAttribute(
+      'aria-label',
+      '将侧边栏移到左侧'
+    );
   });
 
   it('nudges an icon with Alt+Arrow and makes it the default panel', () => {

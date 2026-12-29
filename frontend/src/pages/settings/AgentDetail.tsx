@@ -587,10 +587,7 @@ export function AgentDetail({
                       className="mr-1.5 h-3.5 w-3.5 animate-spin"
                     />
                   ) : (
-                    <Play
-                      aria-hidden="true"
-                      className="mr-1.5 h-3.5 w-3.5"
-                    />
+                    <Play aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />
                   )}
                   {t(
                     openclawStartGatewayAction?.label_key ??

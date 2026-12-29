@@ -1059,33 +1059,34 @@ pub(crate) fn collaboration_card_decision_for_permission_response(
 
 #[cfg(test)]
 mod permission_decision_tests {
-    use super::collaboration_card_decision_for_permission_response;
     use agents::AgentPermissionResponse;
+
+    use super::collaboration_card_decision_for_permission_response;
 
     #[test]
     fn maps_codex_and_acp_permission_responses_without_misclassifying_accept_as_deny() {
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
-                "accept"
-            )),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected("accept")
+            ),
             "allow_once"
         );
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
-                "allow-prefix-1"
-            )),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected("allow-prefix-1")
+            ),
             "allow_once"
         );
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
-                "acceptForSession"
-            )),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected("acceptForSession")
+            ),
             "allow_always"
         );
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
-                "acceptAlways"
-            )),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected("acceptAlways")
+            ),
             "allow_always"
         );
         assert_eq!(
@@ -1101,19 +1102,21 @@ mod permission_decision_tests {
             "allow_always"
         );
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
-                "decline"
-            )),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected("decline")
+            ),
             "deny"
         );
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::selected(
-                "cancel"
-            )),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::selected("cancel")
+            ),
             "deny"
         );
         assert_eq!(
-            collaboration_card_decision_for_permission_response(&AgentPermissionResponse::Cancelled),
+            collaboration_card_decision_for_permission_response(
+                &AgentPermissionResponse::Cancelled
+            ),
             "deny"
         );
     }

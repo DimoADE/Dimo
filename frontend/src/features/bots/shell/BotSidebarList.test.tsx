@@ -335,9 +335,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
 
     // Customize -> Basic Info (default) + Connectors
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-customize'));
-    fireEvent.click(
-      await screen.findByRole('radio', { name: 'Connectors' })
-    );
+    fireEvent.click(await screen.findByRole('radio', { name: 'Connectors' }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.connector_bindings_list',
@@ -680,7 +678,9 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     );
 
     const warning = await screen.findByTestId('delete-bot-group-warning');
-    expect(warning).toHaveTextContent(i18n.t('bots:deleteDialog.inGroupsWarning'));
+    expect(warning).toHaveTextContent(
+      i18n.t('bots:deleteDialog.inGroupsWarning')
+    );
     expect(
       screen.getByTestId('delete-bot-group-item-group-a')
     ).toHaveTextContent('Backend Squad');

@@ -333,7 +333,13 @@ impl ConversationLivePipeline {
         let mut by_conv: HashMap<Uuid, Vec<&TypedLiveEvent>> = HashMap::new();
         for item in items {
             let cid = item.record.conversation_id;
-            by_conv.entry(cid).or_insert_with(|| { order.push(cid); Vec::new() }).push(item);
+            by_conv
+                .entry(cid)
+                .or_insert_with(|| {
+                    order.push(cid);
+                    Vec::new()
+                })
+                .push(item);
         }
         for cid in order {
             if let Some(mut conv_items) = by_conv.remove(&cid) {
@@ -344,7 +350,8 @@ impl ConversationLivePipeline {
                     .iter()
                     .map(|item| (item.record.sequence, Arc::clone(&item.event)))
                     .collect();
-                self.publish_conversation_batch_inner(cid, &records, Some(&typed)).await;
+                self.publish_conversation_batch_inner(cid, &records, Some(&typed))
+                    .await;
             }
         }
     }
@@ -358,12 +365,19 @@ impl ConversationLivePipeline {
         let mut by_conv: HashMap<Uuid, Vec<&ConversationEventRecord>> = HashMap::new();
         for record in records {
             let cid = record.conversation_id;
-            by_conv.entry(cid).or_insert_with(|| { order.push(cid); Vec::new() }).push(record);
+            by_conv
+                .entry(cid)
+                .or_insert_with(|| {
+                    order.push(cid);
+                    Vec::new()
+                })
+                .push(record);
         }
         for cid in order {
             if let Some(mut conv_records) = by_conv.remove(&cid) {
                 conv_records.sort_by_key(|r| r.sequence);
-                self.publish_conversation_batch_inner(cid, &conv_records, None).await;
+                self.publish_conversation_batch_inner(cid, &conv_records, None)
+                    .await;
             }
         }
     }
@@ -539,13 +553,12 @@ impl ConversationLivePipeline {
             entry.touch();
             let previous_sequence = entry.last_emitted_sequence;
             for item in new_records {
-                let fold_res = if let Some(typed) =
-                    typed_events.and_then(|map| map.get(&item.sequence))
-                {
-                    entry.apply_persisted_typed(item, typed)
-                } else {
-                    entry.apply_persisted(item)
-                };
+                let fold_res =
+                    if let Some(typed) = typed_events.and_then(|map| map.get(&item.sequence)) {
+                        entry.apply_persisted_typed(item, typed)
+                    } else {
+                        entry.apply_persisted(item)
+                    };
                 match fold_res {
                     Ok(Some(record_ops)) => extend_coalesced_row_ops(&mut ops, record_ops),
                     Ok(None) => {}
@@ -706,11 +719,11 @@ impl ConversationLivePipeline {
 
         let prompt_suggestion = if let Some(event) = typed_event {
             match event {
-                ConversationEvent::PromptSuggestionUpdated { suggestion } => Some(
-                    ConversationPromptSuggestion {
+                ConversationEvent::PromptSuggestionUpdated { suggestion } => {
+                    Some(ConversationPromptSuggestion {
                         suggestion: suggestion.clone(),
-                    },
-                ),
+                    })
+                }
                 _ => None,
             }
         } else if record.event_kind == "prompt_suggestion_updated" {
@@ -1071,8 +1084,8 @@ mod tests {
                     text: "hello".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;
@@ -1287,8 +1300,8 @@ mod tests {
                     text: "hello".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;
@@ -1394,8 +1407,8 @@ mod tests {
                     text: "hello".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;

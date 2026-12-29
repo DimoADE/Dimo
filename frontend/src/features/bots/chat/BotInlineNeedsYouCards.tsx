@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, ChevronDown, ChevronRight, RotateCcw, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 import type { BotItemRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { NeedsYouResolutionCard } from '../items-workers/NeedsYouResolutionCard';
@@ -103,7 +109,8 @@ export function BotInlineNeedsYouCards({
     return null;
   }
 
-  const visibleItems = items.length > 1 && !expanded ? items.slice(0, 1) : items;
+  const visibleItems =
+    items.length > 1 && !expanded ? items.slice(0, 1) : items;
 
   return (
     <div

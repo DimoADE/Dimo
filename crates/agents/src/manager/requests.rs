@@ -600,10 +600,7 @@ pub(in crate::manager) fn enrich_elicitation_schema(
     }
 }
 
-fn is_custom_companion_key(
-    key: &str,
-    props: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
+fn is_custom_companion_key(key: &str, props: &serde_json::Map<String, serde_json::Value>) -> bool {
     if let Some(base) = key.strip_suffix("_custom") {
         return !base.is_empty() && (props.contains_key(base) || key.ends_with("_custom"));
     }

@@ -449,7 +449,9 @@ mod tests {
             }),
         };
 
-        write_frame(&mut tx, &sent).await.expect("write secret request");
+        write_frame(&mut tx, &sent)
+            .await
+            .expect("write secret request");
         let got: BrokerSecretRequest = read_frame(&mut rx).await.expect("read secret request");
 
         assert_eq!(got.token, "tok-secret");

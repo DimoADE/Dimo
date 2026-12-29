@@ -555,13 +555,12 @@ pub async fn host_batch_delete_space_items(
         .collect();
     let parent_ids: Vec<String> = deleting_space_set.iter().cloned().collect();
     for parent_id in parent_ids {
-        let children: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM collaboration_threads WHERE parent_thread_id = ?",
-        )
-        .bind(&parent_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db)?;
+        let children: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM collaboration_threads WHERE parent_thread_id = ?")
+                .bind(&parent_id)
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
         for child in children {
             if !identity::is_pulse_thread(&child) {
                 deleting_space_set.insert(child);

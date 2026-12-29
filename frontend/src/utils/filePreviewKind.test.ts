@@ -206,13 +206,7 @@ describe('filePreviewKind', () => {
     ).toBe(false);
     expect(
       isFileNotFoundError(
-        new WebTransportError(
-          'Access denied',
-          'forbidden',
-          false,
-          'op-6',
-          403
-        )
+        new WebTransportError('Access denied', 'forbidden', false, 'op-6', 403)
       )
     ).toBe(false);
     expect(

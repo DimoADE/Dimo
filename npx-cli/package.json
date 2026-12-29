@@ -1,7 +1,7 @@
 {
   "name": "dimoai",
   "private": false,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "main": "bin/cli.js",
   "bin": {
     "dimo": "bin/cli.js",

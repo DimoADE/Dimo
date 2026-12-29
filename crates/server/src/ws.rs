@@ -440,10 +440,8 @@ async fn handle_socket<R>(
     } else {
         LIVE_FALLBACK_RECONCILE_INTERVAL
     };
-    let mut live_ticker = tokio::time::interval_at(
-        tokio::time::Instant::now() + live_interval,
-        live_interval,
-    );
+    let mut live_ticker =
+        tokio::time::interval_at(tokio::time::Instant::now() + live_interval, live_interval);
     live_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut revocation_ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + REVOCATION_RECONCILE_INTERVAL,
@@ -994,9 +992,10 @@ fn matches_durable_wake_target(
             ActiveSubscription::Conversation { .. },
             DurableWakeTarget::WorkflowRun(_) | DurableWakeTarget::WorkflowRuns,
         ) => false,
-        (ActiveSubscription::WorkflowRun { run_id, .. }, DurableWakeTarget::WorkflowRun(target)) => {
-            *run_id == target
-        }
+        (
+            ActiveSubscription::WorkflowRun { run_id, .. },
+            DurableWakeTarget::WorkflowRun(target),
+        ) => *run_id == target,
         (ActiveSubscription::WorkflowRun { .. }, DurableWakeTarget::WorkflowRuns) => true,
         (
             ActiveSubscription::WorkflowRun { .. },
@@ -1099,9 +1098,7 @@ where
                 Err(err) => return Err(err),
             }
         }
-        if !detached
-            && let Some(active) = subscriptions.get_mut(&subscription_id)
-        {
+        if !detached && let Some(active) = subscriptions.get_mut(&subscription_id) {
             active.advance(cursor.max(high_water_mark));
         }
     }
@@ -1207,7 +1204,11 @@ where
             patch_streams.release(&subscription_id);
         }
         SubscriptionClientMessage::Ping => {
-            writer.send_message(SubscriptionServerMessage::Pong, e2ee_cipher, EventLane::Control)?;
+            writer.send_message(
+                SubscriptionServerMessage::Pong,
+                e2ee_cipher,
+                EventLane::Control,
+            )?;
         }
     }
     Ok(())
@@ -1286,10 +1287,11 @@ where
         } => {
             authorize_host_channel(principal, &channel)?;
             topic_mux.retain(&state.events, &channel);
-            let bootstrap = match state
-                .events
-                .attach_bootstrap(request.subscription_id, &channel, after_sequence)
-            {
+            let bootstrap = match state.events.attach_bootstrap(
+                request.subscription_id,
+                &channel,
+                after_sequence,
+            ) {
                 Ok(bootstrap) => bootstrap,
                 Err(message) => {
                     topic_mux.release(&channel);
@@ -1325,21 +1327,22 @@ where
             })?;
             authorize_host_channel(principal, &channel)?;
             topic_mux.retain(&state.events, &channel);
-            let bootstrap = match state
-                .events
-                .attach_bootstrap(request.subscription_id, &channel, 0)
-            {
-                Ok(bootstrap) => bootstrap,
-                Err(message) => {
-                    topic_mux.release(&channel);
-                    return Err(ErrorEnvelope::new(
-                        ErrorCode::BadRequest,
-                        message,
-                        false,
-                        OperationId::new(),
-                    ));
-                }
-            };
+            let bootstrap =
+                match state
+                    .events
+                    .attach_bootstrap(request.subscription_id, &channel, 0)
+                {
+                    Ok(bootstrap) => bootstrap,
+                    Err(message) => {
+                        topic_mux.release(&channel);
+                        return Err(ErrorEnvelope::new(
+                            ErrorCode::BadRequest,
+                            message,
+                            false,
+                            OperationId::new(),
+                        ));
+                    }
+                };
             let after_sequence = bootstrap.high_water_mark;
             subscriptions.insert(
                 request.subscription_id,
@@ -1418,11 +1421,9 @@ fn decode_ws_text_with_cipher(
         let cipher = if let Some(existing) = ws_e2ee_cipher.as_ref() {
             Arc::clone(existing)
         } else {
-            let resolved = crate::e2ee::cached_aead_key_for_session(
-                &session.session_id,
-                &session.key,
-            )
-            .map_err(|_| ())?;
+            let resolved =
+                crate::e2ee::cached_aead_key_for_session(&session.session_id, &session.key)
+                    .map_err(|_| ())?;
             *ws_e2ee_cipher = Some(Arc::clone(&resolved));
             resolved
         };

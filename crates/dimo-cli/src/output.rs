@@ -160,10 +160,8 @@ impl CliError {
         let code = code.into();
         let message = message.into();
         let exit_code = classify_exit_code(status, &code);
-        let retryable = matches!(
-            exit_code,
-            ExitCode::Conflict | ExitCode::TransportBlocked
-        ) || matches!(status, Some(408 | 429 | 502 | 503 | 504))
+        let retryable = matches!(exit_code, ExitCode::Conflict | ExitCode::TransportBlocked)
+            || matches!(status, Some(408 | 429 | 502 | 503 | 504))
             || code.eq_ignore_ascii_case("host_starting")
             || code.eq_ignore_ascii_case("timeout");
         let hint = default_hint_for_exit(exit_code, &code);
@@ -189,7 +187,10 @@ impl CliError {
         } else {
             error_obj.insert("hint".to_string(), Value::Null);
         }
-        error_obj.insert("violations".to_string(), Value::Array(self.violations.clone()));
+        error_obj.insert(
+            "violations".to_string(),
+            Value::Array(self.violations.clone()),
+        );
         json!({
             "ok": false,
             "error": Value::Object(error_obj),

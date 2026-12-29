@@ -90,7 +90,10 @@ pub(super) fn default_global_forwarded_stdio_servers(
         .collect()
 }
 
-pub(super) async fn compute_conversation_delegation_depth(pool: &SqlitePool, conversation_id: Uuid) -> u32 {
+pub(super) async fn compute_conversation_delegation_depth(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+) -> u32 {
     let mut depth = 0u32;
     let mut cursor = conversation_id;
     let mut visited = std::collections::HashSet::new();

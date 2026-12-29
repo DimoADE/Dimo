@@ -28,7 +28,9 @@ function nonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function readUiResourceUri(meta: Record<string, unknown> | null): string | null {
+function readUiResourceUri(
+  meta: Record<string, unknown> | null
+): string | null {
   if (!meta) return null;
   const ui = asObj(meta.ui);
   const candidate =
@@ -59,7 +61,8 @@ function findInlineUiResource(
     if (!obj) continue;
     const resource = asObj(obj.resource) ?? obj;
     const uri = nonEmptyString(resource.uri);
-    const mimeType = nonEmptyString(resource.mimeType ?? resource.mime_type) ?? '';
+    const mimeType =
+      nonEmptyString(resource.mimeType ?? resource.mime_type) ?? '';
     const text = nonEmptyString(resource.text);
     if (
       uri &&
@@ -110,9 +113,7 @@ export function extractMcpAppDescriptor(params: {
   }
 
   const uiMeta =
-    asObj(metaObj?.ui) ??
-    asObj(resultMeta?.ui) ??
-    asObj(resultValueMeta?.ui);
+    asObj(metaObj?.ui) ?? asObj(resultMeta?.ui) ?? asObj(resultValueMeta?.ui);
   const prefersBorder =
     typeof uiMeta?.prefersBorder === 'boolean' ? uiMeta.prefersBorder : true;
   const title =
@@ -199,7 +200,10 @@ export function sanitizeMcpAppHtml(
   const policy = buildMcpAppCspPolicy(csp).replace(/"/g, '&quot;');
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
   if (/<head\b[^>]*>/i.test(withoutBase)) {
-    return withoutBase.replace(/<head\b[^>]*>/i, (match) => `${match}${cspTag}`);
+    return withoutBase.replace(
+      /<head\b[^>]*>/i,
+      (match) => `${match}${cspTag}`
+    );
   }
   return `<!doctype html><html><head>${cspTag}</head><body>${withoutBase}</body></html>`;
 }

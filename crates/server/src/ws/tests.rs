@@ -387,7 +387,10 @@ async fn slow_client_isolation_healthy_client_under_5ms_and_slow_client_evicted(
     // Burst more events than the slow writer's bounded queue (256).
     let burst = WS_WRITER_QUEUE_CAPACITY + 64;
     for idx in 0..burst {
-        bus.emit(&channel, serde_json::json!({ "delta": idx, "text": "chunk" }));
+        bus.emit(
+            &channel,
+            serde_json::json!({ "delta": idx, "text": "chunk" }),
+        );
     }
 
     // Unrelated topic must NEVER be woken by conversation-events traffic.

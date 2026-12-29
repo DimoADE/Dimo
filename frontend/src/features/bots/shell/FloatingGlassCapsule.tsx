@@ -19,11 +19,7 @@ import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanel
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 
-export type GlassCapsuleSectionId =
-  | 'tasks'
-  | 'files'
-  | 'details'
-  | 'customize';
+export type GlassCapsuleSectionId = 'tasks' | 'files' | 'details' | 'customize';
 
 export interface FloatingGlassCapsuleProps {
   /** Display name of the Bot or Group shown beside the avatar and used for accessible labels. */

@@ -310,7 +310,10 @@ pub(super) fn build_outbox_im_reply_payload(record: &PulseOutboxRecord) -> ImRep
     }
 }
 
-pub(super) async fn enrich_im_binding_metadata(pool: &SqlitePool, parsed: &mut ParsedImOutboxTarget) -> Value {
+pub(super) async fn enrich_im_binding_metadata(
+    pool: &SqlitePool,
+    parsed: &mut ParsedImOutboxTarget,
+) -> Value {
     if ensure_bot_v2_schema(pool).await.is_err() {
         return Value::Object(Default::default());
     }
@@ -726,7 +729,10 @@ pub(super) fn parse_github_comment_destination_with_base(
     ))
 }
 
-pub(super) async fn post_github_comment_via_gh_cli(endpoint: &str, body: &str) -> Result<(), String> {
+pub(super) async fn post_github_comment_via_gh_cli(
+    endpoint: &str,
+    body: &str,
+) -> Result<(), String> {
     let body_arg = format!("body={body}");
     let child = tokio::process::Command::new("gh")
         .args(["api", endpoint, "-f", &body_arg])

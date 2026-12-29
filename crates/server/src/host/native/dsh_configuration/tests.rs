@@ -117,8 +117,7 @@ fn delete_custom_provider_removes_dedicated_credential() {
         "DEEPSEEK_API_KEY: keep\nMY_GATEWAY_API_KEY: drop\n",
     )
     .unwrap();
-    let (view, mutations, _env) =
-        delete_provider(&paths, "my-gateway", &HashMap::new()).unwrap();
+    let (view, mutations, _env) = delete_provider(&paths, "my-gateway", &HashMap::new()).unwrap();
     for mutation in &mutations {
         if let Some(bytes) = &mutation.replacement {
             std::fs::write(&mutation.path, bytes).unwrap();
@@ -204,8 +203,7 @@ fn projected_custom_provider_stays_enabled_after_official_slot_reload() {
             default_model: None,
         },
     );
-    let view =
-        load_providers(&paths, Some(OFFICIAL_PROVIDER_ID), Some("router-large")).unwrap();
+    let view = load_providers(&paths, Some(OFFICIAL_PROVIDER_ID), Some("router-large")).unwrap();
     assert_eq!(view.default_provider, "my-gateway");
     assert_eq!(view.default_model, "router-large");
 }

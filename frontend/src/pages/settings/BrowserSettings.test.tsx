@@ -210,9 +210,7 @@ describe('BrowserSettings', () => {
     expect(container.textContent).not.toContain('(MCP)');
     expect(container.textContent).not.toContain('MCP');
     expect(container.textContent).not.toContain('browser_eval');
-    expect(
-      screen.getByRole('button', { name: 'Import…' })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Import…' })).toBeInTheDocument();
   });
 
   it('toggles switches and adds a site rule via updateBrowserPrefs', async () => {

@@ -282,7 +282,9 @@ pub(super) fn apply_update(
 
 /// Text of an ACP content block. Non-text blocks that still carry a textual
 /// projection (resource links, embedded text resources) degrade to it.
-pub(super) fn content_block_text(block: &agent_client_protocol::schema::v1::ContentBlock) -> String {
+pub(super) fn content_block_text(
+    block: &agent_client_protocol::schema::v1::ContentBlock,
+) -> String {
     match block {
         agent_client_protocol::schema::v1::ContentBlock::Text(t) => t.text.clone(),
         agent_client_protocol::schema::v1::ContentBlock::ResourceLink(link) => link.uri.clone(),
@@ -768,4 +770,3 @@ pub(super) fn session_stats(turns: &[MessageTurn]) -> Option<SessionStats> {
         context_window_usage_percent: None,
     })
 }
-

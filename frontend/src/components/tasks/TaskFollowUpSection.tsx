@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentKind } from 'shared/types';
-import { useBranchStatus } from '@/hooks';
 import { useAttemptExecution } from '@/hooks/useAttemptExecution';
 import {
   useReviewOptional,
@@ -69,11 +68,6 @@ import {
   type SessionComposerImageAttachment,
 } from './follow-up/sessionComposerImages';
 import { getSummaryRepoId } from './follow-up/sessionComposerGitSummary';
-import {
-  buildComposerConflictInstructions,
-  getConflictActionState,
-  getComposerRepoWithConflicts,
-} from './follow-up/sessionComposerConflicts';
 import {
   getComposerSessionId,
   getComposerScratchTargetId,
@@ -173,6 +167,7 @@ function TaskFollowUpSectionInner({
   activeWorktreeId,
 }: TaskFollowUpSectionProps & { activeWorktreeId: string | null }) {
   const { t } = useTranslation('app');
+  const queryClient = useQueryClient();
   const isEditorAreaVisible = useLayoutStore(
     (state) => state.isEditorAreaVisible
   );
@@ -263,8 +258,12 @@ function TaskFollowUpSectionInner({
     conversationTurnInFlight
   );
 
-  const { data: branchStatus, refetch: refetchBranchStatus } =
-    useBranchStatus(workspaceIdValue);
+  const refetchBranchStatus = useCallback(() => {
+    if (!workspaceIdValue) return;
+    void queryClient.invalidateQueries({
+      queryKey: ['branchStatus', workspaceIdValue],
+    });
+  }, [queryClient, workspaceIdValue]);
   const composerWorkspace = useComposerWorkspaceContext({
     workspace,
     workspaceId: workspaceIdValue,
@@ -275,15 +274,10 @@ function TaskFollowUpSectionInner({
     isWorktreeWorkspace,
     composerProjectName,
     composerWorkspacePath,
-    attemptBranch,
     refetchAttemptBranch,
     composerBranchName,
   } = composerWorkspace;
 
-  const repoWithConflicts = useMemo(
-    () => getComposerRepoWithConflicts(branchStatus),
-    [branchStatus]
-  );
   const reviewContext = useReviewOptional();
   const comments = reviewContext?.comments ?? EMPTY_REVIEW_COMMENTS;
   const generateReviewMarkdownFn = reviewContext?.generateReviewMarkdown;
@@ -391,15 +385,6 @@ function TaskFollowUpSectionInner({
     [generateReviewMarkdown]
   );
 
-  const conflictResolutionInstructions = useMemo(
-    () =>
-      buildComposerConflictInstructions({
-        attemptBranch,
-        repoWithConflicts,
-      }),
-    [attemptBranch, repoWithConflicts]
-  );
-
   const scratchIdValue = getComposerScratchTargetId({
     isNewSessionMode,
     workspaceId,
@@ -462,11 +447,7 @@ function TaskFollowUpSectionInner({
         sessionExecutor: resolvedSessionExecutor,
         isSessionExecutorLoading: isAwaitingSessionExecutor,
       }),
-    [
-      isAwaitingSessionExecutor,
-      resolvedSessionExecutor,
-      scratchExecutorProfile,
-    ]
+    [isAwaitingSessionExecutor, resolvedSessionExecutor, scratchExecutorProfile]
   );
   const newSessionDefaultProfile = useNewSessionDefaultExecutorProfile({
     configExecutorProfile: config?.executor_profile,
@@ -996,7 +977,6 @@ function TaskFollowUpSectionInner({
     onSessionCreated: handleFollowUpSessionCreated,
     message: localMessage,
     images: attachedImagePaths,
-    conflictMarkdown: conflictResolutionInstructions,
     reviewMarkdown,
     executorProfileId: effectiveExecutorProfile,
     providerInstanceId: selectedProviderInstanceId,
@@ -1048,7 +1028,6 @@ function TaskFollowUpSectionInner({
     steeringTarget,
     conversationDeliveryChannel,
     liveFeedbackOn: Boolean(liveFeedbackOn),
-    conflictResolutionInstructions,
     reviewMarkdown,
     attachedImagePaths,
     effectiveExecutorProfile,
@@ -1110,7 +1089,6 @@ function TaskFollowUpSectionInner({
         isAwaitingNewSessionConfirmation,
         isNewSessionMode,
         message: localMessage,
-        conflictMarkdown: conflictResolutionInstructions,
         reviewMarkdown,
         imageCount: attachedImages.length,
       }),
@@ -1120,7 +1098,6 @@ function TaskFollowUpSectionInner({
       isAwaitingNewSessionConfirmation,
       isNewSessionMode,
       localMessage,
-      conflictResolutionInstructions,
       reviewMarkdown,
       attachedImages.length,
     ]
@@ -1137,11 +1114,6 @@ function TaskFollowUpSectionInner({
     isRetryActive,
     hasPendingApproval,
   });
-  const conflictActionState = getConflictActionState({
-    canSendFollowUp,
-    isAttemptRunning: isComposerExecutionRunning,
-    isEditable,
-  });
 
   const [mcpTrayOpen, setMcpTrayOpen] = useState(false);
   const handleOpenMcpTray = useCallback(() => setMcpTrayOpen(true), []);
@@ -1149,7 +1121,6 @@ function TaskFollowUpSectionInner({
 
   const { handleComposerSubmit } = useSessionComposerSubmitActions({
     localMessage,
-    conflictResolutionInstructions,
     reviewMarkdown,
     attachedImagePaths,
     effectiveExecutorProfile,
@@ -1381,7 +1352,6 @@ function TaskFollowUpSectionInner({
   const composerContextUsage = useComposerContextUsage(activeSessionId, {
     hidden: isChangingAgent || isChangingInstance || handoffPending,
   });
-  const queryClient = useQueryClient();
   const { data: allProjects = [] } = useQuery({
     queryKey: ['projects', 'all'],
     queryFn: () => projectsApi.getAll(),
@@ -1406,17 +1376,12 @@ function TaskFollowUpSectionInner({
 
   if (!workspaceId) return null;
 
-
   return (
     <TaskFollowUpComposerView
       isRetryActive={isRetryActive}
       composerMaxWidthClass={composerMaxWidthClass}
       reviewMarkdown={reviewMarkdown}
-      branchStatus={branchStatus}
       workspaceId={workspaceId}
-      attemptBranch={attemptBranch}
-      conflictActionState={conflictActionState}
-      conflictResolutionInstructions={conflictResolutionInstructions}
       activeRateLimit={activeRateLimit}
       priorityNotices={priorityNotices}
       followUpError={followUpError}

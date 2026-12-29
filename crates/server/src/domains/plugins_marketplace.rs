@@ -1109,14 +1109,10 @@ where
     let mut last_emitted = std::time::Instant::now();
     let mut last_percent: u8 = 0;
     on_progress(0, total);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&path);
-            ApplicationError::internal(error.to_string())
-        })?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        let _ = std::fs::remove_file(&path);
+        ApplicationError::internal(error.to_string())
+    })? {
         if let Err(error) = file.write_all(&chunk).await {
             let _ = std::fs::remove_file(&path);
             return Err(ApplicationError::internal(error.to_string()));
@@ -1131,12 +1127,10 @@ where
             last_percent = pct;
         }
     }
-    file.flush()
-        .await
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&path);
-            ApplicationError::internal(error.to_string())
-        })?;
+    file.flush().await.map_err(|error| {
+        let _ = std::fs::remove_file(&path);
+        ApplicationError::internal(error.to_string())
+    })?;
     on_progress(downloaded, total);
     Ok(path)
 }

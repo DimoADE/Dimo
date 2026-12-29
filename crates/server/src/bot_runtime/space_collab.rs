@@ -30,14 +30,30 @@ pub(super) fn contains_bot_mention(content: &str, name_or_id: &str) -> bool {
         let abs = start + offset;
         let after_idx = abs + token.len();
         let before_ok = abs == 0
-            || lower_content[..abs]
-                .chars()
-                .next_back()
-                .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | ':' | ';' | '，' | '：' | '（'));
-        let after_ok = lower_content[after_idx..]
-            .chars()
-            .next()
-            .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '，' | '。' | '：' | '！' | '？' | '）'));
+            || lower_content[..abs].chars().next_back().is_none_or(|c| {
+                c.is_whitespace()
+                    || matches!(c, '(' | '[' | '{' | ',' | ':' | ';' | '，' | '：' | '（')
+            });
+        let after_ok = lower_content[after_idx..].chars().next().is_none_or(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ',' | '.'
+                        | ':'
+                        | ';'
+                        | '!'
+                        | '?'
+                        | ')'
+                        | ']'
+                        | '}'
+                        | '，'
+                        | '。'
+                        | '：'
+                        | '！'
+                        | '？'
+                        | '）'
+                )
+        });
         if before_ok && after_ok {
             return true;
         }
@@ -119,8 +135,7 @@ impl BotRuntime {
             .into_iter()
             .filter(|b| b.status != BotStatus::Archived)
             .filter(|b| {
-                b.slug.to_lowercase() == query_lower
-                    || b.name.trim().to_lowercase() == query_lower
+                b.slug.to_lowercase() == query_lower || b.name.trim().to_lowercase() == query_lower
             })
             .collect();
 
@@ -129,8 +144,7 @@ impl BotRuntime {
             .into_iter()
             .filter(|g| g.status != BotStatus::Archived)
             .filter(|g| {
-                g.slug.to_lowercase() == query_lower
-                    || g.name.trim().to_lowercase() == query_lower
+                g.slug.to_lowercase() == query_lower || g.name.trim().to_lowercase() == query_lower
             })
             .collect();
 
@@ -204,9 +218,12 @@ impl BotRuntime {
                         "default_model": bot.default_model,
                     })
                 }
-                ResolvedSpaceTarget::Group(detail) => {
-                    format_group_space_summary(&detail, &bot_by_id, caller_bot_id.as_deref(), &caller_bot_name)
-                }
+                ResolvedSpaceTarget::Group(detail) => format_group_space_summary(
+                    &detail,
+                    &bot_by_id,
+                    caller_bot_id.as_deref(),
+                    &caller_bot_name,
+                ),
             };
             return Ok(Some(payload));
         }
@@ -337,9 +354,7 @@ impl BotRuntime {
                 })))
             }
             ResolvedSpaceTarget::Bot(bot) => {
-                let messages = self
-                    .read_bot_dm_messages(&bot, since_seq, limit)
-                    .await?;
+                let messages = self.read_bot_dm_messages(&bot, since_seq, limit).await?;
                 Ok(Some(json!({
                     "space_id": bot.id,
                     "space_name": bot.name,
@@ -442,7 +457,10 @@ impl BotRuntime {
         if ensure_migration_state_table(&self.pool).await.is_err() {
             return None;
         }
-        for prefix in [COORDINATOR_CHAT_KEY_PREFIX, COORDINATOR_PRIMARY_CHAT_KEY_PREFIX] {
+        for prefix in [
+            COORDINATOR_CHAT_KEY_PREFIX,
+            COORDINATOR_PRIMARY_CHAT_KEY_PREFIX,
+        ] {
             let key = format!("{prefix}{bot_id}");
             if let Ok(Some(mapping)) =
                 get_migration_mapping(&self.pool, MigrationEntityKind::Run, &key).await
@@ -549,11 +567,8 @@ impl BotRuntime {
 
                 let (agent_text, display_text, sender_bot_tuple) =
                     if let Some(ref sender_id) = caller_bot_id {
-                        let (agent_prompt, ui_display) = format_cross_bot_dm_envelope(
-                            &caller_bot_name,
-                            sender_id,
-                            &content,
-                        );
+                        let (agent_prompt, ui_display) =
+                            format_cross_bot_dm_envelope(&caller_bot_name, sender_id, &content);
                         (
                             agent_prompt,
                             Some(ui_display),
@@ -643,10 +658,8 @@ impl BotRuntime {
                     .as_deref()
                     .is_some_and(|cid| detail.memberships.iter().any(|m| m.bot_id == cid));
                 let all_bots = self.homes.list_bots(None).await.unwrap_or_default();
-                let bot_by_id: HashMap<String, BotRecord> = all_bots
-                    .into_iter()
-                    .map(|b| (b.id.clone(), b))
-                    .collect();
+                let bot_by_id: HashMap<String, BotRecord> =
+                    all_bots.into_iter().map(|b| (b.id.clone(), b)).collect();
 
                 let effective_content =
                     prepend_group_mentions(&content, &to_recipients, &detail, &bot_by_id);
@@ -771,11 +784,13 @@ fn prepend_group_mentions(
             .find_map(|m| {
                 let bot = bot_by_id.get(&m.bot_id);
                 if m.bot_id.to_lowercase() == lower {
-                    return Some(bot.map(|b| b.name.clone()).unwrap_or_else(|| m.bot_id.clone()));
+                    return Some(
+                        bot.map(|b| b.name.clone())
+                            .unwrap_or_else(|| m.bot_id.clone()),
+                    );
                 }
                 if let Some(bot) = bot
-                    && (bot.slug.to_lowercase() == lower
-                        || bot.name.trim().to_lowercase() == lower)
+                    && (bot.slug.to_lowercase() == lower || bot.name.trim().to_lowercase() == lower)
                 {
                     return Some(bot.name.clone());
                 }
@@ -815,8 +830,8 @@ mod tests {
         bot_mcp_tools::{BotMcpToolsContext, BotMcpToolsHost, BotSessionTokenRegistry},
         bot_runtime::test_support::build_bot_host_test_harness,
         product_mcp::{
-            ProductMcpCommandHost, bot_coordinator_token_permissions,
-            bot_worker_token_permissions, start_product_mcp_gateway_with_bot_tools,
+            ProductMcpCommandHost, bot_coordinator_token_permissions, bot_worker_token_permissions,
+            start_product_mcp_gateway_with_bot_tools,
         },
     };
 
@@ -1164,15 +1179,14 @@ mod tests {
             .expect("create bot_b");
 
         let runtime_for_handler = runtime.clone();
-        let space_handler: crate::bot_mcp_tools::SpaceCollaborationHandler = Arc::new(
-            move |claims, tool_name, args| {
+        let space_handler: crate::bot_mcp_tools::SpaceCollaborationHandler =
+            Arc::new(move |claims, tool_name, args| {
                 let rt = runtime_for_handler.clone();
                 Box::pin(async move {
                     rt.handle_space_collaboration(claims, &tool_name, args)
                         .await
                 })
-            },
-        );
+            });
 
         let mcp_ctx = Arc::new(
             BotMcpToolsContext::new(
@@ -1310,7 +1324,10 @@ mod tests {
             "bot_research",
             "Please summarize yesterday's release notes.",
         );
-        assert!(agent_prompt.starts_with("[Cross-Bot Direct Message]\nFrom: Researcher (bot_id: bot_research)"));
+        assert!(
+            agent_prompt
+                .starts_with("[Cross-Bot Direct Message]\nFrom: Researcher (bot_id: bot_research)")
+        );
         assert!(agent_prompt.contains("dimo space post bot_research --message"));
         assert_eq!(
             ui_display,
@@ -1320,8 +1337,14 @@ mod tests {
             text.chars()
                 .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
         };
-        assert!(!has_cjk(&agent_prompt), "unexpected CJK in agent prompt: {agent_prompt}");
-        assert!(!has_cjk(&ui_display), "unexpected CJK in ui display: {ui_display}");
+        assert!(
+            !has_cjk(&agent_prompt),
+            "unexpected CJK in agent prompt: {agent_prompt}"
+        );
+        assert!(
+            !has_cjk(&ui_display),
+            "unexpected CJK in ui display: {ui_display}"
+        );
     }
 }
 

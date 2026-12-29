@@ -18694,6 +18694,15 @@ html[data-gpu-mode='software']
   );
 }
 
+/* Isolate the inner thread/panel body stacking context so high z-index layers
+   inside it (e.g. the floating composer dock at z-20) never paint over the
+   window's breathing border pseudo-element. */
+.canvas-surface .canvas-session-window > .canvas-session-thread {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+
 .canvas-surface .canvas-session-window.canvas-window-slotted {
   background: hsl(var(--canvas-window-slot) / 0.14);
 }
@@ -18757,12 +18766,16 @@ html[data-gpu-mode='software']
     content: '';
     position: absolute;
     inset: 0;
-    border-radius: inherit;
+    border-radius: calc(var(--radius-container) - 1.5px);
     pointer-events: none;
-    z-index: 2;
+    z-index: 10;
     border: 1.5px solid var(--session-status-inprogress);
     box-sizing: border-box;
     animation: canvas-breathe-opacity 1.5s ease-in-out infinite;
+  }
+
+  .canvas-surface .canvas-session-group.is-collapsed.is-running::after {
+    border-radius: inherit;
   }
 
   .canvas-surface
@@ -19050,6 +19063,84 @@ html[data-gpu-mode='software']
   }
 }
 
+@keyframes canvas-window-expand {
+  0% {
+    opacity: 0.35;
+    transform: translate3d(
+        var(--canvas-morph-dx, 0px),
+        var(--canvas-morph-dy, 0px),
+        0
+      )
+      scale(var(--canvas-morph-sx, 0.25), var(--canvas-morph-sy, 0.15));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes canvas-window-collapse-ghost {
+  0% {
+    opacity: 0.92;
+    transform: translate3d(
+        var(--canvas-ghost-from-x, 0px),
+        var(--canvas-ghost-from-y, 0px),
+        0
+      )
+      scale(1, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(
+        var(--canvas-ghost-to-x, 0px),
+        var(--canvas-ghost-to-y, 0px),
+        0
+      )
+      scale(var(--canvas-ghost-sx, 0.2), var(--canvas-ghost-sy, 0.1));
+  }
+}
+
+@keyframes canvas-card-collapse-land {
+  0% {
+    opacity: 0.35;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.canvas-surface .canvas-morph-expanding {
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+  animation: canvas-window-expand 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.canvas-surface .canvas-morph-collapsing {
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+  animation: canvas-card-collapse-land 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.canvas-surface .canvas-morph-ghost {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 25000;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+  border-radius: var(--radius-container);
+  border: 1.5px solid
+    color-mix(in oklab, var(--text-muted) 55%, var(--border-strong));
+  background: var(--surface-card-strong);
+  box-shadow: 0 8px 28px -6px hsl(var(--shadow-ink) / 0.18);
+  overflow: hidden;
+  animation: canvas-window-collapse-ghost 200ms cubic-bezier(0.32, 0.72, 0, 1)
+    forwards;
+}
+
 .canvas-surface .react-flow__pane {
   user-select: none;
   cursor: default;
@@ -19216,6 +19307,12 @@ html[data-gpu-mode='software']
 @media (prefers-reduced-motion: reduce) {
   .canvas-surface .canvas-minimap {
     transition: none;
+  }
+
+  .canvas-surface .canvas-morph-expanding,
+  .canvas-surface .canvas-morph-collapsing,
+  .canvas-surface .canvas-morph-ghost {
+    animation: none;
   }
 }
 

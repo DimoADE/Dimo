@@ -1,4 +1,7 @@
-import { detectOutsideWorkspaceLinkTarget, extractPermissionTargetCandidates } from './permissionTargetPaths';
+import {
+  detectOutsideWorkspaceLinkTarget,
+  extractPermissionTargetCandidates,
+} from './permissionTargetPaths';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -1258,7 +1261,6 @@ function DiffPane({
     </div>
   );
 }
-
 
 export {
   detectOutsideWorkspaceLinkTarget,

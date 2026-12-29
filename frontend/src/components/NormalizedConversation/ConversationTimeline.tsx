@@ -566,7 +566,6 @@ const AgentTimelineConversation = forwardRef<
     [attempt.id, panelActions]
   );
 
-
   // The Nth user turn maps to the Nth checkpoint ordinal (see G-R1).
   const userOrdinalByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -662,8 +661,6 @@ const AgentTimelineConversation = forwardRef<
     return map;
   }, [conversation.currentTurnId, sideRows, timeline]);
 
-
-
   const sessionAgentType = (attempt.session?.agent_id ??
     attempt.session?.executor) as AgentKind | null;
   const normalizedSessionAgent = normalizeAgentIdentity(sessionAgentType);
@@ -677,7 +674,6 @@ const AgentTimelineConversation = forwardRef<
   const conversationSessionConfigOptions = controlsMatchSessionAgent
     ? conversation.sessionConfigOptions
     : EMPTY_TIMELINE_CONFIG_OPTIONS;
-
 
   const {
     openResourceContextMenu,
@@ -699,7 +695,6 @@ const AgentTimelineConversation = forwardRef<
     queryClient,
     t,
   });
-
 
   const handleCancelRuntimeRequest = useCallback(async () => {
     try {
@@ -1224,7 +1219,9 @@ const AgentTimelineConversation = forwardRef<
                                   dataIndex={virtualRow.index}
                                   measureElement={rowVirtualizer.measureElement}
                                   fallbackText={
-                                    row ? () => turnCopyText(row.turn) : undefined
+                                    row
+                                      ? () => turnCopyText(row.turn)
+                                      : undefined
                                   }
                                 >
                                   <TimelineVirtualRowItem
@@ -1474,4 +1471,3 @@ const AgentTimelineConversation = forwardRef<
 });
 
 export default AgentTimelineConversation;
-

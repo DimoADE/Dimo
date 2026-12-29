@@ -80,7 +80,8 @@ function createMockTransport(shouldFail = false) {
           connectorKind:
             args.connectorKind as BotConnectorBindingRecord['connectorKind'],
           accountId: (args.accountId as string | null) ?? null,
-          configJson: (args.configJson as BotConnectorBindingRecord['configJson']) ?? {},
+          configJson:
+            (args.configJson as BotConnectorBindingRecord['configJson']) ?? {},
           allowedTools: (args.allowedTools as string[]) ?? [],
           inheritableByWorkers: Boolean(args.inheritableByWorkers),
           whoCanAsk:
@@ -102,10 +103,7 @@ function createMockTransport(shouldFail = false) {
   return { transport, call };
 }
 
-function renderWithProviders(
-  ui: React.ReactNode,
-  transport: BackendTransport
-) {
+function renderWithProviders(ui: React.ReactNode, transport: BackendTransport) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },

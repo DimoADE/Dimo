@@ -26,6 +26,7 @@ vi.mock('./CanvasPanelNodeBody', () => ({
 const resizeCard = vi.fn();
 const resetCardSize = vi.fn();
 const collapseCard = vi.fn();
+const removeCard = vi.fn();
 const openOrFocusPanelNode = vi.fn();
 
 const mockPluginPanels = vi.hoisted(() =>
@@ -68,7 +69,7 @@ vi.mock('./CanvasViewContext', () => ({
     sessionsReady: true,
     expandCard: vi.fn(),
     collapseCard,
-    removeCard: vi.fn(),
+    removeCard,
     zoomToCard: vi.fn(),
     previewResize: vi.fn(),
     resizeCard,
@@ -131,11 +132,13 @@ vi.mock('@xyflow/react', () => ({
 
 vi.mock('@/components/kanban/session-hub/SessionMonitorCard', () => ({
   SessionMonitorCard: ({
-    onZoom,
+    onCollapse,
+    onClose,
     onHeaderContextMenu,
     selected,
   }: {
-    onZoom?: (session: { id: string }) => void;
+    onCollapse?: (session: { id: string }) => void;
+    onClose?: (session: { id: string }) => void;
     onHeaderContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void;
     selected?: boolean;
   }) => (
@@ -145,15 +148,21 @@ vi.mock('@/components/kanban/session-hub/SessionMonitorCard', () => ({
         onContextMenu={onHeaderContextMenu}
       />
       <span data-testid="window-selected">{String(!!selected)}</span>
-      <button type="button" onClick={() => onZoom?.({ id: 'session-1' })}>
-        reset-size
+      <button type="button" onClick={() => onCollapse?.({ id: 'session-1' })}>
+        collapse-card
+      </button>
+      <button type="button" onClick={() => onClose?.({ id: 'session-1' })}>
+        remove-card
       </button>
     </div>
   ),
 }));
 
 describe('SessionCanvasDetailNode', () => {
-  it('resizes from the handles and resets to the default window size', () => {
+  it('resizes from the handles and wires minimize vs close distinctly on session windows', () => {
+    collapseCard.mockClear();
+    removeCard.mockClear();
+    resizeCard.mockClear();
     render(
       <SessionCanvasDetailNode
         id="session-session-1"
@@ -185,8 +194,47 @@ describe('SessionCanvasDetailNode', () => {
       width: 700,
       height: 540,
     });
-    fireEvent.click(screen.getByText('reset-size'));
-    expect(resetCardSize).toHaveBeenCalledWith('session-1');
+    fireEvent.click(screen.getByText('collapse-card'));
+    expect(collapseCard).toHaveBeenCalledWith('session-1');
+    expect(removeCard).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('remove-card'));
+    expect(removeCard).toHaveBeenCalledWith('session-1');
+  });
+
+  it('wires minimize to collapseCard and close button to removeCard on panel windows', () => {
+    collapseCard.mockClear();
+    removeCard.mockClear();
+    render(
+      <TooltipProvider>
+        <SessionCanvasDetailNode
+          id="panel-term-actions"
+          data={{
+            sessionId: '',
+            instanceId: 'term-actions',
+            panelId: 'terminal:actions',
+            panelComponent: 'terminal',
+            panelTitle: 'Terminal',
+          }}
+          selected
+          type="sessionDetail"
+          dragging={false}
+          draggable
+          selectable
+          deletable
+          zIndex={1}
+          isConnectable={false}
+          positionAbsoluteX={0}
+          positionAbsoluteY={0}
+        />
+      </TooltipProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '收起面板' }));
+    expect(collapseCard).toHaveBeenCalledWith('term-actions');
+    expect(removeCard).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '从画布移除' }));
+    expect(removeCard).toHaveBeenCalledWith('term-actions');
   });
 
   it('forwards selected so the session window border can change', () => {
@@ -566,7 +614,9 @@ describe('SessionCanvasDetailNode', () => {
       </TooltipProvider>
     );
 
-    const focusableButton = screen.getByRole('button', { name: 'reset-size' });
+    const focusableButton = screen.getByRole('button', {
+      name: 'collapse-card',
+    });
     act(() => {
       focusableButton.focus();
     });

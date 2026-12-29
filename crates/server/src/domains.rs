@@ -499,11 +499,9 @@ impl ServerApplicationDomains {
             DomainCommand::ProviderInstancesFailoverStatus => {
                 Box::pin(crate::host::provider_instances::failover_status(self, args))
             }
-            DomainCommand::ProviderInstancesSetAutoFailover => {
-                Box::pin(crate::host::provider_instances::set_auto_failover(
-                    self, args,
-                ))
-            }
+            DomainCommand::ProviderInstancesSetAutoFailover => Box::pin(
+                crate::host::provider_instances::set_auto_failover(self, args),
+            ),
             DomainCommand::ProviderInstanceCreate => {
                 Box::pin(crate::host::provider_instances::create(self, args))
             }

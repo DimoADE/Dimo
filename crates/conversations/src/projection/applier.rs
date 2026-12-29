@@ -335,9 +335,7 @@ impl ConversationEventAppender {
 
                         let mut step_dirty = DirtyRowMap::new();
                         ConversationStateApplier::apply_record_with_parsed(
-                            &mut tx,
-                            &record,
-                            parsed_ref,
+                            &mut tx, &record, parsed_ref,
                         )
                         .await?;
                         apply_and_persist_incremental_with_dirty_on_conn(

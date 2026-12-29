@@ -1,8 +1,4 @@
-import {
-  useEffect,
-  useState,
-  type CSSProperties,
-} from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import '@/components/previews/markdownFileProse.css';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { hostFileSrc, releaseHostFileSrc } from '@/lib/hostAsset';
@@ -283,4 +279,3 @@ export function SpaceCollectionImagePreview({
     </div>
   );
 }
-

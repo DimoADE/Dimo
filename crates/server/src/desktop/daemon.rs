@@ -49,7 +49,10 @@ pub fn daemon_lockfile_path(data_dir: &Path) -> PathBuf {
 }
 
 /// Atomically writes `desktop-daemon.json` with owner-only permissions on Unix.
-pub fn write_daemon_record(data_dir: &Path, record: &DesktopDaemonRecord) -> std::io::Result<PathBuf> {
+pub fn write_daemon_record(
+    data_dir: &Path,
+    record: &DesktopDaemonRecord,
+) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(data_dir)?;
     let path = daemon_lockfile_path(data_dir);
     let tmp_path = data_dir.join(format!(
@@ -61,8 +64,7 @@ pub fn write_daemon_record(data_dir: &Path, record: &DesktopDaemonRecord) -> std
 
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)

@@ -776,7 +776,6 @@ fn tool_kind_str(kind: agent_client_protocol::schema::v1::ToolKind) -> Option<St
         .and_then(|v| v.as_str().map(str::to_string))
 }
 
-
 mod updates;
 use updates::*;
 

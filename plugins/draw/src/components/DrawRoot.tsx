@@ -32,6 +32,7 @@ import {
   SparklesIcon,
   StudioIcon,
   TemplatesIcon,
+  TrashIcon,
 } from './Icons';
 import { RecordsView } from './RecordsView';
 import { SettingsPage } from './SettingsPage';
@@ -162,12 +163,68 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
   const [focusImageId, setFocusImageId] = useState<string | null>(null);
   const [focusTrigger, setFocusTrigger] = useState(0);
   const [annotatingImageId, setAnnotatingImageId] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; imageId: string } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    imageId: string;
+    source?: 'canvas' | 'gallery';
+    selectedIds?: string[];
+  } | null>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'error' } | null>(null);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSnapshotRef = useRef<{ recordId: string; patch: Partial<DrawingRecord> } | null>(null);
+  const optimisticMessagesRef = useRef<Map<string, DrawingMessage[]>>(new Map());
+
+  const preserveLocalInFlight = useCallback((serverRec: DrawingRecord): DrawingRecord => {
+    let next = serverRec;
+    const pending = pendingSnapshotRef.current;
+    if (pending && pending.recordId === serverRec.id) {
+      next = {
+        ...next,
+        ...pending.patch,
+        params: pending.patch.params ? { ...next.params, ...pending.patch.params } : next.params,
+        viewport: pending.patch.viewport ? { ...next.viewport, ...pending.patch.viewport } : next.viewport,
+      };
+    }
+    const inFlight = optimisticMessagesRef.current.get(serverRec.id);
+    if (inFlight && inFlight.length > 0) {
+      const existingIds = new Set(next.messages.map((m) => m.id));
+      const missing = inFlight.filter((m) => !existingIds.has(m.id));
+      if (missing.length > 0) {
+        next = { ...next, messages: [...next.messages, ...missing] };
+      }
+    }
+    return next;
+  }, []);
+
+  const mergeServerRecords = useCallback(
+    (serverList: DrawingRecord[]) => {
+      setRecords((prev) => {
+        const merged = serverList.map((rec) => preserveLocalInFlight(rec));
+        const localEmptyMsgs = optimisticMessagesRef.current.get('rec_local_empty');
+        if (localEmptyMsgs && localEmptyMsgs.length > 0 && !merged.some((r) => r.id === 'rec_local_empty')) {
+          const prevLocal = prev.find((r) => r.id === 'rec_local_empty') ?? makeFallbackRecord();
+          merged.unshift(preserveLocalInFlight(prevLocal));
+        }
+        return merged;
+      });
+    },
+    [preserveLocalInFlight],
+  );
+
+  const mergeSingleServerRecord = useCallback(
+    (serverRec: DrawingRecord) => {
+      const next = preserveLocalInFlight(serverRec);
+      setRecords((prev) =>
+        prev.some((r) => r.id === next.id)
+          ? prev.map((r) => (r.id === next.id ? next : r))
+          : [next, ...prev],
+      );
+    },
+    [preserveLocalInFlight],
+  );
 
   const showToast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
     setToast({ text, kind });
@@ -213,7 +270,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
       if (data.config) setConfig(normalizeDrawConfig(data.config) as DrawPluginConfig);
 
       const recs = Array.isArray(data.records) ? (data.records as DrawingRecord[]) : [];
-      setRecords(recs);
+      mergeServerRecords(recs);
       setActiveRecordId((prev) => (prev && recs.some((r) => r.id === prev) ? prev : recs[0]?.id ?? null));
 
       const rawGallery = data.gallery as
@@ -241,7 +298,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
     } finally {
       setLoading(false);
     }
-  }, [invokeWorker, showToast]);
+  }, [invokeWorker, mergeServerRecords, showToast]);
 
   useEffect(() => {
     void loadBootstrap();
@@ -266,14 +323,14 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
   useEffect(() => {
     if (activeTab === 'records') {
       void invokeWorker<{ records?: DrawingRecord[] }>('draw.records.list', {})
-        .then((res) => { if (Array.isArray(res?.records)) setRecords(res.records); })
+        .then((res) => { if (Array.isArray(res?.records)) mergeServerRecords(res.records); })
         .catch(() => {});
     } else if (activeTab === 'gallery') {
       void invokeWorker<{ items?: GalleryItemWithDataUrl[] }>('draw.gallery.list', {})
         .then((res) => { if (Array.isArray(res?.items)) mergeGalleryItems(res.items); })
         .catch(() => {});
     }
-  }, [activeTab, invokeWorker, mergeGalleryItems]);
+  }, [activeTab, invokeWorker, mergeGalleryItems, mergeServerRecords]);
 
   const flushPendingSnapshot = useCallback(async () => {
     if (saveTimerRef.current) {
@@ -331,9 +388,15 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
   );
 
   const upsertRecord = useCallback((rec: DrawingRecord) => {
-    setRecords((prev) => (prev.some((r) => r.id === rec.id) ? prev.map((r) => (r.id === rec.id ? rec : r)) : [rec, ...prev]));
-    setActiveRecordId(rec.id);
-  }, []);
+    const next = preserveLocalInFlight(rec);
+    setRecords((prev) => {
+      const cleaned = prev.filter((r) => r.id !== 'rec_local_empty' || r.id === next.id);
+      return cleaned.some((r) => r.id === next.id)
+        ? cleaned.map((r) => (r.id === next.id ? next : r))
+        : [next, ...cleaned];
+    });
+    setActiveRecordId(next.id);
+  }, [preserveLocalInFlight]);
 
   const handleCreateRecord = useCallback(
     async (overrides?: { title?: string; params?: Partial<ComposerDrawParams> }) => {
@@ -379,7 +442,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
     const onFocus = () => {
       void invokeWorker<{ records?: DrawingRecord[] }>('draw.records.list', {})
         .then((res) => {
-          if (Array.isArray(res?.records)) setRecords(res.records);
+          if (Array.isArray(res?.records)) mergeServerRecords(res.records);
         })
         .catch(() => {});
     };
@@ -391,7 +454,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
       window.removeEventListener('dimo-draw:config-updated', onConfigUpdated);
       window.removeEventListener('focus', onFocus);
     };
-  }, [handleCreateRecord, invokeWorker]);
+  }, [handleCreateRecord, invokeWorker, mergeServerRecords]);
 
   const handleOpenRecord = useCallback(
     async (recordId: string, focusId?: string | null) => {
@@ -405,13 +468,13 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
       }
       try {
         const res = await invokeWorker<{ record?: DrawingRecord; imageMap?: Record<string, GalleryItemWithDataUrl> }>('draw.records.get', { recordId });
-        if (res?.record) setRecords((prev) => prev.map((r) => (r.id === res.record!.id ? res.record! : r)));
+        if (res?.record) mergeSingleServerRecord(res.record);
         if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
       } catch {
         // Keep locally loaded record.
       }
     },
-    [flushPendingSnapshot, invokeWorker, mergeGalleryItems]
+    [flushPendingSnapshot, invokeWorker, mergeGalleryItems, mergeSingleServerRecord]
   );
 
   const handleRenameRecord = useCallback(
@@ -421,12 +484,12 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
       setRecords((prev) => prev.map((r) => (r.id === recordId ? { ...r, title: clean } : r)));
       try {
         const res = await invokeWorker<{ record?: DrawingRecord }>('draw.records.rename', { recordId, title: clean });
-        if (res?.record) setRecords((prev) => prev.map((r) => (r.id === recordId ? res.record! : r)));
+        if (res?.record) mergeSingleServerRecord(res.record);
       } catch (err) {
         showToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`, 'error');
       }
     },
-    [invokeWorker, showToast]
+    [invokeWorker, mergeSingleServerRecord, showToast]
   );
 
   const handleDeleteRecord = useCallback(
@@ -646,17 +709,31 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
               ? '改图生成中…'
               : '正在生成图像…';
 
+      // Register optimistic message so background refreshes (window focus / tab sync) never wipe it
+      const clearOptimistic = () => {
+        const existing = optimisticMessagesRef.current.get(targetRecordId);
+        if (!existing) return;
+        const remaining = existing.filter((m) => m.id !== optimisticUserMsgId);
+        if (remaining.length > 0) optimisticMessagesRef.current.set(targetRecordId, remaining);
+        else optimisticMessagesRef.current.delete(targetRecordId);
+      };
+      const currentInFlight = optimisticMessagesRef.current.get(targetRecordId) ?? [];
+      optimisticMessagesRef.current.set(targetRecordId, [...currentInFlight, optimisticUserMsg]);
+
       // Immediately dispatch message into stream and clear Composer (Dimo conversation UX)
       setComposerText('');
       setDraftSkillIds([]);
       setPendingAttachments([]);
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id !== targetRecordId
-            ? r
-            : { ...r, messages: [...r.messages, optimisticUserMsg] },
-        ),
-      );
+      setRecords((prev) => {
+        if (prev.some((r) => r.id === targetRecordId)) {
+          return prev.map((r) =>
+            r.id !== targetRecordId
+              ? r
+              : { ...r, messages: [...r.messages, optimisticUserMsg] },
+          );
+        }
+        return [{ ...activeRecord, messages: [...activeRecord.messages, optimisticUserMsg] }, ...prev];
+      });
       setBusy(true);
       setGeneratingInfo({ recordId: targetRecordId, startedAt: Date.now(), label: statusLabel });
 
@@ -668,6 +745,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
             params: activeRecord.params,
             mode: snapshotAttachments.length > 0 ? 'edit' : 'generate',
           });
+          clearOptimistic();
           if (res?.record) upsertRecord(res.record);
           if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
           if (res?.newImages?.length) {
@@ -685,6 +763,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
           annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl, parentImageId: annoAtt?.imageId ?? snapshotAttachments[0]?.imageId,
         });
 
+        clearOptimistic();
         if (res?.record) upsertRecord(res.record);
         if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
         if (res?.newImages?.length) {
@@ -693,14 +772,17 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
           setFocusTrigger((n) => n + 1);
         }
       } catch (err) {
+        clearOptimistic();
         const msg = err instanceof Error ? err.message : String(err);
         // Roll back optimistic message and restore draft if user hasn't typed a new one
         setRecords((prev) =>
-          prev.map((r) =>
-            r.id !== targetRecordId
-              ? r
-              : { ...r, messages: r.messages.filter((m) => m.id !== optimisticUserMsgId) },
-          ),
+          prev
+            .map((r) =>
+              r.id !== targetRecordId
+                ? r
+                : { ...r, messages: r.messages.filter((m) => m.id !== optimisticUserMsgId) },
+            )
+            .filter((r) => !(r.id === 'rec_local_empty' && r.messages.length === 0)),
         );
         setComposerText((curr) => (curr ? curr : trimmed));
         setPendingAttachments((curr) => (curr.length > 0 ? curr : snapshotAttachments));
@@ -708,11 +790,12 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
         showToast(msg, 'error');
         if (msg.includes('绘图工坊') || msg.includes('模型 API') || msg.includes('服务商')) setActiveTab('settings');
       } finally {
+        clearOptimistic();
         setBusy(false);
         setGeneratingInfo(null);
       }
     },
-    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
+    [activeRecord, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
   );
 
   const handleSendAnnotations = useCallback(
@@ -739,8 +822,21 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
   );
 
   const handleBatchCanvasAction = useCallback(
-    async (action: 'batch-edit' | 'upscale' | 'export', imageIds: string[]) => {
+    async (action: 'batch-edit' | 'upscale' | 'export' | 'delete', imageIds: string[]) => {
       if (imageIds.length === 0) return;
+      if (action === 'delete') {
+        const removeSet = new Set(imageIds);
+        const nextNodes = activeRecord.nodes.filter((n) => !removeSet.has(n.imageId));
+        const removedCount = activeRecord.nodes.length - nextNodes.length;
+        if (removedCount <= 0) return;
+        if (annotatingImageId && removeSet.has(annotatingImageId)) {
+          setAnnotatingImageId(null);
+        }
+        handleSnapshotChange({ nodes: nextNodes });
+        await flushPendingSnapshot();
+        showToast(removedCount === 1 ? '已从画布删除该图片' : `已从画布删除 ${removedCount} 张图片`);
+        return;
+      }
       if (action === 'export') {
         await handleExportImages(imageIds);
         return;
@@ -787,7 +883,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
         setBusy(false);
       }
     },
-    [activeRecord.id, activeRecord.params, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, handleExportImages, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
+    [activeRecord.id, activeRecord.nodes, activeRecord.params, annotatingImageId, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, flushPendingSnapshot, handleExportImages, handleSnapshotChange, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
   );
 
   const handleReferenceAsset = useCallback(
@@ -807,21 +903,49 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
     [resolveImageUrl, showToast]
   );
 
-  const handleOpenContextMenu = useCallback((e: React.MouseEvent, imageId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 280));
-    setContextMenu({ x, y, imageId });
-  }, []);
+  const handleOpenContextMenu = useCallback(
+    (
+      e: React.MouseEvent,
+      imageId: string,
+      opts?: { source?: 'canvas' | 'gallery'; selectedIds?: string[] },
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
+      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 320));
+      setContextMenu({
+        x,
+        y,
+        imageId,
+        source: opts?.source,
+        selectedIds: opts?.selectedIds,
+      });
+    },
+    [],
+  );
 
   const handleCtxAction = async (
-    kind: 'copy' | 'save-as' | 'record' | 'annotate' | 'promote' | 'reference' | 'reuse' | 'export',
+    kind:
+      | 'copy'
+      | 'save-as'
+      | 'record'
+      | 'annotate'
+      | 'promote'
+      | 'reference'
+      | 'reuse'
+      | 'export'
+      | 'delete-canvas',
   ) => {
     if (!contextMenu) return;
-    const { imageId } = contextMenu;
+    const { imageId, selectedIds: ctxSelectedIds } = contextMenu;
     const item = imageMap[imageId];
     setContextMenu(null);
+    if (kind === 'delete-canvas') {
+      const targetIds =
+        ctxSelectedIds && ctxSelectedIds.length > 0 ? ctxSelectedIds : [imageId];
+      await handleBatchCanvasAction('delete', targetIds);
+      return;
+    }
     if (!item) return;
 
     if (kind === 'copy') {
@@ -1144,6 +1268,23 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
               <ExternalIcon size={13} />
               导出到项目目录
             </button>
+            {contextMenu.source === 'canvas' ? (() => {
+              const delCount = contextMenu.selectedIds && contextMenu.selectedIds.length > 1 ? contextMenu.selectedIds.length : 1;
+              return (
+                <>
+                  <div className="dimo-draw-ctx-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleCtxAction('delete-canvas')}
+                    className="dimo-draw-ctx-item dimo-draw-ctx-item-danger"
+                  >
+                    <TrashIcon size={13} />
+                    {delCount > 1 ? `从画布删除 (${delCount} 张)` : '从画布删除'}
+                  </button>
+                </>
+              );
+            })() : null}
           </div>
         );
       })() : null}

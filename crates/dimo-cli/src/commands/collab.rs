@@ -28,7 +28,8 @@ pub async fn dispatch_space(
             insert_opt_str(
                 &mut body,
                 "space_id",
-                args.pos(2).or_else(|| args.flag_any(&["space", "space-id"])),
+                args.pos(2)
+                    .or_else(|| args.flag_any(&["space", "space-id"])),
             );
             client
                 .call_companion(&BrokerMessage::Collaborate(BrokerCollaborateRequest {

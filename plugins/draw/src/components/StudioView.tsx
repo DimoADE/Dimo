@@ -50,10 +50,14 @@ export interface StudioViewProps {
   onOpenAnnotator: (imageId: string | null) => void;
   onSendAnnotations: (payload: AnnotationPayload) => void;
   onToggleStar: (imageId: string) => void;
-  onOpenContextMenu: (e: React.MouseEvent, imageId: string) => void;
+  onOpenContextMenu: (
+    e: React.MouseEvent,
+    imageId: string,
+    opts?: { source?: 'canvas' | 'gallery'; selectedIds?: string[] },
+  ) => void;
   onReuseMessageParams: (params: ComposerDrawParams) => void;
   onRetryBatchItem?: (messageId: string, itemIndex: number) => void;
-  onBatchCanvasAction: (action: 'batch-edit' | 'upscale' | 'export', imageIds: string[]) => void;
+  onBatchCanvasAction: (action: 'batch-edit' | 'upscale' | 'export' | 'delete', imageIds: string[]) => void;
 }
 
 const INLINE_SKILL_TOKEN_REGEX = /(\$[\p{L}_][\p{L}\p{N}_-]*)/gu;
@@ -439,7 +443,7 @@ export function StudioView({
 
         {/* Message Stream */}
         <div className="dimo-draw-chat-stream" ref={streamRef}>
-          {record.messages.length === 0 ? (
+          {record.messages.length === 0 && !generatingInfo ? (
             <div className="dimo-draw-chat-empty">
               新无限画布已就绪。输入画面描述，或在下方配置参数与插入{' '}
               <span className="dimo-draw-skill-token">
@@ -483,7 +487,6 @@ export function StudioView({
                               onClick={() => panToImage(att.imageId)}
                             >
                               {src ? <img src={src} alt={att.label} /> : null}
-                              <span className="dimo-draw-sent-label">{att.label}</span>
                             </button>
                           );
                         })}

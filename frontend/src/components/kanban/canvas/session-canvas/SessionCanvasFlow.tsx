@@ -1,6 +1,7 @@
 import {
   startTransition,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -44,6 +45,7 @@ import {
   parseCanvasNodeId,
   type SessionCanvasNode,
 } from '../canvasModel';
+import { createCanvasMorphStore } from '../canvasMorphStore';
 import {
   SessionCanvasViewProvider,
   type SessionCanvasViewContextValue,
@@ -57,6 +59,7 @@ import {
   CanvasDockControls,
   CanvasEmptyState,
   CanvasMergeDropHintPortal,
+  CanvasMorphGhostsPortal,
   CanvasSideDockOverlay,
 } from './CanvasOverlays';
 import {
@@ -588,12 +591,16 @@ export function SessionCanvasFlow({
     screenToFlowPosition,
   });
 
+  const morphStore = useMemo(() => createCanvasMorphStore(), []);
+  useEffect(() => () => morphStore.clear(), [morphStore]);
+
   const actions = useCanvasNodeActions({
     projectId,
     sessionsReady,
     sessionsById: sessionSync.sessionsById,
     sessionsByIdRef: sessionSync.sessionsByIdRef,
     documentRef: workspace.documentRef,
+    morphStore,
     selectedIds,
     selectedIdsRef,
     setSelectedIds,
@@ -637,6 +644,7 @@ export function SessionCanvasFlow({
     onBoardSwitched: () => {
       setSelectedIds(new Set());
       setSelectionMenu(null);
+      morphStore.clear();
       drag.resetDragState();
     },
   };
@@ -671,6 +679,7 @@ export function SessionCanvasFlow({
   const viewContext = useMemo<SessionCanvasViewContextValue>(
     () => ({
       sessionStore: sessionSync.sessionStoreRef.current ?? undefined,
+      morphStore,
       sessionsReady,
       expandCard: actions.expandCard,
       collapseCard: actions.collapseCard,
@@ -723,6 +732,7 @@ export function SessionCanvasFlow({
       links.beginHandleConnect,
       links.completeHandleConnect,
       links.hoverHandleTarget,
+      morphStore,
       sessionSync.sessionStoreRef,
       sessionsReady,
       stableOnArchiveSession,
@@ -1076,6 +1086,7 @@ export function SessionCanvasFlow({
               />
             ) : null}
             <CanvasMergeDropHintPortal dropHint={drag.dropHint} />
+            <CanvasMorphGhostsPortal morphStore={morphStore} />
             {dockPosition === 'bottom' ? (
               <Panel
                 position="bottom-center"

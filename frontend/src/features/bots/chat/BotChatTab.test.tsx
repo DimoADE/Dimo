@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -329,7 +335,9 @@ describe('BotChatTab', () => {
     );
 
     // Choose file button & hidden file input
-    expect(screen.getByRole('button', { name: '选择文件' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '选择文件' })
+    ).toBeInTheDocument();
 
     // @ trigger button inserts '@' into the editor
     const atBtn = screen.getByRole('button', { name: '@助手' });
@@ -341,9 +349,7 @@ describe('BotChatTab', () => {
     expect(editor.textContent).toContain('@');
 
     // Session settings summary trigger renders for the bot's configured agent
-    expect(
-      screen.getByTestId('session-settings-summary')
-    ).toBeInTheDocument();
+    expect(screen.getByTestId('session-settings-summary')).toBeInTheDocument();
   });
 
   it('renders live streaming assistant responses, working indicator, and Stop action from useConversationTimeline', async () => {
@@ -448,9 +454,10 @@ describe('BotChatTab', () => {
 
       // Thinking indicator + Stop button + double-check delivery ticks appear
       expect(await screen.findByText('Hello Mina')).toBeInTheDocument();
-      expect(
-        screen.getByTestId('bot-chat-ticks-turn-1:user')
-      ).toHaveAttribute('data-status', 'claimed');
+      expect(screen.getByTestId('bot-chat-ticks-turn-1:user')).toHaveAttribute(
+        'data-status',
+        'claimed'
+      );
       expect(
         screen.getByTestId('bot-chat-working-indicator')
       ).toHaveTextContent('Thinking…');
@@ -752,7 +759,9 @@ describe('BotChatTab', () => {
       botMsg.querySelector('.collaboration-message-avatar-slot')
     ).toBeNull();
     expect(botMsg.querySelector('.collaboration-message-header')).toBeNull();
-    expect(botMsg.querySelector('.collaboration-message-model-label')).toBeNull();
+    expect(
+      botMsg.querySelector('.collaboration-message-model-label')
+    ).toBeNull();
 
     // 3. Context menu has Reply, Copy, Forward to (and NO emoji reactions or Copy request ID)
     const msgMain = botMsg.querySelector(
@@ -769,7 +778,9 @@ describe('BotChatTab', () => {
     await user.click(screen.getByText('转发至'));
 
     // 4. Forward dialog lists other bots (excluding current bot) and supports multi-select
-    expect(await screen.findByTestId('forward-message-dialog')).toBeInTheDocument();
+    expect(
+      await screen.findByTestId('forward-message-dialog')
+    ).toBeInTheDocument();
     expect(
       screen.queryByTestId(`forward-bot-option-${BOT.id}`)
     ).not.toBeInTheDocument();
@@ -928,7 +939,9 @@ describe('BotChatTab', () => {
     fireEvent.scroll(logEl);
 
     const jumpBtn = await screen.findByTestId('collaboration-jump-bottom');
-    const backToBottomWrapper = jumpBtn.closest('.collaboration-back-to-bottom');
+    const backToBottomWrapper = jumpBtn.closest(
+      '.collaboration-back-to-bottom'
+    );
     expect(backToBottomWrapper).toBeTruthy();
     expect(jumpBtn).toHaveClass('collaboration-back-to-bottom-btn');
     expect(threadBody?.contains(jumpBtn)).toBe(false);
@@ -1725,7 +1738,8 @@ describe('BotChatTab', () => {
               turnId: 'turn-err-retry-1',
             };
           }
-          if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+          if (command === 'bot_v2.items_list')
+            return { items: [], workers: [] };
           return [];
         }
       );
@@ -1803,7 +1817,8 @@ describe('BotChatTab', () => {
             };
           }
           if (command === 'conversation_detail') return null;
-          if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+          if (command === 'bot_v2.items_list')
+            return { items: [], workers: [] };
           return [];
         }
       );
@@ -1929,7 +1944,8 @@ describe('BotChatTab', () => {
               turnId: 'turn-ws-img-1',
             };
           }
-          if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+          if (command === 'bot_v2.items_list')
+            return { items: [], workers: [] };
           return [];
         }
       );
@@ -2021,7 +2037,8 @@ describe('BotChatTab', () => {
       id: 'item-needs-you',
       title: 'Deploy staging migration',
       status: 'needs_you',
-      needsYouReason: 'Approve database schema migration before running workers.',
+      needsYouReason:
+        'Approve database schema migration before running workers.',
       version: 3,
     };
 
@@ -2076,7 +2093,9 @@ describe('BotChatTab', () => {
     expect(inlineCard).toHaveTextContent('Deploy staging migration');
     expect(inlineCard).not.toHaveTextContent('Group-only approval');
     expect(
-      screen.queryByTestId('bot-chat-inline-needs-you-card-item-group-needs-you')
+      screen.queryByTestId(
+        'bot-chat-inline-needs-you-card-item-group-needs-you'
+      )
     ).toBeNull();
     expect(inlineCard).toHaveTextContent(
       'Approve database schema migration before running workers.'
@@ -2235,9 +2254,7 @@ describe('BotChatTab', () => {
     expect(popover).toHaveTextContent('Current Release Thread');
     expect(popover).toHaveTextContent('Earlier Incident Triage');
 
-    await user.click(
-      screen.getByTestId('bot-chat-session-option-conv-prev-2')
-    );
+    await user.click(screen.getByTestId('bot-chat-session-option-conv-prev-2'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.chat_switch_session', {
         botId: 'bot-1',
@@ -2696,9 +2713,7 @@ describe('BotChatTab', () => {
       </QueryClientProvider>
     );
 
-    const dot = screen.getByTestId(
-      'bot-task-plan-worker-dot-worker-failed-9'
-    );
+    const dot = screen.getByTestId('bot-task-plan-worker-dot-worker-failed-9');
     expect(dot).toHaveClass('bg-destructive');
   });
 
@@ -2903,7 +2918,9 @@ describe('BotChatTab', () => {
         </QueryClientProvider>
       );
 
-      expect(await screen.findByTestId('bot-chat-turn-error')).toBeInTheDocument();
+      expect(
+        await screen.findByTestId('bot-chat-turn-error')
+      ).toBeInTheDocument();
       const retryButton = screen.getByTestId('bot-chat-turn-error-retry');
       expect(retryButton).toBeDisabled();
 
@@ -3055,9 +3072,7 @@ describe('BotChatTab', () => {
       const primaryRow = screen.getByTestId(
         'bot-chat-session-option-conv-primary'
       );
-      const codexRow = screen.getByTestId(
-        'bot-chat-session-option-conv-codex'
-      );
+      const codexRow = screen.getByTestId('bot-chat-session-option-conv-codex');
       expect(primaryRow.parentElement).toHaveClass('workspace-session-row');
       expect(primaryRow).toHaveClass('workspace-session-row-main');
       expect(primaryRow).toHaveTextContent('16h');
@@ -3080,9 +3095,7 @@ describe('BotChatTab', () => {
       ) as HTMLButtonElement;
       expect(dirBtn).toHaveTextContent('Mina');
       await user.click(dirBtn);
-      expect(writeTextMock).toHaveBeenCalledWith(
-        '/Users/dev/.dimo/bots/bot-1'
-      );
+      expect(writeTextMock).toHaveBeenCalledWith('/Users/dev/.dimo/bots/bot-1');
 
       const permEl = footer.querySelector(
         '[data-testid="composer-footer-permission"]'
@@ -3417,14 +3430,44 @@ describe('BotChatTab', () => {
         mode: 'unchosen',
         personStep: null,
         steps: [
-          { step: 'account', status: 'pending', by: null, at: null, note: null },
-          { step: 'project', status: 'pending', by: null, at: null, note: null },
+          {
+            step: 'account',
+            status: 'pending',
+            by: null,
+            at: null,
+            note: null,
+          },
+          {
+            step: 'project',
+            status: 'pending',
+            by: null,
+            at: null,
+            note: null,
+          },
           { step: 'apis', status: 'pending', by: null, at: null, note: null },
-          { step: 'branding', status: 'pending', by: null, at: null, note: null },
+          {
+            step: 'branding',
+            status: 'pending',
+            by: null,
+            at: null,
+            note: null,
+          },
           { step: 'links', status: 'pending', by: null, at: null, note: null },
-          { step: 'publish', status: 'pending', by: null, at: null, note: null },
+          {
+            step: 'publish',
+            status: 'pending',
+            by: null,
+            at: null,
+            note: null,
+          },
           { step: 'client', status: 'pending', by: null, at: null, note: null },
-          { step: 'connect', status: 'pending', by: null, at: null, note: null },
+          {
+            step: 'connect',
+            status: 'pending',
+            by: null,
+            at: null,
+            note: null,
+          },
         ],
         account: null,
         accounts: [],

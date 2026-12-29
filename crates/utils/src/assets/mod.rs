@@ -1070,13 +1070,13 @@ pub fn profiles_path() -> PathBuf {
 }
 
 mod host_identity;
-pub use host_identity::{
-    hash_machine_fingerprint, host_e2ee_identity_path, host_identity_path,
-    load_or_create_host_id, load_or_create_host_id_with_stable_store,
-    load_or_create_local_host_id, machine_fingerprint, stable_host_identity_path,
-};
 #[allow(unused_imports)]
 use host_identity::*;
+pub use host_identity::{
+    hash_machine_fingerprint, host_e2ee_identity_path, host_identity_path, load_or_create_host_id,
+    load_or_create_host_id_with_stable_store, load_or_create_local_host_id, machine_fingerprint,
+    stable_host_identity_path,
+};
 
 #[derive(RustEmbed)]
 #[folder = "../../assets/sounds"]
@@ -1133,7 +1133,6 @@ fn existing_materialized_plugin_roots(data_root: &Path) -> BTreeMap<String, Path
     }
     found
 }
-
 
 #[cfg(test)]
 #[path = "../assets_tests.rs"]

@@ -708,7 +708,6 @@ impl ConversationSessionService {
             .await
             .map_err(Into::into)
     }
-
 }
 
 mod ensure_and_persist;

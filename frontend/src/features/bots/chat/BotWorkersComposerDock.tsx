@@ -364,9 +364,7 @@ export function BotWorkersComposerDock({
                             data-testid={`bot-task-plan-worker-dot-${worker.id}`}
                             className={cn(
                               'h-1.5 w-1.5 shrink-0 rounded-full',
-                              isFailed
-                                ? 'bg-destructive'
-                                : workerMeta.dotClass,
+                              isFailed ? 'bg-destructive' : workerMeta.dotClass,
                               isRunning && 'animate-pulse'
                             )}
                             aria-hidden="true"

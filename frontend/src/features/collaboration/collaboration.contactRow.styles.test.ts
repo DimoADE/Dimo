@@ -250,7 +250,9 @@ describe('collaboration contact row chrome', () => {
     expect(contactRow.gap?.value).toBe('0.25rem');
     const nested = declarationsFor('.collaboration-space-nested-sessions');
     expect(nested.gap?.value).toBe('0.25rem');
-    const nestedList = declarationsFor('.collaboration-space-nested-sessions ul');
+    const nestedList = declarationsFor(
+      '.collaboration-space-nested-sessions ul'
+    );
     expect(nestedList.gap?.value).toBe('0.25rem');
   });
 
@@ -290,7 +292,9 @@ describe('collaboration contact row chrome', () => {
     const nested = declarationsFor('.collaboration-space-nested-sessions');
     expect(nested['padding-left']?.value).toBe('0.5rem');
 
-    const nestedList = declarationsFor('.collaboration-space-nested-sessions ul');
+    const nestedList = declarationsFor(
+      '.collaboration-space-nested-sessions ul'
+    );
     expect(nestedList['max-height']?.value).toBe('11.75rem');
     expect(nestedList['overflow-y']?.value).toBe('auto');
     expect(nestedList['scrollbar-width']?.value).toBe('none');

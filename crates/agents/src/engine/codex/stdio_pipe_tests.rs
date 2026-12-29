@@ -36,12 +36,8 @@ async fn reader_loop_does_not_deadlock_when_stdin_pipe_is_full() {
     // Tiny duplex buffers force backpressure immediately when stdin isn't drained yet.
     let (server_stdout_tx, client_stdout_rx) = tokio::io::duplex(64);
     let (client_stdin_tx, server_stdin_rx) = tokio::io::duplex(64);
-    let server = CodexAppServer::connect_over_io(
-        Uuid::new_v4(),
-        client_stdout_rx,
-        client_stdin_tx,
-        None,
-    );
+    let server =
+        CodexAppServer::connect_over_io(Uuid::new_v4(), client_stdout_rx, client_stdin_tx, None);
 
     let peer = tokio::spawn(async move {
         let mut tx = server_stdout_tx;
@@ -107,12 +103,8 @@ async fn request_times_out_when_stdin_write_blocks_and_shutdown_aborts_writer() 
     // Tiny 32-byte stdin buffer that nobody ever reads forces `writer.write_all` to block.
     let (_server_stdout_tx, client_stdout_rx) = tokio::io::duplex(64);
     let (client_stdin_tx, _server_stdin_rx) = tokio::io::duplex(32);
-    let server = CodexAppServer::connect_over_io(
-        Uuid::new_v4(),
-        client_stdout_rx,
-        client_stdin_tx,
-        None,
-    );
+    let server =
+        CodexAppServer::connect_over_io(Uuid::new_v4(), client_stdout_rx, client_stdin_tx, None);
 
     let large_payload = json!({ "blob": "x".repeat(512) });
     let err = timeout(

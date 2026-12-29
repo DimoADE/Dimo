@@ -1,12 +1,4 @@
-import {
-  AppWindow,
-  Ban,
-  Check,
-  Clock,
-  Layers,
-  Monitor,
-  X,
-} from 'lucide-react';
+import { AppWindow, Ban, Check, Clock, Layers, Monitor, X } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/components/ui/toast';
@@ -57,7 +49,11 @@ export interface ParsedComputerControlResult {
 function isComputerControlCliTarget(
   target: ReturnType<typeof extractDimoCliToolCall>
 ): boolean {
-  if (!target || target.domain !== 'x' || target.subcommand !== 'request-control') {
+  if (
+    !target ||
+    target.domain !== 'x' ||
+    target.subcommand !== 'request-control'
+  ) {
     return false;
   }
   const pluginTarget = target.pluginTarget;
@@ -123,7 +119,11 @@ export function parseComputerControlResult(
     const data = envelope.data;
     if (data && typeof data === 'object' && !Array.isArray(data)) {
       const rec = data as Record<string, unknown>;
-      if (rec.result && typeof rec.result === 'object' && !Array.isArray(rec.result)) {
+      if (
+        rec.result &&
+        typeof rec.result === 'object' &&
+        !Array.isArray(rec.result)
+      ) {
         payload = rec.result as Record<string, unknown>;
       } else {
         payload = rec;
@@ -145,7 +145,9 @@ export function parseComputerControlResult(
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const rec = parsed as Record<string, unknown>;
           payload =
-            rec.result && typeof rec.result === 'object' && !Array.isArray(rec.result)
+            rec.result &&
+            typeof rec.result === 'object' &&
+            !Array.isArray(rec.result)
               ? (rec.result as Record<string, unknown>)
               : rec;
         }
@@ -187,7 +189,9 @@ export function parseComputerControlResult(
   ) as ParsedComputerControlResult['status'];
 
   const scope =
-    payload.scope === 'screen' || payload.scope === 'app' || payload.scope === 'window'
+    payload.scope === 'screen' ||
+    payload.scope === 'app' ||
+    payload.scope === 'window'
       ? payload.scope
       : undefined;
   const level =
@@ -204,7 +208,9 @@ export function parseComputerControlResult(
     title: typeof payload.title === 'string' ? payload.title : null,
     level,
     downgradedFrom:
-      typeof payload.downgradedFrom === 'string' ? payload.downgradedFrom : null,
+      typeof payload.downgradedFrom === 'string'
+        ? payload.downgradedFrom
+        : null,
     message: typeof payload.message === 'string' ? payload.message : null,
   };
 }
@@ -214,9 +220,14 @@ function matchesPendingConfirm(
   conversationId: string | null | undefined,
   parsed: ParsedComputerControlRequest | null
 ): boolean {
-  const meta = pending.metadata as Partial<ComputerAccessConfirmMetadata> | null;
+  const meta =
+    pending.metadata as Partial<ComputerAccessConfirmMetadata> | null;
   if (meta?.kind !== 'computer_access') return false;
-  if (conversationId && pending.conversationId && pending.conversationId !== conversationId) {
+  if (
+    conversationId &&
+    pending.conversationId &&
+    pending.conversationId !== conversationId
+  ) {
     return false;
   }
   if (!parsed) return true;
@@ -254,7 +265,10 @@ export function ComputerControlRequestCard({
 }: ComputerControlRequestCardProps) {
   const { t } = useTranslation(['conversation', 'dialogs']);
   const transport = useBackendTransport();
-  const parsedReq = useMemo(() => parseComputerControlRequestFromToolUse(use), [use]);
+  const parsedReq = useMemo(
+    () => parseComputerControlRequestFromToolUse(use),
+    [use]
+  );
   const parsedRes = useMemo(() => parseComputerControlResult(result), [result]);
 
   const pendingById = usePluginConfirmStore((state) => state.pendingById);
@@ -291,7 +305,9 @@ export function ComputerControlRequestCard({
               }
             })
             .catch((error) => {
-              toast.error(error instanceof Error ? error.message : String(error));
+              toast.error(
+                error instanceof Error ? error.message : String(error)
+              );
             });
         }}
       />
@@ -302,13 +318,17 @@ export function ComputerControlRequestCard({
   const targetId = parsedRes?.targetId ?? parsedReq?.targetId ?? null;
   const appName = parsedRes?.appName ?? parsedReq?.app ?? null;
   const windowTitle = parsedRes?.title ?? null;
-  const effectiveLevel = parsedRes?.level ?? parsedReq?.requestedLevel ?? 'control';
+  const effectiveLevel =
+    parsedRes?.level ?? parsedReq?.requestedLevel ?? 'control';
   const status = parsedRes ? parsedRes.status : 'pending';
 
   const targetPrimary =
     scope === 'screen'
       ? t('conversation:computerControlRequest.wholeScreenTitle')
-      : appName || windowTitle || targetId || t('conversation:computerControlRequest.title');
+      : appName ||
+        windowTitle ||
+        targetId ||
+        t('conversation:computerControlRequest.title');
   const targetSecondary =
     scope !== 'screen' && appName && windowTitle && windowTitle !== appName
       ? windowTitle

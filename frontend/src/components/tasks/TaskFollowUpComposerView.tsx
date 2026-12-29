@@ -1,6 +1,5 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { FollowUpConflictSection } from '@/components/tasks/follow-up/FollowUpConflictSection';
 import { ReviewCommentsPreview } from './follow-up/ReviewCommentsPreview';
 import { ComposerTabDock } from './follow-up/ComposerTabDock';
 import { ComposerContextFooter } from './follow-up/ComposerContextFooter';
@@ -29,11 +28,7 @@ export function TaskFollowUpComposerView(props: any) {
     isRetryActive,
     composerMaxWidthClass,
     reviewMarkdown,
-    branchStatus,
     workspaceId,
-    attemptBranch,
-    conflictActionState,
-    conflictResolutionInstructions,
     activeRateLimit,
     priorityNotices,
     followUpError,
@@ -140,7 +135,7 @@ export function TaskFollowUpComposerView(props: any) {
           isRetryActive && 'opacity-50'
         )}
       >
-        {/* Scrollable priority area (review comments, git conflicts, rate limit) */}
+        {/* Scrollable priority area (review comments, rate limit) */}
         <div className="min-h-0 overflow-y-auto px-3">
           <div
             className={cn(
@@ -149,17 +144,6 @@ export function TaskFollowUpComposerView(props: any) {
             )}
           >
             <ReviewCommentsPreview reviewMarkdown={reviewMarkdown} />
-
-            {branchStatus && (
-              <FollowUpConflictSection
-                workspaceId={workspaceId}
-                attemptBranch={attemptBranch}
-                branchStatus={branchStatus}
-                enableResolve={conflictActionState.enableResolve}
-                enableAbort={conflictActionState.enableAbort}
-                conflictResolutionInstructions={conflictResolutionInstructions}
-              />
-            )}
 
             {activeRateLimit ? (
               <RateLimitRecoveryBanner
@@ -226,10 +210,7 @@ export function TaskFollowUpComposerView(props: any) {
             visibleAgentQuestion ||
             hasPendingPluginConfirms ? (
               <div className="mb-2 space-y-2">
-                <PluginConfirmStack
-                  conversationId={sessionId}
-                  skipRegister
-                />
+                <PluginConfirmStack conversationId={sessionId} skipRegister />
                 <PermissionRequestStack
                   items={pendingPermissions}
                   workingDir={composerWorkspacePath}
@@ -352,7 +333,6 @@ export function TaskFollowUpComposerView(props: any) {
             }
             isEnhancingPrompt={isEnhancingPrompt}
             canEnhancePrompt={canEnhancePrompt}
-            conflictResolutionInstructions={conflictResolutionInstructions}
             hasComments={comments.length > 0}
             sendShortcut={config?.send_message_shortcut ?? 'Enter'}
             onCompactContext={handleCompactContext}

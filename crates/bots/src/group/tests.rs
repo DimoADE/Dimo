@@ -1004,10 +1004,9 @@ async fn deleted_and_archived_bots_rejected_and_removing_lead_promotes_next_memb
     assert_eq!(after_removal.memberships[0].bot_id, "bot-dev");
     assert_eq!(after_removal.memberships[0].role, GroupMemberRole::Lead);
 
-    let manifest_raw = std::fs::read_to_string(
-        Path::new(&created.group.home_path).join(GROUP_MANIFEST_FILE),
-    )
-    .expect("read group.json");
+    let manifest_raw =
+        std::fs::read_to_string(Path::new(&created.group.home_path).join(GROUP_MANIFEST_FILE))
+            .expect("read group.json");
     let manifest: GroupManifest =
         serde_json::from_str(&manifest_raw).expect("parse synced group.json");
     assert_eq!(manifest.members.len(), 1);
@@ -1035,6 +1034,3 @@ async fn deleted_and_archived_bots_rejected_and_removing_lead_promotes_next_memb
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].bot_id, "bot-dev");
 }
-
-
-

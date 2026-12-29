@@ -720,9 +720,7 @@ export function GroupAutomationsTab({
                 variant="primary"
                 size="xs"
                 disabled={
-                  savingPulse ||
-                  !createTitle.trim() ||
-                  !createOwnerBotId.trim()
+                  savingPulse || !createTitle.trim() || !createOwnerBotId.trim()
                 }
               >
                 {t('common.save')}

@@ -120,9 +120,7 @@ describe('ConnectorServiceOfferCard & GoogleSetupFlowCards', () => {
 
     expect(screen.getByText('连接服务')).toBeInTheDocument();
     expect(screen.getByText('Google')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Gmail、日历和云端硬盘/)
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Gmail、日历和云端硬盘/)).toBeInTheDocument();
 
     await user.click(
       screen.getByTestId('connector-service-offer-dismiss-google')
@@ -606,9 +604,7 @@ describe('ConnectorServiceOfferCard & GoogleSetupFlowCards', () => {
       </BackendTransportProvider>
     );
 
-    expect(
-      screen.getByTestId('google-setup-card-connect')
-    ).toBeInTheDocument();
+    expect(screen.getByTestId('google-setup-card-connect')).toBeInTheDocument();
     expect(screen.getByTestId('google-setup-sign-in-btn')).toBeInTheDocument();
 
     // When api-off blocker occurs after sign-in, BlockerPanel replaces the sign-in button with recovery actions
@@ -626,9 +622,7 @@ describe('ConnectorServiceOfferCard & GoogleSetupFlowCards', () => {
       screen.getByTestId('google-setup-blocker-api-off')
     ).toBeInTheDocument();
 
-    await user.click(
-      screen.getByTestId('google-setup-blocker-action-recheck')
-    );
+    await user.click(screen.getByTestId('google-setup-blocker-action-recheck'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.google_setup_check_readiness', {
         botId: 'bot-1',

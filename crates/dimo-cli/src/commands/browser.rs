@@ -39,7 +39,11 @@ pub async fn dispatch_browser(
             let url = args.req_pos(2, "url")?;
             let mut body = Map::new();
             body.insert("url".to_string(), json!(url));
-            insert_opt_str(&mut body, "profileId", args.flag_any(&["profile", "profile-id"]));
+            insert_opt_str(
+                &mut body,
+                "profileId",
+                args.flag_any(&["profile", "profile-id"]),
+            );
             if args.has_bool("no-wait") {
                 body.insert("waitForLoad".to_string(), json!(false));
             }
@@ -168,7 +172,10 @@ pub async fn dispatch_browser(
             } else if let Some(text) = args.payload_flag("text")? {
                 body.insert("text".to_string(), json!(text));
             } else if let Some(pos_text) = args.pos(3) {
-                body.insert("text".to_string(), json!(resolve_payload(pos_text, "text")?));
+                body.insert(
+                    "text".to_string(),
+                    json!(resolve_payload(pos_text, "text")?),
+                );
             } else {
                 return Err(CliError::invalid_args(
                     "Provide text as positional argument, `--text <text|@file|->`, `--value-stdin`, or `--secret-ref <handle>`.",
@@ -195,10 +202,9 @@ pub async fn dispatch_browser(
         }
         "select" => {
             let target_ref = args.req_pos(2, "ref")?;
-            let value = args
-                .pos(3)
-                .or_else(|| args.flag("value"))
-                .ok_or_else(|| CliError::invalid_args("Missing required `<value>` for `browser select`."))?;
+            let value = args.pos(3).or_else(|| args.flag("value")).ok_or_else(|| {
+                CliError::invalid_args("Missing required `<value>` for `browser select`.")
+            })?;
             let mut body = Map::new();
             body.insert("ref".to_string(), json!(target_ref));
             body.insert("value".to_string(), json!(value));
@@ -210,10 +216,9 @@ pub async fn dispatch_browser(
                 .await?
         }
         "eval" => {
-            let raw_code = args
-                .pos(2)
-                .or_else(|| args.flag("code"))
-                .ok_or_else(|| CliError::invalid_args("Missing required `<js|@file>` for `browser eval`."))?;
+            let raw_code = args.pos(2).or_else(|| args.flag("code")).ok_or_else(|| {
+                CliError::invalid_args("Missing required `<js|@file>` for `browser eval`.")
+            })?;
             let code = resolve_payload(raw_code, "code")?;
             let mut body = Map::new();
             body.insert("code".to_string(), json!(code));
@@ -224,12 +229,15 @@ pub async fn dispatch_browser(
                 .await?
         }
         "upload" => {
-            let target_ref = args
-                .flag("ref")
-                .or_else(|| args.pos(2))
-                .ok_or_else(|| CliError::invalid_args("Missing required `--ref <eN>` for `browser upload`."))?;
+            let target_ref = args.flag("ref").or_else(|| args.pos(2)).ok_or_else(|| {
+                CliError::invalid_args("Missing required `--ref <eN>` for `browser upload`.")
+            })?;
             let mut files: Vec<String> = Vec::new();
-            for entry in args.flag_all("files").into_iter().chain(args.flag_all("file")) {
+            for entry in args
+                .flag_all("files")
+                .into_iter()
+                .chain(args.flag_all("file"))
+            {
                 for piece in entry.split(',') {
                     let trimmed = piece.trim();
                     if !trimmed.is_empty() {
@@ -285,8 +293,8 @@ pub async fn dispatch_browser(
                 body.insert("timeoutMs".to_string(), json!(ms));
             }
             insert_opt_str(&mut body, "tabId", args.flag_any(&["tab", "tab-id"]));
-            let http_timeout = timeout_ms
-                .map(|ms| Duration::from_secs((ms / 1000).saturating_add(15).max(30)));
+            let http_timeout =
+                timeout_ms.map(|ms| Duration::from_secs((ms / 1000).saturating_add(15).max(30)));
             client
                 .call_command_with_timeout(
                     "browser.dispatch",

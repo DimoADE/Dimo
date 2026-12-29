@@ -5,12 +5,7 @@ import {
 } from './ProductPluginDetails';
 import { getDesktopShell } from '@/lib/desktopShell';
 import { pickHostDirectory, pickHostFile } from '@/lib/hostFs';
-import {
-  AlertTriangle,
-  Loader2,
-  Puzzle,
-  Search,
-} from 'lucide-react';
+import { AlertTriangle, Loader2, Puzzle, Search } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -1030,7 +1025,10 @@ export function PluginCatalogPage() {
             >
               {importing ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
                   {t('plugins.installingStatus')}
                 </>
               ) : (
@@ -1117,6 +1115,5 @@ export function PluginCatalogPage() {
     </main>
   );
 }
-
 
 export { MarketplacePluginDetailPage, PluginDetailPage };

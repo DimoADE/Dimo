@@ -160,7 +160,11 @@ async fn bundled_refresh_does_not_replace_a_developer_link() {
         .import(package, ConflictDecision::Reject)
         .await
         .unwrap();
-    std::fs::write(plugin_dir.join("dist/worker.mjs"), "// bundled replacement\n").unwrap();
+    std::fs::write(
+        plugin_dir.join("dist/worker.mjs"),
+        "// bundled replacement\n",
+    )
+    .unwrap();
     plane
         .refresh_installed_bundled_plugins(std::slice::from_ref(&plugin_dir), None)
         .await

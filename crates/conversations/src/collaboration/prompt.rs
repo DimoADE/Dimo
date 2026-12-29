@@ -543,8 +543,9 @@ pub(crate) fn format_collaboration_space_rules(space_id_hint: Option<&str>) -> S
                 "- Collaboration rules (full manual in `dimo-bot` Skill `SKILL.md`): for this {kind} (space_id: \"{space_id}\"), follow:"
             )
         }
-        None => "- Collaboration space rules (full manual in `dimo-bot` Skill `SKILL.md`):"
-            .to_string(),
+        None => {
+            "- Collaboration space rules (full manual in `dimo-bot` Skill `SKILL.md`):".to_string()
+        }
     };
     format!(
         "{header}\n\
@@ -714,7 +715,10 @@ mod tests {
     #[test]
     fn post_to_space_rules_do_not_restate_already_said_content() {
         let rules = format_collaboration_space_rules(Some(SAMPLE_SPACE));
-        assert!(rules.contains("Never repeat already-stated content"), "{rules}");
+        assert!(
+            rules.contains("Never repeat already-stated content"),
+            "{rules}"
+        );
         assert!(rules.contains("delta"), "{rules}");
     }
 
@@ -723,7 +727,9 @@ mod tests {
         let rules = format_collaboration_space_rules(Some(SAMPLE_SPACE));
         assert!(rules.contains("Space lead"), "{rules}");
         assert!(
-            rules.contains("disputes") || rules.contains("formatting") || rules.contains("summaries"),
+            rules.contains("disputes")
+                || rules.contains("formatting")
+                || rules.contains("summaries"),
             "{rules}"
         );
         assert!(
@@ -1107,7 +1113,10 @@ mod tests {
         );
         assert!(!slim.body.contains("<dimo-private-bootstrap>"));
         assert!(!slim.body.contains("</dimo-private-bootstrap>"));
-        assert!(slim.body.starts_with("Lander just created you for the user."));
+        assert!(
+            slim.body
+                .starts_with("Lander just created you for the user.")
+        );
     }
 
     #[tokio::test]

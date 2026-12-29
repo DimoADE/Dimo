@@ -121,8 +121,7 @@ fn verify_handshake_response_headers(
 ) -> Result<VerifiedHandshakeMetadata, String> {
     let version_header = header_trimmed(headers, HEADER_E2EE_VERSION);
     let server_sig_header = header_trimmed(headers, HEADER_E2EE_SERVER_SIG);
-    let is_v2 = version_header
-        .is_some_and(|v| v.eq_ignore_ascii_case(E2EE_HANDSHAKE_VERSION_V2))
+    let is_v2 = version_header.is_some_and(|v| v.eq_ignore_ascii_case(E2EE_HANDSHAKE_VERSION_V2))
         || server_sig_header.is_some();
 
     let expected_host_id = options
@@ -433,8 +432,9 @@ mod tests {
             HostIdentity::load_or_create_at(&dir.path().join("id2.json")).expect("other identity");
         let pub_b64 = identity.public_key_b64url();
 
-        let headers =
-            make_v2_headers(&identity, host_id, session_id, client_pub, server_pub, now_ts);
+        let headers = make_v2_headers(
+            &identity, host_id, session_id, client_pub, server_pub, now_ts,
+        );
 
         // 1. Valid v2 handshake verifies and pins identity.
         let verified = verify_handshake_response_headers(
@@ -754,4 +754,3 @@ mod tests {
         task.abort();
     }
 }
-

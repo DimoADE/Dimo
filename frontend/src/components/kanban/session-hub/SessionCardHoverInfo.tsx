@@ -200,11 +200,7 @@ function LazySessionCardHoverCard({
   if (open) {
     return (
       <TooltipProvider delayDuration={0} skipDelayDuration={0}>
-        <Tooltip
-          open={open}
-          onOpenChange={handleOpenChange}
-          delayDuration={0}
-        >
+        <Tooltip open={open} onOpenChange={handleOpenChange} delayDuration={0}>
           <TooltipTrigger asChild>{children}</TooltipTrigger>
           <TooltipContent
             side="right"

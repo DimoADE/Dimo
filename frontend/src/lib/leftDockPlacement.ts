@@ -318,7 +318,9 @@ export function resolveShellNavDropTarget(
       ? (rawPanelId as ActivityRailItemId)
       : undefined;
 
-    const sameSideCount = candidates.filter((item) => item.side === side).length;
+    const sameSideCount = candidates.filter(
+      (item) => item.side === side
+    ).length;
     if (
       sourcePanelId &&
       targetPanelId === sourcePanelId &&

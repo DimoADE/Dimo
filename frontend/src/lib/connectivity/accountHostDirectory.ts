@@ -48,7 +48,9 @@ export interface HostAccessGrantResult {
   hostId: string;
 }
 
-function parseAccountDirectoryHosts(rawHosts: unknown[]): AccountDirectoryHost[] {
+function parseAccountDirectoryHosts(
+  rawHosts: unknown[]
+): AccountDirectoryHost[] {
   return rawHosts
     .filter(
       (item): item is Record<string, unknown> =>

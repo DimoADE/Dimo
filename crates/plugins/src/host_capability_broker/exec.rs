@@ -197,9 +197,8 @@ impl HostCapabilityBroker {
                             "Plugin reached maximum concurrent spawned processes limit",
                         ));
                     }
-                    let (child, process_job) =
-                        utils::process::spawn_tokio_in_managed_job(&mut cmd)
-                            .map_err(|error| broker_error("exec_spawn_failed", error))?;
+                    let (child, process_job) = utils::process::spawn_tokio_in_managed_job(&mut cmd)
+                        .map_err(|error| broker_error("exec_spawn_failed", error))?;
                     let pid = child.id();
                     processes.insert(
                         process_id.clone(),
@@ -339,7 +338,9 @@ pub(super) async fn run_child_with_pipes(
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), PipeExecError> {
-    let process_job = child.id().map(utils::process::ProcessTreeJob::create_and_assign);
+    let process_job = child
+        .id()
+        .map(utils::process::ProcessTreeJob::create_and_assign);
     run_child_with_pipes_and_job(
         child,
         process_job,

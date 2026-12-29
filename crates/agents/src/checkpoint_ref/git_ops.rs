@@ -228,9 +228,15 @@ pub(crate) async fn try_rev_parse_head_fast(
 }
 
 pub(crate) async fn try_rev_parse_head(worktree: &Path, timeout: Duration) -> Option<String> {
-    let out = run_git(worktree, None, &["rev-parse", "--verify", "HEAD"], &[], timeout)
-        .await
-        .ok()?;
+    let out = run_git(
+        worktree,
+        None,
+        &["rev-parse", "--verify", "HEAD"],
+        &[],
+        timeout,
+    )
+    .await
+    .ok()?;
     let oid = String::from_utf8_lossy(&out).trim().to_string();
     (!oid.is_empty()).then_some(oid)
 }
@@ -258,9 +264,15 @@ pub(crate) async fn verify_commit_oid(
     timeout: Duration,
 ) -> Result<String, CheckpointRefError> {
     let spec = format!("{}^{{commit}}", oid.trim());
-    let out = run_git(worktree, None, &["rev-parse", "--verify", &spec], &[], timeout)
-        .await
-        .map_err(|_| CheckpointRefError::CheckpointNotFound(oid.to_string()))?;
+    let out = run_git(
+        worktree,
+        None,
+        &["rev-parse", "--verify", &spec],
+        &[],
+        timeout,
+    )
+    .await
+    .map_err(|_| CheckpointRefError::CheckpointNotFound(oid.to_string()))?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -270,9 +282,15 @@ pub(crate) async fn resolve_tree_oid(
     timeout: Duration,
 ) -> Result<String, CheckpointRefError> {
     let spec = format!("{}^{{tree}}", commit_or_ref.trim());
-    let out = run_git(worktree, None, &["rev-parse", "--verify", &spec], &[], timeout)
-        .await
-        .map_err(|_| CheckpointRefError::CheckpointNotFound(commit_or_ref.to_string()))?;
+    let out = run_git(
+        worktree,
+        None,
+        &["rev-parse", "--verify", &spec],
+        &[],
+        timeout,
+    )
+    .await
+    .map_err(|_| CheckpointRefError::CheckpointNotFound(commit_or_ref.to_string()))?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -320,7 +338,8 @@ pub(crate) async fn compute_diff_against_tree(
         ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_obj.as_str()),
     ];
 
-    if let Some(head) = try_rev_parse_head_fast(worktree, dirs, CHECKPOINT_RESTORE_GIT_TIMEOUT).await
+    if let Some(head) =
+        try_rev_parse_head_fast(worktree, dirs, CHECKPOINT_RESTORE_GIT_TIMEOUT).await
     {
         run_git(
             worktree,

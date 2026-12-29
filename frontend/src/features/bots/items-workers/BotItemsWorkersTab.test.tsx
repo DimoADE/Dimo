@@ -167,9 +167,7 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
       await screen.findByTestId('worker-session-row-worker-run-1')
     ).toBeInTheDocument();
     expect(screen.queryByTestId('worker-needs-you-item-needs')).toBeNull();
-    expect(
-      screen.queryByTestId('bot-standalone-item-item-needs')
-    ).toBeNull();
+    expect(screen.queryByTestId('bot-standalone-item-item-needs')).toBeNull();
   });
 
   it('renders full-style WorkerSessionRow cards with task title, Host, Project, Worktree, and actions', async () => {

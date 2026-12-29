@@ -317,9 +317,12 @@ pub(super) async fn activate_antigravity_login(
     if super::diagnostics_and_env::environment_revision(&env) != original_revision
         || current.bound_provider_id != original_provider
     {
-        return Err(ApplicationError::conflict("登录期间鉴权设置已更改，请重新登录"));
+        return Err(ApplicationError::conflict(
+            "登录期间鉴权设置已更改，请重新登录",
+        ));
     }
-    let home = dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
+    let home =
+        dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
     env.insert("AGY_AUTH_METHOD".to_string(), method.to_owned());
     agents::apply_built_in_auth_mode_policy(agent_id, &mut env);
     super::release_provider_projection(&home, &store, agent_id, &env).await?;

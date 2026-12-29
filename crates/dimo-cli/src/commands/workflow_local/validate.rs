@@ -669,4 +669,3 @@ pub fn build_preset_workflow(preset: &str, params: &Value) -> Result<Value, Stri
         )),
     }
 }
-

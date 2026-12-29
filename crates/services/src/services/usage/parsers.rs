@@ -716,7 +716,11 @@ pub(super) fn collect_codex_files(sessions_dir: Option<&Path>) -> Result<Vec<Pat
     Ok(files)
 }
 
-pub(super) fn collect_jsonl_files(root: &Path, output: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+pub(super) fn collect_jsonl_files(
+    root: &Path,
+    output: &mut Vec<PathBuf>,
+    seen: &mut HashSet<PathBuf>,
+) {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(_) => return,
@@ -1084,4 +1088,3 @@ pub(super) fn extract_model_from_token_count(value: &Value) -> Option<String> {
         .or_else(|| value.get("model").and_then(|value| value.as_str()));
     model.map(|value| value.to_string())
 }
-

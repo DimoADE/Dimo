@@ -354,7 +354,9 @@ pub fn select_highest_permission_mode_from_controls(
     let mut best: Option<(u8, String)> = None;
     for mode in &controls.modes {
         if let Some(score) = score_highest_permission_mode(&mode.id, &mode.label)
-            && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+            && best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score > *best_score)
         {
             best = Some((score, mode.id.clone()));
         }
@@ -373,7 +375,9 @@ pub fn select_highest_permission_mode_from_controls(
                 continue;
             };
             if let Some(score) = score_highest_permission_mode(val, &choice.label)
-                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+                && best
+                    .as_ref()
+                    .is_none_or(|(best_score, _)| score > *best_score)
             {
                 best = Some((score, val.to_string()));
             }
@@ -392,7 +396,9 @@ pub fn select_highest_permission_mode_from_acp(
     if let Some(mode_state) = modes {
         for mode in &mode_state.available_modes {
             if let Some(score) = score_highest_permission_mode(mode.id.0.as_ref(), &mode.name)
-                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+                && best
+                    .as_ref()
+                    .is_none_or(|(best_score, _)| score > *best_score)
             {
                 best = Some((score, mode.id.0.to_string()));
             }
@@ -412,7 +418,9 @@ pub fn select_highest_permission_mode_from_acp(
         };
         let mut consider = |value: &str, name: &str| {
             if let Some(score) = score_highest_permission_mode(value, name)
-                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+                && best
+                    .as_ref()
+                    .is_none_or(|(best_score, _)| score > *best_score)
             {
                 best = Some((score, value.to_string()));
             }

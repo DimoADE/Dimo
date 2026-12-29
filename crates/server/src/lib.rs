@@ -18,13 +18,13 @@ mod config;
 pub mod connector_oauth;
 pub mod connector_providers;
 pub mod connector_quick_connect;
-pub mod google_setup_run;
 mod data_dir_adoption;
 mod delegation_runtime;
 pub mod desktop;
 mod domains;
 pub mod dto;
 pub mod e2ee;
+pub mod google_setup_run;
 mod host;
 mod host_core;
 mod host_ops;
@@ -98,7 +98,9 @@ pub async fn run_connectivity_command(command: ConnectivityCommand) -> std::proc
 }
 pub use bot_runtime::BotRuntime;
 pub use companion_session::CompanionSessionAdapter;
-pub use composition::{HeadlessServer, ReadyServerInfo, ServerBootstrapConfig, ServerBootstrapError};
+pub use composition::{
+    HeadlessServer, ReadyServerInfo, ServerBootstrapConfig, ServerBootstrapError,
+};
 pub use config::{EmbeddedAsset, ListenPolicyError, ServerConfig, StaticAssetResolver};
 pub use conversations as dimo_conversations;
 pub use data_dir_adoption::{

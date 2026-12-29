@@ -462,7 +462,9 @@ function WorkspaceSessionListPanel(_props: IDockviewPanelProps) {
           className="workspace-session-list-scroll min-h-0 flex-1 overflow-y-auto px-0 pb-2 pt-0.5"
           onContextMenu={handleBlankContextMenu}
         >
-          {!isSessionListLoading && visibleSessions.length === 0 && emptyMessage ? (
+          {!isSessionListLoading &&
+          visibleSessions.length === 0 &&
+          emptyMessage ? (
             <div className="flex h-full items-center justify-center px-5 text-center text-sm text-muted-foreground">
               {emptyMessage}
             </div>

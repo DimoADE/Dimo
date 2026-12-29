@@ -31,6 +31,9 @@ use workspace_utils::{
     process::{ProcessTreeJob, group_spawn_no_window_with_job, new_hidden_tokio_command},
 };
 
+pub use super::claude_events::{
+    default_claude_models, resolve_claude_driver_script, resolve_node_executable,
+};
 use super::{
     claude_events::{
         apply_claude_env_to_models, classify_claude_tool_call, claude_accepts_model_id,
@@ -42,9 +45,6 @@ use super::{
     claude_pool::{
         CLAUDE_POOL_DEFAULT_IDLE_TTL, ClaudePoolKey, ClaudeSidecarPool, global_claude_sidecar_pool,
     },
-};
-pub use super::claude_events::{
-    default_claude_models, resolve_claude_driver_script, resolve_node_executable,
 };
 use crate::{
     engine::{
@@ -621,7 +621,11 @@ impl ClaudeSidecarClient {
             )));
         }
 
-        match self.transport.request(method, params, request_timeout).await {
+        match self
+            .transport
+            .request(method, params, request_timeout)
+            .await
+        {
             Ok(value) => Ok(value),
             Err(err) => {
                 // Any transport, timeout, or oversized-line protocol error poisons
@@ -830,10 +834,7 @@ async fn run_sidecar_incoming_loop(
                             session_id,
                             tool_call_id: str_opt(&params, "toolCallId")
                                 .or_else(|| str_opt(&params, "toolUseID")),
-                            questions: input
-                                .get("questions")
-                                .cloned()
-                                .unwrap_or_else(|| json!([])),
+                            questions: input.get("questions").cloned().unwrap_or_else(|| json!([])),
                         }
                     } else {
                         let permission_id =
@@ -960,7 +961,6 @@ async fn run_sidecar_incoming_loop(
     }
     turn_router.fail_active_turns(&close_reason, &stderr_tail);
 }
-
 
 mod driver;
 pub use driver::ClaudeNativeDriver;

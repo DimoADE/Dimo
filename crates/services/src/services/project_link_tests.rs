@@ -49,13 +49,15 @@ async fn insert_session(pool: &SqlitePool, project_id: Uuid) -> Uuid {
         .execute(pool)
         .await
         .expect("insert task");
-    sqlx::query("INSERT INTO workspaces (id, task_id, project_id, branch) VALUES (?, ?, ?, 'main')")
-        .bind(workspace_id)
-        .bind(task_id)
-        .bind(project_id)
-        .execute(pool)
-        .await
-        .expect("insert workspace");
+    sqlx::query(
+        "INSERT INTO workspaces (id, task_id, project_id, branch) VALUES (?, ?, ?, 'main')",
+    )
+    .bind(workspace_id)
+    .bind(task_id)
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .expect("insert workspace");
     sqlx::query("INSERT INTO sessions (id, workspace_id, task_id) VALUES (?, ?, ?)")
         .bind(session_id)
         .bind(workspace_id)
@@ -368,13 +370,10 @@ async fn session_extra_directories_lifecycle_persist_dedup_and_remove() {
     assert_eq!(deduped[0].session_id, session_id);
     assert_eq!(deduped[0].access_mode, LinkedDirectoryAccessMode::ReadWrite);
 
-    let after_remove = ProjectLinkService::remove_session_extra_directory(
-        &db.pool,
-        session_id,
-        scratch_entry_id,
-    )
-    .await
-    .expect("remove session override");
+    let after_remove =
+        ProjectLinkService::remove_session_extra_directory(&db.pool, session_id, scratch_entry_id)
+            .await
+            .expect("remove session override");
     assert_eq!(after_remove.len(), 1);
     assert_eq!(after_remove[0].target_project_id, Some(peer_id));
 
@@ -618,7 +617,7 @@ async fn rejects_hidden_target_project_in_validation_and_session_add() {
 
 #[tokio::test]
 async fn resolve_effective_prioritizes_session_overrides_at_cap_and_upgrades_overlapping_project_link()
-{
+ {
     let db = setup_test_db().await;
     let tmp = TempDir::new().expect("tempdir");
     let owner_dir = tmp.path().join("owner");

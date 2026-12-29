@@ -196,26 +196,32 @@ pub fn normalize_google_services(raw: &[String]) -> Vec<String> {
 /// Parses and validates a Google Cloud OAuth `client_secret_*.json` payload (`installed` or `web`).
 pub fn parse_google_client_json(raw: &str) -> Result<ParsedGoogleClientKey, String> {
     if raw.len() > MAX_GOOGLE_CLIENT_JSON_BYTES {
-        return Err("This file is too large to be a Google OAuth client JSON file (limit 64 KB).".to_string());
+        return Err(
+            "This file is too large to be a Google OAuth client JSON file (limit 64 KB)."
+                .to_string(),
+        );
     }
-    let parsed: Value = serde_json::from_str(raw.trim())
-        .map_err(|_| "Could not parse JSON. Please select a valid Google OAuth client_secret_*.json file.".to_string())?;
+    let parsed: Value = serde_json::from_str(raw.trim()).map_err(|_| {
+        "Could not parse JSON. Please select a valid Google OAuth client_secret_*.json file."
+            .to_string()
+    })?;
     let obj = parsed
         .as_object()
         .ok_or_else(|| "Google OAuth key file must contain a JSON object.".to_string())?;
 
-    let (client_type, inner) = if let Some(installed) = obj.get("installed").and_then(Value::as_object) {
-        ("installed", installed)
-    } else if let Some(web) = obj.get("web").and_then(Value::as_object) {
-        ("web", web)
-    } else if obj.get("client_id").is_some() {
-        ("installed", obj)
-    } else {
-        return Err(
+    let (client_type, inner) =
+        if let Some(installed) = obj.get("installed").and_then(Value::as_object) {
+            ("installed", installed)
+        } else if let Some(web) = obj.get("web").and_then(Value::as_object) {
+            ("web", web)
+        } else if obj.get("client_id").is_some() {
+            ("installed", obj)
+        } else {
+            return Err(
             "JSON file does not contain an `installed` (Desktop App) or `web` OAuth client section."
                 .to_string(),
         );
-    };
+        };
 
     let client_id = inner
         .get("client_id")
@@ -321,7 +327,13 @@ pub fn find_downloaded_google_client_key(
             .filter(|s| !s.is_empty())
             .is_some_and(|wanted| parsed.project_id.as_deref() == Some(wanted));
         let looks_like_client_secret = file_name.starts_with("client_secret");
-        candidates.push((matches_project, looks_like_client_secret, modified, path, parsed));
+        candidates.push((
+            matches_project,
+            looks_like_client_secret,
+            modified,
+            path,
+            parsed,
+        ));
     }
 
     candidates.sort_by(|a, b| {
@@ -436,7 +448,10 @@ pub fn new_google_setup_run(
     run
 }
 
-pub fn step_entry(run: &GoogleSetupRunRecord, step: GoogleSetupStep) -> Option<&GoogleSetupStepEntry> {
+pub fn step_entry(
+    run: &GoogleSetupRunRecord,
+    step: GoogleSetupStep,
+) -> Option<&GoogleSetupStepEntry> {
     run.steps.iter().find(|s| s.step == step)
 }
 
@@ -499,7 +514,12 @@ pub fn emit_card(
         .unwrap_or(0)
         + 1;
     let card_id = match step {
-        Some(s) => format!("{}:{}:{}:{next_copy}", run.id, card_kind_slug(kind), s.as_str()),
+        Some(s) => format!(
+            "{}:{}:{}:{next_copy}",
+            run.id,
+            card_kind_slug(kind),
+            s.as_str()
+        ),
         None => format!("{}:{}:{next_copy}", run.id, card_kind_slug(kind)),
     };
     run.cards.push(GoogleSetupCardEntry {
@@ -660,7 +680,8 @@ pub fn apply_owner_answer(
                 run.last_error = None;
                 outcome.should_dismiss_offer = true;
                 outcome.bot_wake_message = Some(
-                    "[Google Setup] Owner chose \"Not now\" and dismissed Google setup.".to_string(),
+                    "[Google Setup] Owner chose \"Not now\" and dismissed Google setup."
+                        .to_string(),
                 );
                 bump_revision(run, &now);
                 return Ok(outcome);
@@ -701,7 +722,10 @@ pub fn apply_owner_answer(
                 let next_step = current_active_step(run)
                     .or_else(|| first_pending_step(run))
                     .unwrap_or(GoogleSetupStep::Account);
-                if matches!(mode, GoogleSetupMode::GuideBrowser | GoogleSetupMode::GuideHere) {
+                if matches!(
+                    mode,
+                    GoogleSetupMode::GuideBrowser | GoogleSetupMode::GuideHere
+                ) {
                     emit_card(run, GoogleSetupCardKind::Step, Some(next_step), &now);
                 }
                 outcome.bot_wake_message = Some(format!(
@@ -798,7 +822,12 @@ pub fn apply_owner_answer(
                     acct.status = GoogleSetupStepStatus::NeedsUser;
                     acct.note = Some("Sign in with another Google account.".to_string());
                 }
-                emit_card(run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Account), &now);
+                emit_card(
+                    run,
+                    GoogleSetupCardKind::Step,
+                    Some(GoogleSetupStep::Account),
+                    &now,
+                );
                 outcome.bot_wake_message = Some(
                     "[Google Setup] Owner wants to use another Google account. Help them sign in on Google Cloud Console, then update account via `google_setup_control(action='set')`."
                         .to_string(),
@@ -876,12 +905,15 @@ pub fn apply_owner_answer(
                             "[Google Setup] Owner marked step `{}` Done. Next step is `{}` (URL: {}). Continue with `google_setup_control`.",
                             step.as_str(),
                             next_step.as_str(),
-                            console_url_for_step(next_step, run.project_id.as_deref(), &run.services)
+                            console_url_for_step(
+                                next_step,
+                                run.project_id.as_deref(),
+                                &run.services
+                            )
                         ),
-                        None => format!(
-                            "[Google Setup] Owner marked step `{}` Done.",
-                            step.as_str()
-                        ),
+                        None => {
+                            format!("[Google Setup] Owner marked step `{}` Done.", step.as_str())
+                        }
                     });
                 }
                 "take-over" => {
@@ -936,12 +968,20 @@ pub fn apply_owner_answer(
                     if let Some(acct) = step_entry_mut(run, GoogleSetupStep::Account) {
                         acct.status = GoogleSetupStepStatus::NeedsUser;
                         acct.by = None;
-                        acct.note = Some("Choose or sign in with the Google account you want to use.".to_string());
+                        acct.note = Some(
+                            "Choose or sign in with the Google account you want to use."
+                                .to_string(),
+                        );
                     }
                     if run.accounts.len() >= 2 {
                         emit_card(run, GoogleSetupCardKind::Account, None, &now);
                     } else {
-                        emit_card(run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Account), &now);
+                        emit_card(
+                            run,
+                            GoogleSetupCardKind::Step,
+                            Some(GoogleSetupStep::Account),
+                            &now,
+                        );
                     }
                     outcome.bot_wake_message = Some(
                         "[Google Setup] Owner wants to switch Google account. Wait for them to choose or sign in to the desired account."
@@ -956,7 +996,10 @@ pub fn apply_owner_answer(
                         .unwrap_or(GoogleSetupStep::Account);
                     let mode = run.mode;
                     if let Some(entry) = step_entry_mut(run, step)
-                        && matches!(entry.status, GoogleSetupStepStatus::Pending | GoogleSetupStepStatus::Failed)
+                        && matches!(
+                            entry.status,
+                            GoogleSetupStepStatus::Pending | GoogleSetupStepStatus::Failed
+                        )
                     {
                         entry.status = if matches!(
                             mode,
@@ -993,7 +1036,10 @@ pub fn apply_owner_answer(
                             GoogleSetupStepStatus::Active
                         };
                         client.by = None;
-                        client.note = Some("Create a new Desktop App OAuth client and download its JSON key.".to_string());
+                        client.note = Some(
+                            "Create a new Desktop App OAuth client and download its JSON key."
+                                .to_string(),
+                        );
                     }
                     if let Some(connect) = step_entry_mut(run, GoogleSetupStep::Connect) {
                         connect.status = GoogleSetupStepStatus::Pending;
@@ -1005,11 +1051,20 @@ pub fn apply_owner_answer(
                         run.mode,
                         GoogleSetupMode::GuideBrowser | GoogleSetupMode::GuideHere
                     ) {
-                        emit_card(run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Client), &now);
+                        emit_card(
+                            run,
+                            GoogleSetupCardKind::Step,
+                            Some(GoogleSetupStep::Client),
+                            &now,
+                        );
                     }
                     outcome.bot_wake_message = Some(format!(
                         "[Google Setup] Owner chose \"Make a new key\". Redo step `client` (URL: {}) and import the new JSON key.",
-                        console_url_for_step(GoogleSetupStep::Client, run.project_id.as_deref(), &run.services)
+                        console_url_for_step(
+                            GoogleSetupStep::Client,
+                            run.project_id.as_deref(),
+                            &run.services
+                        )
                     ));
                 }
                 other => {
@@ -1146,327 +1201,9 @@ pub fn apply_readiness_outcome(
 
 /// Derives the single highest-priority Orca-aligned blocker (out of all 12 kinds) for a run,
 /// or `None` when the run has no blocker requiring owner recovery.
-pub fn derive_blocker(run: &GoogleSetupRunRecord) -> Option<GoogleSetupBlocker> {
-    if run.state == GoogleSetupRunState::Done {
-        return None;
-    }
-
-    if run.state == GoogleSetupRunState::Cancelled {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::Stopped,
-            step: current_active_step(run),
-            detail: run.last_error.clone(),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::Resume,
-                GoogleSetupBlockerActionKind::StartOver,
-            ],
-        });
-    }
-
-    if run.state == GoogleSetupRunState::Failed {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::Paused,
-            step: current_active_step(run),
-            detail: run.last_error.clone(),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::Resume,
-                GoogleSetupBlockerActionKind::StartOver,
-            ],
-        });
-    }
-
-    // Check key-gone error (invalid_client / deleted_client)
-    if let Some(err) = run.last_error.as_deref() {
-        let lower = err.to_ascii_lowercase();
-        if lower.contains("invalid_client")
-            || lower.contains("deleted_client")
-            || lower.contains("oauth client was not found")
-        {
-            return Some(GoogleSetupBlocker {
-                kind: GoogleSetupBlockerKind::KeyGone,
-                step: Some(GoogleSetupStep::Connect),
-                detail: Some(err.to_string()),
-                signed_in_email: run.connected_email.clone(),
-                wanted_email: run.account.clone(),
-                missing_services: Vec::new(),
-                disabled_apis: Vec::new(),
-                enable_url: None,
-                client_id: run.client_id.clone(),
-                actions: vec![
-                    GoogleSetupBlockerActionKind::RedoClient,
-                    GoogleSetupBlockerActionKind::ImportKey,
-                ],
-            });
-        }
-    }
-
-    let client_done = step_entry(run, GoogleSetupStep::Client)
-        .is_some_and(|s| s.status == GoogleSetupStepStatus::Done);
-    let connect_active = step_entry(run, GoogleSetupStep::Connect)
-        .is_some_and(|s| !matches!(s.status, GoogleSetupStepStatus::Pending));
-
-    if !run.has_client_key && (client_done || connect_active || run.key_missed) {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::NoKey,
-            step: Some(if client_done || connect_active {
-                GoogleSetupStep::Connect
-            } else {
-                GoogleSetupStep::Client
-            }),
-            detail: None,
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::RedoClient,
-                GoogleSetupBlockerActionKind::ImportKey,
-            ],
-        });
-    }
-
-    if let (Some(wanted_proj), Some(client_proj)) = (
-        run.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        run.client_project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) && !wanted_proj.eq_ignore_ascii_case(client_proj)
-    {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::KeyOtherProject,
-            step: Some(GoogleSetupStep::Connect),
-            detail: Some(format!(
-                "Key belongs to project `{client_proj}`, expected `{wanted_proj}`."
-            )),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::RedoClient,
-                GoogleSetupBlockerActionKind::ImportKey,
-            ],
-        });
-    }
-
-    if let (Some(wanted), Some(signed_in)) = (
-        run.account.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        run.connected_email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) && !wanted.eq_ignore_ascii_case(signed_in)
-    {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::OtherAccount,
-            step: Some(GoogleSetupStep::Connect),
-            detail: None,
-            signed_in_email: Some(signed_in.to_string()),
-            wanted_email: Some(wanted.to_string()),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::KeepAccount,
-                GoogleSetupBlockerActionKind::SignInWanted,
-            ],
-        });
-    }
-
-    // Evaluate live readiness probes across selected services (+ contacts).
-    let relevant: Vec<&GoogleServiceReadiness> = run
-        .readiness
-        .iter()
-        .filter(|r| is_service_selected_for_readiness(&run.services, &r.service))
-        .collect();
-
-    if relevant
-        .iter()
-        .any(|r| r.state == GoogleServiceReadinessState::SignedOut)
-    {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::SignedOut,
-            step: Some(GoogleSetupStep::Connect),
-            detail: relevant
-                .iter()
-                .find(|r| r.state == GoogleServiceReadinessState::SignedOut)
-                .and_then(|r| r.detail.clone()),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![GoogleSetupBlockerActionKind::SignInAgain],
-        });
-    }
-
-    if relevant
-        .iter()
-        .any(|r| r.state == GoogleServiceReadinessState::AdminBlocked)
-    {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::AdminBlocked,
-            step: Some(GoogleSetupStep::Connect),
-            detail: relevant
-                .iter()
-                .find(|r| r.state == GoogleServiceReadinessState::AdminBlocked)
-                .and_then(|r| r.detail.clone()),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::CopyAdmin,
-                GoogleSetupBlockerActionKind::Recheck,
-            ],
-        });
-    }
-
-    let api_off: Vec<&GoogleServiceReadiness> = relevant
-        .iter()
-        .copied()
-        .filter(|r| r.state == GoogleServiceReadinessState::NotEnabled)
-        .collect();
-    if !api_off.is_empty() {
-        let mut api_ids: Vec<&'static str> = Vec::new();
-        let mut disabled_services: Vec<String> = Vec::new();
-        for item in &api_off {
-            disabled_services.push(item.service.clone());
-            if let Some(id) = google_api_id_for_service(&item.service)
-                && !api_ids.contains(&id)
-            {
-                api_ids.push(id);
-            }
-        }
-        let enable_url = if !api_ids.is_empty() {
-            Some(build_enable_apis_url(
-                &api_ids,
-                run.client_project_id
-                    .as_deref()
-                    .or(run.project_id.as_deref()),
-            ))
-        } else {
-            api_off.iter().find_map(|r| r.enable_url.clone())
-        };
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::ApiOff,
-            step: Some(GoogleSetupStep::Connect),
-            detail: api_off.first().and_then(|r| r.detail.clone()),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: disabled_services,
-            enable_url,
-            client_id: run.client_id.clone(),
-            actions: vec![
-                GoogleSetupBlockerActionKind::OpenApi,
-                GoogleSetupBlockerActionKind::Recheck,
-            ],
-        });
-    }
-
-    let missing_perm: Vec<String> = relevant
-        .iter()
-        .filter(|r| r.state == GoogleServiceReadinessState::NeedsPermission)
-        .map(|r| r.service.clone())
-        .collect();
-    if !missing_perm.is_empty() {
-        let has_any_ready = relevant.iter().any(|r| {
-            r.state == GoogleServiceReadinessState::Ready
-                && matches!(r.service.as_str(), "gmail" | "calendar" | "drive")
-        });
-        let mut actions = vec![GoogleSetupBlockerActionKind::AllowServices];
-        if has_any_ready {
-            actions.push(GoogleSetupBlockerActionKind::ContinueWithout);
-        }
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::NeedsPermission,
-            step: Some(GoogleSetupStep::Connect),
-            detail: relevant
-                .iter()
-                .find(|r| r.state == GoogleServiceReadinessState::NeedsPermission)
-                .and_then(|r| r.detail.clone()),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: missing_perm,
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions,
-        });
-    }
-
-    if let Some(failed) = relevant
-        .iter()
-        .find(|r| r.state == GoogleServiceReadinessState::CheckFailed)
-    {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::CheckFailed,
-            step: Some(GoogleSetupStep::Connect),
-            detail: failed.detail.clone(),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: vec![GoogleSetupBlockerActionKind::Recheck],
-        });
-    }
-
-    if let Some(step) = run.person_step.or_else(|| {
-        run.steps
-            .iter()
-            .find(|s| s.status == GoogleSetupStepStatus::NeedsUser)
-            .map(|s| s.step)
-    }) {
-        return Some(GoogleSetupBlocker {
-            kind: GoogleSetupBlockerKind::NeedsUser,
-            step: Some(step),
-            detail: step_entry(run, step).and_then(|s| s.note.clone()),
-            signed_in_email: run.connected_email.clone(),
-            wanted_email: run.account.clone(),
-            missing_services: Vec::new(),
-            disabled_apis: Vec::new(),
-            enable_url: None,
-            client_id: run.client_id.clone(),
-            actions: Vec::new(),
-        });
-    }
-
-    None
-}
-
-fn is_service_selected_for_readiness(selected: &[String], service: &str) -> bool {
-    match service {
-        "contacts" => true,
-        "gmail" => selected.iter().any(|s| s == "gmail"),
-        "calendar" => selected.iter().any(|s| s == "calendar"),
-        "drive" | "docs" | "sheets" => selected.iter().any(|s| s == "drive"),
-        _ => false,
-    }
-}
+#[path = "google_setup_run_blocker.rs"]
+mod blocker;
+pub use blocker::derive_blocker;
 
 #[cfg(test)]
 #[path = "google_setup_run_tests.rs"]

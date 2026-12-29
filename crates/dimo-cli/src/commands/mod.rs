@@ -138,7 +138,9 @@ fn dispatch_skills(args: &ParsedArgs) -> Result<CommandOutput, CliError> {
     let sub = args.pos(1).unwrap_or("list");
     match sub {
         "list" => Ok(CommandOutput::Structured(skills::list_topics_value())),
-        "installed" => Ok(CommandOutput::Structured(skills::list_installed_skills_value())),
+        "installed" => Ok(CommandOutput::Structured(
+            skills::list_installed_skills_value(),
+        )),
         "get" => {
             let topic = args.req_pos(2, "topic")?;
             let guide = skills::get_topic(topic)?;

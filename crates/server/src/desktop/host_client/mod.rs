@@ -23,7 +23,9 @@ use probe::pairing_token_from_input;
 
 use super::{
     error::DesktopError,
-    remote_desktop::{RemoteConnectOptions, RemoteDesktopRegistry, SecurityFloor, validate_base_url},
+    remote_desktop::{
+        RemoteConnectOptions, RemoteDesktopRegistry, SecurityFloor, validate_base_url,
+    },
 };
 
 pub const ACTIVE_PROFILE_ID: &str = "active-host-client";
@@ -258,7 +260,8 @@ impl HostClientRuntime {
             .as_deref()
             .and_then(|id| profiles.iter().find(|item| item.id == id).cloned());
         if let Some(current) = profile.as_mut()
-            && let Some((origin, _, _)) = registry.active_route_info(lookup, ACTIVE_PROFILE_ID).await
+            && let Some((origin, _, _)) =
+                registry.active_route_info(lookup, ACTIVE_PROFILE_ID).await
         {
             current.origin = origin;
         }

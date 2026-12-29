@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import type { AgentSessionControlsSnapshot, BotRecord } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,12 +20,16 @@ import type { SelectableAgent } from '@/features/agents/useSelectableAgents';
 const mocks = vi.hoisted(() => ({
   selectableAgents: [] as SelectableAgent[],
   defaultExecutor: 'CODEX' as string | null,
-  loadAgentSessionControlsCatalog: vi.fn<
-    (agentType: string | null | undefined) => Promise<AgentSessionControlsSnapshot | null>
-  >(),
-  sessionDefaults: vi.fn<
-    (agentId: string) => Promise<{ values?: Record<string, unknown> } | null>
-  >(),
+  loadAgentSessionControlsCatalog:
+    vi.fn<
+      (
+        agentType: string | null | undefined
+      ) => Promise<AgentSessionControlsSnapshot | null>
+    >(),
+  sessionDefaults:
+    vi.fn<
+      (agentId: string) => Promise<{ values?: Record<string, unknown> } | null>
+    >(),
   refreshCapabilityCatalog: vi.fn<(agentId: string) => Promise<boolean>>(),
 }));
 
@@ -245,7 +255,9 @@ describe('CreateBotDialog', () => {
     fireEvent.keyDown(agentCombobox, { key: 'Escape' });
 
     // Session configuration renders directly below Agent without a redundant "Session configuration" label
-    const sessionConfigSection = screen.getByTestId('create-bot-session-config');
+    const sessionConfigSection = screen.getByTestId(
+      'create-bot-session-config'
+    );
     expect(screen.queryByText('Session configuration')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(mocks.loadAgentSessionControlsCatalog).toHaveBeenCalledWith(

@@ -83,7 +83,8 @@ function makeToolResult(output: unknown, isError = false): ToolResultBlock {
   return {
     type: 'tool_result',
     tool_use_id: 'tool-secret-1',
-    output_preview: typeof output === 'string' ? output : JSON.stringify(output),
+    output_preview:
+      typeof output === 'string' ? output : JSON.stringify(output),
     is_error: isError,
     agent_stats: null,
   };
@@ -142,12 +143,12 @@ describe('SecretRequestCard', () => {
     expect(apiInput).toHaveAttribute('spellcheck', 'false');
     expect(certInput.type).toBe('password');
 
-    expect(screen.getByTestId('secret-field-delivery-api_token')).toHaveTextContent(
-      'secret_ref'
-    );
-    expect(screen.getByTestId('secret-field-delivery-tls_cert')).toHaveTextContent(
-      'file'
-    );
+    expect(
+      screen.getByTestId('secret-field-delivery-api_token')
+    ).toHaveTextContent('secret_ref');
+    expect(
+      screen.getByTestId('secret-field-delivery-tls_cert')
+    ).toHaveTextContent('file');
 
     const submitButton = screen.getByRole('button', { name: '提交' });
     expect(submitButton).toBeDisabled();
@@ -172,15 +173,15 @@ describe('SecretRequestCard', () => {
     );
 
     // Transitions to compact confirmed state with delivery badges and NEVER renders plaintext.
-    expect(await screen.findByTestId('secret-request-summary')).toBeInTheDocument();
-    expect(screen.getByTestId('secret-delivery-badge-api_token')).toHaveAttribute(
-      'data-delivery',
-      'secret_ref'
-    );
-    expect(screen.getByTestId('secret-delivery-badge-tls_cert')).toHaveAttribute(
-      'data-delivery',
-      'omitted'
-    );
+    expect(
+      await screen.findByTestId('secret-request-summary')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('secret-delivery-badge-api_token')
+    ).toHaveAttribute('data-delivery', 'secret_ref');
+    expect(
+      screen.getByTestId('secret-delivery-badge-tls_cert')
+    ).toHaveAttribute('data-delivery', 'omitted');
     expect(screen.queryByText(secretPlaintext)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/API Token/)).not.toBeInTheDocument();
   });
@@ -208,10 +209,12 @@ describe('SecretRequestCard', () => {
       expect(declineSecretRequest).toHaveBeenCalledWith('req-secret-1')
     );
 
-    expect(await screen.findByTestId('secret-request-status')).toHaveTextContent(
-      '已拒绝'
-    );
-    expect(screen.queryByRole('button', { name: '提交' })).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId('secret-request-status')
+    ).toHaveTextContent('已拒绝');
+    expect(
+      screen.queryByRole('button', { name: '提交' })
+    ).not.toBeInTheDocument();
   });
 
   it('renders a read-only summary for completed historical tool blocks without inputs', () => {
@@ -247,14 +250,12 @@ describe('SecretRequestCard', () => {
       'data-status',
       'submitted'
     );
-    expect(screen.getByTestId('secret-delivery-badge-api_token')).toHaveAttribute(
-      'data-delivery',
-      'secret_ref'
-    );
-    expect(screen.getByTestId('secret-delivery-badge-tls_cert')).toHaveAttribute(
-      'data-delivery',
-      'file'
-    );
+    expect(
+      screen.getByTestId('secret-delivery-badge-api_token')
+    ).toHaveAttribute('data-delivery', 'secret_ref');
+    expect(
+      screen.getByTestId('secret-delivery-badge-tls_cert')
+    ).toHaveAttribute('data-delivery', 'file');
     expect(screen.queryByLabelText(/API Token/)).not.toBeInTheDocument();
   });
 
@@ -263,7 +264,10 @@ describe('SecretRequestCard', () => {
     render(
       <SecretRequestCard
         use={makeToolUse(pending.spec)}
-        result={makeToolResult({ status: 'declined', request_id: 'req-hist-2' })}
+        result={makeToolResult({
+          status: 'declined',
+          request_id: 'req-hist-2',
+        })}
       />
     );
 

@@ -88,8 +88,7 @@ export const ComposerContextUsageRing = memo(function ComposerContextUsageRing({
     used: usedLabel,
     window: windowLabel,
   });
-  const dashOffset =
-    RING_CIRCUMFERENCE * (1 - summary.filledPercentage / 100);
+  const dashOffset = RING_CIRCUMFERENCE * (1 - summary.filledPercentage / 100);
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>

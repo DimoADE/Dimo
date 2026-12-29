@@ -735,7 +735,6 @@ impl AcpCapabilitySnapshot {
     }
 }
 
-
 mod events_and_errors;
 pub use events_and_errors::*;
 

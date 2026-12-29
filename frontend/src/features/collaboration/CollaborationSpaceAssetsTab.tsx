@@ -1284,41 +1284,43 @@ export function CollaborationSpaceAssetsTab(props: any) {
                                 </p>
                               ) : (
                                 <ul className="collaboration-collection-reads-list">
-                                  {itemReads.map((read: any, readIndex: any) => (
-                                    <li
-                                      key={
-                                        read.reader_key ??
-                                        read.reader_conversation_id ??
-                                        `${item.id}-${readIndex}`
-                                      }
-                                      className="collaboration-collection-read-row"
-                                    >
-                                      <span className="collaboration-collection-read-member">
-                                        <MemberBotAvatar
-                                          config={getAvatar(
-                                            read.reader_conversation_id,
-                                            read.reader_nickname
-                                          )}
-                                          className="h-3.5 w-3.5 shrink-0"
-                                        />
-                                        <span className="truncate">
-                                          {read.reader_nickname}
+                                  {itemReads.map(
+                                    (read: any, readIndex: any) => (
+                                      <li
+                                        key={
+                                          read.reader_key ??
+                                          read.reader_conversation_id ??
+                                          `${item.id}-${readIndex}`
+                                        }
+                                        className="collaboration-collection-read-row"
+                                      >
+                                        <span className="collaboration-collection-read-member">
+                                          <MemberBotAvatar
+                                            config={getAvatar(
+                                              read.reader_conversation_id,
+                                              read.reader_nickname
+                                            )}
+                                            className="h-3.5 w-3.5 shrink-0"
+                                          />
+                                          <span className="truncate">
+                                            {read.reader_nickname}
+                                          </span>
                                         </span>
-                                      </span>
-                                      <span className="collaboration-collection-read-meta">
-                                        {i18n.t(
-                                          'panels:ui.collection.readTimes',
-                                          { count: read.read_count ?? 1 }
-                                        )}{' '}
-                                        ·{' '}
-                                        {formatCollectionTime(
-                                          read.last_read_at ??
-                                            read.read_at ??
-                                            ''
-                                        )}
-                                      </span>
-                                    </li>
-                                  ))}
+                                        <span className="collaboration-collection-read-meta">
+                                          {i18n.t(
+                                            'panels:ui.collection.readTimes',
+                                            { count: read.read_count ?? 1 }
+                                          )}{' '}
+                                          ·{' '}
+                                          {formatCollectionTime(
+                                            read.last_read_at ??
+                                              read.read_at ??
+                                              ''
+                                          )}
+                                        </span>
+                                      </li>
+                                    )
+                                  )}
                                 </ul>
                               )}
                             </div>

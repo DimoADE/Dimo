@@ -115,10 +115,9 @@ describe('useBotHostEvents', () => {
     const worker = makeWorker('worker-1', 'item-1', 'bot-1');
 
     queryClient.setQueryData<BotRecord[]>(botV2Keys.bots(), [bot1, bot2]);
-    queryClient.setQueryData<BotItemWithWorkers[]>(
-      botV2Keys.items('bot-1'),
-      [{ item, workers: [worker] }]
-    );
+    queryClient.setQueryData<BotItemWithWorkers[]>(botV2Keys.items('bot-1'), [
+      { item, workers: [worker] },
+    ]);
     queryClient.setQueryData<WorkerInspectionSnapshot>(
       botV2Keys.workerInspect('worker-1'),
       { worker, recentTurnSummaries: ['Turn 1'], pendingQuestion: null }
@@ -183,8 +182,9 @@ describe('useBotHostEvents', () => {
       });
     });
     expect(
-      queryClient.getQueryData<BotItemWithWorkers[]>(botV2Keys.items('bot-1'))?.[0]
-        .item.status
+      queryClient.getQueryData<BotItemWithWorkers[]>(
+        botV2Keys.items('bot-1')
+      )?.[0].item.status
     ).toBe('working');
 
     act(() => {
@@ -273,7 +273,9 @@ describe('useBotHostEvents', () => {
     act(() => {
       listener?.({ kind: 'bot_deleted', botId: 'bot-2' });
     });
-    const remainingBots = queryClient.getQueryData<BotRecord[]>(botV2Keys.bots());
+    const remainingBots = queryClient.getQueryData<BotRecord[]>(
+      botV2Keys.bots()
+    );
     expect(remainingBots?.map((b) => b.id)).toEqual(['bot-1']);
     const updatedGroupDetail = queryClient.getQueryData<{
       memberships: Array<{ botId: string }>;

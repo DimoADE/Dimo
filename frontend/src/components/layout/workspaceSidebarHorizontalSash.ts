@@ -54,7 +54,9 @@ export function computeSidebarHorizontalSashResize({
   minColumnWidth,
   maxDockWidth,
 }: SidebarHorizontalSashResizeInput): SidebarHorizontalSashResizeResult {
-  const startWidths = columnWidths.map((width) => Math.max(0, Math.round(width)));
+  const startWidths = columnWidths.map((width) =>
+    Math.max(0, Math.round(width))
+  );
   const startDockWidth = startWidths.reduce((sum, width) => sum + width, 0);
   if (
     startWidths.length < 2 ||
@@ -82,7 +84,12 @@ export function computeSidebarHorizontalSashResize({
     for (let idx = sashIndex + 1; idx < next.length; idx += 1) {
       rightIndices.push(idx);
     }
-    const shrunk = shrinkColumns(next, rightIndices, roundedDelta, effectiveMin);
+    const shrunk = shrinkColumns(
+      next,
+      rightIndices,
+      roundedDelta,
+      effectiveMin
+    );
     const overflow = roundedDelta - shrunk;
     const extra = side === 'left' ? Math.min(overflow, growRoom) : 0;
     next[sashIndex] += shrunk + extra;
@@ -139,7 +146,10 @@ function resolveHorizontalSplitColumns(
   );
   const columns: SidebarHorizontalColumn[] = [];
   for (const child of Array.from(viewContainer.children)) {
-    if (!(child instanceof HTMLElement) || !child.classList.contains('dv-view')) {
+    if (
+      !(child instanceof HTMLElement) ||
+      !child.classList.contains('dv-view')
+    ) {
       continue;
     }
     const groups = visibleGroups.filter(
@@ -306,7 +316,12 @@ export function installSidebarHorizontalSashResize({
       latestResult = next;
       latestSidebarWidth = chromeWidth + next.dockWidth;
       onWidthChange?.(latestSidebarWidth);
-      applySidebarColumnWidths(liveApi, columns, next.columnWidths, next.dockWidth);
+      applySidebarColumnWidths(
+        liveApi,
+        columns,
+        next.columnWidths,
+        next.dockWidth
+      );
     };
 
     const stopDragging = () => {

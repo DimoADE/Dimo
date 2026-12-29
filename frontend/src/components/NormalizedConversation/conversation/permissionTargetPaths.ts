@@ -1,5 +1,9 @@
 import type { Project } from 'shared/types';
-import { type OutsideWorkspaceLinkTarget, asObject, pickNonEmptyString } from './PermissionRequestCard';
+import {
+  type OutsideWorkspaceLinkTarget,
+  asObject,
+  pickNonEmptyString,
+} from './PermissionRequestCard';
 
 export interface PermissionTargetCandidate {
   path: string;
@@ -186,8 +190,7 @@ export function resolveCrossDirectoryLinkTarget({
     };
   }
 
-  const treatAsDirectory =
-    isDirectoryHint || /[\\/]+$/.test(targetPath.trim());
+  const treatAsDirectory = isDirectoryHint || /[\\/]+$/.test(targetPath.trim());
   const resolvedDir = treatAsDirectory
     ? formatParsedDirectory(parsedTarget, parsedTarget.segments)
     : parentDirectoryForParsed(parsedTarget);
@@ -217,10 +220,7 @@ export function detectOutsideWorkspaceLinkTarget({
   const parsedWorkingDir = parseAbsolutePath(workingDir);
   if (!parsedTarget || !parsedWorkingDir) return null;
   if (
-    isComparableInsideRoot(
-      parsedTarget.comparable,
-      parsedWorkingDir.comparable
-    )
+    isComparableInsideRoot(parsedTarget.comparable, parsedWorkingDir.comparable)
   ) {
     return null;
   }
@@ -369,6 +369,3 @@ export function extractPermissionTargetPath(
 ): PermissionTargetCandidate | null {
   return extractPermissionTargetCandidates(details, primaryPath)[0] ?? null;
 }
-
-
-

@@ -24,7 +24,10 @@ pub const DEFAULT_TURN_DISPATCH_WATCHDOG: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TurnLaneKey {
     BotDm(String),
-    GroupSession { group_id: String, session_id: String },
+    GroupSession {
+        group_id: String,
+        session_id: String,
+    },
 }
 
 impl TurnLaneKey {
@@ -147,7 +150,11 @@ impl LaneState {
         }
     }
 
-    fn enqueue(&mut self, turn: QueuedBotTurn, waiter: Option<oneshot::Sender<Result<(), BotTurnDispatchError>>>) {
+    fn enqueue(
+        &mut self,
+        turn: QueuedBotTurn,
+        waiter: Option<oneshot::Sender<Result<(), BotTurnDispatchError>>>,
+    ) {
         if let Some(ref key) = turn.coalesce_key
             && let Some(existing) = self
                 .pending

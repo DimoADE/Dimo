@@ -176,7 +176,8 @@ function MarkdownImage({
     taskId
   );
   const canFallbackVibeToLocalPath =
-    isVibeImage && (!hasMetadataLookupScope || (!isLoading && !metadata?.proxy_url));
+    isVibeImage &&
+    (!hasMetadataLookupScope || (!isLoading && !metadata?.proxy_url));
   const localImagePath =
     (isVibeImage && !canFallbackVibeToLocalPath) ||
     isRenderableRemoteImage(normalizedSrc)
@@ -769,14 +770,7 @@ function DynamicTaskInput({
       />
     );
   }
-  return (
-    <input
-      {...rest}
-      type={type}
-      checked={checked}
-      disabled={_disabled}
-    />
-  );
+  return <input {...rest} type={type} checked={checked} disabled={_disabled} />;
 }
 
 function withBlockDynamicComponents(

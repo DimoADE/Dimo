@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   JsonValue,
@@ -1033,7 +1027,6 @@ export function WorkflowStudioDockPanel(props?: WorkflowStudioDockPanelProps) {
     );
   }, []);
 
-
   const syncTriggersToPulse = useCallback(
     async (
       published: WorkflowVersionView,
@@ -1060,7 +1053,6 @@ export function WorkflowStudioDockPanel(props?: WorkflowStudioDockPanelProps) {
     },
     [projectId, pulseClient, savedRuleIds, sourceRuleId]
   );
-
 
   const persistWorkflow = useCallback(
     async (options: {
@@ -1470,4 +1462,3 @@ export function WorkflowStudioDockPanel(props?: WorkflowStudioDockPanelProps) {
 }
 
 export default WorkflowStudioDockPanel;
-

@@ -330,9 +330,7 @@ export function GenericToolCard({
           </>
         ) : null}
       </ToolCardShell>
-      {mcpAppDescriptor ? (
-        <McpAppFrame descriptor={mcpAppDescriptor} />
-      ) : null}
+      {mcpAppDescriptor ? <McpAppFrame descriptor={mcpAppDescriptor} /> : null}
     </>
   );
 }

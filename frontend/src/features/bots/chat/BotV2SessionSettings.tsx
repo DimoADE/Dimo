@@ -723,9 +723,7 @@ const StandaloneBotV2SessionSettings = memo(
       conversationId,
       disabled,
     });
-    return (
-      <BotV2SessionSettingsView controls={controls} disabled={disabled} />
-    );
+    return <BotV2SessionSettingsView controls={controls} disabled={disabled} />;
   }
 );
 
@@ -736,9 +734,7 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
   controls,
 }: BotV2SessionSettingsProps) {
   if (controls) {
-    return (
-      <BotV2SessionSettingsView controls={controls} disabled={disabled} />
-    );
+    return <BotV2SessionSettingsView controls={controls} disabled={disabled} />;
   }
   return (
     <StandaloneBotV2SessionSettings

@@ -271,8 +271,7 @@ impl AgentConnectionRunner {
                 }
                 if !controls.model_service_tiers.is_empty()
                     && let Some(tier_opt) = config_options.iter_mut().find(|opt| {
-                        opt.key == "service_tier"
-                            || opt.category.as_deref() == Some("service_tier")
+                        opt.key == "service_tier" || opt.category.as_deref() == Some("service_tier")
                     })
                 {
                     let to_choices = |choices: &[crate::engine::EngineSelectChoice]| {

@@ -721,8 +721,7 @@ export function KanbanSessionHub({
 
   const canCreateSession = getCanCreateKanbanSession({
     executorProfile: selectedExecutorProfile,
-    isPending:
-      createSessionMutation.isPending || isPreflightingLinkedWorktrees,
+    isPending: createSessionMutation.isPending || isPreflightingLinkedWorktrees,
     isLoadingLinkedWorktrees,
     mode: createMode,
     selectedWorkspaceOption,
@@ -823,7 +822,8 @@ export function KanbanSessionHub({
       mode: SessionCreationMode;
     }
   ) => {
-    if (isSubmittingCreateRef.current || createSessionMutation.isPending) return;
+    if (isSubmittingCreateRef.current || createSessionMutation.isPending)
+      return;
     isSubmittingCreateRef.current = true;
     const originProjectId = effectiveProjectIdRef.current;
     try {
@@ -843,7 +843,10 @@ export function KanbanSessionHub({
           repos: getWorkspaceRepoInputs(),
           fallbackErrorMessage: t('sessionHub.createFailed'),
         });
-        if (!preflight.ok || effectiveProjectIdRef.current !== originProjectId) {
+        if (
+          !preflight.ok ||
+          effectiveProjectIdRef.current !== originProjectId
+        ) {
           return;
         }
         if (preflight.linkedWorktreeRepos.length > 0) {
@@ -1246,7 +1249,10 @@ export function KanbanSessionHub({
   ) => {
     event.preventDefault();
     let latestWidth = sessionListWidth;
-    sessionListResizeStartRef.current = { x: event.clientX, width: latestWidth };
+    sessionListResizeStartRef.current = {
+      x: event.clientX,
+      width: latestWidth,
+    };
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const start = sessionListResizeStartRef.current;
@@ -1401,7 +1407,6 @@ export function KanbanSessionHub({
     />
   );
 
-
   if (boardStyle === 'canvas') {
     return (
       <KanbanCanvasStage
@@ -1453,7 +1458,6 @@ export function KanbanSessionHub({
     );
   }
 
-
   return (
     <TooltipProvider delayDuration={120}>
       <div ref={hubRootRef} className="session-hub-shell flex h-full min-h-0">
@@ -1470,4 +1474,3 @@ export function KanbanSessionHub({
     </TooltipProvider>
   );
 }
-

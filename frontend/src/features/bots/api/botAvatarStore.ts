@@ -282,7 +282,10 @@ function ensureStorageListener(): void {
   });
 }
 
-function subscribeSlice<T>(slice: StorageSlice<T>, listener: Listener): () => void {
+function subscribeSlice<T>(
+  slice: StorageSlice<T>,
+  listener: Listener
+): () => void {
   ensureStorageListener();
   slice.listeners.add(listener);
   return () => {
@@ -748,4 +751,3 @@ export {
   type MemberBotAvatarConfig,
   type SpaceReaction,
 };
-

@@ -144,7 +144,9 @@ function MemberUsageRow({
         <ul className="ml-6 flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2 text-xs">
           <li className="flex items-center justify-between gap-3">
             <span className="text-muted-foreground">
-              {t('groups.details.inputTokens', { defaultValue: 'Input tokens' })}
+              {t('groups.details.inputTokens', {
+                defaultValue: 'Input tokens',
+              })}
             </span>
             <span className="font-medium tabular-nums text-foreground">
               {formatTokens(inputTokens)}

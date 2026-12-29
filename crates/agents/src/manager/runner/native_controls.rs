@@ -192,7 +192,9 @@ fn build_service_tier_option_for_model(
             default_value.to_string(),
             SessionConfigSelectOptions::Ungrouped(choices),
         )
-        .category(SessionConfigOptionCategory::Other("service_tier".to_string())),
+        .category(SessionConfigOptionCategory::Other(
+            "service_tier".to_string(),
+        )),
     )
 }
 
@@ -519,12 +521,19 @@ impl AgentConnectionRunner {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| driver.resolve_default_model(&merged_env));
-        let model_efforts: HashMap<String, (Vec<crate::engine::EngineSelectChoice>, Option<String>)> =
-            models
-                .iter()
-                .filter(|m| !m.supported_efforts.is_empty())
-                .map(|m| (m.id.clone(), (m.supported_efforts.clone(), m.default_effort.clone())))
-                .collect();
+        let model_efforts: HashMap<
+            String,
+            (Vec<crate::engine::EngineSelectChoice>, Option<String>),
+        > = models
+            .iter()
+            .filter(|m| !m.supported_efforts.is_empty())
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    (m.supported_efforts.clone(), m.default_effort.clone()),
+                )
+            })
+            .collect();
         let model_service_tiers: HashMap<
             String,
             (Vec<crate::engine::EngineSelectChoice>, Option<String>),
@@ -918,7 +927,12 @@ impl AgentConnectionRunner {
         session_id: AgentSessionId,
         mode_override: Option<&str>,
         config_overrides: &[AgentSessionConfigOverride],
-    ) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    ) -> (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) {
         let explicit_mode = mode_override
             .map(str::trim)
             .filter(|s| !s.is_empty())

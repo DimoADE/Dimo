@@ -7,6 +7,7 @@ import {
 
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import type { CanvasHandleSide, CanvasNodeGeometry } from './canvasModel';
+import type { CanvasMorphStore } from './canvasMorphStore';
 import type { CanvasSessionStore } from './canvasSessionStore';
 import type {
   OpenCanvasPanelRequest,
@@ -15,6 +16,7 @@ import type {
 
 export interface SessionCanvasViewContextValue {
   sessionStore?: CanvasSessionStore;
+  morphStore?: CanvasMorphStore;
   sessionsById?: ReadonlyMap<string, KanbanProjectSessionRecord>;
   sessionsReady: boolean;
   expandCard: (sessionId: string) => void;

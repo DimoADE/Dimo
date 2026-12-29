@@ -22,9 +22,7 @@ use tokio::{
 };
 use uuid::Uuid;
 use workspace_utils::{
-    jsonrpc_stdio::{
-        JsonRpcIncoming, JsonRpcStdioConfig, JsonRpcStdioTransport,
-    },
+    jsonrpc_stdio::{JsonRpcIncoming, JsonRpcStdioConfig, JsonRpcStdioTransport},
     process::{ProcessTreeJob, group_spawn_no_window_with_job, new_hidden_tokio_command},
 };
 
@@ -1044,9 +1042,8 @@ async fn run_incoming_loop(
                 }
             }
             JsonRpcIncoming::OversizedLine { limit_bytes } => {
-                close_reason = format!(
-                    "codex app-server emitted stdout line exceeding {limit_bytes} bytes"
-                );
+                close_reason =
+                    format!("codex app-server emitted stdout line exceeding {limit_bytes} bytes");
             }
             JsonRpcIncoming::Closed { reason } => {
                 close_reason = reason;
@@ -1062,7 +1059,6 @@ async fn run_incoming_loop(
     }
     turn_router.fail_active_turns(&close_reason, &stderr_tail);
 }
-
 
 mod driver;
 pub use driver::CodexNativeDriver;

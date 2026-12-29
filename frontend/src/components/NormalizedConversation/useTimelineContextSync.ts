@@ -805,8 +805,7 @@ export function useTimelineContextSync({
 
   useEffect(() => {
     setConversationStatusPermissions?.(composerPermissions);
-    return () =>
-      setConversationStatusPermissions?.(EMPTY_COMPOSER_PERMISSIONS);
+    return () => setConversationStatusPermissions?.(EMPTY_COMPOSER_PERMISSIONS);
   }, [composerPermissions, setConversationStatusPermissions]);
 
   const {

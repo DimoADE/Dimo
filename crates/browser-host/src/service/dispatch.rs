@@ -731,7 +731,10 @@ window.__codegPicker && window.__codegPicker.start({id_json});
     }
 }
 
-pub(super) async fn snapshot(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
+pub(super) async fn snapshot(
+    service: &BrowserService,
+    input: &Value,
+) -> Result<Value, BrowserHostError> {
     let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
     let tab = service.tab(&tab_id)?;
     service.require_grant(&tab, GrantLevel::Read, "read")?;
@@ -781,7 +784,10 @@ pub(super) async fn snapshot(service: &BrowserService, input: &Value) -> Result<
     }))
 }
 
-pub(super) async fn act(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
+pub(super) async fn act(
+    service: &BrowserService,
+    input: &Value,
+) -> Result<Value, BrowserHostError> {
     let tab_id = service.resolve_tab_id(crate::cli_ops::extract_tab_id(input))?;
     let tab = service.tab(&tab_id)?;
     let mut action: BrowserAction = serde_json::from_value(input.clone())
@@ -852,7 +858,10 @@ pub(super) async fn act(service: &BrowserService, input: &Value) -> Result<Value
     }))
 }
 
-pub(super) fn console_read(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
+pub(super) fn console_read(
+    service: &BrowserService,
+    input: &Value,
+) -> Result<Value, BrowserHostError> {
     let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
     let tab = service.tab(&tab_id)?;
     service.require_grant(&tab, GrantLevel::Read, "read")?;
@@ -889,7 +898,10 @@ pub(super) fn console_read(service: &BrowserService, input: &Value) -> Result<Va
         .map_err(|error| BrowserHostError::new("browser_invalid", error.to_string()))
 }
 
-pub(super) fn console_push(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
+pub(super) fn console_push(
+    service: &BrowserService,
+    input: &Value,
+) -> Result<Value, BrowserHostError> {
     let tab_id = required_string(input, "tabId")?;
     let level_raw = input.get("level").and_then(Value::as_str).unwrap_or("log");
     let level = ConsoleLevel::parse(level_raw).unwrap_or(ConsoleLevel::Log);
@@ -1049,7 +1061,10 @@ pub(super) async fn apply_preferences(
     Ok(())
 }
 
-pub(super) async fn prefer(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
+pub(super) async fn prefer(
+    service: &BrowserService,
+    input: &Value,
+) -> Result<Value, BrowserHostError> {
     let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
     let tab = service.tab(&tab_id)?;
     service.require_grant(&tab, GrantLevel::Control, "prefer")?;
@@ -1070,7 +1085,10 @@ pub(super) async fn prefer(service: &BrowserService, input: &Value) -> Result<Va
     }))
 }
 
-pub(super) async fn screenshot(service: &BrowserService, input: &Value) -> Result<Value, BrowserHostError> {
+pub(super) async fn screenshot(
+    service: &BrowserService,
+    input: &Value,
+) -> Result<Value, BrowserHostError> {
     let tab_id = service.resolve_tab_id(input.get("tabId").and_then(Value::as_str))?;
     let tab = service.tab(&tab_id)?;
     service.require_grant(&tab, GrantLevel::Read, "read")?;
@@ -1447,38 +1465,3 @@ pub(super) async fn eval_run(
     }))
     .map_err(|error| BrowserHostError::new("browser_invalid", error.to_string()))
 }
-
-pub(crate) fn slugify_profile_id(raw: &str) -> String {
-    let mut slug = String::new();
-    for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    let trimmed = slug.trim_matches('-');
-    if trimmed.is_empty() {
-        "profile".to_owned()
-    } else {
-        trimmed.chars().take(40).collect()
-    }
-}
-
-pub(super) fn required_string(input: &Value, key: &str) -> Result<String, BrowserHostError> {
-    input
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| BrowserHostError::new("browser_invalid", format!("{key} is required")))
-}
-
-pub(super) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
-

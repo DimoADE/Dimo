@@ -363,12 +363,7 @@ export function useSidebarToggleActions(
       setRightShellNavVisible(stageApi, getLayoutArrangement(), nextVisible);
     }
     finishLeftDockChange(undefined, stageApi);
-  }, [
-    apiRef,
-    finishLeftDockChange,
-    getOppositeSidebarGroups,
-    sidebarApiRef,
-  ]);
+  }, [apiRef, finishLeftDockChange, getOppositeSidebarGroups, sidebarApiRef]);
 
   const toggleFileTree = useCallback(() => {
     toggleLeftDockPanel(PANEL_IDS.FILE_TREE);

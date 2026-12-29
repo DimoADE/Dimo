@@ -376,9 +376,7 @@ impl GitHostRegistry {
 
 pub fn is_gitea_hostname(host: &str) -> bool {
     let host_lower = host.trim().to_ascii_lowercase();
-    host_lower == "gitea"
-        || host_lower.starts_with("gitea.")
-        || host_lower.contains(".gitea.")
+    host_lower == "gitea" || host_lower.starts_with("gitea.") || host_lower.contains(".gitea.")
 }
 
 fn is_known_non_gitea_host(parsed: &ParsedGitUrl) -> bool {
@@ -417,10 +415,7 @@ fn parse_host_spec(spec: &str) -> Option<(String, Option<u16>, Option<String>)> 
         return Some((parsed.host, port, parsed.scheme));
     }
 
-    let without_user = trimmed
-        .rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(trimmed);
+    let without_user = trimmed.rsplit_once('@').map(|(_, h)| h).unwrap_or(trimmed);
 
     // Handle bracketed IPv6 `[::1]:3000` or `[::1]`
     if without_user.starts_with('[') {
@@ -610,14 +605,13 @@ pub fn load_repo_git_host_override(repo_path: &Path) -> Option<RepoGitHostOverri
             .filter(|v| !v.is_empty())
     };
 
-    let provider = get_str("dimo.gitHostProvider").and_then(|val| {
-        match val.to_ascii_lowercase().as_str() {
+    let provider =
+        get_str("dimo.gitHostProvider").and_then(|val| match val.to_ascii_lowercase().as_str() {
             "gitea" | "forgejo" => Some(ProviderKind::Gitea),
             "github" | "git_hub" => Some(ProviderKind::GitHub),
             "azure" | "azure_devops" | "azuredevops" => Some(ProviderKind::AzureDevOps),
             _ => None,
-        }
-    });
+        });
 
     let base_url = get_str("dimo.giteaUrl").or_else(|| {
         if provider == Some(ProviderKind::Gitea) {

@@ -384,7 +384,6 @@ export function defaultGroupChatNameFromMembers(
   return `${base} ${Date.now().toString(36).slice(-4)}`;
 }
 
-
 export const ENGLISH_MEMBER_NAMES = [
   'Alex',
   'Blair',
@@ -577,4 +576,3 @@ export function sortConversationsForSpaceMemberPicker<
     sorted: [...memberConversations, ...nonMemberConversations],
   };
 }
-

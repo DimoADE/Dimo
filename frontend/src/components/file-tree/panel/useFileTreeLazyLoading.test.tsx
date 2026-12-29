@@ -76,7 +76,9 @@ describe('useFileTreeLazyLoading', () => {
       'dir6',
       'untouched',
     ];
-    useFileTreeStore.getState().setExpandedFolders(WORKSPACE, new Set(expanded));
+    useFileTreeStore
+      .getState()
+      .setExpandedFolders(WORKSPACE, new Set(expanded));
 
     const onRefreshRoot = vi.fn();
 
@@ -128,7 +130,16 @@ describe('useFileTreeLazyLoading', () => {
         directories: allDirs,
         changedDirsSignal: {
           id: 1,
-          dirs: ['', 'dir1', 'dir2', 'dir3', 'dir4', 'dir5', 'dir6', 'collapsed'],
+          dirs: [
+            '',
+            'dir1',
+            'dir2',
+            'dir3',
+            'dir4',
+            'dir5',
+            'dir6',
+            'collapsed',
+          ],
           truncated: false,
         },
         onRefreshRoot,
@@ -316,7 +327,10 @@ describe('useFileTreeLazyLoading', () => {
       totalCount: 5,
       truncated: true,
     });
-    expect(result.current.mergedFiles).toEqual(['big/file1.ts', 'big/file2.ts']);
+    expect(result.current.mergedFiles).toEqual([
+      'big/file1.ts',
+      'big/file2.ts',
+    ]);
 
     await act(async () => {
       await result.current.loadMoreDirectory('big');

@@ -527,7 +527,11 @@ pub(super) fn find_matching_profile<'a>(
         if profile.provision_kind.as_deref() != Some("ssh") {
             return false;
         }
-        let Some(prov) = profile.provision.as_ref().and_then(serde_json::Value::as_object) else {
+        let Some(prov) = profile
+            .provision
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+        else {
             return false;
         };
         let host = prov
@@ -552,4 +556,3 @@ pub(super) fn find_matching_profile<'a>(
             && jump == entry.jump
     })
 }
-

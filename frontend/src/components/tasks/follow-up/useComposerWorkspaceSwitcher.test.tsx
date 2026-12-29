@@ -450,7 +450,10 @@ describe('useComposerWorkspaceSwitcher', () => {
   });
 
   it('syncs WorktreeContext, KanbanSession, and FileTree when the foreground session switches workspace via agent event', () => {
-    mockRightSession = { sessionId: SESSION.id, workspaceId: ROOT_WORKSPACE.id };
+    mockRightSession = {
+      sessionId: SESSION.id,
+      workspaceId: ROOT_WORKSPACE.id,
+    };
     const { wrapper } = makeWrapper();
 
     renderHook(

@@ -296,8 +296,7 @@ pub(super) async fn list_local(
 pub(super) async fn list_official(
     domains: &ServerApplicationDomains,
 ) -> Result<Value, ApplicationError> {
-    let language_tag =
-        crate::host::bots::resolve_user_dimo_greeting_language(domains, None).await;
+    let language_tag = crate::host::bots::resolve_user_dimo_greeting_language(domains, None).await;
     serialize(
         official_instructions(language_tag)
             .into_iter()
@@ -392,8 +391,7 @@ pub(super) async fn install_official(
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: InstallOfficialArgs = parse(args)?;
-    let language_tag =
-        crate::host::bots::resolve_user_dimo_greeting_language(domains, None).await;
+    let language_tag = crate::host::bots::resolve_user_dimo_greeting_language(domains, None).await;
     let official = official_instructions(language_tag)
         .into_iter()
         .find(|item| item.id == args.official_id)

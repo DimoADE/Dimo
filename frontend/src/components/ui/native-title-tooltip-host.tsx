@@ -166,13 +166,11 @@ export function NativeTitleTooltipHost() {
 
     return () => {
       hide();
-      document
-        .querySelectorAll(`[${STORED_TITLE_ATTR}]`)
-        .forEach((element) => {
-          if (suppressed.has(element)) {
-            restore(element);
-          }
-        });
+      document.querySelectorAll(`[${STORED_TITLE_ATTR}]`).forEach((element) => {
+        if (suppressed.has(element)) {
+          restore(element);
+        }
+      });
       document.removeEventListener('pointerover', onPointerOver, true);
       document.removeEventListener('pointerout', onPointerOut, true);
       document.removeEventListener('pointerdown', onPointerDown, true);

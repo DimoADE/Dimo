@@ -641,20 +641,24 @@ fn plugin_templates(plugin: &InstalledPlugin) -> Vec<ContributionTemplate> {
             }),
         }
     }));
-    templates.extend(plugin.app.cli_commands.iter().map(|cli| {
-        ContributionTemplate {
-            plugin_id: plugin_id.clone(),
-            id: cli.id.clone(),
-            kind: ContributionKind::CliCommand,
-            label: cli.namespace.clone(),
-            metadata: json!({
-                "namespace": cli.namespace,
-                "resource": cli.resource,
-                "summary": cli.summary,
-                "commandCount": cli.commands.len(),
+    templates.extend(
+        plugin
+            .app
+            .cli_commands
+            .iter()
+            .map(|cli| ContributionTemplate {
+                plugin_id: plugin_id.clone(),
+                id: cli.id.clone(),
+                kind: ContributionKind::CliCommand,
+                label: cli.namespace.clone(),
+                metadata: json!({
+                    "namespace": cli.namespace,
+                    "resource": cli.resource,
+                    "summary": cli.summary,
+                    "commandCount": cli.commands.len(),
+                }),
             }),
-        }
-    }));
+    );
     if let Some(runtime_template) = v2_runtime_source_template(plugin) {
         templates.push(runtime_template);
     }

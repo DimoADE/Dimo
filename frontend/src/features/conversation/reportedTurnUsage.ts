@@ -63,8 +63,7 @@ export function mergeReportedTurnUsage(
     if (incoming.context_estimated === false) {
       contextEstimated = false;
     } else if (incoming.context_estimated === true) {
-      contextEstimated =
-        existing.context_estimated === false ? false : true;
+      contextEstimated = existing.context_estimated === false ? false : true;
     } else {
       contextEstimated = existing.context_estimated;
     }

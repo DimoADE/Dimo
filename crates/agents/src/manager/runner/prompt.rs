@@ -96,9 +96,7 @@ where
 {
     match tokio::time::timeout(timeout, fut).await {
         Ok(Ok(response)) => map_steer_response(response),
-        Ok(Err(error)) => Err(AgentError::Runtime(format!(
-            "ACP steering failed: {error}"
-        ))),
+        Ok(Err(error)) => Err(AgentError::Runtime(format!("ACP steering failed: {error}"))),
         Err(_) => Err(AgentError::Runtime(format!(
             "ACP steering timed out after {}s",
             timeout.as_secs().max(1)

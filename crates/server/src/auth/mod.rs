@@ -558,6 +558,5 @@ mod host_console_pairing_tests;
 
 #[allow(unused_imports)]
 use sqlite_auth::*;
-
 #[allow(unused_imports)]
 pub(crate) use sqlite_auth::{infer_client_kind, infer_preset};

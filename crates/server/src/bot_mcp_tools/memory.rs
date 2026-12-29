@@ -122,7 +122,8 @@ pub(super) async fn handle_memory_read(
 
 pub(super) const MAX_BOT_MEMORY_WRITE_LOCKS: usize = 1024;
 
-pub(super) type BotMemoryWriteLockMap = HashMap<String, (Arc<tokio::sync::Mutex<()>>, std::time::Instant)>;
+pub(super) type BotMemoryWriteLockMap =
+    HashMap<String, (Arc<tokio::sync::Mutex<()>>, std::time::Instant)>;
 
 pub(super) fn bot_memory_write_lock(bot_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::OnceLock<std::sync::Mutex<BotMemoryWriteLockMap>> =
@@ -503,7 +504,11 @@ pub(super) async fn record_removal_in_bot_home(
     let _ = BotMemoryStore::new(home_dir).append_archive(removed_line, reason, now);
 }
 
-pub(super) fn format_memory_bullet(content: &str, dated: bool, now: chrono::DateTime<Utc>) -> String {
+pub(super) fn format_memory_bullet(
+    content: &str,
+    dated: bool,
+    now: chrono::DateTime<Utc>,
+) -> String {
     let trimmed = content.trim();
     if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
         return trimmed.to_string();

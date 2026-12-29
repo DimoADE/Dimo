@@ -74,9 +74,7 @@ function toPathResource(
 ): ConversationPathResource {
   const absolutePath = resolveFilePathFromRoot(path, workspacePath);
   const relativePath =
-    deriveRelativeFilePath(absolutePath, workspacePath) ??
-    displayPath ??
-    path;
+    deriveRelativeFilePath(absolutePath, workspacePath) ?? displayPath ?? path;
   return { kind, absolutePath, relativePath };
 }
 

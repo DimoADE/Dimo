@@ -8,7 +8,8 @@ export const MAX_VISUALS_PER_MESSAGE = 8;
 
 const VISUAL_DIRECTIVE_PREFIX_RE = /^\s*::dimo-visual\b/;
 const VISUAL_DIRECTIVE_LINE_RE = /^\s*::dimo-visual\{([^{}\r\n]*)\}\s*$/;
-const ATTR_PAIR_RE = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^\s"']+))/g;
+const ATTR_PAIR_RE =
+  /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^\s"']+))/g;
 const HTML_EXT_RE = /\.(?:html|htm)$/i;
 const DISALLOWED_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
@@ -161,5 +162,8 @@ export function stripVisualDirectiveLines(text: string): string {
       output.push(line);
     }
   }
-  return output.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return output
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }

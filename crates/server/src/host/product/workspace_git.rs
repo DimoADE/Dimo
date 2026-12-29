@@ -282,8 +282,7 @@ impl ServerApplicationDomains {
             .find_workspace_repos(args.workspace_id)
             .await
             .map_err(internal_error)?;
-        let is_primary =
-            crate::host_ops::is_primary_workspace_repo(&members, args.repo_id);
+        let is_primary = crate::host_ops::is_primary_workspace_repo(&members, args.repo_id);
         let fallback_old_name = workspace.branch.clone();
         let new_name = args.new_name.clone();
         self.git_write(path, move |git, path| {

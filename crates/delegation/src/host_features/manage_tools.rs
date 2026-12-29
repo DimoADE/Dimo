@@ -45,13 +45,15 @@ pub(super) async fn manage_bot_tool(
             if bot_ref.is_empty() {
                 return Err(missing_arg("bot_id"));
             }
-            let bot_id = resolve_bot_v2_id(pool, &bot_ref)
-                .await
-                .ok_or_else(|| collaboration::CollaborationError::new("not_found", "bot was not found"))?;
+            let bot_id = resolve_bot_v2_id(pool, &bot_ref).await.ok_or_else(|| {
+                collaboration::CollaborationError::new("not_found", "bot was not found")
+            })?;
             let bot = BotDb::get_by_id(pool, &bot_id)
                 .await
                 .map_err(collab_db_err)?
-                .ok_or_else(|| collaboration::CollaborationError::new("not_found", "bot was not found"))?;
+                .ok_or_else(|| {
+                    collaboration::CollaborationError::new("not_found", "bot was not found")
+                })?;
             Ok(serde_json::to_value(bot).unwrap_or_else(|_| json!({ "id": bot_id })))
         }
         "list_agents" | "list_options" => {
@@ -131,7 +133,8 @@ pub(super) async fn manage_bot_tool(
                     if !space_id.is_empty()
                         && let Some(group_id) = resolve_group_v2_id(pool, &space_id).await
                     {
-                        let _ = upsert_group_v2_membership(pool, &group_id, &bot_id, "member").await;
+                        let _ =
+                            upsert_group_v2_membership(pool, &group_id, &bot_id, "member").await;
                     }
                     return Ok(json!({
                         "id": bot_id,
@@ -263,7 +266,8 @@ pub(super) async fn manage_bot_tool(
                     resolve_group_v2_id(pool, &space_id).await,
                     identity_member_id.as_deref(),
                 ) {
-                    let _ = upsert_group_v2_membership(pool, &group_v2_id, bot_v2_id, "member").await;
+                    let _ =
+                        upsert_group_v2_membership(pool, &group_v2_id, bot_v2_id, "member").await;
                 }
                 emit_space_changed(
                     pool,
@@ -600,15 +604,12 @@ pub(super) async fn manage_group_tool(
             let requested_slug = optional_arg(arguments, "slug");
             let governance_mode = optional_arg(arguments, "governance_mode")
                 .or_else(|| optional_arg(arguments, "governanceMode"));
-            let tag_hue = optional_arg(arguments, "tag_hue")
-                .or_else(|| optional_arg(arguments, "tagHue"));
+            let tag_hue =
+                optional_arg(arguments, "tag_hue").or_else(|| optional_arg(arguments, "tagHue"));
 
-            let v1_allowed = collaboration::require_workspace_supervisor(
-                pool,
-                caller_id,
-                "create group spaces",
-            )
-            .await;
+            let v1_allowed =
+                collaboration::require_workspace_supervisor(pool, caller_id, "create group spaces")
+                    .await;
             match v1_allowed {
                 Ok(()) => {
                     let space = collaboration::create_collaboration_space(
@@ -659,8 +660,8 @@ pub(super) async fn manage_group_tool(
             }
             let governance_mode = optional_arg(arguments, "governance_mode")
                 .or_else(|| optional_arg(arguments, "governanceMode"));
-            let tag_hue = optional_arg(arguments, "tag_hue")
-                .or_else(|| optional_arg(arguments, "tagHue"));
+            let tag_hue =
+                optional_arg(arguments, "tag_hue").or_else(|| optional_arg(arguments, "tagHue"));
             let status = optional_arg(arguments, "status");
             if action == "rename" && name.is_empty() {
                 return Err(missing_arg("name"));
@@ -749,8 +750,13 @@ pub(super) async fn manage_group_tool(
             let workspace_id = collaboration::space_workspace_id(pool, &space_id)
                 .await
                 .ok();
-            match collaboration::delete_collaboration_space(pool, caller_id, &space_id, operation_id)
-                .await
+            match collaboration::delete_collaboration_space(
+                pool,
+                caller_id,
+                &space_id,
+                operation_id,
+            )
+            .await
             {
                 Ok(result) => {
                     if let Some(group_v2_id) = resolve_group_v2_id(pool, &space_id).await {
@@ -824,10 +830,11 @@ pub(super) async fn manage_group_tool(
                     Some(member.member_id.clone()),
                 )
                 .await;
-                let should_record_group = collaboration::has_space_turn_provision_activity(caller_id)
-                    || collaboration::is_caller_workspace_supervisor(pool, caller_id)
-                        .await
-                        .unwrap_or(false);
+                let should_record_group =
+                    collaboration::has_space_turn_provision_activity(caller_id)
+                        || collaboration::is_caller_workspace_supervisor(pool, caller_id)
+                            .await
+                            .unwrap_or(false);
                 if should_record_group {
                     record_provisioned_group_for_caller(pool, caller_id, &space_id, None, delivery)
                         .await;
@@ -927,8 +934,8 @@ pub(super) async fn manage_group_tool(
                         resolve_group_v2_id(pool, &space_id).await,
                         resolve_bot_v2_id(pool, &bot_ref).await,
                     ) {
-                        let _ =
-                            upsert_group_v2_membership(pool, &group_v2_id, &bot_v2_id, "lead").await;
+                        let _ = upsert_group_v2_membership(pool, &group_v2_id, &bot_v2_id, "lead")
+                            .await;
                     }
                     let lead = result
                         .get("lead_member_id")
@@ -1012,4 +1019,3 @@ pub(super) fn control_error(
         })
     }
 }
-

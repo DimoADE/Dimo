@@ -255,16 +255,13 @@ impl StdioMcpSession {
                     self.redacted_stderr_suffix(secret_refs)
                 ))
             })?;
-        self.stdin
-            .write_all(b"\n")
-            .await
-            .map_err(|err| {
-                let redacted_err = SecretScanner::redact_text(&err.to_string(), secret_refs);
-                ForwardError::Transport(format!(
-                    "failed to write newline to stdio MCP stdin: {redacted_err}{}",
-                    self.redacted_stderr_suffix(secret_refs)
-                ))
-            })?;
+        self.stdin.write_all(b"\n").await.map_err(|err| {
+            let redacted_err = SecretScanner::redact_text(&err.to_string(), secret_refs);
+            ForwardError::Transport(format!(
+                "failed to write newline to stdio MCP stdin: {redacted_err}{}",
+                self.redacted_stderr_suffix(secret_refs)
+            ))
+        })?;
         self.stdin.flush().await.map_err(|err| {
             let redacted_err = SecretScanner::redact_text(&err.to_string(), secret_refs);
             ForwardError::Transport(format!(
@@ -522,7 +519,11 @@ pub(super) fn lookup_pooled_stdio_session(
     Some(entry.session.clone())
 }
 
-pub(super) fn touch_pooled_stdio_session(state: &BotMcpRelayState, pool_key: &str, fingerprint: &str) {
+pub(super) fn touch_pooled_stdio_session(
+    state: &BotMcpRelayState,
+    pool_key: &str,
+    fingerprint: &str,
+) {
     let mut sessions = state
         .stdio_pool
         .sessions
@@ -816,7 +817,9 @@ pub(super) fn binding_endpoint(binding: &BotConnectorBindingRecord) -> Option<&s
         })
 }
 
-pub(super) fn resolve_binding_transport(binding: &BotConnectorBindingRecord) -> Option<BindingTransport> {
+pub(super) fn resolve_binding_transport(
+    binding: &BotConnectorBindingRecord,
+) -> Option<BindingTransport> {
     let transport_kind = binding
         .config_json
         .get("transport")

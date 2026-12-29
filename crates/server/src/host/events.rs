@@ -159,65 +159,301 @@ const fn ch(
 
 /// Catalog of Host push channels. Prefix match is longest-first.
 pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
-    ch(BOT_V2_HOST_EVENT, EventDurability::BestEffort, "application.call"),
-    ch("workbench-ui-intent", EventDurability::BestEffort, "application.call"),
-    ch("conversation-events", EventDurability::BestEffort, "conversation.read"),
-    ch("conversation-rate-limit", EventDurability::BestEffort, "conversation.read"),
-    ch("workspace-sessions-changed", EventDurability::Invalidation, "conversation.read"),
-    ch("session-workspace-switched", EventDurability::Invalidation, "conversation.read"),
-    ch(PROJECT_LINKS_CHANGED_EVENT, EventDurability::Invalidation, "application.call"),
-    ch(SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT, EventDurability::Invalidation, "conversation.read"),
-    ch(WORKSPACE_REPOS_CHANGED_EVENT, EventDurability::Invalidation, "conversation.read"),
-    ch("workspace-focus-conversation", EventDurability::BestEffort, "application.call"),
-    ch("agent-management-event", EventDurability::Invalidation, "application.call"),
-    ch("agent-management-snapshot-invalidated", EventDurability::Invalidation, "application.call"),
-    ch("agent-management-discovery-progress", EventDurability::BestEffort, "application.call"),
-    ch("agent-capability-catalog-updated", EventDurability::Invalidation, "application.call"),
-    ch("agent-terminal-events", EventDurability::Invalidation, "application.call"),
-    ch("desktop-session-attention", EventDurability::BestEffort, "conversation.read"),
-    ch("attention-inbox-changed", EventDurability::Invalidation, "application.call"),
-    ch("file-tree-stream", EventDurability::BestEffort, "application.call"),
-    ch("projects-stream", EventDurability::BestEffort, "application.call"),
-    ch("project-workspaces-stream", EventDurability::BestEffort, "application.call"),
-    ch("execution-processes-stream", EventDurability::BestEffort, "application.call"),
-    ch("diff-stream", EventDurability::BestEffort, "application.call"),
-    ch("conversation-stream", EventDurability::BestEffort, "application.call"),
-    ch("scratch-stream", EventDurability::BestEffort, "application.call"),
-    ch("slash-commands-stream", EventDurability::BestEffort, "application.call"),
-    ch("log-stream", EventDurability::BestEffort, "application.call"),
-    ch("dimo://settings-file-changed", EventDurability::Invalidation, "application.call"),
-    ch("dimo://backup-progress", EventDurability::BestEffort, "application.call"),
-    ch("host-client-changed", EventDurability::Invalidation, "application.call"),
-    ch("host-client-ssh-job", EventDurability::BestEffort, "application.call"),
-    ch("dimo://remote-host-event", EventDurability::BestEffort, "application.call"),
-    ch("dimo://remote-subscription-event", EventDurability::BestEffort, "application.call"),
-    ch(LOCAL_APP_DATA_CLEARED_EVENT, EventDurability::Invalidation, "application.call"),
-    ch(COLLABORATION_SPACE_CHANGED_EVENT, EventDurability::Invalidation, "application.call"),
-    ch(COLLABORATION_RECEIPTS_CHANGED_EVENT, EventDurability::Invalidation, "application.call"),
-    ch("theme-changed", EventDurability::Invalidation, "application.call"),
-    ch("log-settings://changed", EventDurability::Invalidation, "application.call"),
-    ch("logs://appended", EventDurability::BestEffort, "application.call"),
-    ch("local-history-import-progress", EventDurability::BestEffort, "application.call"),
-    ch("local-history-scan-progress", EventDurability::BestEffort, "application.call"),
-    ch("host-tunnel-lease-rejected", EventDurability::BestEffort, "application.call"),
-    ch("usage-statistics-updated", EventDurability::Invalidation, "application.call"),
-    ch("agent-events", EventDurability::BestEffort, "application.call"),
-    ch("terminal-output", EventDurability::BestEffort, "application.call"),
-    ch("terminal-exit", EventDurability::BestEffort, "application.call"),
-    ch("plugin-contributions-changed", EventDurability::Invalidation, "plugin.read"),
-    ch("plugin-conversation-draft-insert", EventDurability::BestEffort, "conversation.read"),
-    ch("plugin-internal-message", EventDurability::BestEffort, "conversation.read"),
-    ch("conversation-after-turn", EventDurability::BestEffort, "conversation.read"),
-    ch("conversation-runtime-event", EventDurability::BestEffort, "conversation.read"),
-    ch("plugin-updates-changed", EventDurability::Invalidation, "plugin.read"),
-    ch("plugin-updates-available", EventDurability::BestEffort, "plugin.read"),
-    ch(PLUGIN_INSTALL_PROGRESS_EVENT, EventDurability::BestEffort, "plugin.read"),
-    ch("plugin-notify-toast", EventDurability::BestEffort, "plugin.read"),
-    ch("provider-bind-confirm", EventDurability::BestEffort, "plugin.write"),
-    ch("plugin-confirm-request", EventDurability::BestEffort, "plugin.write"),
-    ch("plugin-confirm-resolved", EventDurability::BestEffort, "plugin.write"),
-    ch("browser:event", EventDurability::BestEffort, "application.call"),
-    ch("vibex://pulse-deck-changed", EventDurability::Invalidation, "automation.read"),
+    ch(
+        BOT_V2_HOST_EVENT,
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "workbench-ui-intent",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "conversation-events",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "conversation-rate-limit",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "workspace-sessions-changed",
+        EventDurability::Invalidation,
+        "conversation.read",
+    ),
+    ch(
+        "session-workspace-switched",
+        EventDurability::Invalidation,
+        "conversation.read",
+    ),
+    ch(
+        PROJECT_LINKS_CHANGED_EVENT,
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
+        EventDurability::Invalidation,
+        "conversation.read",
+    ),
+    ch(
+        WORKSPACE_REPOS_CHANGED_EVENT,
+        EventDurability::Invalidation,
+        "conversation.read",
+    ),
+    ch(
+        "workspace-focus-conversation",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "agent-management-event",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "agent-management-snapshot-invalidated",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "agent-management-discovery-progress",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "agent-capability-catalog-updated",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "agent-terminal-events",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "desktop-session-attention",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "attention-inbox-changed",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "file-tree-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "projects-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "project-workspaces-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "execution-processes-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "diff-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "conversation-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "scratch-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "slash-commands-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "log-stream",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "dimo://settings-file-changed",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "dimo://backup-progress",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "host-client-changed",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "host-client-ssh-job",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "dimo://remote-host-event",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "dimo://remote-subscription-event",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        LOCAL_APP_DATA_CLEARED_EVENT,
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        COLLABORATION_SPACE_CHANGED_EVENT,
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        COLLABORATION_RECEIPTS_CHANGED_EVENT,
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "theme-changed",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "log-settings://changed",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "logs://appended",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "local-history-import-progress",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "local-history-scan-progress",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "host-tunnel-lease-rejected",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "usage-statistics-updated",
+        EventDurability::Invalidation,
+        "application.call",
+    ),
+    ch(
+        "agent-events",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "terminal-output",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "terminal-exit",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "plugin-contributions-changed",
+        EventDurability::Invalidation,
+        "plugin.read",
+    ),
+    ch(
+        "plugin-conversation-draft-insert",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "plugin-internal-message",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "conversation-after-turn",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "conversation-runtime-event",
+        EventDurability::BestEffort,
+        "conversation.read",
+    ),
+    ch(
+        "plugin-updates-changed",
+        EventDurability::Invalidation,
+        "plugin.read",
+    ),
+    ch(
+        "plugin-updates-available",
+        EventDurability::BestEffort,
+        "plugin.read",
+    ),
+    ch(
+        PLUGIN_INSTALL_PROGRESS_EVENT,
+        EventDurability::BestEffort,
+        "plugin.read",
+    ),
+    ch(
+        "plugin-notify-toast",
+        EventDurability::BestEffort,
+        "plugin.read",
+    ),
+    ch(
+        "provider-bind-confirm",
+        EventDurability::BestEffort,
+        "plugin.write",
+    ),
+    ch(
+        "plugin-confirm-request",
+        EventDurability::BestEffort,
+        "plugin.write",
+    ),
+    ch(
+        "plugin-confirm-resolved",
+        EventDurability::BestEffort,
+        "plugin.write",
+    ),
+    ch(
+        "browser:event",
+        EventDurability::BestEffort,
+        "application.call",
+    ),
+    ch(
+        "vibex://pulse-deck-changed",
+        EventDurability::Invalidation,
+        "automation.read",
+    ),
 ];
 
 #[derive(Clone, Debug)]
@@ -255,9 +491,7 @@ impl SharedHostEvent {
         lane: EventLane,
     ) -> Self {
         let escaped_kind = serde_json::to_string(&*channel).unwrap_or_else(|_| "\"\"".to_string());
-        let mut buf = String::with_capacity(
-            36 + escaped_kind.len() + payload_json.len(),
-        );
+        let mut buf = String::with_capacity(36 + escaped_kind.len() + payload_json.len());
         use std::fmt::Write as _;
         let _ = write!(
             buf,
@@ -288,8 +522,7 @@ impl SharedHostEvent {
 
     /// Materialize a legacy [`HostEvent`] with parsed `serde_json::Value` payload on demand.
     pub fn to_host_event(&self) -> HostEvent {
-        let payload =
-            serde_json::from_str(&self.payload_json).unwrap_or(serde_json::Value::Null);
+        let payload = serde_json::from_str(&self.payload_json).unwrap_or(serde_json::Value::Null);
         HostEvent {
             channel: self.channel.to_string(),
             payload,
@@ -531,7 +764,8 @@ impl HostEventBus {
 
     /// Record that a SQLite durable commit-hook producer is wired to this bus.
     pub fn mark_durable_wake_producer_attached(&self) {
-        self.has_durable_wake_producer.store(true, Ordering::Release);
+        self.has_durable_wake_producer
+            .store(true, Ordering::Release);
     }
 
     /// Returns `true` when this bus receives push wakeups from SQLite durable commits.

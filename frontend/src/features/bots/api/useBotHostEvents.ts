@@ -1,9 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type {
-  BotConnectorOffer,
-  BotHostEvent,
-} from 'shared/types';
+import type { BotConnectorOffer, BotHostEvent } from 'shared/types';
 import { useBackendTransport, type BackendTransport } from '@/lib/transport';
 
 import { botV2Keys, pruneDeletedBotFromCaches } from './botV2Queries';
@@ -76,7 +73,9 @@ export function applyBotHostEventToCache(
 ): void {
   switch (event.kind) {
     case 'bot_changed': {
-      void queryClient.invalidateQueries({ queryKey: botV2Keys.bot(event.botId) });
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.bot(event.botId),
+      });
       void queryClient.invalidateQueries({ queryKey: ['bot_v2', 'bots'] });
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.chatEnsure(event.botId),

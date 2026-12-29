@@ -110,8 +110,14 @@ async fn dispatch_google_mail(args: &ParsedArgs, client: &HostClient) -> Result<
                 "max_results",
                 args.flag_u64("max-results")?.or(args.flag_u64("limit")?),
             );
-            call_connector_tool(args, client, "google", "gmail_search_messages", Value::Object(a))
-                .await
+            call_connector_tool(
+                args,
+                client,
+                "google",
+                "gmail_search_messages",
+                Value::Object(a),
+            )
+            .await
         }
         "read" => {
             let msg_id = args.req_pos(3, "message-id")?;
@@ -134,8 +140,14 @@ async fn dispatch_google_mail(args: &ParsedArgs, client: &HostClient) -> Result<
             a.insert("body".to_string(), json!(body));
             insert_opt_str(&mut a, "cc", args.flag("cc"));
             insert_opt_str(&mut a, "thread_id", args.flag("thread-id"));
-            call_connector_tool(args, client, "google", "gmail_create_draft", Value::Object(a))
-                .await
+            call_connector_tool(
+                args,
+                client,
+                "google",
+                "gmail_create_draft",
+                Value::Object(a),
+            )
+            .await
         }
         "send" => {
             let draft_id = args.flag("draft-id");
@@ -154,8 +166,14 @@ async fn dispatch_google_mail(args: &ParsedArgs, client: &HostClient) -> Result<
             insert_opt_string(&mut a, "body", body);
             insert_opt_str(&mut a, "cc", args.flag("cc"));
             insert_opt_str(&mut a, "thread_id", args.flag("thread-id"));
-            call_connector_tool(args, client, "google", "gmail_send_message", Value::Object(a))
-                .await
+            call_connector_tool(
+                args,
+                client,
+                "google",
+                "gmail_send_message",
+                Value::Object(a),
+            )
+            .await
         }
         other => Err(CliError::invalid_args_with_hint(
             format!("Unknown `google mail` action `{other}`."),
@@ -195,9 +213,9 @@ async fn dispatch_google_calendar(
             .await
         }
         "create" => {
-            let summary = args
-                .flag_any(&["summary", "title"])
-                .ok_or_else(|| CliError::invalid_args("Missing required flag `--summary <title>`."))?;
+            let summary = args.flag_any(&["summary", "title"]).ok_or_else(|| {
+                CliError::invalid_args("Missing required flag `--summary <title>`.")
+            })?;
             let start = args.req_flag("start")?;
             let end = args.req_flag("end")?;
             let mut a = Map::new();
@@ -333,10 +351,9 @@ async fn dispatch_google_docs(args: &ParsedArgs, client: &HostClient) -> Result<
 async fn dispatch_google_sheets(args: &ParsedArgs, client: &HostClient) -> Result<Value, CliError> {
     let action = args.req_pos(2, "read|update")?;
     let spreadsheet_id = args.req_pos(3, "spreadsheet-id")?;
-    let range = args
-        .pos(4)
-        .or_else(|| args.flag("range"))
-        .ok_or_else(|| CliError::invalid_args("Missing required `<range>` (e.g. Sheet1!A1:D20)."))?;
+    let range = args.pos(4).or_else(|| args.flag("range")).ok_or_else(|| {
+        CliError::invalid_args("Missing required `<range>` (e.g. Sheet1!A1:D20).")
+    })?;
     match action {
         "read" => {
             call_connector_tool(
@@ -349,13 +366,9 @@ async fn dispatch_google_sheets(args: &ParsedArgs, client: &HostClient) -> Resul
             .await
         }
         "update" => {
-            let values = args
-                .json_flag("values")?
-                .ok_or_else(|| {
-                    CliError::invalid_args(
-                        "Missing required flag `--values <2d-json-array|@file|->`.",
-                    )
-                })?;
+            let values = args.json_flag("values")?.ok_or_else(|| {
+                CliError::invalid_args("Missing required flag `--values <2d-json-array|@file|->`.")
+            })?;
             call_connector_tool(
                 args,
                 client,
@@ -387,14 +400,20 @@ async fn dispatch_google_contacts(
             "Use `dimo google contacts search <query> [--limit <n>]`.",
         ));
     }
-    let query = args
-        .pos(3)
-        .or_else(|| args.flag("query"))
-        .ok_or_else(|| CliError::invalid_args("Missing required `<query>` for `google contacts search`."))?;
+    let query = args.pos(3).or_else(|| args.flag("query")).ok_or_else(|| {
+        CliError::invalid_args("Missing required `<query>` for `google contacts search`.")
+    })?;
     let mut a = Map::new();
     a.insert("query".to_string(), json!(query));
     insert_opt_u64(&mut a, "limit", args.flag_u64("limit")?);
-    call_connector_tool(args, client, "google", "google_contacts_search", Value::Object(a)).await
+    call_connector_tool(
+        args,
+        client,
+        "google",
+        "google_contacts_search",
+        Value::Object(a),
+    )
+    .await
 }
 
 /// `dimo slack status|channels|users|read|post|search`
@@ -408,14 +427,19 @@ pub async fn dispatch_slack(
         "channels" => {
             let mut a = Map::new();
             insert_opt_u64(&mut a, "limit", args.flag_u64("limit")?);
-            call_connector_tool(args, client, "slack", "slack_list_channels", Value::Object(a))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "slack",
+                "slack_list_channels",
+                Value::Object(a),
+            )
+            .await?
         }
         "users" => {
             let mut a = Map::new();
             insert_opt_u64(&mut a, "limit", args.flag_u64("limit")?);
-            call_connector_tool(args, client, "slack", "slack_list_users", Value::Object(a))
-                .await?
+            call_connector_tool(args, client, "slack", "slack_list_users", Value::Object(a)).await?
         }
         "read" => {
             let channel_id = args.req_pos(2, "channel-id")?;
@@ -443,14 +467,19 @@ pub async fn dispatch_slack(
             a.insert("channel_id".to_string(), json!(channel_id));
             a.insert("text".to_string(), json!(text));
             insert_opt_str(&mut a, "thread_ts", args.flag("thread-ts"));
-            call_connector_tool(args, client, "slack", "slack_post_message", Value::Object(a))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "slack",
+                "slack_post_message",
+                Value::Object(a),
+            )
+            .await?
         }
         "search" => {
-            let query = args
-                .pos(2)
-                .or_else(|| args.flag("query"))
-                .ok_or_else(|| CliError::invalid_args("Missing required `<query>` for `slack search`."))?;
+            let query = args.pos(2).or_else(|| args.flag("query")).ok_or_else(|| {
+                CliError::invalid_args("Missing required `<query>` for `slack search`.")
+            })?;
             let mut a = Map::new();
             a.insert("query".to_string(), json!(query));
             insert_opt_u64(
@@ -492,26 +521,44 @@ pub async fn dispatch_linear(
             let mut a = Map::new();
             insert_opt_str(&mut a, "query", args.pos(2).or_else(|| args.flag("query")));
             insert_opt_u64(&mut a, "limit", args.flag_u64("limit")?);
-            call_connector_tool(args, client, "linear", "linear_search_issues", Value::Object(a))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "linear",
+                "linear_search_issues",
+                Value::Object(a),
+            )
+            .await?
         }
         "get" => {
             let id = args.req_pos(2, "issue-id")?;
-            call_connector_tool(args, client, "linear", "linear_get_issue", json!({ "id": id }))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "linear",
+                "linear_get_issue",
+                json!({ "id": id }),
+            )
+            .await?
         }
         "create" => {
-            let team_id = args
-                .flag_any(&["team", "team-id"])
-                .ok_or_else(|| CliError::invalid_args("Missing required flag `--team <team-id>`."))?;
+            let team_id = args.flag_any(&["team", "team-id"]).ok_or_else(|| {
+                CliError::invalid_args("Missing required flag `--team <team-id>`.")
+            })?;
             let title = args.req_flag("title")?;
             let mut a = Map::new();
             a.insert("team_id".to_string(), json!(team_id));
             a.insert("title".to_string(), json!(title));
             insert_opt_string(&mut a, "description", args.payload_flag("description")?);
             insert_opt_u64(&mut a, "priority", args.flag_u64("priority")?);
-            call_connector_tool(args, client, "linear", "linear_create_issue", Value::Object(a))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "linear",
+                "linear_create_issue",
+                Value::Object(a),
+            )
+            .await?
         }
         "update" => {
             let issue_id = args.req_pos(2, "issue-id")?;
@@ -521,8 +568,14 @@ pub async fn dispatch_linear(
             insert_opt_string(&mut a, "description", args.payload_flag("description")?);
             insert_opt_str(&mut a, "state_id", args.flag_any(&["state", "state-id"]));
             insert_opt_u64(&mut a, "priority", args.flag_u64("priority")?);
-            call_connector_tool(args, client, "linear", "linear_update_issue", Value::Object(a))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "linear",
+                "linear_update_issue",
+                Value::Object(a),
+            )
+            .await?
         }
         "comment" => {
             let issue_id = args.req_pos(2, "issue-id")?;
@@ -566,28 +619,31 @@ pub async fn dispatch_github(
                 "per_page",
                 args.flag_u64("per-page")?.or(args.flag_u64("limit")?),
             );
-            call_connector_tool(args, client, "github", "github_list_repos", Value::Object(a))
-                .await?
+            call_connector_tool(
+                args,
+                client,
+                "github",
+                "github_list_repos",
+                Value::Object(a),
+            )
+            .await?
         }
         "file" => {
             let (owner, repo) = parse_owner_repo(args, 2)?;
-            let path = args
-                .pos(3)
-                .or_else(|| args.flag("path"))
-                .ok_or_else(|| CliError::invalid_args("Missing required `<path>` for `github file`."))?;
+            let path = args.pos(3).or_else(|| args.flag("path")).ok_or_else(|| {
+                CliError::invalid_args("Missing required `<path>` for `github file`.")
+            })?;
             let mut a = Map::new();
             a.insert("owner".to_string(), json!(owner));
             a.insert("repo".to_string(), json!(repo));
             a.insert("path".to_string(), json!(path));
             insert_opt_str(&mut a, "git_ref", args.flag_any(&["ref", "git-ref"]));
-            call_connector_tool(args, client, "github", "github_get_file", Value::Object(a))
-                .await?
+            call_connector_tool(args, client, "github", "github_get_file", Value::Object(a)).await?
         }
         "issues" => {
-            let query = args
-                .pos(2)
-                .or_else(|| args.flag("query"))
-                .ok_or_else(|| CliError::invalid_args("Missing required `<query>` for `github issues`."))?;
+            let query = args.pos(2).or_else(|| args.flag("query")).ok_or_else(|| {
+                CliError::invalid_args("Missing required `<query>` for `github issues`.")
+            })?;
             let mut a = Map::new();
             a.insert("query".to_string(), json!(query));
             insert_opt_u64(
@@ -685,8 +741,7 @@ pub async fn dispatch_github(
                 "per_page",
                 args.flag_u64("per-page")?.or(args.flag_u64("limit")?),
             );
-            call_connector_tool(args, client, "github", "github_list_prs", Value::Object(a))
-                .await?
+            call_connector_tool(args, client, "github", "github_list_prs", Value::Object(a)).await?
         }
         "runs" => {
             let (owner, repo) = parse_owner_repo(args, 2)?;

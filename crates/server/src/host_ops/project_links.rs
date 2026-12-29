@@ -477,12 +477,14 @@ mod tests {
         .expect("insert workspace");
 
         let session_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO sessions (id, workspace_id, executor) VALUES (?, ?, 'claude_code')")
-            .bind(session_id)
-            .bind(workspace_id)
-            .execute(pool)
-            .await
-            .expect("insert session");
+        sqlx::query(
+            "INSERT INTO sessions (id, workspace_id, executor) VALUES (?, ?, 'claude_code')",
+        )
+        .bind(session_id)
+        .bind(workspace_id)
+        .execute(pool)
+        .await
+        .expect("insert session");
 
         session_id
     }
@@ -724,15 +726,10 @@ mod tests {
         let session_id = insert_session_for_project(&pool, main_id).await;
 
         // 1. Initial project links (from create_project)
-        let initial = apply_initial_project_links_inner(
-            &pool,
-            &events,
-            main_id,
-            Some(vec![peer_id]),
-            None,
-        )
-        .await
-        .expect("apply_initial_project_links");
+        let initial =
+            apply_initial_project_links_inner(&pool, &events, main_id, Some(vec![peer_id]), None)
+                .await
+                .expect("apply_initial_project_links");
         assert_eq!(initial.len(), 1);
         let evt = rx.try_recv().expect("initial project-links-changed");
         assert_eq!(evt.channel, PROJECT_LINKS_CHANGED_EVENT);

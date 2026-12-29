@@ -710,7 +710,9 @@ impl ServerApplicationDomains {
                 .plugin_control_plane
                 .update_and_activate(&node, package, &grants, self.capability_broker.clone())
                 .await
-                .map_err(|error| ApplicationError::conflict(format!("{}: {error}", error.code())))?;
+                .map_err(|error| {
+                    ApplicationError::conflict(format!("{}: {error}", error.code()))
+                })?;
             if let Some(previous) = installed.as_ref()
                 && let Err(error) = self
                     .refresh_updated_plugin_projections(previous, &updated)

@@ -23,7 +23,6 @@ export function useSessionComposerSteer({
   steeringTarget,
   conversationDeliveryChannel,
   liveFeedbackOn,
-  conflictResolutionInstructions,
   reviewMarkdown,
   attachedImagePaths,
   effectiveExecutorProfile,
@@ -47,7 +46,6 @@ export function useSessionComposerSteer({
   steeringTarget: ComposerSteeringTarget | null;
   conversationDeliveryChannel: 'native' | 'pull' | 'none' | null | undefined;
   liveFeedbackOn: boolean;
-  conflictResolutionInstructions: string | null | undefined;
   reviewMarkdown: string | null | undefined;
   attachedImagePaths: string[];
   effectiveExecutorProfile: ExecutorProfileId | null;
@@ -165,7 +163,6 @@ export function useSessionComposerSteer({
       const capturedImages = [...attachedImagePaths];
       const queuedFollowUp = buildQueuedFollowUp({
         message: submittedMessage,
-        conflictMarkdown: conflictResolutionInstructions,
         reviewMarkdown,
         images: capturedImages,
         executorProfile: effectiveExecutorProfile,
@@ -269,7 +266,6 @@ export function useSessionComposerSteer({
       attachedImagePaths,
       cancelDebouncedSave,
       clearStopping,
-      conflictResolutionInstructions,
       effectiveExecutorProfile,
       isComposerExecutionRunning,
       onAfterCleanup,

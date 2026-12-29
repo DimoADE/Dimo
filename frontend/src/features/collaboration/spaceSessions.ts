@@ -44,7 +44,9 @@ function asSessionStatus(value: string | null | undefined): SessionStatus {
   return SESSION_STATUSES.has(status) ? status : 'todo';
 }
 
-export function parseSpaceSession(raw: SidebarSessionPayload): SpaceSession | null {
+export function parseSpaceSession(
+  raw: SidebarSessionPayload
+): SpaceSession | null {
   const threadId = String(raw.thread_id ?? '').trim();
   const conversationId = String(raw.conversation_id ?? '').trim();
   if (!threadId) return null;
@@ -72,7 +74,9 @@ export function parseSpaceSessions(
     .filter((session): session is SpaceSession => session != null);
 }
 
-export function childSpaceSessions(sessions: readonly SpaceSession[]): SpaceSession[] {
+export function childSpaceSessions(
+  sessions: readonly SpaceSession[]
+): SpaceSession[] {
   return sessions.filter((session) => !session.isPrimary);
 }
 
@@ -127,9 +131,7 @@ export function identityDetailsThreadId(
   return identity?.thread_id || identity?.space_id || needle;
 }
 
-export function botRunsInFromOrigin(
-  originThreadId?: string | null
-): {
+export function botRunsInFromOrigin(originThreadId?: string | null): {
   conversationScope: BotConversationScope;
   threadId?: string;
 } {

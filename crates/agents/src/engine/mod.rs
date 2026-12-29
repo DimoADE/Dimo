@@ -688,7 +688,6 @@ impl EngineHandle {
     }
 }
 
-
 mod events;
 pub use events::*;
 
@@ -919,7 +918,6 @@ pub trait NativeEngineDriver: Send + Sync + 'static {
     /// Gracefully shuts down `handle` and releases associated resources.
     async fn shutdown(&self, handle: EngineHandle) -> Result<(), EngineError>;
 }
-
 
 #[cfg(test)]
 mod subagent_classification_tests;

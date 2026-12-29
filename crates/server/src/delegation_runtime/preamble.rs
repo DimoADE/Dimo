@@ -43,7 +43,8 @@ pub(super) const BOT_PREAMBLE_MAX_ACTIVE_ITEMS: usize = 10;
 ///   `<bot_context_delta>` ONLY when `SOUL.md`, `MEMORY.md`, `connectors.json`,
 ///   `skills/`, or topology actually changed since the previous turn (0 blocks / 0
 ///   tokens when unchanged).
-pub(super) const PREAMBLE_TOPOLOGY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+pub(super) const PREAMBLE_TOPOLOGY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(750);
 
 #[cfg(test)]
 pub(super) fn is_cli_first_active_with_availability(
@@ -398,13 +399,12 @@ pub(super) async fn build_process_before_turn_blocks(
         && let Some(language_line) =
             crate::bot_runtime::turn_language_preference_instruction(language_tag)
     {
-        let turn_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?",
-        )
-        .bind(ctx.conversation_id)
-        .fetch_one(&active.pool)
-        .await
-        .unwrap_or(0);
+        let turn_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?")
+                .bind(ctx.conversation_id)
+                .fetch_one(&active.pool)
+                .await
+                .unwrap_or(0);
         if turn_count <= 1 {
             blocks.push(InternalPromptBlock {
                 plugin_id: "dimo.locale".to_string(),
@@ -438,7 +438,10 @@ pub(super) fn rebind_process_before_turn_hook_target(target: RebindableBeforeTur
     });
 }
 
-pub(super) async fn resolve_before_turn_working_root(pool: &SqlitePool, workspace_id: Uuid) -> PathBuf {
+pub(super) async fn resolve_before_turn_working_root(
+    pool: &SqlitePool,
+    workspace_id: Uuid,
+) -> PathBuf {
     // 1. Direct lookup on `workspaces` (covers both Uuid BLOB and TEXT schemas).
     let direct_path: Option<String> = sqlx::query_scalar(
         r#"
@@ -612,7 +615,9 @@ pub(super) fn format_topology_summary(snapshot: &WorkspaceTopologySnapshot) -> S
     lines.join("\n")
 }
 
-pub(super) fn format_connectors_summary(bindings: &[api_types::bot_v2::BotConnectorBindingRecord]) -> String {
+pub(super) fn format_connectors_summary(
+    bindings: &[api_types::bot_v2::BotConnectorBindingRecord],
+) -> String {
     bindings
         .iter()
         .filter(|binding| binding.enabled)
@@ -722,4 +727,3 @@ pub(super) fn process_socket_path() -> PathBuf {
         Uuid::new_v4()
     ))
 }
-

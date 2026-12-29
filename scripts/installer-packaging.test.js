@@ -629,27 +629,32 @@ test("Windows NSIS installer requires \\Dimo separator on Browse and rejects roo
   assert.equal(normalizeBrowsePath("C:\\Apps\\dimo"), "C:\\Apps\\dimo");
   assert.equal(normalizeBrowsePath("D:\\"), "D:\\Dimo");
 
-  // DimoPageMainLeave rejects drive roots, non-absolute paths, regular files,
-  // and existing non-empty directories without Dimo install markers.
+  const pathsNsh = fs.readFileSync(
+    path.join(BUILD_DIR, "installer", "paths.nsh"),
+    "utf8",
+  );
+  // DimoPageMainLeave delegates path canonicalization/validation to DimoValidateInstallPath
+  // in paths.nsh and rejects existing non-empty directories without Dimo install markers.
   const leaveStart = pagesNsh.indexOf("Function DimoPageMainLeave");
   const leaveEnd = pagesNsh.indexOf("FunctionEnd", leaveStart);
   assert.ok(leaveStart >= 0 && leaveEnd > leaveStart);
   const leaveBody = pagesNsh.slice(leaveStart, leaveEnd);
-  assert.match(leaveBody, /kernel32::GetFullPathNameW\(/);
-  assert.match(leaveBody, /kernel32::GetDriveTypeW\(/);
-  assert.match(leaveBody, /\$\{GetRoot\}\s+"\$DimoT1"\s+\$DimoT3/);
-  assert.match(leaveBody, /\$\{OrIf\}\s+\$DimoT2\s+!=\s+":\\"/);
-  assert.match(leaveBody, /\$\{OrIf\}\s+\$DimoT5\s+<=\s+3/);
-  assert.match(leaveBody, /\$\{OrIf\}\s+\$DimoT1\s+==\s+\$DimoT3/);
+  assert.match(leaveBody, /!insertmacro\s+DimoValidateInstallPath\s+\$DimoT0\s+\$DimoT1/);
+  assert.match(pathsNsh, /kernel32::GetFullPathNameW\(/);
+  assert.match(pathsNsh, /kernel32::GetDriveTypeW\(/);
+  assert.match(pathsNsh, /\$\{GetRoot\}\s+"\$R1"\s+\$R3/);
+  assert.match(pathsNsh, /\$\{OrIf\}\s+\$R2\s+!=\s+":\\"/);
+  assert.match(pathsNsh, /\$\{OrIf\}\s+\$R5\s+<=\s+3/);
+  assert.match(pathsNsh, /\$\{OrIf\}\s+\$R1\s+==\s+\$R3/);
   assert.match(
     leaveBody,
-    /\$\{IfNot\}\s+\$\{FileExists\}\s+"\$DimoT1\\\$\{APP_EXECUTABLE_FILENAME\}"/,
+    /\$\{IfNot\}\s+\$\{FileExists\}\s+"\$DimoT0\\\$\{APP_EXECUTABLE_FILENAME\}"/,
   );
   assert.match(
     leaveBody,
-    /\$\{AndIfNot\}\s+\$\{FileExists\}\s+"\$DimoT1\\\$\{UNINSTALL_FILENAME\}"/,
+    /\$\{AndIfNot\}\s+\$\{FileExists\}\s+"\$DimoT0\\\$\{UNINSTALL_FILENAME\}"/,
   );
-  assert.match(leaveBody, /FindFirst\s+\$DimoT5\s+\$DimoT6\s+"\$DimoT1\\\*"/);
+  assert.match(leaveBody, /FindFirst\s+\$DimoT5\s+\$DimoT6\s+"\$DimoT0\\\*"/);
   assert.match(leaveBody, /FindNext\s+\$DimoT5\s+\$DimoT6/);
   assert.match(leaveBody, /FindClose\s+\$DimoT5/);
   assert.match(leaveBody, /\$\(DIMO_PATH_NOT_EMPTY\)/);

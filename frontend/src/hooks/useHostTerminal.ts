@@ -434,9 +434,10 @@ export function useHostTerminal({
   const isVisibleRef = useRef(isVisible);
   isVisibleRef.current = isVisible;
   const prevVisibleRef = useRef(isVisible);
-  const savedScrollRef = useRef<{ atBottom: boolean; viewportY: number } | null>(
-    null
-  );
+  const savedScrollRef = useRef<{
+    atBottom: boolean;
+    viewportY: number;
+  } | null>(null);
   const sessionIdRef = useRef<string | null>(sessionId ?? null);
   const cwdRef = useRef<string | undefined>(cwd);
   const unlistenRef = useRef<UnlistenFn | null>(null);

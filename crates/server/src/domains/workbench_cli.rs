@@ -670,10 +670,7 @@ impl ServerApplicationDomains {
         };
 
         let files = if let Some(ws_id) = resolved_ws_id {
-            let worktree_root = self
-                .resolve_changed_files_root(ws_id)
-                .await
-                .unwrap_or(None);
+            let worktree_root = self.resolve_changed_files_root(ws_id).await.unwrap_or(None);
             if let Some(root) = worktree_root {
                 tokio::task::spawn_blocking(move || collect_changed_file_paths(&root))
                     .await
@@ -792,7 +789,9 @@ impl ServerApplicationDomains {
                     )
                 })?;
             Some(regex::Regex::new(raw_pattern).map_err(|err| {
-                ApplicationError::bad_request(format!("invalid regex pattern `{raw_pattern}`: {err}"))
+                ApplicationError::bad_request(format!(
+                    "invalid regex pattern `{raw_pattern}`: {err}"
+                ))
             })?)
         } else {
             None

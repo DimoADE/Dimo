@@ -430,8 +430,8 @@ async fn dispatch_rate_limit_auto_resume(
     let Ok(agent_id) = agents::AgentId::parse(&raw_agent) else {
         return;
     };
-    let effective_provider_instance_id = override_provider_instance_id
-        .unwrap_or_else(|| session.provider_instance_id.clone());
+    let effective_provider_instance_id =
+        override_provider_instance_id.unwrap_or_else(|| session.provider_instance_id.clone());
     let _ = conversations::ConversationSessionService::new(conv_ctx.clone())
         .start_turn(conversations::ConversationStartTurnInput {
             continuation_policy: None,
@@ -529,16 +529,15 @@ fn spawn_rate_limit_observer(
                 conversation_id,
             )
             .await;
-            if let Some(failover) =
-                crate::rate_limit_failover::attempt_rate_limit_account_failover(
-                    &pool,
-                    &rate_limit_recovery,
-                    &events,
-                    conversation_id,
-                    &engine_id,
-                    patch,
-                )
-                .await
+            if let Some(failover) = crate::rate_limit_failover::attempt_rate_limit_account_failover(
+                &pool,
+                &rate_limit_recovery,
+                &events,
+                conversation_id,
+                &engine_id,
+                patch,
+            )
+            .await
             {
                 let next_instance = db::models::session::normalize_provider_instance_id(Some(
                     &failover.to_instance_id,

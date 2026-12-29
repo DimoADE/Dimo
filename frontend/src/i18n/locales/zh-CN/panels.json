@@ -887,6 +887,8 @@
     "new": "新建",
     "newFile": "新建文件",
     "newFolder": "新建文件夹",
+    "newFilePlaceholder": "输入文件名，如 Button.tsx",
+    "newFolderPlaceholder": "输入文件夹名...",
     "rename": "重命名",
     "invalidName": "请输入有效名称，不包含路径分隔符或保留字符。",
     "invalidPath": "请输入有效路径，不包含保留字符或非法片段。",
@@ -1666,9 +1668,6 @@
     },
     "logs": {
       "logsUnavailableForThisWorkspace": "此工作区暂无日志。"
-    },
-    "followUpConflict": {
-      "conflictResolutionInstructions": "冲突解决说明"
     },
     "diff": {
       "binaryDiffIsNotSupported": "不支持二进制差异",

@@ -130,7 +130,6 @@ export const NON_PORTABLE_USER_CONFIG_KEYS = new Set<string>([
   'github',
 ]);
 
-
 export function resolveAccountStorageKey(
   user?: RouterOverview['user'] | null
 ): string | null {
@@ -517,10 +516,7 @@ export function mergeAccountBuckets(
   }
 
   const revokedHosts: Record<string, RevokedHostTombstone> = {};
-  for (const source of [
-    left?.revokedHosts ?? {},
-    right?.revokedHosts ?? {},
-  ]) {
+  for (const source of [left?.revokedHosts ?? {}, right?.revokedHosts ?? {}]) {
     for (const [hostId, tombstone] of Object.entries(source)) {
       const existingKey = Object.keys(revokedHosts).find((key) =>
         isSameHostId(key, hostId)
@@ -847,7 +843,10 @@ export async function clearAccountRevokedHostTombstones(
   const nextAccounts: Record<string, AccountBucket> = { ...envelope.accounts };
   for (const key of targetKeys) {
     const bucket = nextAccounts[key];
-    if (!bucket?.revokedHosts || Object.keys(bucket.revokedHosts).length === 0) {
+    if (
+      !bucket?.revokedHosts ||
+      Object.keys(bucket.revokedHosts).length === 0
+    ) {
       continue;
     }
     changed = true;
@@ -867,4 +866,3 @@ export async function clearAccountRevokedHostTombstones(
     accounts: nextAccounts,
   });
 }
-

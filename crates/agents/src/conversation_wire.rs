@@ -491,10 +491,7 @@ fn is_question_tool_identifier(name: &str) -> bool {
     }
     let lowered = trimmed.to_ascii_lowercase();
     let stripped = lowered.strip_prefix("run ").unwrap_or(&lowered).trim();
-    let tail = stripped
-        .rsplit(['/', ':', '.'])
-        .next()
-        .unwrap_or(stripped);
+    let tail = stripped.rsplit(['/', ':', '.']).next().unwrap_or(stripped);
     let tail = tail.rsplit("__").next().unwrap_or(tail);
     matches!(
         tail,

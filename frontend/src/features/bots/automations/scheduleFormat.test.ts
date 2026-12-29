@@ -65,7 +65,9 @@ describe('scheduleFormat', () => {
     expect(buildIntervalSecondsFromEditableSchedule(fourHours)).toBe(14400);
 
     expect(
-      buildIntervalSecondsFromEditableSchedule(parseEditableSchedule('0 9 * * *'))
+      buildIntervalSecondsFromEditableSchedule(
+        parseEditableSchedule('0 9 * * *')
+      )
     ).toBeNull();
   });
 });

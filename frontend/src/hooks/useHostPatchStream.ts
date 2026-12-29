@@ -107,7 +107,9 @@ function extractStreamErrorMessage(err: unknown): string {
 }
 
 type PatchStreamStateSink<T> = {
-  setData: (next: T | undefined | ((prev: T | undefined) => T | undefined)) => void;
+  setData: (
+    next: T | undefined | ((prev: T | undefined) => T | undefined)
+  ) => void;
   setIsConnected: (next: boolean) => void;
   setIsInitialized: (next: boolean) => void;
   setIsRetrying: (next: boolean) => void;
@@ -218,10 +220,7 @@ function startPatchStreamConnection<T extends object>(
         pendingOps.push(...filtered);
         if (!flushScheduled) {
           flushScheduled = true;
-          if (
-            hasReceivedReady &&
-            typeof requestAnimationFrame === 'function'
-          ) {
+          if (hasReceivedReady && typeof requestAnimationFrame === 'function') {
             flushFrameId = requestAnimationFrame(flushPendingPatches);
           } else {
             queueMicrotask(flushPendingPatches);
@@ -634,7 +633,10 @@ export const usePatchStream = <T extends object>(
           }
         );
         entry = created;
-        map.set(sharedKey, created as unknown as SharedPatchStreamEntry<object>);
+        map.set(
+          sharedKey,
+          created as unknown as SharedPatchStreamEntry<object>
+        );
       }
       return entry.subscribe(listener);
     },

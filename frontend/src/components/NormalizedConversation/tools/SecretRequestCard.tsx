@@ -33,18 +33,26 @@ export function isRequestSecretToolName(toolName: string): boolean {
   return REQUEST_SECRET_TOOL_NAME.test(trimmed);
 }
 
-export function isRequestSecretTool(use: ToolUseBlock | null | undefined): boolean {
+export function isRequestSecretTool(
+  use: ToolUseBlock | null | undefined
+): boolean {
   if (!use) return false;
   return isRequestSecretToolName(use.tool_name);
 }
 
-function parseJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
+function parseJsonObject(
+  raw: string | null | undefined
+): Record<string, unknown> | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('{')) return null;
   try {
     const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
       return parsed as Record<string, unknown>;
     }
     return null;
@@ -57,12 +65,17 @@ function parseDeliveryMode(value: unknown): SecretDeliveryMode {
   return value === 'file' ? 'file' : 'secret_ref';
 }
 
-function parseSpecFromToolUse(use: ToolUseBlock | null | undefined): SecretRequestSpec | null {
+function parseSpecFromToolUse(
+  use: ToolUseBlock | null | undefined
+): SecretRequestSpec | null {
   const obj = parseJsonObject(use?.input_preview);
   if (!obj) return null;
-  const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : '';
+  const title =
+    typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : '';
   const reason =
-    typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim() : null;
+    typeof obj.reason === 'string' && obj.reason.trim()
+      ? obj.reason.trim()
+      : null;
   const rawFields = Array.isArray(obj.fields) ? obj.fields : [];
   const fields: SecretFieldSpec[] = [];
   for (const raw of rawFields) {
@@ -104,7 +117,8 @@ function parseDeliveredFields(raw: unknown): DeliveredSecretField[] | null {
   if (!Array.isArray(raw)) return null;
   const parsed: DeliveredSecretField[] = [];
   for (const item of raw) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    if (typeof item !== 'object' || item === null || Array.isArray(item))
+      continue;
     const rec = item as Record<string, unknown>;
     const fieldId =
       typeof rec.field_id === 'string' && rec.field_id.trim()
@@ -142,7 +156,8 @@ function parseHistoricalResult(
   if (!result) return null;
   const obj = parseJsonObject(result.output_preview);
   if (obj) {
-    const status = typeof obj.status === 'string' ? obj.status.toLowerCase() : '';
+    const status =
+      typeof obj.status === 'string' ? obj.status.toLowerCase() : '';
     if (status === 'declined' || obj.declined === true) {
       return { kind: 'declined' };
     }
@@ -268,7 +283,8 @@ export function SecretRequestCard({
     submittedSummary?.fields ??
     (historical?.kind === 'submitted' ? historical.fields : null);
   const isDeclined = declinedLocally || historical?.kind === 'declined';
-  const isExpired = !isDeclined && !resolvedDeliveredFields && historical?.kind === 'expired';
+  const isExpired =
+    !isDeclined && !resolvedDeliveredFields && historical?.kind === 'expired';
   const status: 'pending' | 'submitted' | 'declined' | 'expired' =
     resolvedDeliveredFields !== null
       ? 'submitted'
@@ -304,7 +320,10 @@ export function SecretRequestCard({
     setValues({});
     setRevealed({});
     try {
-      const summary = await submitSecretRequest(activePending.request_id, payload);
+      const summary = await submitSecretRequest(
+        activePending.request_id,
+        payload
+      );
       setSubmittedSummary(summary);
       setFetchedPending(null);
       onResolved?.(summary);
@@ -422,7 +441,8 @@ export function SecretRequestCard({
                     />
                   )}
                   <span className="font-medium">
-                    {fieldLabelById.get(delivered.field_id) ?? delivered.field_id}
+                    {fieldLabelById.get(delivered.field_id) ??
+                      delivered.field_id}
                   </span>
                   <span className="rounded bg-background/80 px-1 py-0.2 font-mono text-[10px] text-muted-foreground">
                     {t(`secretRequest.delivery.${delivered.delivery}`)}

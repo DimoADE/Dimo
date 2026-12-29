@@ -193,10 +193,9 @@ pub(super) async fn record_initialized_bundle_members(
     include_uncommitted: bool,
 ) -> Result<(), services::services::settings_store::SettingsStoreError> {
     let journal_path = container_dir.join(".dimo-initialization.json");
-    let mut initialization: WorkspaceInitialization =
-        read_section(&journal_path, "initialization")
-            .await?
-            .unwrap_or_default();
+    let mut initialization: WorkspaceInitialization = read_section(&journal_path, "initialization")
+        .await?
+        .unwrap_or_default();
     initialization.phase = "ready".into();
     initialization.error = None;
     initialization.include_uncommitted |= include_uncommitted;
@@ -363,7 +362,10 @@ async fn preflight_workspace_bundle_inner(
                         display_name: project.name.clone(),
                         code: BundlePreflightIssueCode::NotAGitRepo,
                         severity: BundlePreflightSeverity::Error,
-                        message: format!("Linked project '{}' is not a Git repository", project.name),
+                        message: format!(
+                            "Linked project '{}' is not a Git repository",
+                            project.name
+                        ),
                     });
                     continue;
                 };
@@ -442,7 +444,9 @@ async fn add_workspace_linked_repo_inner(
     let project = Project::find_by_id(pool, args.project_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| ApplicationError::not_found(format!("Project {} not found", args.project_id)))?;
+        .ok_or_else(|| {
+            ApplicationError::not_found(format!("Project {} not found", args.project_id))
+        })?;
     let repo = ProjectRepo::find_repos_for_project(pool, project.id)
         .await
         .map_err(internal_error)?
@@ -599,10 +603,20 @@ impl ServerApplicationDomains {
         args: Value,
     ) -> Result<Value, ApplicationError> {
         let args: PreflightWorkspaceBundleArgs = parse(args)?;
-        let prefix = self.deployment.config().read().await.git_branch_prefix.clone();
-        let result =
-            preflight_workspace_bundle_inner(self.reader_pool(), self.deployment.git(), &prefix, args)
-                .await?;
+        let prefix = self
+            .deployment
+            .config()
+            .read()
+            .await
+            .git_branch_prefix
+            .clone();
+        let result = preflight_workspace_bundle_inner(
+            self.reader_pool(),
+            self.deployment.git(),
+            &prefix,
+            args,
+        )
+        .await?;
         serialize(result)
     }
 
@@ -632,7 +646,11 @@ impl ServerApplicationDomains {
                 && let Err(error) = self
                     .deployment
                     .container()
-                    .copy_project_files(&outcome.source_repo.path, &outcome.worktree_path, copy_files)
+                    .copy_project_files(
+                        &outcome.source_repo.path,
+                        &outcome.worktree_path,
+                        copy_files,
+                    )
                     .await
             {
                 tracing::warn!(
@@ -830,7 +848,8 @@ mod tests {
     fn init_git_repo(dir: &Path, branch: &str) {
         std::fs::create_dir_all(dir).expect("mkdir");
         let git = GitService::new();
-        git.initialize_repo_with_main_branch(dir).expect("init repo");
+        git.initialize_repo_with_main_branch(dir)
+            .expect("init repo");
         if branch != "main" {
             let repo = git2::Repository::open(dir).expect("open git repo");
             let head = repo.head().expect("head").peel_to_commit().expect("commit");
@@ -858,14 +877,10 @@ mod tests {
         )
         .await
         .expect("create project");
-        let repo = ProjectRepo::add_repo_to_project(
-            pool,
-            project.id,
-            &repo_dir.to_string_lossy(),
-            name,
-        )
-        .await
-        .expect("attach repo");
+        let repo =
+            ProjectRepo::add_repo_to_project(pool, project.id, &repo_dir.to_string_lossy(), name)
+                .await
+                .expect("attach repo");
         if let Some(branch) = default_branch {
             sqlx::query("UPDATE repos SET default_target_branch = ? WHERE id = ?")
                 .bind(branch)
@@ -1116,7 +1131,8 @@ mod tests {
         .await
         .expect("create task");
         let workspace_id = Uuid::new_v4();
-        let container_dir = compute_bundle_container_dir(&worktree_base, "bundle-test", workspace_id);
+        let container_dir =
+            compute_bundle_container_dir(&worktree_base, "bundle-test", workspace_id);
         let branch = format!("dimo/test-{}", &workspace_id.simple().to_string()[..8]);
         let workspace = Workspace::create(
             &pool,
@@ -1195,11 +1211,13 @@ mod tests {
             "add_workspace_linked_repo_inner must defer WorkspaceReposChanged until post-create hooks finish"
         );
 
-        let init_state: WorkspaceInitialization =
-            read_section(&container_dir.join(".dimo-initialization.json"), "initialization")
-                .await
-                .expect("read initialization journal")
-                .expect("initialization journal present");
+        let init_state: WorkspaceInitialization = read_section(
+            &container_dir.join(".dimo-initialization.json"),
+            "initialization",
+        )
+        .await
+        .expect("read initialization journal")
+        .expect("initialization journal present");
         assert_eq!(init_state.phase, "ready");
         assert!(init_state.completed_repos.contains(&repo_a.id));
         assert!(init_state.completed_repos.contains(&repo_b.id));
@@ -1219,14 +1237,27 @@ mod tests {
         )
         .await
         .expect("delete bundle");
-        assert_eq!((deleted.workspace_id, deleted.removed_worktrees.len()), (workspace.id, 2));
-        assert!(Workspace::find_by_id(&pool, workspace.id).await.expect("find").is_none());
+        assert_eq!(
+            (deleted.workspace_id, deleted.removed_worktrees.len()),
+            (workspace.id, 2)
+        );
+        assert!(
+            Workspace::find_by_id(&pool, workspace.id)
+                .await
+                .expect("find")
+                .is_none()
+        );
         assert!(!container_dir.exists());
 
-        let del_event = rx.try_recv().expect("workspace-repos-changed event on delete");
+        let del_event = rx
+            .try_recv()
+            .expect("workspace-repos-changed event on delete");
         assert_eq!(del_event.channel, WORKSPACE_REPOS_CHANGED_EVENT);
         let del_payload: WorkspaceReposChanged =
             serde_json::from_value(del_event.payload).expect("decode delete event");
-        assert_eq!((del_payload.workspace_id, del_payload.repo_id), (workspace.id, None));
+        assert_eq!(
+            (del_payload.workspace_id, del_payload.repo_id),
+            (workspace.id, None)
+        );
     }
 }

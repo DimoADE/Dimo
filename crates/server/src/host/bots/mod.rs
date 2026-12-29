@@ -12,11 +12,10 @@ use agents::ConversationFileRef;
 use api_types::bot_v2::{
     BotHostEvent, BotItemStatus, BotStatus, ConnectorBindingKind, ConnectorOAuthStartRequest,
     ConnectorOwnerKind, ConnectorProviderProbeRequest, ConnectorQuickConnectRequest,
-    ConnectorSetupStartRequest, ConnectorTokenConnectRequest,
-    CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GoogleSetupAnswerRequest,
-    GoogleSetupImportKeyRequest, GoogleSetupStartOAuthRequest, GoogleSetupStartRequest,
-    GoogleSetupStopRequest, ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest,
-    deserialize_double_option,
+    ConnectorSetupStartRequest, ConnectorTokenConnectRequest, CreateBotItemRequest,
+    CreateBotRequest, DispatchWorkerRequest, GoogleSetupAnswerRequest, GoogleSetupImportKeyRequest,
+    GoogleSetupStartOAuthRequest, GoogleSetupStartRequest, GoogleSetupStopRequest,
+    ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest, deserialize_double_option,
 };
 use application::{ApplicationError, DomainCommand};
 use bots::{
@@ -756,7 +755,8 @@ pub async fn dispatch(
                 .await
                 .map_err(map_bot_error)?;
             if let Some(ref binding) = result.binding {
-                bots.evict_connector_binding_stdio(&binding.binding_id).await;
+                bots.evict_connector_binding_stdio(&binding.binding_id)
+                    .await;
                 crate::chat_inbound::notify_chat_inbound_reconcile();
             }
             match result.binding {
@@ -783,7 +783,8 @@ pub async fn dispatch(
                 .await
                 .map_err(map_bot_error)?;
             if let Some(ref binding) = result.binding {
-                bots.evict_connector_binding_stdio(&binding.binding_id).await;
+                bots.evict_connector_binding_stdio(&binding.binding_id)
+                    .await;
                 crate::chat_inbound::notify_chat_inbound_reconcile();
             }
             to_json(result)
@@ -872,10 +873,7 @@ pub async fn dispatch(
         }
         DomainCommand::BotV2GoogleSetupStop => {
             let input: GoogleSetupStopRequest = parse_wrapped_or_flat(args, "input")?;
-            let result = bots
-                .google_setup_stop(input)
-                .await
-                .map_err(map_bot_error)?;
+            let result = bots.google_setup_stop(input).await.map_err(map_bot_error)?;
             to_json(result)
         }
         DomainCommand::BotV2GoogleSetupImportKey => {
@@ -1009,7 +1007,10 @@ pub async fn dispatch(
                 .update_group(&group_id, input)
                 .await
                 .map_err(map_bot_error)?;
-            if matches!(updated.group.status, BotStatus::Archived | BotStatus::Paused) {
+            if matches!(
+                updated.group.status,
+                BotStatus::Archived | BotStatus::Paused
+            ) {
                 bots.clear_active_group_round(&updated.group.id).await;
             }
             to_json(updated)
@@ -1170,12 +1171,10 @@ pub async fn dispatch(
         }
         DomainCommand::GroupV2InteractiveCardsList => {
             let input: GroupIdArgs = parse_args(args)?;
-            let snapshot = crate::bot_reply_router::list_group_interactive_cards(
-                bots,
-                &input.group_id,
-            )
-            .await
-            .map_err(map_bot_error)?;
+            let snapshot =
+                crate::bot_reply_router::list_group_interactive_cards(bots, &input.group_id)
+                    .await
+                    .map_err(map_bot_error)?;
             to_json(snapshot)
         }
         other => Err(ApplicationError::bad_request(format!(

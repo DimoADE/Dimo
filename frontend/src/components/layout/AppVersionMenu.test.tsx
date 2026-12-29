@@ -180,6 +180,8 @@ describe('AppVersionMenu', () => {
     );
 
     expect(openExternalUrlMock).toHaveBeenCalledWith(GITHUB_RELEASES_URL);
-    expect(GITHUB_RELEASES_URL).toBe('https://github.com/DimoADE/Dimo/releases');
+    expect(GITHUB_RELEASES_URL).toBe(
+      'https://github.com/DimoADE/Dimo/releases'
+    );
   });
 });

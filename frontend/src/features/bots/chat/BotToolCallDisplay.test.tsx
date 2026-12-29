@@ -145,7 +145,10 @@ describe('Bot tool call display mode', () => {
   });
 
   it('renders aggregated tool call components in BotChatTab when full mode is enabled', async () => {
-    vi.spyOn(conversationTimelineHook, 'useConversationTimeline').mockReturnValue({
+    vi.spyOn(
+      conversationTimelineHook,
+      'useConversationTimeline'
+    ).mockReturnValue({
       timeline: [
         {
           key: ASSISTANT_TURN_WITH_TOOLS.id,
@@ -166,7 +169,9 @@ describe('Bot tool call display mode', () => {
       respondQuestion: vi.fn(),
       currentTurnId: null,
       liveStatus: null,
-    } as unknown as ReturnType<typeof conversationTimelineHook.useConversationTimeline>);
+    } as unknown as ReturnType<
+      typeof conversationTimelineHook.useConversationTimeline
+    >);
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -188,8 +193,6 @@ describe('Bot tool call display mode', () => {
       screen.getByText('Checked app.ts and ran tests successfully.')
     ).toBeInTheDocument();
     // Aggregated tool batch renders the full conversation TurnToolChipsBatch summary button.
-    expect(
-      row.querySelector('.conv-tool-chips-batch')
-    ).not.toBeNull();
+    expect(row.querySelector('.conv-tool-chips-batch')).not.toBeNull();
   });
 });

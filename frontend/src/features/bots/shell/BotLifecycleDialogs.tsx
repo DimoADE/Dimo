@@ -116,7 +116,11 @@ export function DeleteBotDialog({
       }
     }
 
-    if (!hasLiveDetailResults && propMemberGroups && propMemberGroups.length > 0) {
+    if (
+      !hasLiveDetailResults &&
+      propMemberGroups &&
+      propMemberGroups.length > 0
+    ) {
       for (const group of propMemberGroups) {
         if (!byId.has(group.id)) {
           byId.set(group.id, { group, memberships: [] });
@@ -254,7 +258,10 @@ export function DeleteBotDialog({
           </label>
 
           {errorText && (
-            <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+            <p
+              className="text-xs text-[var(--status-danger-text)]"
+              role="alert"
+            >
               {errorText}
             </p>
           )}

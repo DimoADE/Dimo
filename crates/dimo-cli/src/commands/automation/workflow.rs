@@ -68,9 +68,13 @@ pub async fn dispatch_workflow(
             })
             .await
             .map_err(|err| {
-                CliError::runtime("write_worker_error", format!("workflow write failed: {err}"))
+                CliError::runtime(
+                    "write_worker_error",
+                    format!("workflow write failed: {err}"),
+                )
             })?;
-            let revision = write_outcome.map_err(|(code, msg)| cas_write_error_to_cli(code, msg))?;
+            let revision =
+                write_outcome.map_err(|(code, msg)| cas_write_error_to_cli(code, msg))?;
             json!({
                 "path": path,
                 "revision": revision,
@@ -111,7 +115,10 @@ pub async fn dispatch_workflow(
             })
             .await
             .map_err(|err| {
-                CliError::runtime("patch_worker_error", format!("workflow patch failed: {err}"))
+                CliError::runtime(
+                    "patch_worker_error",
+                    format!("workflow patch failed: {err}"),
+                )
             })??
         }
         "validate" => {
@@ -324,7 +331,10 @@ pub async fn dispatch_workflow(
         "resume" => {
             let run_id = args.req_pos(2, "run_id")?;
             client
-                .call_command("workflow_resume_run", json!({ "request": { "runId": run_id } }))
+                .call_command(
+                    "workflow_resume_run",
+                    json!({ "request": { "runId": run_id } }),
+                )
                 .await?
         }
         "cancel" => {
@@ -404,9 +414,7 @@ pub async fn dispatch_workflow(
                         .await?
                 }
                 "review" => {
-                    let review_action = args
-                        .flag_any(&["decision", "action"])
-                        .unwrap_or("accept");
+                    let review_action = args.flag_any(&["decision", "action"]).unwrap_or("accept");
                     let mut decision = json!({
                         "kind": review_action,
                         "step_id": step_id,
@@ -505,7 +513,10 @@ pub(super) fn build_workflow_decision_payload(raw_decision: &str, note: Option<&
     Value::Object(obj)
 }
 
-pub(super) async fn workflow_inspect(args: &ParsedArgs, client: &HostClient) -> Result<Value, CliError> {
+pub(super) async fn workflow_inspect(
+    args: &ParsedArgs,
+    client: &HostClient,
+) -> Result<Value, CliError> {
     let run_id = args.req_pos(2, "run_id")?;
     let base_op = client.config().operation_id.clone();
 
@@ -605,21 +616,16 @@ pub(super) fn bool_field(value: &Value, keys: &[&str]) -> Option<bool> {
 }
 
 pub fn compute_effective_hop_count(arguments: &Value) -> u32 {
-    let parent_env_hop = std::env::var("DIMO_PULSE_HOP_COUNT")
-        .ok()
-        .and_then(|v| {
-            v.trim()
-                .parse::<u64>()
-                .ok()
-                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-        });
+    let parent_env_hop = std::env::var("DIMO_PULSE_HOP_COUNT").ok().and_then(|v| {
+        v.trim()
+            .parse::<u64>()
+            .ok()
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+    });
     compute_effective_hop_count_with_env(arguments, parent_env_hop)
 }
 
-pub fn compute_effective_hop_count_with_env(
-    arguments: &Value,
-    parent_env_hop: Option<u32>,
-) -> u32 {
+pub fn compute_effective_hop_count_with_env(arguments: &Value, parent_env_hop: Option<u32>) -> u32 {
     let explicit_hop = arguments
         .get("hop_count")
         .or_else(|| arguments.get("hopCount"))
@@ -685,7 +691,12 @@ pub(super) fn synthesize_timer_rule_args(arguments: &Value) -> Value {
     let targets = arguments
         .get("targets")
         .cloned()
-        .or_else(|| arguments.get("target").cloned().map(|single| json!([single])))
+        .or_else(|| {
+            arguments
+                .get("target")
+                .cloned()
+                .map(|single| json!([single]))
+        })
         .unwrap_or_else(|| json!([]));
 
     let source_kind = match temporal.get("kind").and_then(Value::as_str) {
@@ -969,4 +980,3 @@ pub(super) fn workflow_presets_catalog() -> Value {
 // Re-export workflow_local helper for unit tests.
 #[allow(unused_imports)]
 pub(crate) use workflow_local::sha256_revision;
-

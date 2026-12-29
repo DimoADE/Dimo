@@ -14,8 +14,8 @@ use axum::{
 };
 use bots::connectors::{SaveConnectorAccountInput, UpsertConnectorBindingInput};
 use db::models::bot_v2::{
-    NewBotRow, NewGroupSpaceV2Row, UpdateBotRow, UpdateGroupSpaceV2Row,
-    UpsertGroupMembershipV2Row, ensure_bot_v2_schema,
+    NewBotRow, NewGroupSpaceV2Row, UpdateBotRow, UpdateGroupSpaceV2Row, UpsertGroupMembershipV2Row,
+    ensure_bot_v2_schema,
 };
 use services::vault::MemoryVault;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -294,8 +294,7 @@ async fn bot_isolation_tools_list_and_call_enforce_bindings_and_token_identity()
     .await;
     assert_eq!(no_auth, StatusCode::UNAUTHORIZED);
 
-    let expired_token =
-        tokens.issue_token_with_ttl("bot-a", None, vec![], Duration::from_nanos(0));
+    let expired_token = tokens.issue_token_with_ttl("bot-a", None, vec![], Duration::from_nanos(0));
     let (expired_status, _) = send_rpc(
         &app,
         "bot-a",
@@ -887,10 +886,9 @@ async fn response_body_cap_rejects_oversized_upstream_payloads() {
     let connectors = Arc::new(DefaultBotConnectorService::new(pool.clone(), vault.clone()));
     let tokens = Arc::new(BotRelayTokenRegistry::new());
 
-    let upstream = spawn_mock_server(
-        Router::new().route("/mcp", post(|| async move { "x".repeat(4096) })),
-    )
-    .await;
+    let upstream =
+        spawn_mock_server(Router::new().route("/mcp", post(|| async move { "x".repeat(4096) })))
+            .await;
 
     connectors
         .upsert_binding(UpsertConnectorBindingInput {
@@ -1048,7 +1046,7 @@ fn token_registry_auto_prunes_expired_tokens_on_issue() {
 
 #[tokio::test]
 async fn stdio_mcp_relay_injects_vault_env_reuses_pool_redacts_output_and_stderr_and_evicts_on_revoke()
-{
+ {
     let pool = test_pool().await;
     seed_test_bot(&pool, "bot-a", BotStatus::Active).await;
     let vault = Arc::new(MemoryVault::new());
@@ -1514,12 +1512,9 @@ async fn http_parameterized_vault_headers_and_templates_inject_and_redact_cleanl
 }
 
 #[tokio::test]
-async fn group_owned_mcp_bindings_authorize_active_members_and_enforce_worker_and_shadow_rules()
-{
+async fn group_owned_mcp_bindings_authorize_active_members_and_enforce_worker_and_shadow_rules() {
     use api_types::bot_v2::{BotStatus, GroupGovernanceMode, GroupMemberRole};
-    use db::models::bot_v2::{
-        BotDb, NewBotRow, NewGroupSpaceV2Row, UpsertGroupMembershipV2Row,
-    };
+    use db::models::bot_v2::{BotDb, NewBotRow, NewGroupSpaceV2Row, UpsertGroupMembershipV2Row};
     use uuid::Uuid;
 
     let pool = test_pool().await;
@@ -1705,8 +1700,7 @@ async fn group_owned_mcp_bindings_authorize_active_members_and_enforce_worker_an
 
     let member_tok = tokens.issue_coordinator_token("bot-member");
     let outsider_tok = tokens.issue_coordinator_token("bot-outsider");
-    let worker_granted =
-        tokens.issue_worker_token("bot-member", "w-1", vec!["grp-mcp".into()]);
+    let worker_granted = tokens.issue_worker_token("bot-member", "w-1", vec!["grp-mcp".into()]);
     let worker_ungranted = tokens.issue_worker_token("bot-member", "w-2", vec![]);
 
     // Active member sees `grp-mcp__search` and shadowed `shared-mcp__search` (NOT `shared-mcp__admin`, NOT `archived-mcp__*`).
@@ -1727,7 +1721,10 @@ async fn group_owned_mcp_bindings_authorize_active_members_and_enforce_worker_an
     member_tools.sort();
     assert_eq!(
         member_tools,
-        vec!["grp-mcp__search".to_string(), "shared-mcp__search".to_string()]
+        vec![
+            "grp-mcp__search".to_string(),
+            "shared-mcp__search".to_string()
+        ]
     );
 
     // Member can call `grp-mcp__search`, denied on `shared-mcp__admin` (shadowed) and `archived-mcp__search`.
@@ -2045,7 +2042,10 @@ async fn stdio_idle_ttl_eviction_and_explicit_evict_helpers_terminate_pooled_ses
     .await;
     assert_eq!(s3, StatusCode::OK);
     let pid_1_fresh = r3["result"]["pid"].as_i64().expect("pid_1_fresh");
-    assert_ne!(pid_1_fresh, pid_1, "idle-evicted session must spawn a new PID");
+    assert_ne!(
+        pid_1_fresh, pid_1,
+        "idle-evicted session must spawn a new PID"
+    );
 
     // Warm bind-2 (bot-a) and bind-3 (bot-b).
     let (s4, r4) = send_rpc(
@@ -2079,8 +2079,14 @@ async fn stdio_idle_ttl_eviction_and_explicit_evict_helpers_terminate_pooled_ses
     let pid_3 = r5["result"]["pid"].as_i64().expect("pid_3");
 
     // 3. evict_stdio_sessions_for_binding evicts only bind-2.
-    assert_eq!(long_state.evict_stdio_sessions_for_binding("bind-2").await, 1);
-    assert_eq!(long_state.evict_stdio_sessions_for_binding("bind-2").await, 0);
+    assert_eq!(
+        long_state.evict_stdio_sessions_for_binding("bind-2").await,
+        1
+    );
+    assert_eq!(
+        long_state.evict_stdio_sessions_for_binding("bind-2").await,
+        0
+    );
 
     let (s6, r6) = send_rpc(
         &long_app,
@@ -2134,10 +2140,8 @@ async fn stdio_concurrent_cold_start_deduplicates_to_single_child_process() {
     let connectors = Arc::new(DefaultBotConnectorService::new(pool.clone(), vault.clone()));
     let tokens = Arc::new(BotRelayTokenRegistry::new());
 
-    let marker_path = std::env::temp_dir().join(format!(
-        "dimo_stdio_dedup_{}.log",
-        uuid::Uuid::new_v4()
-    ));
+    let marker_path =
+        std::env::temp_dir().join(format!("dimo_stdio_dedup_{}.log", uuid::Uuid::new_v4()));
     let marker_str = marker_path.to_string_lossy().into_owned();
 
     let slow_init_script = r#"
@@ -2240,10 +2244,8 @@ send({ jsonrpc: '2.0', id: req.id, result: { pid: process.pid, calls } });
 
 #[tokio::test]
 async fn resolve_stdio_program_uses_injected_path_and_executes_command_from_env_path() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "dimo_stdio_path_test_{}",
-        uuid::Uuid::new_v4()
-    ));
+    let temp_dir =
+        std::env::temp_dir().join(format!("dimo_stdio_path_test_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&temp_dir).expect("create temp dir");
 
     let server_js = temp_dir.join("server.js");
@@ -2267,8 +2269,11 @@ async fn resolve_stdio_program_uses_injected_path_and_executes_command_from_env_
         let node_exe = which::which("node")
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "node".to_string());
-        std::fs::write(&p, format!("#!/bin/sh\nexec \"{node_exe}\" \"$(dirname \"$0\")/server.js\"\n"))
-            .expect("write shell shim");
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\nexec \"{node_exe}\" \"$(dirname \"$0\")/server.js\"\n"),
+        )
+        .expect("write shell shim");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
             .expect("chmod +x shim");
         p

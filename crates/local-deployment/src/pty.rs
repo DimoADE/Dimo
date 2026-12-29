@@ -841,7 +841,8 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let grandchild_pid = grandchild_pid.expect("PTY shell should spawn grandchild and record PID");
+        let grandchild_pid =
+            grandchild_pid.expect("PTY shell should spawn grandchild and record PID");
         assert!(
             utils::process::is_pid_alive(grandchild_pid),
             "grandchild spawned in PTY should be alive before close_session"

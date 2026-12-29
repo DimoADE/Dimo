@@ -989,7 +989,11 @@ pub async fn finalize_space_turn_deliveries(
     Ok(events)
 }
 
-pub(super) async fn finalize_nickname(pool: &SqlitePool, space_id: &str, conversation_id: Uuid) -> String {
+pub(super) async fn finalize_nickname(
+    pool: &SqlitePool,
+    space_id: &str,
+    conversation_id: Uuid,
+) -> String {
     if let Ok(Some(name)) = member_nickname(pool, space_id, conversation_id).await {
         let name = name.trim();
         if !name.is_empty() {
@@ -1108,4 +1112,3 @@ pub(super) async fn delivery_round_has_waiting_peers(
     .map_err(db)?;
     Ok(waiting > 0)
 }
-

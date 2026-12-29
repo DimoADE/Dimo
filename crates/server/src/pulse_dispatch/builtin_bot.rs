@@ -62,8 +62,7 @@ pub(crate) fn resolve_group_v2_pulse_plan(
         GroupDispatchMode::ModeratorTriage {
             moderator_member_id,
         } => {
-            if let Some(bot) =
-                match_active_group_bot(active_bots, memberships, moderator_member_id)
+            if let Some(bot) = match_active_group_bot(active_bots, memberships, moderator_member_id)
             {
                 Ok(GroupPulseV2Plan::DirectSeats(vec![bot.clone()]))
             } else {
@@ -94,7 +93,10 @@ pub(crate) async fn record_group_v2_pulse_broadcast_log(
     .map_err(|err| err.to_string())
 }
 
-pub(super) async fn find_bot_v2_coordinator_conversation_ids(pool: &SqlitePool, bot_ref: &str) -> Vec<Uuid> {
+pub(super) async fn find_bot_v2_coordinator_conversation_ids(
+    pool: &SqlitePool,
+    bot_ref: &str,
+) -> Vec<Uuid> {
     let trimmed = bot_ref.trim();
     if trimmed.is_empty() {
         return Vec::new();

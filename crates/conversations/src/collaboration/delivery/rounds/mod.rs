@@ -1154,6 +1154,5 @@ pub(crate) async fn has_active_collaboration_rounds(pool: &SqlitePool) -> bool {
     .is_some()
 }
 
-
 mod turn_finalize;
 pub use turn_finalize::*;

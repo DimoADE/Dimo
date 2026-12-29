@@ -199,10 +199,7 @@ export function BundleTransferBar({
           </Button>
         </div>
         {exportErrorMessage ? (
-          <p
-            role="alert"
-            className="text-xs text-[var(--status-danger-text)]"
-          >
+          <p role="alert" className="text-xs text-[var(--status-danger-text)]">
             {exportErrorMessage}
           </p>
         ) : null}
@@ -291,10 +288,7 @@ export function BundleTransferBar({
           </Button>
         </div>
         {importErrorMessage ? (
-          <p
-            role="alert"
-            className="text-xs text-[var(--status-danger-text)]"
-          >
+          <p role="alert" className="text-xs text-[var(--status-danger-text)]">
             {importErrorMessage}
           </p>
         ) : null}

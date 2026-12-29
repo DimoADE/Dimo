@@ -309,7 +309,8 @@ pub(super) fn read_grok_permission_mode(env: &HashMap<String, String>) -> Option
 }
 
 pub(super) const CODEX_APPROVAL_POLICIES: &[&str] = &["untrusted", "on-request", "never"];
-pub(super) const CODEX_SANDBOX_MODES: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
+pub(super) const CODEX_SANDBOX_MODES: &[&str] =
+    &["read-only", "workspace-write", "danger-full-access"];
 
 /// Seed `INITIAL_AGENT_MODE` from `~/.codex/config.toml` before launch.
 /// codex-acp re-sends its own approval/sandbox preset every turn; without this
@@ -732,4 +733,3 @@ pub(super) fn grok_cli_permission_mode(mode: Option<&str>) -> Option<&'static st
         _ => None,
     }
 }
-

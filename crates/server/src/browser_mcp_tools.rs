@@ -91,7 +91,9 @@ pub async fn call_browser_mcp_tool_with_project(
     }
 
     let Some(operation) = operation_for_tool(tool_name) else {
-        return tool_error(&format!("browser_invalid: unknown browser tool '{tool_name}'"));
+        return tool_error(&format!(
+            "browser_invalid: unknown browser tool '{tool_name}'"
+        ));
     };
 
     if !service.policy().enabled() {
@@ -688,14 +690,8 @@ mod tests {
                 .contains("browser_control_required")
         );
 
-        let close_denied = call_browser_mcp_tool(
-            &service,
-            &vault,
-            None,
-            "browser_close_tab",
-            json!({}),
-        )
-        .await;
+        let close_denied =
+            call_browser_mcp_tool(&service, &vault, None, "browser_close_tab", json!({})).await;
         assert_eq!(close_denied["isError"], true);
         assert!(
             close_denied["content"][0]["text"]
@@ -705,9 +701,10 @@ mod tests {
         );
 
         // Upgrade grant to Control and verify select_option converts `value` -> `values: [val]`.
-        let list = browser_host::dispatch(&service, BUILTIN_BROWSER_CALLER_ID, "tab.list", json!({}))
-            .await
-            .unwrap();
+        let list =
+            browser_host::dispatch(&service, BUILTIN_BROWSER_CALLER_ID, "tab.list", json!({}))
+                .await
+                .unwrap();
         let tab_id = list["tabs"][0]["tabId"].as_str().unwrap().to_owned();
         browser_host::dispatch(
             &service,
@@ -775,9 +772,10 @@ mod tests {
         .await;
         assert_eq!(opened["isError"], false);
 
-        let list = browser_host::dispatch(&service, BUILTIN_BROWSER_CALLER_ID, "tab.list", json!({}))
-            .await
-            .unwrap();
+        let list =
+            browser_host::dispatch(&service, BUILTIN_BROWSER_CALLER_ID, "tab.list", json!({}))
+                .await
+                .unwrap();
         let tab_id = list["tabs"][0]["tabId"].as_str().unwrap();
         assert_eq!(
             service.tab_project_id(tab_id),

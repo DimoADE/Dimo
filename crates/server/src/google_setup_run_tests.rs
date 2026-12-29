@@ -10,12 +10,18 @@ fn new_run_without_client_starts_at_path_and_progresses_through_all_8_steps() {
     // Step 1: choose mode
     apply_owner_answer(&mut run, "path", &["do-it-for-me".into()], None).unwrap();
     assert_eq!(run.mode, GoogleSetupMode::DoItForMe);
-    assert_eq!(run.cards.last().unwrap().kind, GoogleSetupCardKind::Services);
+    assert_eq!(
+        run.cards.last().unwrap().kind,
+        GoogleSetupCardKind::Services
+    );
 
     // Step 2: choose services
     let out = apply_owner_answer(&mut run, "services", &["gmail".into()], None).unwrap();
     assert!(out.bot_wake_message.is_some());
-    assert_eq!(run.cards.last().unwrap().kind, GoogleSetupCardKind::Progress);
+    assert_eq!(
+        run.cards.last().unwrap().kind,
+        GoogleSetupCardKind::Progress
+    );
     assert_eq!(
         step_entry(&run, GoogleSetupStep::Account).unwrap().status,
         GoogleSetupStepStatus::Active
@@ -24,7 +30,12 @@ fn new_run_without_client_starts_at_path_and_progresses_through_all_8_steps() {
     // Owner clicks "Let me do this one"
     let handoff =
         apply_owner_answer(&mut run, "progress", &["let-me-do-this".into()], None).unwrap();
-    assert!(handoff.bot_wake_message.unwrap().contains("Let me do this one"));
+    assert!(
+        handoff
+            .bot_wake_message
+            .unwrap()
+            .contains("Let me do this one")
+    );
     assert_eq!(run.person_step, Some(GoogleSetupStep::Account));
     assert_eq!(run.cards.last().unwrap().kind, GoogleSetupCardKind::Step);
     assert_eq!(
@@ -33,8 +44,13 @@ fn new_run_without_client_starts_at_path_and_progresses_through_all_8_steps() {
     );
 
     // Owner clicks "Done" on account
-    apply_owner_answer(&mut run, "step", &["done".into()], Some(GoogleSetupStep::Account))
-        .unwrap();
+    apply_owner_answer(
+        &mut run,
+        "step",
+        &["done".into()],
+        Some(GoogleSetupStep::Account),
+    )
+    .unwrap();
     assert_eq!(
         step_entry(&run, GoogleSetupStep::Account).unwrap().status,
         GoogleSetupStepStatus::Done
@@ -50,8 +66,13 @@ fn new_run_without_client_starts_at_path_and_progresses_through_all_8_steps() {
 fn work_account_auto_skips_links_and_publish() {
     let mut run = new_google_setup_run("bot-1", None, None, false, None);
     apply_owner_answer(&mut run, "path", &["do-it-for-me".into()], None).unwrap();
-    apply_owner_answer(&mut run, "services", &["gmail".into(), "calendar".into()], None)
-        .unwrap();
+    apply_owner_answer(
+        &mut run,
+        "services",
+        &["gmail".into(), "calendar".into()],
+        None,
+    )
+    .unwrap();
     apply_owner_answer(&mut run, "account", &["alice@acme.com".into()], None).unwrap();
 
     assert_eq!(run.kind, Some(GoogleAccountKind::Work));
@@ -87,8 +108,7 @@ fn derives_all_connect_phase_blockers_with_orca_actions() {
         token_uri: None,
         client_type: "installed".into(),
     };
-    let mut run =
-        new_google_setup_run("bot-1", None, Some(&key), false, Some(&["gmail".into()]));
+    let mut run = new_google_setup_run("bot-1", None, Some(&key), false, Some(&["gmail".into()]));
 
     // 1. Key other project
     run.project_id = Some("proj-b".into());
@@ -184,7 +204,10 @@ fn derives_all_connect_phase_blockers_with_orca_actions() {
     );
     assert!(out.should_dismiss_offer);
     assert_eq!(run.state, GoogleSetupRunState::Done);
-    assert_eq!(run.cards.last().unwrap().kind, GoogleSetupCardKind::Connected);
+    assert_eq!(
+        run.cards.last().unwrap().kind,
+        GoogleSetupCardKind::Connected
+    );
     assert!(derive_blocker(&run).is_none());
 }
 

@@ -14,10 +14,10 @@ use agents::{
         ClaudeNativeDriver, CodexNativeDriver, EngineAuth, EngineEvent, EnginePromptRequest,
         EngineStartSpec, MuseNativeDriver, NativeEngineDriver, PromptMode,
     },
+    ids::AgentConnectionId,
     manager::{
         AgentConnectionLaunch, AgentConnectionManager, ManagerEventReceiver, manager_event_channel,
     },
-    ids::AgentConnectionId,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -138,10 +138,9 @@ async fn codex_native_send_prompt_uses_live_additional_directories_and_clears_st
         ..Default::default()
     };
 
-    let (driver, handle) =
-        CodexNativeDriver::connect_duplex(spec, client_read, client_write, None)
-            .await
-            .unwrap();
+    let (driver, handle) = CodexNativeDriver::connect_duplex(spec, client_read, client_write, None)
+        .await
+        .unwrap();
 
     // Turn 1: live linked directory A (must NOT include stale /stale/initial)
     let mut s1 = driver
@@ -154,6 +153,7 @@ async fn codex_native_send_prompt_uses_live_additional_directories_and_clears_st
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
                 additional_directories: vec![PathBuf::from("/linked/a")],
@@ -178,9 +178,13 @@ async fn codex_native_send_prompt_uses_live_additional_directories_and_clears_st
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
-                additional_directories: vec![PathBuf::from("/linked/a"), PathBuf::from("/linked/b")],
+                additional_directories: vec![
+                    PathBuf::from("/linked/a"),
+                    PathBuf::from("/linked/b"),
+                ],
             },
         )
         .await
@@ -202,6 +206,7 @@ async fn codex_native_send_prompt_uses_live_additional_directories_and_clears_st
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
                 additional_directories: Vec::new(),
@@ -306,12 +311,7 @@ async fn muse_native_send_prompt_uses_live_additional_directories_and_clears_sta
                 "turn/start" => {
                     let params = req.get("params").cloned().unwrap_or(Value::Null);
                     captured_for_peer.lock().unwrap().push(params);
-                    write_rpc_ok(
-                        &mut server_write,
-                        &id,
-                        json!({ "turnId": "muse-turn-1" }),
-                    )
-                    .await;
+                    write_rpc_ok(&mut server_write, &id, json!({ "turnId": "muse-turn-1" })).await;
                     write_frame(
                         &mut server_write,
                         &json!({
@@ -340,10 +340,9 @@ async fn muse_native_send_prompt_uses_live_additional_directories_and_clears_sta
         ..Default::default()
     };
 
-    let (driver, handle) =
-        MuseNativeDriver::connect_duplex(spec, client_read, client_write, None)
-            .await
-            .unwrap();
+    let (driver, handle) = MuseNativeDriver::connect_duplex(spec, client_read, client_write, None)
+        .await
+        .unwrap();
 
     let mut s1 = driver
         .send_prompt(
@@ -355,6 +354,7 @@ async fn muse_native_send_prompt_uses_live_additional_directories_and_clears_sta
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
                 additional_directories: vec![PathBuf::from("/linked/a")],
@@ -378,6 +378,7 @@ async fn muse_native_send_prompt_uses_live_additional_directories_and_clears_sta
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
                 additional_directories: Vec::new(),
@@ -398,7 +399,11 @@ async fn muse_native_send_prompt_uses_live_additional_directories_and_clears_sta
     assert_eq!(turns.len(), 2);
     let roots1 = turns[0]["workspaceRoots"].as_array().unwrap();
     assert_eq!(roots1.len(), 2);
-    assert!(roots1.iter().any(|r| r.as_str().unwrap().contains("linked")));
+    assert!(
+        roots1
+            .iter()
+            .any(|r| r.as_str().unwrap().contains("linked"))
+    );
     assert!(!roots1.iter().any(|r| r.as_str().unwrap().contains("stale")));
 
     let roots2 = turns[1]["workspaceRoots"].as_array().unwrap();
@@ -489,6 +494,7 @@ async fn claude_native_send_prompt_always_sends_additional_directories_including
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
                 additional_directories: vec![PathBuf::from("/linked/a")],
@@ -512,6 +518,7 @@ async fn claude_native_send_prompt_always_sends_additional_directories_including
                 mode: PromptMode::default(),
                 model: None,
                 effort: None,
+                service_tier: None,
                 permission_mode: None,
                 mcp_servers: None,
                 additional_directories: Vec::new(),
@@ -573,7 +580,10 @@ async fn runtime_updates_live_session_additional_directories_and_syncs_on_reuse(
         .unwrap();
 
     assert_eq!(
-        runtime.session_additional_directories(session.id).await.unwrap(),
+        runtime
+            .session_additional_directories(session.id)
+            .await
+            .unwrap(),
         vec![PathBuf::from("/linked/a")]
     );
 
@@ -585,7 +595,10 @@ async fn runtime_updates_live_session_additional_directories_and_syncs_on_reuse(
         .await
         .unwrap();
     assert_eq!(
-        runtime.session_additional_directories(session.id).await.unwrap(),
+        runtime
+            .session_additional_directories(session.id)
+            .await
+            .unwrap(),
         vec![PathBuf::from("/linked/a"), PathBuf::from("/linked/b")]
     );
 
@@ -830,10 +843,7 @@ async fn acp_directory_change_triggers_rebind_via_resume_or_load_iff_advertised(
         manager.disconnect(connection_id).await.unwrap();
 
         let log = read_rpc_log(&rpc_log);
-        let methods: Vec<&str> = log
-            .iter()
-            .filter_map(|e| e["method"].as_str())
-            .collect();
+        let methods: Vec<&str> = log.iter().filter_map(|e| e["method"].as_str()).collect();
 
         if let Some(expected_method) = expected_rebind_method {
             let rebind_calls: Vec<&Value> = log

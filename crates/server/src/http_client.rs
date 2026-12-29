@@ -160,18 +160,16 @@ mod tests {
     #[tokio::test]
     async fn drain_response_body_handles_small_and_oversized_payloads_cleanly() {
         let oversized = vec![b'x'; MAX_DRAIN_BODY_BYTES * 3];
-        let app = Router::new()
-            .route("/small", get(|| async { "ok" }))
-            .route(
-                "/large",
-                get({
-                    let oversized = oversized.clone();
-                    move || {
-                        let body = oversized.clone();
-                        async move { body }
-                    }
-                }),
-            );
+        let app = Router::new().route("/small", get(|| async { "ok" })).route(
+            "/large",
+            get({
+                let oversized = oversized.clone();
+                move || {
+                    let body = oversized.clone();
+                    async move { body }
+                }
+            }),
+        );
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local_addr");
         let server = tokio::spawn(async move {

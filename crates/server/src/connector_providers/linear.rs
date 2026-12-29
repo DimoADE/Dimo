@@ -2,9 +2,8 @@
 
 use serde_json::{Value, json};
 
-use crate::connector_oauth::StoredProviderCredentials;
-
 use super::{optional_str, optional_u64, required_str, truncate_chars};
+use crate::connector_oauth::StoredProviderCredentials;
 
 pub fn list_tools(selected_services: &[String]) -> Vec<Value> {
     let mut tools = vec![

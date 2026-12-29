@@ -10,11 +10,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { Icon } from '@astryxdesign/core/Icon';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import {
-  ChevronRight,
-  Clock,
-  X,
-} from 'lucide-react';
+import { ChevronRight, Clock, X } from 'lucide-react';
 import type { MessageTurn, TimelineRow } from 'shared/types';
 import { cn } from '@/lib/utils';
 import {
@@ -1458,4 +1454,3 @@ export function SessionFlameGraph({
     </div>
   );
 }
-

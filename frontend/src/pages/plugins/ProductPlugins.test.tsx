@@ -699,7 +699,9 @@ describe('product plugin experience', () => {
       await within(trustDialog).findByRole('progressbar')
     ).toBeInTheDocument();
     expect(
-      within(trustDialog).getByRole('button', { name: /正在安装中|Installing/i })
+      within(trustDialog).getByRole('button', {
+        name: /正在安装中|Installing/i,
+      })
     ).toBeDisabled();
     expect(
       within(trustDialog).getByRole('button', { name: /取消|cancel/i })
@@ -1937,9 +1939,7 @@ describe('product plugin experience', () => {
     expect(
       screen.getByText('app/settings-pages/computer-use.md')
     ).toBeVisible();
-    expect(
-      screen.queryByText('app/status/computer-use-status.md')
-    ).toBeNull();
+    expect(screen.queryByText('app/status/computer-use-status.md')).toBeNull();
   });
 
   it('merges UI, Skill, MCP, and Hook contribution points on an installed plugin detail page', async () => {

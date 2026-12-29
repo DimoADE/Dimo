@@ -1,9 +1,6 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  TreeList,
-  type TreeListItemData,
-} from '@astryxdesign/core/TreeList';
+import { TreeList, type TreeListItemData } from '@astryxdesign/core/TreeList';
 import {
   Brain,
   FileCode2,

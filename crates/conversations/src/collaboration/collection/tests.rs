@@ -320,7 +320,11 @@ fn prune_empty_legacy_space_dirs_only_removes_strictly_empty_dirs() {
     assert!(!spaces_root.join("empty_group").exists());
 
     assert!(with_collection_file.join("doc.md").exists());
-    assert!(with_hidden_file.join(".dimo-collection-notes.json").exists());
+    assert!(
+        with_hidden_file
+            .join(".dimo-collection-notes.json")
+            .exists()
+    );
     assert!(with_memory_file.join("MEMORY.md").exists());
 
     let _ = std::fs::remove_dir_all(&temp_root);

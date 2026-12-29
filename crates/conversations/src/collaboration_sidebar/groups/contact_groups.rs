@@ -10,7 +10,8 @@ pub struct ContactGroup {
     pub updated_at: String,
 }
 
-pub(in crate::collaboration_sidebar) type ContactGroupRow = (String, String, String, i64, String, String);
+pub(in crate::collaboration_sidebar) type ContactGroupRow =
+    (String, String, String, i64, String, String);
 
 pub(in crate::collaboration_sidebar) fn contact_group(row: ContactGroupRow) -> ContactGroup {
     let (group_id, workspace_id, name, sort_order, created_at, updated_at) = row;
@@ -24,7 +25,9 @@ pub(in crate::collaboration_sidebar) fn contact_group(row: ContactGroupRow) -> C
     }
 }
 
-pub(in crate::collaboration_sidebar) fn contact_group_name(name: &str) -> Result<String, CollaborationError> {
+pub(in crate::collaboration_sidebar) fn contact_group_name(
+    name: &str,
+) -> Result<String, CollaborationError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(CollaborationError::new(
@@ -244,7 +247,10 @@ pub async fn set_thread_contact_group(
     Ok(())
 }
 
-pub(in crate::collaboration_sidebar) fn input_optional_text(input: &serde_json::Value, keys: &[&str]) -> Option<String> {
+pub(in crate::collaboration_sidebar) fn input_optional_text(
+    input: &serde_json::Value,
+    keys: &[&str],
+) -> Option<String> {
     keys.iter()
         .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
         .map(str::trim)
@@ -345,19 +351,37 @@ pub async fn execute_sidebar_op(
         }
         "thread.createSession" => {
             let workspace_id = input_required_uuid(input, &["workspaceId", "workspace_id"])?;
-            let parent_thread_id =
-                input_required_text(input, &["parentThreadId", "parent_thread_id", "threadId", "thread_id"])?;
+            let parent_thread_id = input_required_text(
+                input,
+                &[
+                    "parentThreadId",
+                    "parent_thread_id",
+                    "threadId",
+                    "thread_id",
+                ],
+            )?;
             let created =
                 super::super::create_thread_session(pool, workspace_id, &parent_thread_id).await?;
-            Ok((serde_json::to_value(&created).unwrap_or(serde_json::json!({})), Some(created.space_id)))
+            Ok((
+                serde_json::to_value(&created).unwrap_or(serde_json::json!({})),
+                Some(created.space_id),
+            ))
         }
         "thread.listSessions" => {
             let workspace_id = input_required_uuid(input, &["workspaceId", "workspace_id"])?;
             let thread_id = input_required_text(
                 input,
-                &["threadId", "thread_id", "parentThreadId", "parent_thread_id", "spaceId", "space_id"],
+                &[
+                    "threadId",
+                    "thread_id",
+                    "parentThreadId",
+                    "parent_thread_id",
+                    "spaceId",
+                    "space_id",
+                ],
             )?;
-            let sessions = super::super::list_thread_sessions(pool, workspace_id, &thread_id).await?;
+            let sessions =
+                super::super::list_thread_sessions(pool, workspace_id, &thread_id).await?;
             Ok((serde_json::json!({ "sessions": sessions }), None))
         }
         "thread.markRead" => {
@@ -400,4 +424,3 @@ pub async fn execute_sidebar_op(
         )),
     }
 }
-

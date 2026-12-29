@@ -147,8 +147,7 @@ export function WorkerSessionRow({
       ? formatUsageLimitCountdown(item.waitingUntil, t, nowMs)
       : null;
 
-  const canTransfer =
-    worker.status !== 'cancelled' && Boolean(onTransfer);
+  const canTransfer = worker.status !== 'cancelled' && Boolean(onTransfer);
 
   const subtitleNote =
     worker.errorMessage ||

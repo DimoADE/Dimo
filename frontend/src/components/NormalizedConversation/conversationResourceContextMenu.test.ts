@@ -143,8 +143,12 @@ describe('buildConversationResourceMenuItems', () => {
     const byId = Object.fromEntries(
       items
         .filter(
-          (item): item is Extract<(typeof items)[number], { onSelect: () => void }> =>
-            item.type !== 'separator' && 'onSelect' in item
+          (
+            item
+          ): item is Extract<
+            (typeof items)[number],
+            { onSelect: () => void }
+          > => item.type !== 'separator' && 'onSelect' in item
         )
         .map((item) => [item.id, item])
     );

@@ -10,9 +10,7 @@ fn handles_covers_all_bot_v2_and_group_v2_domain_commands() {
     let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
         .iter()
         .copied()
-        .filter(|cmd| {
-            cmd.as_str().starts_with("bot_v2.") || cmd.as_str().starts_with("group_v2.")
-        })
+        .filter(|cmd| cmd.as_str().starts_with("bot_v2.") || cmd.as_str().starts_with("group_v2."))
         .collect();
 
     assert_eq!(
@@ -67,9 +65,7 @@ async fn guided_connector_setup_and_oauth_start_roundtrip() {
         )
         .await
         .expect("bot_v2.connector_setup_start");
-    let redirect_uri = setup.data["redirectUri"]
-        .as_str()
-        .expect("redirectUri");
+    let redirect_uri = setup.data["redirectUri"].as_str().expect("redirectUri");
     assert!(redirect_uri.starts_with("http://127.0.0.1:"));
     assert_eq!(setup.data["offer"]["provider"], "google");
     assert_eq!(
@@ -1151,12 +1147,7 @@ async fn bot_v2_delete_and_group_v2_delete_cascade_delete_user_created_pulse_rul
 
     let rules_after_bot_delete = harness
         .commands
-        .execute_name(
-            &principal,
-            "pulse_rule_list",
-            OperationId::new(),
-            json!({}),
-        )
+        .execute_name(&principal, "pulse_rule_list", OperationId::new(), json!({}))
         .await
         .expect("pulse_rule_list after bot delete");
     let ids_after_bot: Vec<&str> = rules_after_bot_delete
@@ -1193,12 +1184,7 @@ async fn bot_v2_delete_and_group_v2_delete_cascade_delete_user_created_pulse_rul
 
     let rules_after_group_delete = harness
         .commands
-        .execute_name(
-            &principal,
-            "pulse_rule_list",
-            OperationId::new(),
-            json!({}),
-        )
+        .execute_name(&principal, "pulse_rule_list", OperationId::new(), json!({}))
         .await
         .expect("pulse_rule_list after group delete");
     let ids_after_group: Vec<&str> = rules_after_group_delete
@@ -1547,9 +1533,7 @@ async fn session_hand_to_bot_and_worker_transfer_roundtrip() {
         &harness.bots.pool,
         &CreateSession {
             executor: Some("claude_code".to_string()),
-            agent_id: Some(
-                agents::AgentId::parse("claude_code").expect("parse agent id"),
-            ),
+            agent_id: Some(agents::AgentId::parse("claude_code").expect("parse agent id")),
             provider_instance_id: None,
             task_id: Some(task_id),
             name: Some("Investigate OAuth timeout".to_string()),
@@ -1609,10 +1593,7 @@ async fn session_hand_to_bot_and_worker_transfer_roundtrip() {
             }),
         )
         .await;
-    assert!(
-        dup_err.is_err(),
-        "duplicate handoff to same bot must fail"
-    );
+    assert!(dup_err.is_err(), "duplicate handoff to same bot must fail");
 
     // 3. Transfer worker from Bot Alpha -> Bot Beta via `bot_v2.worker_transfer`.
     let transferred = harness

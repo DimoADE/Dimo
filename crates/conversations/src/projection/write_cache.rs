@@ -289,9 +289,12 @@ async fn ensure_turn_loaded_on_conn(
     if state.full_history_loaded {
         return Ok(());
     }
-    let Some(turn_id) =
-        target_turn_id_for_fold_with_parsed(&state.fold, Some(&state.turn_ordinals), record, parsed)
-    else {
+    let Some(turn_id) = target_turn_id_for_fold_with_parsed(
+        &state.fold,
+        Some(&state.turn_ordinals),
+        record,
+        parsed,
+    ) else {
         return Ok(());
     };
     if state.loaded_turns.contains(&turn_id) {
@@ -539,9 +542,7 @@ async fn upsert_timeline_row_tracked_on_conn(
         row_json,
     )
     .await?;
-    if !was_active
-        && let Some(total_rows) = state.total_rows.as_mut()
-    {
+    if !was_active && let Some(total_rows) = state.total_rows.as_mut() {
         *total_rows += 1;
     }
     if state.known_active_rows.len() >= MAX_KNOWN_ACTIVE_ROWS
@@ -587,9 +588,7 @@ async fn soft_delete_timeline_row_tracked_on_conn(
     .await?;
     if let Some(state_ref) = state {
         state_ref.known_active_rows.remove(row_id);
-        if was_active
-            && let Some(total_rows) = state_ref.total_rows.as_mut()
-        {
+        if was_active && let Some(total_rows) = state_ref.total_rows.as_mut() {
             *total_rows = (*total_rows - 1).max(0);
         }
     }
@@ -615,8 +614,12 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
     let cid = record.conversation_id;
     ensure_turn_loaded_on_conn(conn, cid, state, record, parsed).await?;
     let prev_turn_count = state.fold.turn_order.len();
-    let target_tid =
-        target_turn_id_for_fold_with_parsed(&state.fold, Some(&state.turn_ordinals), record, parsed);
+    let target_tid = target_turn_id_for_fold_with_parsed(
+        &state.fold,
+        Some(&state.turn_ordinals),
+        record,
+        parsed,
+    );
     let ops = state.fold.apply_with_parsed(record, parsed)?;
 
     let mut seeded_first_turn_id = None;
@@ -736,14 +739,8 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
     for op in &ops {
         match op {
             ConversationRowOp::Delete { row_id, revision } => {
-                soft_delete_timeline_row_tracked_on_conn(
-                    conn,
-                    Some(state),
-                    cid,
-                    row_id,
-                    *revision,
-                )
-                .await?;
+                soft_delete_timeline_row_tracked_on_conn(conn, Some(state), cid, row_id, *revision)
+                    .await?;
                 if let Err(error) = crate::search::delete_fts_row_on_conn(conn, cid, row_id).await {
                     tracing::warn!("conversation FTS delete failed: {error}");
                 }

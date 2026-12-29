@@ -1056,12 +1056,17 @@ fn antigravity_supports_bound_providers_and_isolates_official_credentials() {
         "model_provider"
     );
 
-    let legacy_without_key = HashMap::from([(
-        "AGY_AUTH_METHOD".to_string(),
-        "model_provider".to_string(),
-    )]);
+    let legacy_without_key =
+        HashMap::from([("AGY_AUTH_METHOD".to_string(), "model_provider".to_string())]);
     assert_eq!(
-        resolve_built_in_auth_mode(&antigravity, policy, &legacy_without_key, false, false, None),
+        resolve_built_in_auth_mode(
+            &antigravity,
+            policy,
+            &legacy_without_key,
+            false,
+            false,
+            None
+        ),
         "oauth-personal"
     );
 
@@ -1076,7 +1081,10 @@ fn antigravity_supports_bound_providers_and_isolates_official_credentials() {
         ("GEMINI_MODEL".to_string(), "gemini-custom".to_string()),
     ]);
     apply_built_in_auth_mode_policy(&antigravity, &mut api_env);
-    assert_eq!(api_env.get("GEMINI_API_KEY").map(String::as_str), Some("sk-gemini"));
+    assert_eq!(
+        api_env.get("GEMINI_API_KEY").map(String::as_str),
+        Some("sk-gemini")
+    );
     assert!(!api_env.contains_key("GOOGLE_GEMINI_BASE_URL"));
     assert!(!api_env.contains_key("GEMINI_MODEL"));
 
@@ -1092,4 +1100,3 @@ fn antigravity_supports_bound_providers_and_isolates_official_credentials() {
     assert!(!oauth_env.contains_key("GEMINI_API_KEY"));
     assert!(!oauth_env.contains_key("GOOGLE_GEMINI_BASE_URL"));
 }
-

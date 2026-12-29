@@ -175,7 +175,8 @@ pub fn validate_secret_request(args: &Value) -> Result<SecretRequestSpec, Vec<St
                                 ));
                             }
                             if !seen_ids.insert(trimmed.to_string()) {
-                                errors.push(format!("fields[{idx}] has duplicate `id` `{trimmed}`"));
+                                errors
+                                    .push(format!("fields[{idx}] has duplicate `id` `{trimmed}`"));
                             }
                             trimmed.to_string()
                         }
@@ -347,7 +348,10 @@ mod tests {
         );
 
         let round_trip = serde_json::to_value(&spec).expect("serialize");
-        assert_eq!(validate_secret_request(&round_trip).expect("round-trip"), spec);
+        assert_eq!(
+            validate_secret_request(&round_trip).expect("round-trip"),
+            spec
+        );
     }
 
     #[test]
@@ -378,13 +382,40 @@ mod tests {
         let errors = validate_secret_request(&bad).expect_err("should fail");
         assert!(errors.iter().any(|e| e.contains("title")));
         assert!(errors.iter().any(|e| e.contains("reason")));
-        assert!(errors.iter().any(|e| e.contains("fields[0]") && e.contains("label")));
-        assert!(errors.iter().any(|e| e.contains("fields[0]") && e.contains("required")));
-        assert!(errors.iter().any(|e| e.contains("fields[0]") && e.contains("delivery")));
-        assert!(errors.iter().any(|e| e.contains("fields[1]") && e.contains("duplicate")));
-        assert!(errors.iter().any(|e| e.contains("fields[2]") && e.contains("invalid characters")));
-        assert!(errors.iter().any(|e| e.contains("fields[2]") && e.contains("description")));
-        assert!(errors.len() >= 8, "expected all errors in one pass, got {errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("fields[0]") && e.contains("label"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("fields[0]") && e.contains("required"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("fields[0]") && e.contains("delivery"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("fields[1]") && e.contains("duplicate"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("fields[2]") && e.contains("invalid characters"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("fields[2]") && e.contains("description"))
+        );
+        assert!(
+            errors.len() >= 8,
+            "expected all errors in one pass, got {errors:?}"
+        );
     }
 
     #[test]
@@ -403,8 +434,8 @@ mod tests {
 
     #[test]
     fn rejects_non_object_root() {
-        let errs = validate_secret_request(&json!(["not", "an", "object"]))
-            .expect_err("non-object root");
+        let errs =
+            validate_secret_request(&json!(["not", "an", "object"])).expect_err("non-object root");
         assert_eq!(errs.len(), 1);
         assert!(errs[0].contains("JSON object"));
     }

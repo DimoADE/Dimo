@@ -598,7 +598,9 @@ export function TurnActivity({
       if (!entry.isAskQuestion) return false;
       const matched = matchTimelineQuestion(entry.use, questions);
       if (matched) return true;
-      const tabs = questionTabsFromRequest(questionRequestFromToolUse(entry.use));
+      const tabs = questionTabsFromRequest(
+        questionRequestFromToolUse(entry.use)
+      );
       if (tabs.length > 0) return true;
       const answers = answerStateFromToolResult(tabs, entry.result);
       if (answers !== null) return true;

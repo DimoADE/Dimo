@@ -628,7 +628,11 @@ impl AgentConnectionRunner {
                     } else if prev.used > 0 {
                         (prev.used, None, context_estimated)
                     } else if prompt_sum > 0 {
-                        (prompt_sum, Some(prompt_sum), context_estimated.or(Some(true)))
+                        (
+                            prompt_sum,
+                            Some(prompt_sum),
+                            context_estimated.or(Some(true)),
+                        )
                     } else {
                         (0, None, context_estimated)
                     };
@@ -660,7 +664,11 @@ impl AgentConnectionRunner {
                     } else if has_authoritative_prev {
                         (prev.used, None, context_estimated)
                     } else if prompt_sum > 0 {
-                        (prompt_sum, Some(prompt_sum), context_estimated.or(Some(true)))
+                        (
+                            prompt_sum,
+                            Some(prompt_sum),
+                            context_estimated.or(Some(true)),
+                        )
                     } else {
                         (prev.used, None, context_estimated)
                     };
@@ -726,9 +734,11 @@ impl AgentConnectionRunner {
                 description,
                 ..
             } => {
-                let target_id = parent_tool_use_id.clone().unwrap_or_else(|| subagent_id.clone());
-                let already_opened = parent_tool_use_id.is_some()
-                    || turn_state.tool_names.contains_key(&target_id);
+                let target_id = parent_tool_use_id
+                    .clone()
+                    .unwrap_or_else(|| subagent_id.clone());
+                let already_opened =
+                    parent_tool_use_id.is_some() || turn_state.tool_names.contains_key(&target_id);
                 turn_state.running_tool_calls.insert(target_id.clone());
 
                 let clean_desc = description
@@ -751,7 +761,10 @@ impl AgentConnectionRunner {
                     subagent_obj.insert("description".to_string(), Value::String(desc.clone()));
                 }
                 if !already_opened {
-                    subagent_obj.insert("rawToolName".to_string(), Value::String("subagent".to_string()));
+                    subagent_obj.insert(
+                        "rawToolName".to_string(),
+                        Value::String("subagent".to_string()),
+                    );
                 }
                 let mut frame = serde_json::Map::new();
                 frame.insert("subagent".to_string(), Value::Object(subagent_obj));
@@ -761,11 +774,11 @@ impl AgentConnectionRunner {
                     .await
                     .unwrap_or(frame);
                 if let Some(ref desc) = clean_desc {
-                    if let Some(mut updated) = self.append_subagent_chunk(&target_id, "text", desc).await {
-                        if let Some(incoming_sub) = folded
-                            .get("subagent")
-                            .and_then(Value::as_object)
-                            .cloned()
+                    if let Some(mut updated) =
+                        self.append_subagent_chunk(&target_id, "text", desc).await
+                    {
+                        if let Some(incoming_sub) =
+                            folded.get("subagent").and_then(Value::as_object).cloned()
                             && let Some(target_sub) = updated
                                 .entry("subagent".to_string())
                                 .or_insert_with(|| Value::Object(serde_json::Map::new()))
@@ -782,7 +795,11 @@ impl AgentConnectionRunner {
                         }
                         folded = updated;
                     } else {
-                        crate::air_contract::append_subagent_chunk_to_meta(&mut folded, "text", desc);
+                        crate::air_contract::append_subagent_chunk_to_meta(
+                            &mut folded,
+                            "text",
+                            desc,
+                        );
                     }
                 }
                 let meta = Some(Value::Object(folded));
@@ -814,7 +831,8 @@ impl AgentConnectionRunner {
                                 status: Some("in_progress".to_string()),
                                 content: None,
                                 kind: Some("subagent".to_string()),
-                                input_preview: serde_json::to_string(&Value::Object(input_obj)).ok(),
+                                input_preview: serde_json::to_string(&Value::Object(input_obj))
+                                    .ok(),
                                 meta,
                                 images: Vec::new(),
                             },

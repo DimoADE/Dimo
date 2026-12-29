@@ -373,11 +373,7 @@ function readTokenCache(key: string): ShikiTokenLines | undefined {
   return entry.tokens;
 }
 
-function writeTokenCache(
-  key: string,
-  tokens: ShikiTokenLines,
-  chars: number
-) {
+function writeTokenCache(key: string, tokens: ShikiTokenLines, chars: number) {
   if (chars > TOKEN_CACHE_MAX_CHARS) {
     return;
   }

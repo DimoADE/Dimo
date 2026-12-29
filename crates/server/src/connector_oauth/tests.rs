@@ -14,7 +14,11 @@ fn google_authorize_url_always_includes_contacts_offline_and_pkce() {
     .expect("build google authorize url");
 
     assert!(scopes.iter().any(|s| s.ends_with("/contacts.readonly")));
-    assert!(scopes.iter().any(|s| s.ends_with("/contacts.other.readonly")));
+    assert!(
+        scopes
+            .iter()
+            .any(|s| s.ends_with("/contacts.other.readonly"))
+    );
     assert!(scopes.iter().any(|s| s.ends_with("/gmail.readonly")));
     assert!(scopes.iter().any(|s| s.ends_with("/gmail.compose")));
     assert!(scopes.iter().any(|s| s.ends_with("/gmail.send")));
@@ -23,13 +27,19 @@ fn google_authorize_url_always_includes_contacts_offline_and_pkce() {
 
     let parsed = Url::parse(&url_str).expect("parse url");
     let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-    assert_eq!(params.get("access_type").map(String::as_str), Some("offline"));
+    assert_eq!(
+        params.get("access_type").map(String::as_str),
+        Some("offline")
+    );
     assert_eq!(params.get("prompt").map(String::as_str), Some("consent"));
     assert_eq!(
         params.get("code_challenge_method").map(String::as_str),
         Some("S256")
     );
-    assert_eq!(params.get("code_challenge").map(String::as_str), Some(challenge.as_str()));
+    assert_eq!(
+        params.get("code_challenge").map(String::as_str),
+        Some(challenge.as_str())
+    );
     assert_eq!(params.get("state").map(String::as_str), Some("state-xyz"));
 }
 
@@ -89,8 +99,7 @@ async fn build_test_oauth_manager(
         pool,
         Arc::new(services::vault::MemoryVault::new()),
     ));
-    ConnectorOAuthManager::new(connectors)
-        .with_timeouts_for_tests(idle_ttl, post_callback_grace)
+    ConnectorOAuthManager::new(connectors).with_timeouts_for_tests(idle_ttl, post_callback_grace)
 }
 
 #[tokio::test]
@@ -146,7 +155,10 @@ async fn on_demand_oauth_server_shuts_down_after_callback_and_on_idle_expiry() {
     );
 
     // Starting again via ensure_redirect_uri without a flow should shut down after idle_ttl.
-    let _uri = manager.ensure_redirect_uri().await.expect("rebind on demand");
+    let _uri = manager
+        .ensure_redirect_uri()
+        .await
+        .expect("rebind on demand");
     assert!(manager.is_loopback_server_running().await);
     for _ in 0..40 {
         if !manager.is_loopback_server_running().await {
@@ -162,8 +174,7 @@ async fn on_demand_oauth_server_shuts_down_after_callback_and_on_idle_expiry() {
 
 #[tokio::test]
 async fn oauth_session_maps_stay_bounded() {
-    let manager =
-        build_test_oauth_manager(Duration::from_secs(60), Duration::from_secs(60)).await;
+    let manager = build_test_oauth_manager(Duration::from_secs(60), Duration::from_secs(60)).await;
     for idx in 0..(MAX_OAUTH_SESSIONS + 24) {
         let _ = manager
             .start_oauth(ConnectorOAuthStartRequest {

@@ -66,13 +66,19 @@ import {
   startGoogleSetup,
 } from '../api/botV2Api';
 import { copyText } from '../lib/botUiUtils';
-import { parseDimoConversationLinks, type ParsedMessageSegment } from './BotChatMessageRow';
+import {
+  parseDimoConversationLinks,
+  type ParsedMessageSegment,
+} from './BotChatMessageRow';
 import { useScopeMessageForwards } from './forwardedMessage';
 import { type BotWakeFailureNotice } from './BotInlineNeedsYouCards';
 import { useBotHostEvents } from '../api/useBotHostEvents';
 import { useBotV2SessionControls } from './BotV2SessionSettings';
 import { type ComposerSendAttachments } from './CollaborationV2Composer';
-import { isGroupOriginOffer, resolveGuidedOfferProvider } from './SafeMcpOfferCard';
+import {
+  isGroupOriginOffer,
+  resolveGuidedOfferProvider,
+} from './SafeMcpOfferCard';
 import type { GuidedConnectorProviderId } from '../connectors/guidedConnectorProviders';
 import { useBotChat } from './useBotChat';
 
@@ -414,20 +420,17 @@ export function BotChatTab({
     return entries;
   }, [resolvedMessages]);
 
-  const handleUserScrollIntent = useCallback(
-    (event?: { deltaY?: number }) => {
-      if (pinRafRef.current !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(pinRafRef.current);
-        pinRafRef.current = null;
-      }
-      pinningRef.current = false;
-      smoothPinningRef.current = false;
-      if (typeof event?.deltaY === 'number' && event.deltaY < 0) {
-        stickToBottomRef.current = false;
-      }
-    },
-    []
-  );
+  const handleUserScrollIntent = useCallback((event?: { deltaY?: number }) => {
+    if (pinRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(pinRafRef.current);
+      pinRafRef.current = null;
+    }
+    pinningRef.current = false;
+    smoothPinningRef.current = false;
+    if (typeof event?.deltaY === 'number' && event.deltaY < 0) {
+      stickToBottomRef.current = false;
+    }
+  }, []);
 
   const handleLogScroll = useCallback(() => {
     if (pinningRef.current) return;
@@ -592,7 +595,12 @@ export function BotChatTab({
 
   const googleSetupSnapshot = useMemo<GoogleSetupSnapshot | null>(() => {
     const raw = googleSetupQuery.data;
-    if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'botId' in raw) {
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      'botId' in raw
+    ) {
       return raw;
     }
     return null;
@@ -759,7 +767,10 @@ export function BotChatTab({
       const explicitAnchor = offerAnchorById[entry.offer.offerId];
       let insertAt = resolvedMessages.length;
       if (explicitAnchor !== undefined) {
-        insertAt = Math.max(0, Math.min(explicitAnchor, resolvedMessages.length));
+        insertAt = Math.max(
+          0,
+          Math.min(explicitAnchor, resolvedMessages.length)
+        );
       } else if (entry.createdAtMs !== null) {
         const firstNewerIdx = messageTimes.findIndex(
           (msgMs) => msgMs !== null && msgMs > entry.createdAtMs!
@@ -942,13 +953,11 @@ export function BotChatTab({
   const handleRespondPermission = useCallback(
     (permissionId: string, response: AgentPermissionResponse) => {
       setRespondingPermissionId(permissionId);
-      void liveChat
-        .respondPermission(permissionId, response)
-        .finally(() => {
-          setRespondingPermissionId((prev) =>
-            prev === permissionId ? null : prev
-          );
-        });
+      void liveChat.respondPermission(permissionId, response).finally(() => {
+        setRespondingPermissionId((prev) =>
+          prev === permissionId ? null : prev
+        );
+      });
     },
     [liveChat]
   );
@@ -1013,7 +1022,9 @@ export function BotChatTab({
       .map((line) => `> ${line}`)
       .join('\n');
     const current = draftRef.current;
-    const next = current.trim() ? `${current}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+    const next = current.trim()
+      ? `${current}\n\n${quoted}\n\n`
+      : `${quoted}\n\n`;
     replaceDraftRef.current?.(next);
   }, []);
 
@@ -1054,8 +1065,7 @@ export function BotChatTab({
         await effectiveSend(content);
       }
     } catch (error) {
-      const msg =
-        error instanceof Error ? error.message : t('chat.sendError');
+      const msg = error instanceof Error ? error.message : t('chat.sendError');
       setSendError(msg);
       throw error;
     } finally {
@@ -1076,8 +1086,7 @@ export function BotChatTab({
         await effectiveSend(lastUserMessage.content);
       }
     } catch (error) {
-      const msg =
-        error instanceof Error ? error.message : t('chat.sendError');
+      const msg = error instanceof Error ? error.message : t('chat.sendError');
       setSendError(msg);
     } finally {
       setSending(false);
@@ -1189,7 +1198,9 @@ export function BotChatTab({
       setSessionPopoverOpen(false);
     } catch (error) {
       setSessionActionError(
-        error instanceof Error ? error.message : t('capsule.detailsSessionError')
+        error instanceof Error
+          ? error.message
+          : t('capsule.detailsSessionError')
       );
     }
   }, [bot.id, isSessionActionPending, newSessionMutation, t]);
@@ -1278,13 +1289,13 @@ export function BotChatTab({
       defaultValue: 'Help me break down a task into actionable steps',
     }),
     t('chat.onboarding.starterReviewSetup', {
-      defaultValue: 'Review your instructions and suggest how we should work together',
+      defaultValue:
+        'Review your instructions and suggest how we should work together',
     }),
   ];
 
   const showTopBanners = !renderCoordinatorTimeline && isPausedOrArchived;
   const chatSessions = chatSessionsQuery.data ?? [];
-
 
   return (
     <BotChatTabView

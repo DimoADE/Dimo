@@ -781,4 +781,3 @@ pub(crate) fn codex_accepts_model_id(model_id: &str, env: &HashMap<String, Strin
         && !lower.starts_with("gemini-")
         && !matches!(lower.as_str(), "opus" | "sonnet" | "haiku" | "fable")
 }
-

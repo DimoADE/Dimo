@@ -85,7 +85,6 @@ type Args = {
   }) => void;
   message: string;
   images?: string[];
-  conflictMarkdown: string | null;
   reviewMarkdown: string;
   executorProfileId: ExecutorProfileId | null;
   /** Composer-selected, agent-advertised session mode applied to this turn. */
@@ -112,7 +111,6 @@ export function useFollowUpSend({
   onSessionCreated,
   message,
   images = [],
-  conflictMarkdown,
   reviewMarkdown,
   executorProfileId,
   modeOverride,
@@ -164,11 +162,9 @@ export function useFollowUpSend({
         getSessionComposerPluginActionInvocations(acceptedMessage);
       const fileRefs = getSessionComposerFileRefs(acceptedMessage);
       const { prompt, isSlashCommand } = buildAgentPrompt(backendMessage, [
-        conflictMarkdown,
         reviewMarkdown?.trim(),
       ]);
       const { prompt: displayPrompt } = buildAgentPrompt(displayMessage, [
-        conflictMarkdown,
         reviewMarkdown?.trim(),
       ]);
 
@@ -402,7 +398,6 @@ export function useFollowUpSend({
       onSessionCreated,
       message,
       images,
-      conflictMarkdown,
       reviewMarkdown,
       executorProfileId,
       modeOverride,

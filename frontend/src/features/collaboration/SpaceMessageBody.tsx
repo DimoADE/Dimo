@@ -841,7 +841,10 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
                         data-testid="forwarded-from-badge"
                         className="mb-1.5 inline-flex items-center gap-1 border-b border-current/15 pb-1 text-[11px] opacity-80"
                       >
-                        <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <Forward
+                          className="h-3 w-3 shrink-0"
+                          aria-hidden="true"
+                        />
                         <span>
                           {i18n.t('bots:chat.forward.forwardedFrom', {
                             name: forwarded.fromLabel,

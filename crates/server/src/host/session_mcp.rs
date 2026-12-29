@@ -85,7 +85,12 @@ struct SessionMcpReconnectArgs {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionMcpReadResourceArgs {
-    #[serde(default, alias = "conversation_id", alias = "sessionId", alias = "session_id")]
+    #[serde(
+        default,
+        alias = "conversation_id",
+        alias = "sessionId",
+        alias = "session_id"
+    )]
     conversation_id: Option<Uuid>,
     #[serde(alias = "server_name", alias = "server")]
     server_name: String,
@@ -163,12 +168,8 @@ async fn build_status_report(
     let mut servers = Vec::new();
 
     if let Ok(plugins) = domains.plugin_control_plane.catalog().await {
-        let host_collaboration_enabled = domains
-            .deployment
-            .config()
-            .read()
-            .await
-            .multi_agent_enabled;
+        let host_collaboration_enabled =
+            domains.deployment.config().read().await.multi_agent_enabled;
         let binary_runnable = |binary_id: &str| {
             utils::host_bin::locate_runnable_host_family_binary(binary_id).is_some()
         };
@@ -333,7 +334,8 @@ pub(crate) async fn reconnect_server(
 /// Validates that an MCP App resource URI uses the `ui://` scheme.
 pub fn validate_mcp_app_resource_uri(uri: &str) -> Result<String, ApplicationError> {
     let trimmed = uri.trim();
-    if !trimmed.starts_with("ui://") || trimmed.len() <= 5 || trimmed.contains(char::is_whitespace) {
+    if !trimmed.starts_with("ui://") || trimmed.len() <= 5 || trimmed.contains(char::is_whitespace)
+    {
         return Err(ApplicationError::bad_request(format!(
             "Invalid MCP App resource URI `{trimmed}`: must be a valid `ui://` URI"
         )));

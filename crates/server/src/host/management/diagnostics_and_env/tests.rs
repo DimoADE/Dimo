@@ -67,11 +67,7 @@ fn secret_environment_values_are_masked() {
     assert_eq!(secret.masked_value.as_deref(), Some("••••••••"));
 }
 
-fn replacement_mutation(
-    path: &Path,
-    expected: &[u8],
-    replacement: &[u8],
-) -> NativeFileMutation {
+fn replacement_mutation(path: &Path, expected: &[u8], replacement: &[u8]) -> NativeFileMutation {
     NativeFileMutation {
         path: path.to_path_buf(),
         expected: Some(expected.to_vec()),
@@ -405,7 +401,11 @@ fn openclaw_gateway_preflight_item_marks_only_unreachable_local_gateway_repairab
     assert_eq!(local_down.status, "warning");
     assert!(local_down.repairable);
     assert!(local_down.detail.contains("openclaw gateway start"));
-    assert!(local_down.detail.contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL));
+    assert!(
+        local_down
+            .detail
+            .contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL)
+    );
 
     let remote_down = build_openclaw_gateway_preflight_item(OpenClawGatewayProbe {
         endpoint: remote_ep,
@@ -414,7 +414,11 @@ fn openclaw_gateway_preflight_item_marks_only_unreachable_local_gateway_repairab
     });
     assert_eq!(remote_down.status, "warning");
     assert!(!remote_down.repairable);
-    assert!(remote_down.detail.contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL));
+    assert!(
+        remote_down
+            .detail
+            .contains(OPENCLAW_GATEWAY_TROUBLESHOOTING_URL)
+    );
 }
 
 #[tokio::test]

@@ -666,10 +666,8 @@ impl AgentConnectionRunner {
             .await;
         self.emit_session_linked(session_id, acp_session_id.clone())
             .await;
-        let raw_wire_mode = raw_wire_mode_from_acp(
-            response.modes.as_ref(),
-            response.config_options.as_deref(),
-        );
+        let raw_wire_mode =
+            raw_wire_mode_from_acp(response.modes.as_ref(), response.config_options.as_deref());
         let (modes, config_options, vendor_config) =
             session_controls_with_models_and_vendor_fallback(
                 response.modes,
@@ -796,7 +794,14 @@ impl AgentConnectionRunner {
         session_id: AgentSessionId,
         external_session_id: &str,
         companion_capabilities: CompanionCapabilities,
-    ) -> Result<(ResumeSessionResponse, Option<serde_json::Value>, Vec<PathBuf>), acp::Error> {
+    ) -> Result<
+        (
+            ResumeSessionResponse,
+            Option<serde_json::Value>,
+            Vec<PathBuf>,
+        ),
+        acp::Error,
+    > {
         let mut last_contention = None;
         for attempt in 0..=SESSION_CONTENTION_RETRIES {
             if attempt > 0 {

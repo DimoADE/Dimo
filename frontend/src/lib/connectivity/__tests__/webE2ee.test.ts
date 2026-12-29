@@ -421,7 +421,9 @@ describe('webE2ee', () => {
   });
 
   it('retries the signed handshake on /health when the dedicated route is absent', async () => {
-    const host = await createSimulatedV2Host({ hostId: 'host_health_fallback' });
+    const host = await createSimulatedV2Host({
+      hostId: 'host_health_fallback',
+    });
     const requestedUrls: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);

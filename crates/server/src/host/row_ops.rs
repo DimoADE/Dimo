@@ -112,9 +112,10 @@ impl ConversationEventPublisher for HostRowOpPublisher {
         for item in items {
             if last_cid != Some(item.record.conversation_id) {
                 last_cid = Some(item.record.conversation_id);
-                self.events.notify_durable_wake(DurableWakeTarget::Conversation(
-                    item.record.conversation_id,
-                ));
+                self.events
+                    .notify_durable_wake(DurableWakeTarget::Conversation(
+                        item.record.conversation_id,
+                    ));
             }
         }
     }

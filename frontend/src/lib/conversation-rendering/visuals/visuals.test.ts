@@ -44,7 +44,9 @@ describe('visualDirective', () => {
     expect(normalizeVisualDirectiveFile('https://evil.test/x.html')).toBeNull();
     expect(normalizeVisualDirectiveFile('javascript:alert(1).html')).toBeNull();
     expect(normalizeVisualDirectiveFile('script.js')).toBeNull();
-    expect(parseVisualDirectiveLine('::dimo-visual{file="../a.html"}')).toBeNull();
+    expect(
+      parseVisualDirectiveLine('::dimo-visual{file="../a.html"}')
+    ).toBeNull();
   });
 
   it('suppresses incomplete trailing directive lines while streaming', () => {
@@ -73,7 +75,13 @@ describe('visualDirective', () => {
       'After',
     ].join('\n');
     expect(stripVisualDirectiveLines(input)).toBe(
-      ['Before', '```markdown', '::dimo-visual{file="example.html"}', '```', 'After'].join('\n')
+      [
+        'Before',
+        '```markdown',
+        '::dimo-visual{file="example.html"}',
+        '```',
+        'After',
+      ].join('\n')
     );
   });
 });
@@ -92,7 +100,7 @@ describe('visualCsp', () => {
   it('downgrades to fail-closed isolated policy with nonce-only scripts and zero CDNs', () => {
     const csp = buildVisualCsp('isolated', 'abc999');
     expect(csp).toContain("script-src 'nonce-abc999'");
-    expect(csp).not.toContain('unsafe-inline\' \'unsafe-eval');
+    expect(csp).not.toContain("unsafe-inline' 'unsafe-eval");
     expect(csp).not.toContain('cdn.jsdelivr.net');
     expect(csp).toContain('img-src data:');
     expect(csp).toContain("connect-src 'none'");
@@ -143,13 +151,25 @@ describe('VisualHeightGovernor', () => {
 describe('visualImages', () => {
   it('resolves workspace, external, Chinese, home, and file:// images while ignoring remote URLs', () => {
     expect(
-      resolveLocalVisualImagePath('assets/plot.png', '/repo/reports/a.html', '/repo')
+      resolveLocalVisualImagePath(
+        'assets/plot.png',
+        '/repo/reports/a.html',
+        '/repo'
+      )
     ).toBe('/repo/reports/assets/plot.png');
     expect(
-      resolveLocalVisualImagePath('../../outside/图表.png', '/repo/reports/a.html', '/repo')
+      resolveLocalVisualImagePath(
+        '../../outside/图表.png',
+        '/repo/reports/a.html',
+        '/repo'
+      )
     ).toBe('/outside/图表.png');
     expect(
-      resolveLocalVisualImagePath('D:/外部目录/截图.png', '/repo/reports/a.html', '/repo')
+      resolveLocalVisualImagePath(
+        'D:/外部目录/截图.png',
+        '/repo/reports/a.html',
+        '/repo'
+      )
     ).toBe('D:/外部目录/截图.png');
     expect(
       resolveLocalVisualImagePath(
@@ -159,10 +179,18 @@ describe('visualImages', () => {
       )
     ).toBe('D:/外部目录/中文 1.png');
     expect(
-      resolveLocalVisualImagePath('~/Desktop/测试.png', '/repo/reports/a.html', '/repo')
+      resolveLocalVisualImagePath(
+        '~/Desktop/测试.png',
+        '/repo/reports/a.html',
+        '/repo'
+      )
     ).toBe('~/Desktop/测试.png');
     expect(
-      resolveLocalVisualImagePath('https://example.com/a.png', '/repo/a.html', '/repo')
+      resolveLocalVisualImagePath(
+        'https://example.com/a.png',
+        '/repo/a.html',
+        '/repo'
+      )
     ).toBeNull();
   });
 
@@ -185,7 +213,9 @@ describe('visualImages', () => {
     });
     expect(result.hasInlinedLocalImages).toBe(true);
     expect(result.html).toContain('data:image/png;base64,AAAA');
-    expect(result.staticAllowedLinks.has('https://example.com/docs')).toBe(true);
+    expect(result.staticAllowedLinks.has('https://example.com/docs')).toBe(
+      true
+    );
     expect(result.staticAllowedLinks.size).toBe(1);
     expect(extractStaticAnchorUrls(raw).size).toBe(1);
   });
@@ -225,13 +255,21 @@ describe('visualShell', () => {
     ).toBeNull();
     expect(
       parseVisualFrameMessage(
-        { type: 'dimo-visual:open-link', channel: 'right', href: 'javascript:alert(1)' },
+        {
+          type: 'dimo-visual:open-link',
+          channel: 'right',
+          href: 'javascript:alert(1)',
+        },
         'right'
       )
     ).toBeNull();
     expect(
       parseVisualFrameMessage(
-        { type: 'dimo-visual:open-link', channel: 'right', href: 'https://dimo.dev/' },
+        {
+          type: 'dimo-visual:open-link',
+          channel: 'right',
+          href: 'https://dimo.dev/',
+        },
         'right'
       )
     ).toEqual({ type: 'open-link', href: 'https://dimo.dev/' });

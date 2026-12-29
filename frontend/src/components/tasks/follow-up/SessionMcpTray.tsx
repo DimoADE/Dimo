@@ -19,10 +19,10 @@ export interface SessionMcpTrayProps {
 function statusDotClass(status: string): string {
   switch (status) {
     case 'connected':
-      return 'bg-emerald-500';
+      return 'bg-success';
     case 'needs_auth':
     case 'stopped':
-      return 'bg-amber-500';
+      return 'bg-warning';
     case 'failed':
       return 'bg-destructive';
     default:
@@ -192,7 +192,10 @@ export function SessionMcpTray({
             const isExpanded = expandedServer === server.name;
             const hasTools = server.tools.length > 0;
             return (
-              <div key={`${server.source}:${server.name}`} className="px-3 py-2">
+              <div
+                key={`${server.source}:${server.name}`}
+                className="px-3 py-2"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"

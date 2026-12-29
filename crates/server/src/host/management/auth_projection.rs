@@ -85,14 +85,12 @@ pub(super) async fn project_auth_mode_view_at(
     let policy = built_in_auth_mode_policy(&agent_id)
         .ok_or_else(|| ApplicationError::bad_request("此 Agent 没有独立鉴权模式"))?;
     let snapshot = read_native_auth_snapshot(home, env, &agent_id).await;
-    let cli_mode = if !bound
-        && agent_id.as_str() == "antigravity"
-        && !env.contains_key("AGY_AUTH_METHOD")
-    {
-        agents::antigravity_native_auth_mode(Some(home), env)
-    } else {
-        None
-    };
+    let cli_mode =
+        if !bound && agent_id.as_str() == "antigravity" && !env.contains_key("AGY_AUTH_METHOD") {
+            agents::antigravity_native_auth_mode(Some(home), env)
+        } else {
+            None
+        };
     let mode = match cli_mode {
         Some(mode) => mode.to_owned(),
         None => resolve_built_in_auth_mode(
@@ -111,8 +109,8 @@ pub(super) async fn project_auth_mode_view_at(
     } else {
         auth_mode_credential_env(&agent_id, &mode).unwrap_or(policy.credential_env)
     };
-    let pi_account_present = agent_id.as_str() == "pi"
-        && agents::official_account_present(home, &agent_id, env).await;
+    let pi_account_present =
+        agent_id.as_str() == "pi" && agents::official_account_present(home, &agent_id, env).await;
     let credential_present = cli_mode.is_some()
         || pi_account_present
         || credential_present_for_mode(

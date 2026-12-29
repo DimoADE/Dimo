@@ -12,9 +12,10 @@ export function normalizeLocalFilePathInput(filePath: string): string {
 
   if (/^file:\/\//i.test(trimmed)) {
     const withoutQueryOrHash = trimmed.replace(/[?#].*$/, '');
-    const uncFileUrlMatch = /^file:\/\/(?!\/|localhost(?:\/|$))([^/?#]+)(\/.*)?$/i.exec(
-      withoutQueryOrHash
-    );
+    const uncFileUrlMatch =
+      /^file:\/\/(?!\/|localhost(?:\/|$))([^/?#]+)(\/.*)?$/i.exec(
+        withoutQueryOrHash
+      );
     if (uncFileUrlMatch) {
       const host = safeDecodeURIComponent(uncFileUrlMatch[1] ?? '');
       const rest = safeDecodeURIComponent(uncFileUrlMatch[2] ?? '').replace(

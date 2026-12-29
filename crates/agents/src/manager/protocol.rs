@@ -16,8 +16,8 @@ pub(in crate::manager) use content::*;
 pub(in crate::manager) use edit_diff::EditDiffTracker;
 pub(in crate::manager) use errors::*;
 pub(in crate::manager) use mapping::*;
-pub(in crate::manager) use vendor::*;
 pub use vendor::normalize_agent_controls_snapshot;
+pub(in crate::manager) use vendor::*;
 
 /// Grok applies model changes through the non-standard `session/set_model`
 /// method (`{sessionId, modelId}`) — its `session/set_config_option` handler
@@ -81,23 +81,23 @@ pub(crate) fn controls_snapshot_from_acp_handshake(
     initialized: &serde_json::Value,
     session_new: serde_json::Value,
 ) -> Option<AgentSessionControlsSnapshot> {
-    let capabilities = serde_json::from_value::<acp::schema::v1::InitializeResponse>(
-        initialized.clone(),
-    )
-    .ok()
-    .map(|init_response| {
-        let raw_capabilities = initialized
-            .get("agentCapabilities")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        let client_capabilities = crate::host_capabilities::build_client_capabilities(agent_id);
-        AcpCapabilityNormalizer::normalize(
-            init_response.protocol_version,
-            &init_response.agent_capabilities,
-            &raw_capabilities,
-            &client_capabilities,
-        )
-    });
+    let capabilities =
+        serde_json::from_value::<acp::schema::v1::InitializeResponse>(initialized.clone())
+            .ok()
+            .map(|init_response| {
+                let raw_capabilities = initialized
+                    .get("agentCapabilities")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let client_capabilities =
+                    crate::host_capabilities::build_client_capabilities(agent_id);
+                AcpCapabilityNormalizer::normalize(
+                    init_response.protocol_version,
+                    &init_response.agent_capabilities,
+                    &raw_capabilities,
+                    &client_capabilities,
+                )
+            });
 
     let (response, raw_models) =
         deserialize_raw_session_response::<NewSessionResponse>(session_new).ok()?;
@@ -377,10 +377,7 @@ impl AcpClientBridge {
     }
 
     pub(in crate::manager) async fn note_activity(&self) {
-        *self
-            .last_activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 
     pub(in crate::manager) async fn handle_agent_notification(

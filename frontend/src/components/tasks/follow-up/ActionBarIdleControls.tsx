@@ -24,7 +24,6 @@ type ActionBarIdleControlsProps = {
   isSendingFollowUp: boolean;
   canSendFollowUp: boolean;
   hasComments: boolean;
-  hasConflictResolutionInstructions: boolean;
   sendShortcut?: SendMessageShortcut | null;
   onSendFollowUp: () => void;
   onClearComments: () => void;
@@ -36,16 +35,13 @@ export function ActionBarIdleControls({
   isSendingFollowUp,
   canSendFollowUp,
   hasComments,
-  hasConflictResolutionInstructions,
   sendShortcut = null,
   onSendFollowUp,
   onClearComments,
 }: ActionBarIdleControlsProps) {
   const { t } = useTranslation('tasks');
   const clearReviewLabel = t('composer.clearReview', '清除审查');
-  const sendLabel = hasConflictResolutionInstructions
-    ? t('composer.resolveConflict', '解决冲突')
-    : t('composer.send', '发送');
+  const sendLabel = t('composer.send', '发送');
 
   return (
     <div className="flex items-center gap-1">

@@ -863,8 +863,8 @@ async fn append_batch_isolates_savepoint_item_failure_and_commits_siblings() {
             text: "batch hello".into(),
         }],
         workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     };
     // Reordering a nonexistent ConversationInput fails inside `ConversationStateApplier`
     // AFTER `insert_conversation_event`, exercising full SAVEPOINT rollback of item 1.

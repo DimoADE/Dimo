@@ -327,7 +327,10 @@ mod tests {
             Some("ed25519-host-pub-b64url")
         );
         let issued_json = serde_json::to_value(&issued).expect("serialize issued");
-        assert_eq!(issued_json["host_identity_pubkey"], "ed25519-host-pub-b64url");
+        assert_eq!(
+            issued_json["host_identity_pubkey"],
+            "ed25519-host-pub-b64url"
+        );
 
         // Without pubkey, field is omitted on serialization and defaults to None on deserialize.
         let payload_without_key = PairingInvitationPayload::from_challenge(
@@ -336,7 +339,11 @@ mod tests {
             &challenge,
             [],
         );
-        assert!(!payload_without_key.encode().contains("host_identity_pubkey"));
+        assert!(
+            !payload_without_key
+                .encode()
+                .contains("host_identity_pubkey")
+        );
         let issued_without_key =
             IssuedPairingInvitation::from_payload(challenge, payload_without_key);
         assert_eq!(issued_without_key.host_identity_pubkey, None);
@@ -344,4 +351,3 @@ mod tests {
         assert!(without_json.get("host_identity_pubkey").is_none());
     }
 }
-

@@ -434,8 +434,9 @@ async fn exclude_internal_projects(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::*;
 
     async fn setup_test_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -520,8 +521,20 @@ mod tests {
         assert_eq!(Project::count(&pool).await.expect("count"), 1);
 
         assert!(Project::is_ui_visible(&pool, normal.id).await.unwrap());
-        assert!(!Project::is_ui_visible(&pool, orphan_bot_home.id).await.unwrap());
-        assert!(!Project::is_ui_visible(&pool, linked_bot_project.id).await.unwrap());
-        assert!(!Project::is_ui_visible(&pool, atomic_hidden.id).await.unwrap());
+        assert!(
+            !Project::is_ui_visible(&pool, orphan_bot_home.id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !Project::is_ui_visible(&pool, linked_bot_project.id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !Project::is_ui_visible(&pool, atomic_hidden.id)
+                .await
+                .unwrap()
+        );
     }
 }

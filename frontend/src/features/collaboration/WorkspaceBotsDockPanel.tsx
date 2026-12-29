@@ -133,7 +133,8 @@ export default function WorkspaceBotsDockPanel() {
   const updateBotMutation = useUpdateBotMutation();
   const { mutate: updateBotMutate } = updateBotMutation;
   const deleteBotMutation = useDeleteBotMutation();
-  const { mutateAsync: startNewBotSessionAsync } = useNewBotChatSessionMutation();
+  const { mutateAsync: startNewBotSessionAsync } =
+    useNewBotChatSessionMutation();
   const { mutateAsync: switchBotSessionAsync } =
     useSwitchBotChatSessionMutation();
   const { mutateAsync: deleteBotSessionAsync } =
@@ -206,13 +207,19 @@ export default function WorkspaceBotsDockPanel() {
       (storedSupervisorId
         ? (bots.find((bot) => bot.id === storedSupervisorId) ?? null)
         : null) ??
-      (bots.find((bot) => bot.isSupervisor === true) ?? null),
+      bots.find((bot) => bot.isSupervisor === true) ??
+      null,
     [bots, storedSupervisorId]
   );
 
   // Clear stale supervisor ID if the bot was removed externally
   useEffect(() => {
-    if (!loadingBots && storedSupervisorId && !supervisorBot && bots.length > 0) {
+    if (
+      !loadingBots &&
+      storedSupervisorId &&
+      !supervisorBot &&
+      bots.length > 0
+    ) {
       setSupervisorBotId(null);
     }
   }, [bots.length, loadingBots, storedSupervisorId, supervisorBot]);
@@ -467,7 +474,10 @@ export default function WorkspaceBotsDockPanel() {
   );
 
   const handleSelectGroupPrimary = useCallback(
-    (group: GroupSpaceV2Record, primarySession: BotChatSessionSummary | null) => {
+    (
+      group: GroupSpaceV2Record,
+      primarySession: BotChatSessionSummary | null
+    ) => {
       if (primarySession && !primarySession.isActive) {
         void switchGroupSessionAsync({
           groupId: group.id,
@@ -562,9 +572,12 @@ export default function WorkspaceBotsDockPanel() {
     [botApi]
   );
 
-  const handleCopyGroupThreadId = useCallback(async (group: GroupSpaceV2Record) => {
-    await copyText(group.id);
-  }, []);
+  const handleCopyGroupThreadId = useCallback(
+    async (group: GroupSpaceV2Record) => {
+      await copyText(group.id);
+    },
+    []
+  );
 
   const beginRenameBot = useCallback(
     (bot: BotRecord) => {
@@ -599,7 +612,8 @@ export default function WorkspaceBotsDockPanel() {
       const existing = botById.get(inlineRename.id);
       if (
         existing &&
-        (trimmed !== existing.name || serializedAvatar !== (existing.avatarJson ?? ''))
+        (trimmed !== existing.name ||
+          serializedAvatar !== (existing.avatarJson ?? ''))
       ) {
         try {
           await updateBotMutation.mutateAsync({
@@ -769,9 +783,7 @@ export default function WorkspaceBotsDockPanel() {
           bot,
           isSupervisor: bot.id === supervisorBot?.id,
           subtitle:
-            bot.lastMessagePreview?.trim() ||
-            agentLabel ||
-            `@${bot.slug}`,
+            bot.lastMessagePreview?.trim() || agentLabel || `@${bot.slug}`,
         });
       }
     }
@@ -1058,10 +1070,7 @@ export default function WorkspaceBotsDockPanel() {
     }
   };
 
-  const openEntryContextMenu = (
-    event: MouseEvent,
-    entry: DockListEntry
-  ) => {
+  const openEntryContextMenu = (event: MouseEvent, entry: DockListEntry) => {
     event.preventDefault();
     event.stopPropagation();
     const isPinned = chrome.pinned.includes(entry.key);
@@ -1071,7 +1080,9 @@ export default function WorkspaceBotsDockPanel() {
     const items: ProductContextMenuItem[] = [
       {
         id: 'pin',
-        label: isPinned ? CONTACT_ROW_MENU_COPY.unpin : CONTACT_ROW_MENU_COPY.pin,
+        label: isPinned
+          ? CONTACT_ROW_MENU_COPY.unpin
+          : CONTACT_ROW_MENU_COPY.pin,
         icon: isPinned ? PinOff : Pin,
         onSelect: () =>
           updateChrome((prev) => togglePinnedThread(prev, entry.key)),
@@ -1144,7 +1155,9 @@ export default function WorkspaceBotsDockPanel() {
         { type: 'separator', id: 'sep-pulse' },
         {
           id: 'create-pulse-trigger',
-          label: CONTACT_ROW_MENU_COPY.createPulseTrigger ?? t('sidebar.createEventTask'),
+          label:
+            CONTACT_ROW_MENU_COPY.createPulseTrigger ??
+            t('sidebar.createEventTask'),
           icon: Zap,
           onSelect: () =>
             openBot(entry.bot, {
@@ -1154,7 +1167,9 @@ export default function WorkspaceBotsDockPanel() {
         },
         {
           id: 'schedule-pulse',
-          label: CONTACT_ROW_MENU_COPY.schedulePulse ?? t('sidebar.createScheduleTask'),
+          label:
+            CONTACT_ROW_MENU_COPY.schedulePulse ??
+            t('sidebar.createScheduleTask'),
           icon: CalendarClock,
           onSelect: () =>
             openBot(entry.bot, {
@@ -1259,7 +1274,9 @@ export default function WorkspaceBotsDockPanel() {
         { type: 'separator', id: 'sep-pulse' },
         {
           id: 'create-pulse-trigger',
-          label: CONTACT_ROW_MENU_COPY.createPulseTrigger ?? t('sidebar.createEventTask'),
+          label:
+            CONTACT_ROW_MENU_COPY.createPulseTrigger ??
+            t('sidebar.createEventTask'),
           icon: Zap,
           onSelect: () =>
             openBot(bot, {
@@ -1269,7 +1286,9 @@ export default function WorkspaceBotsDockPanel() {
         },
         {
           id: 'schedule-pulse',
-          label: CONTACT_ROW_MENU_COPY.schedulePulse ?? t('sidebar.createScheduleTask'),
+          label:
+            CONTACT_ROW_MENU_COPY.schedulePulse ??
+            t('sidebar.createScheduleTask'),
           icon: CalendarClock,
           onSelect: () =>
             openBot(bot, {
@@ -1280,7 +1299,9 @@ export default function WorkspaceBotsDockPanel() {
         { type: 'separator', id: 'sep-step-down' },
         {
           id: 'step-down-supervisor',
-          label: CONTACT_ROW_MENU_COPY.stepDownSupervisor ?? t('sidebar.stepDownSupervisor'),
+          label:
+            CONTACT_ROW_MENU_COPY.stepDownSupervisor ??
+            t('sidebar.stepDownSupervisor'),
           icon: UserMinus,
           onSelect: () => assignSupervisorBot(null),
         },
@@ -1331,7 +1352,6 @@ export default function WorkspaceBotsDockPanel() {
       ],
     });
   };
-
 
   return (
     <WorkspaceBotsDockView

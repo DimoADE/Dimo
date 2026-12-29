@@ -565,14 +565,9 @@ impl AgentConnectionRunner {
         cmd_rx: &mut mpsc::Receiver<AgentConnectionCommand>,
         timeouts: NativePromptTimeouts,
     ) -> bool {
-        let (
-            requested_model,
-            requested_effort,
-            requested_service_tier,
-            requested_permission_mode,
-        ) = self
-            .resolve_native_turn_controls(&*driver, session_id, mode_override, config_overrides)
-            .await;
+        let (requested_model, requested_effort, requested_service_tier, requested_permission_mode) =
+            self.resolve_native_turn_controls(&*driver, session_id, mode_override, config_overrides)
+                .await;
 
         let is_compact = blocks.len() == 1
             && matches!(
@@ -1233,8 +1228,7 @@ mod tests {
         let (event_tx, mut event_rx) = manager_event_channel();
         let runner = test_native_runner(event_tx);
         let (_engine_tx, engine_rx) = mpsc::unbounded_channel::<EngineEvent>();
-        let driver: Arc<dyn NativeEngineDriver> =
-            Arc::new(FaultNativeDriver::new(engine_rx, true));
+        let driver: Arc<dyn NativeEngineDriver> = Arc::new(FaultNativeDriver::new(engine_rx, true));
         let handle = EngineHandle::for_engine(
             runner.snapshot.connection_id.0,
             driver.engine_id(),
@@ -1274,9 +1268,7 @@ mod tests {
                 false,
                 session_id,
                 prompt_id,
-                vec![AgentContentBlock::Text {
-                    text: "run".into(),
-                }],
+                vec![AgentContentBlock::Text { text: "run".into() }],
                 None,
                 &[],
                 &mut char_acc,

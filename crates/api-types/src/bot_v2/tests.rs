@@ -27,10 +27,9 @@ fn create_bot_request_defaults_skip_bootstrap_greeting_and_supports_opt_out() {
         serde_json::from_str(r#"{"name": "Greeting Bot"}"#).expect("deserialize default");
     assert!(!default_req.skip_bootstrap_greeting);
 
-    let opt_out: CreateBotRequest = serde_json::from_str(
-        r#"{"name": "Quiet Bot", "skipBootstrapGreeting": true}"#,
-    )
-    .expect("deserialize opt-out");
+    let opt_out: CreateBotRequest =
+        serde_json::from_str(r#"{"name": "Quiet Bot", "skipBootstrapGreeting": true}"#)
+            .expect("deserialize opt-out");
     assert!(opt_out.skip_bootstrap_greeting);
 }
 

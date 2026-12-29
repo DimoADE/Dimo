@@ -79,9 +79,7 @@ pub(super) async fn mcp_jsonrpc(
             } else {
                 orchestration_tool_schemas()
             };
-            if allow_browser
-                && let Some(browser) = state.browser_tools.service().await
-            {
+            if allow_browser && let Some(browser) = state.browser_tools.service().await {
                 tools.extend(browser_tool_schemas_for_service(&browser));
             }
             return jsonrpc_ok(
@@ -410,8 +408,7 @@ pub(crate) async fn remote_mcp_jsonrpc_with_auth(
         && let Err(err) = verified.check_tool_access(tool_name, &arguments)
     {
         let err_payload = err.to_json_error();
-        let text =
-            serde_json::to_string_pretty(&err_payload).unwrap_or_else(|_| err.to_string());
+        let text = serde_json::to_string_pretty(&err_payload).unwrap_or_else(|_| err.to_string());
         return jsonrpc_ok(
             id,
             json!({

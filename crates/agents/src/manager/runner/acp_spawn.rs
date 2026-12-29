@@ -954,10 +954,7 @@ mod tests {
             .expect("native launch env");
 
         assert_eq!(*seen_conversation_id.lock().unwrap(), Some(conversation_id));
-        assert_eq!(
-            env.get(DIMO_CLI_BIN_ENV).map(PathBuf::from),
-            Some(dimo_bin)
-        );
+        assert_eq!(env.get(DIMO_CLI_BIN_ENV).map(PathBuf::from), Some(dimo_bin));
         assert_eq!(
             env.get("DIMO_SESSION_TOKEN").map(String::as_str),
             Some("dimo_cst_native")

@@ -1379,16 +1379,16 @@ async fn cross_directory_sandbox_blocked_preserves_tool_meta_without_spurious_no
         .expect("project timeline");
 
     let blocked_meta = timeline.rows.iter().find_map(|row| match &row.row {
-        ConversationTimelineRow::MessageTurn { turn, .. } => turn.blocks.iter().find_map(|b| {
-            match b {
+        ConversationTimelineRow::MessageTurn { turn, .. } => {
+            turn.blocks.iter().find_map(|b| match b {
                 ContentBlock::ToolUse {
                     tool_use_id: Some(id),
                     meta: Some(meta),
                     ..
                 } if id == "tool-sandbox-1" => meta.get("crossDirectorySandboxBlocked").cloned(),
                 _ => None,
-            }
-        }),
+            })
+        }
         _ => None,
     });
     let blocked_meta = blocked_meta.expect("crossDirectorySandboxBlocked must be on ToolUse meta");
@@ -1397,12 +1397,12 @@ async fn cross_directory_sandbox_blocked_preserves_tool_meta_without_spurious_no
     assert_eq!(blocked_meta["toolName"], "commandExecution");
     assert_eq!(blocked_meta["toolCallId"], "tool-sandbox-1");
 
-    let has_spurious_notice = timeline.rows.iter().any(|row| {
-        matches!(row.row, ConversationTimelineRow::SessionNotice { .. })
-    });
+    let has_spurious_notice = timeline
+        .rows
+        .iter()
+        .any(|row| matches!(row.row, ConversationTimelineRow::SessionNotice { .. }));
     assert!(
         !has_spurious_notice,
         "CrossDirectorySandboxBlocked raw diagnostic must not produce an unrecognized SessionNotice row"
     );
 }
-

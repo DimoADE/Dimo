@@ -401,7 +401,10 @@ export function buildVisualDocumentPayload(
     }
     if (/<head\b[^>]*>/i.test(doc)) {
       return {
-        html: doc.replace(/<head\b[^>]*>/i, (openHead) => `${openHead}\n${preamble}`),
+        html: doc.replace(
+          /<head\b[^>]*>/i,
+          (openHead) => `${openHead}\n${preamble}`
+        ),
         csp,
       };
     }
@@ -437,7 +440,9 @@ export function buildVisualDocumentPayload(
   };
 }
 
-export function buildVisualDocument(options: BuildVisualDocumentOptions): string {
+export function buildVisualDocument(
+  options: BuildVisualDocumentOptions
+): string {
   return buildVisualDocumentPayload(options).html;
 }
 
@@ -473,7 +478,8 @@ export function parseVisualFrameMessage(
       if (typeof record.src !== 'string') return null;
       const safe = isSafePreviewImageUrl(record.src);
       if (!safe) return null;
-      const alt = typeof record.alt === 'string' ? record.alt.slice(0, 200) : '';
+      const alt =
+        typeof record.alt === 'string' ? record.alt.slice(0, 200) : '';
       return { type: 'open-image', src: safe, alt };
     }
     case 'dimo-visual:pong': {

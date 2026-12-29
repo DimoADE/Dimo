@@ -469,13 +469,12 @@ impl RemoteDesktopRegistry {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToOwned::to_owned);
-        let security_floor = if expected_host_pubkey.is_some()
-            || is_relay_base_url(&active_base_url)
-        {
-            SecurityFloor::E2eeRequired
-        } else {
-            options.security_floor
-        };
+        let security_floor =
+            if expected_host_pubkey.is_some() || is_relay_base_url(&active_base_url) {
+                SecurityFloor::E2eeRequired
+            } else {
+                options.security_floor
+            };
         let active_route_kind = options
             .active_route_kind
             .filter(|v| !v.trim().is_empty())
@@ -616,8 +615,15 @@ impl RemoteDesktopRegistry {
         path: &str,
         body_json: Option<&Value>,
     ) -> Result<(reqwest::StatusCode, Vec<u8>), DesktopError> {
-        let (status, bytes, _) =
-            send_authed_request_with_client(&self.client, profile, method, path, body_json, &self.events).await?;
+        let (status, bytes, _) = send_authed_request_with_client(
+            &self.client,
+            profile,
+            method,
+            path,
+            body_json,
+            &self.events,
+        )
+        .await?;
         Ok((status, bytes))
     }
 
@@ -722,7 +728,12 @@ impl RemoteDesktopRegistry {
         };
         profile
             .mux
-            .register_and_attach(entry, self.client.clone(), profile.clone(), self.events.clone())
+            .register_and_attach(
+                entry,
+                self.client.clone(),
+                profile.clone(),
+                self.events.clone(),
+            )
             .await;
         let error = match tokio::time::timeout(Duration::from_secs(15), acknowledged).await {
             Ok(Ok(Ok(()))) => return Ok(subscription_id),
@@ -760,7 +771,12 @@ impl RemoteDesktopRegistry {
         };
         profile
             .mux
-            .register_and_attach(entry, self.client.clone(), profile.clone(), self.events.clone())
+            .register_and_attach(
+                entry,
+                self.client.clone(),
+                profile.clone(),
+                self.events.clone(),
+            )
             .await;
         Ok(subscription_id)
     }
@@ -768,21 +784,35 @@ impl RemoteDesktopRegistry {
 
 fn remote_json_method(path: &str, method: Option<&str>) -> Result<reqwest::Method, DesktopError> {
     let valid_id = |id: &str| {
-        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     };
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let parts: Vec<_> = route.split('/').collect();
     match (method.unwrap_or("GET"), parts.as_slice()) {
         ("GET", ["", "api", "v1", "secrets", "pending"])
             if query.is_empty() || query.strip_prefix("conversation_id=").is_some_and(valid_id) =>
-            Ok(reqwest::Method::GET),
-        ("GET", ["", "api", "v1", "mcp-oauth", "grants"]) if query.is_empty() =>
-            Ok(reqwest::Method::GET),
+        {
+            Ok(reqwest::Method::GET)
+        }
+        ("GET", ["", "api", "v1", "mcp-oauth", "grants"]) if query.is_empty() => {
+            Ok(reqwest::Method::GET)
+        }
         ("POST", ["", "api", "v1", "secrets", id, "submit" | "decline"])
-            if query.is_empty() && valid_id(id) => Ok(reqwest::Method::POST),
+            if query.is_empty() && valid_id(id) =>
+        {
+            Ok(reqwest::Method::POST)
+        }
         ("DELETE", ["", "api", "v1", "mcp-oauth", "grants", id])
-            if query.is_empty() && valid_id(id) => Ok(reqwest::Method::DELETE),
-        _ => Err(DesktopError::BadRequest("unsupported remote JSON request".to_string())),
+            if query.is_empty() && valid_id(id) =>
+        {
+            Ok(reqwest::Method::DELETE)
+        }
+        _ => Err(DesktopError::BadRequest(
+            "unsupported remote JSON request".to_string(),
+        )),
     }
 }
 
@@ -818,11 +848,19 @@ async fn send_authed_request_with_client(
             .request(method.clone(), &url)
             .header("x-dimo-protocol-version", remote_protocol::PROTOCOL_VERSION);
 
-        if matches!(path.strip_prefix("/api/v1/call/"),
-            Some("agent_new_session" | "agent_connect" | "conversation_create"
-                | "conversation_start_turn" | "create_session" | "create_project_session"
-                | "create_workspace" | "apply_host_upgrade"))
-        {
+        if matches!(
+            path.strip_prefix("/api/v1/call/"),
+            Some(
+                "agent_new_session"
+                    | "agent_connect"
+                    | "conversation_create"
+                    | "conversation_start_turn"
+                    | "create_session"
+                    | "create_project_session"
+                    | "create_workspace"
+                    | "apply_host_upgrade"
+            )
+        ) {
             req = req.timeout(Duration::from_secs(240));
         }
         if let Some(ref session) = session {
@@ -852,7 +890,8 @@ async fn send_authed_request_with_client(
             Err(error) => {
                 // A write may already have reached the Host. Only retry before
                 // connection establishment, or for a read-only request.
-                if !switched && (error.is_connect() || method == reqwest::Method::GET)
+                if !switched
+                    && (error.is_connect() || method == reqwest::Method::GET)
                     && switch_http_route(client, profile, events, &base_url).await
                 {
                     switched = true;
@@ -862,10 +901,7 @@ async fn send_authed_request_with_client(
             }
         };
         let status = response.status();
-        if status == reqwest::StatusCode::PRECONDITION_FAILED
-            && !rekeyed
-            && session.is_some()
-        {
+        if status == reqwest::StatusCode::PRECONDITION_FAILED && !rekeyed && session.is_some() {
             rekeyed = true;
             let mut state = profile.state.write().await;
             if state.active_base_url == base_url {
@@ -895,9 +931,8 @@ mod ws_mux;
 mod tests;
 
 #[allow(unused_imports)]
-use ws_mux::*;
-
-#[allow(unused_imports)]
 pub use ws_mux::RemoteDesktopProfileInput;
 #[allow(unused_imports)]
 pub(crate) use ws_mux::validate_base_url;
+#[allow(unused_imports)]
+use ws_mux::*;

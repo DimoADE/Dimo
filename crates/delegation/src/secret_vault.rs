@@ -16,7 +16,10 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::{Ordering, compiler_fence}},
+    sync::{
+        Arc, Mutex,
+        atomic::{Ordering, compiler_fence},
+    },
 };
 
 use chrono::{DateTime, Duration, Utc};
@@ -278,10 +281,7 @@ impl SecretVault {
     }
 
     pub fn with_config(config: SecretVaultConfig) -> Self {
-        let parent = config
-            .temp_root
-            .clone()
-            .unwrap_or_else(std::env::temp_dir);
+        let parent = config.temp_root.clone().unwrap_or_else(std::env::temp_dir);
         let vault_dir = parent.join(format!("dimo-secret-vault-{}", Uuid::new_v4()));
         Self {
             inner: Arc::new(SecretVaultInner {
@@ -436,10 +436,8 @@ impl SecretVault {
                     }
                     SecretDeliveryMode::File => {
                         let expires_at = now + self.inner.config.file_ttl;
-                        let path = write_private_secret_file(
-                            &self.inner.vault_dir,
-                            raw_value.as_bytes(),
-                        )?;
+                        let path =
+                            write_private_secret_file(&self.inner.vault_dir, raw_value.as_bytes())?;
                         delivered_fields.push(DeliveredSecretField::File {
                             field_id: field.id.clone(),
                             file_path: path.to_string_lossy().into_owned(),
@@ -805,7 +803,9 @@ mod tests {
             other => panic!("expected SecretRef delivery, got {other:?}"),
         };
         assert_eq!(
-            vault.resolve_secret_ref(&secret_ref, Some(conv_a)).as_deref(),
+            vault
+                .resolve_secret_ref(&secret_ref, Some(conv_a))
+                .as_deref(),
             Some(pwd)
         );
         assert_eq!(

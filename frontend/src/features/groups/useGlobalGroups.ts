@@ -376,9 +376,12 @@ export function useGroupInteractiveCards(groupId: string | null) {
     enabled: Boolean(groupId),
     queryFn: async () => {
       try {
-        const result = (await transport.call('group_v2.interactive_cards_list', {
-          groupId,
-        })) as GroupInteractiveCardsSnapshot | null | undefined;
+        const result = (await transport.call(
+          'group_v2.interactive_cards_list',
+          {
+            groupId,
+          }
+        )) as GroupInteractiveCardsSnapshot | null | undefined;
         return {
           groupId: result?.groupId ?? groupId ?? '',
           offers: Array.isArray(result?.offers) ? result.offers : [],

@@ -102,9 +102,7 @@ export function BrowserDownloadBar({ tabId }: { tabId: string | null }) {
           const path = item.path;
           const openDownloadedFile = () => {
             if (!path) return;
-            void getDesktopShell()
-              .shell.openExternal(path)
-              .catch(reportError);
+            void getDesktopShell().shell.openExternal(path).catch(reportError);
           };
           const actionClass =
             'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';

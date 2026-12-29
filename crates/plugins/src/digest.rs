@@ -388,7 +388,11 @@ mod tests {
         fs::create_dir_all(source.join(".git")).unwrap();
 
         fs::write(source.join(".dimo-plugin").join("plugin.json"), "{}\n").unwrap();
-        fs::write(source.join("dist").join("worker.mjs"), "export const ok = true;\n").unwrap();
+        fs::write(
+            source.join("dist").join("worker.mjs"),
+            "export const ok = true;\n",
+        )
+        .unwrap();
         fs::write(
             source
                 .join("native")
@@ -401,7 +405,10 @@ mod tests {
         fs::write(source.join(".git").join("HEAD"), "ref: refs/heads/master\n").unwrap();
         create_dir_link(
             &external_pkg,
-            &source.join("node_modules").join("@astryxdesign").join("core"),
+            &source
+                .join("node_modules")
+                .join("@astryxdesign")
+                .join("core"),
         );
 
         let snapshot = temp.path().join("snapshot");
@@ -433,7 +440,8 @@ mod tests {
         let err = copy_snapshot_directory(&source, &snapshot)
             .expect_err("non-ignored directory link must still be rejected");
         assert!(
-            err.to_string().contains("snapshot import refuses non-file entry"),
+            err.to_string()
+                .contains("snapshot import refuses non-file entry"),
             "unexpected error: {err}"
         );
     }

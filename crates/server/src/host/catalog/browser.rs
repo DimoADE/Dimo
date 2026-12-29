@@ -50,16 +50,15 @@ pub fn load_or_migrate_browser_settings(
     if let Ok(raw) = std::fs::read_to_string(&native_path)
         && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
     {
-        let normalized = parse_settings_value(&parsed, BrowserSettings::default()).unwrap_or_else(
-            |err| {
+        let normalized =
+            parse_settings_value(&parsed, BrowserSettings::default()).unwrap_or_else(|err| {
                 tracing::warn!(
                     path = %native_path.display(),
                     %err,
                     "invalid native browser-settings.json; falling back to defaults"
                 );
                 BrowserSettings::default()
-            },
-        );
+            });
         return service.apply_settings(normalized);
     }
 
@@ -116,7 +115,9 @@ pub fn save_browser_settings(
         ApplicationError::internal(format!("failed to serialize browser settings: {error}"))
     })?;
     std::fs::write(&tmp, content).map_err(|error| {
-        ApplicationError::internal(format!("failed to write browser settings temp file: {error}"))
+        ApplicationError::internal(format!(
+            "failed to write browser settings temp file: {error}"
+        ))
     })?;
     if let Err(error) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::copy(&tmp, &path).map_err(|copy_err| {
@@ -150,7 +151,12 @@ pub(crate) async fn dispatch(
         && input
             .get("action")
             .and_then(Value::as_str)
-            .is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "create" | "set" | "delete"));
+            .is_some_and(|a| {
+                matches!(
+                    a.trim().to_ascii_lowercase().as_str(),
+                    "create" | "set" | "delete"
+                )
+            });
     let result = browser_host::dispatch(
         &domains.browser_service,
         BUILTIN_BROWSER_CALLER_ID,
@@ -279,7 +285,9 @@ fn parse_settings_value(
             }
             if key == "defaultTarget"
                 && let (Some(existing), Some(patch_targets)) = (
-                    base_map.get_mut("defaultTarget").and_then(Value::as_object_mut),
+                    base_map
+                        .get_mut("defaultTarget")
+                        .and_then(Value::as_object_mut),
                     value.as_object(),
                 )
             {
@@ -291,8 +299,9 @@ fn parse_settings_value(
             base_map.insert(key.clone(), value.clone());
         }
     }
-    serde_json::from_value(merged)
-        .map_err(|err| ApplicationError::bad_request(format!("invalid browser settings patch: {err}")))
+    serde_json::from_value(merged).map_err(|err| {
+        ApplicationError::bad_request(format!("invalid browser settings patch: {err}"))
+    })
 }
 
 fn normalize_legacy_rules(value: &Value) -> Option<Vec<HostRule>> {
@@ -413,7 +422,10 @@ mod tests {
             "browser_url_mismatch",
             "expected https://example.test/ but got https://other.test/",
         ));
-        assert_eq!(app_err.envelope().code, remote_protocol::ErrorCode::Conflict);
+        assert_eq!(
+            app_err.envelope().code,
+            remote_protocol::ErrorCode::Conflict
+        );
         assert!(app_err.envelope().message.contains("browser_url_mismatch"));
     }
 }

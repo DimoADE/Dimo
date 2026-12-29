@@ -93,7 +93,9 @@ export class WebTransportError extends Error {
   }
 }
 
-export type WireRemoteEvent = Omit<RemoteEvent, 'sequence'> & { sequence: number };
+export type WireRemoteEvent = Omit<RemoteEvent, 'sequence'> & {
+  sequence: number;
+};
 
 export type WireServerMessage =
   | { type: 'ready'; subscription_id: string }
@@ -230,7 +232,9 @@ export type ActiveSubscription = {
   queue: AsyncEventQueue;
 };
 
-export const globalReconnectListeners = new Set<(transport: WebTransport) => void>();
+export const globalReconnectListeners = new Set<
+  (transport: WebTransport) => void
+>();
 
 /**
  * Subscribe to WebSocket reconnect notifications across any active `WebTransport`
@@ -244,7 +248,6 @@ export function onWebTransportReconnected(
     globalReconnectListeners.delete(listener);
   };
 }
-
 
 export async function parseJsonResponse<T>(
   response: Response,
@@ -323,8 +326,6 @@ export function base64UrlEncode(value: string): string {
     .replace(/=+$/g, '');
 }
 
-
-
 export function isNonRetryableWsSetupError(err: unknown): boolean {
   if (!(err instanceof WebTransportError)) {
     return false;
@@ -343,7 +344,9 @@ export function isNonRetryableWsSetupError(err: unknown): boolean {
 }
 
 export interface AcquireWsAuthContext {
-  issueWsTicketFn?: (params?: { e2eeSessionId?: string }) => Promise<{ ticket?: unknown }>;
+  issueWsTicketFn?: (params?: {
+    e2eeSessionId?: string;
+  }) => Promise<{ ticket?: unknown }>;
   wsTicketUnsupported: boolean;
   setWsTicketUnsupported: (value: boolean) => void;
   token: string;
@@ -498,12 +501,14 @@ function createHostEventChannelEntry(
   let currentIterator: AsyncIterator<RemoteEvent> | undefined;
 
   const createIterator = (subscriptionId = randomUUID()) =>
-    ctx.subscribe({
-      subscription_id: subscriptionId,
-      resource: 'host_event',
-      channel,
-      after_sequence: 0n,
-    } as SubscriptionRequest)[Symbol.asyncIterator]();
+    ctx
+      .subscribe({
+        subscription_id: subscriptionId,
+        resource: 'host_event',
+        channel,
+        after_sequence: 0n,
+      } as SubscriptionRequest)
+      [Symbol.asyncIterator]();
 
   const initialSubscriptionId = randomUUID();
   const shouldAwaitReady = ctx.isSocketOpen();
@@ -682,3 +687,17 @@ export async function listenHostEventWithContext<T>(
   };
 }
 
+export function detachSocketHandlers(socket: WebSocket): void {
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onclose = null;
+  socket.onerror = null;
+}
+
+export function closeSocketQuietly(socket: WebSocket): void {
+  try {
+    socket.close();
+  } catch {
+    // Ignore secondary close errors on a stale or broken socket.
+  }
+}

@@ -34,10 +34,7 @@ export function conversationSummaryLabel(
 
 let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
 
-function measureTextWidthWithCanvas(
-  text: string,
-  font: string
-): number | null {
+function measureTextWidthWithCanvas(text: string, font: string): number | null {
   if (cachedMeasureCtx === undefined) {
     try {
       const canvas = document.createElement('canvas');

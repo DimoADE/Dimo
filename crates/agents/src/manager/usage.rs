@@ -13,8 +13,7 @@ impl SessionControlState {
             return;
         }
         if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-            self.model_context_windows
-                .insert(model.to_string(), window);
+            self.model_context_windows.insert(model.to_string(), window);
         }
     }
 
@@ -34,8 +33,8 @@ impl SessionControlState {
         if let Some(model) = usage.model.clone() {
             self.last_model_id = Some(model);
         } else {
-            usage.model = current_grok_model_id(&self.config_options)
-                .or_else(|| self.last_model_id.clone());
+            usage.model =
+                current_grok_model_id(&self.config_options).or_else(|| self.last_model_id.clone());
         }
         if let Some(window) = usage.limit.filter(|limit| *limit > 0) {
             self.remember_context_window(usage.model.as_deref(), window);
@@ -94,11 +93,8 @@ impl AcpClientBridge {
                 .zip(grok_home.as_deref())
                 .and_then(|(m, home)| grok_usage::catalog_context_window(home, m))
         });
-        let window = grok_usage::context_window_for_model(
-            model.as_deref(),
-            grok_home.as_deref(),
-            wire,
-        );
+        let window =
+            grok_usage::context_window_for_model(model.as_deref(), grok_home.as_deref(), wire);
         let Some((used, size)) = grok_usage::live_usage_step(used, window, last) else {
             return;
         };

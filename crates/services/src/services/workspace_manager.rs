@@ -456,7 +456,8 @@ impl WorkspaceManager {
                 Component::RootDir => out.push(Component::RootDir.as_os_str()),
                 Component::CurDir => {}
                 Component::ParentDir => {
-                    let can_pop = matches!(out.components().next_back(), Some(Component::Normal(_)));
+                    let can_pop =
+                        matches!(out.components().next_back(), Some(Component::Normal(_)));
                     if can_pop {
                         out.pop();
                     } else if !out.has_root() {

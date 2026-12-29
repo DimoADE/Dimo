@@ -887,6 +887,8 @@
     "new": "New",
     "newFile": "New File",
     "newFolder": "New Folder",
+    "newFilePlaceholder": "File name, e.g. Button.tsx",
+    "newFolderPlaceholder": "Folder name...",
     "rename": "Rename",
     "invalidName": "Enter a valid name without path separators or reserved characters.",
     "invalidPath": "Enter a valid path without reserved characters or invalid segments.",
@@ -1666,9 +1668,6 @@
     },
     "logs": {
       "logsUnavailableForThisWorkspace": "Logs unavailable for this workspace."
-    },
-    "followUpConflict": {
-      "conflictResolutionInstructions": "Conflict resolution instructions"
     },
     "diff": {
       "binaryDiffIsNotSupported": "Binary diff is not supported",

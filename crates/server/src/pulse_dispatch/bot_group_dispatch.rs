@@ -219,10 +219,7 @@ impl ServerApplicationDomains {
                     };
                     // Enqueue BEFORE submitting so fast-completing turns and queued inputs
                     // (where `submission.turn` is `None`) resolve their IM reply route in FIFO order.
-                    crate::chat_inbound::enqueue_im_conv_reply_route(
-                        &group_conv_id,
-                        route.clone(),
-                    );
+                    crate::chat_inbound::enqueue_im_conv_reply_route(&group_conv_id, route.clone());
                     match self
                         .dispatch_group_v2_seat_turn(
                             &route.owner_id,
@@ -366,18 +363,18 @@ impl ServerApplicationDomains {
             )
             .await
             {
-                    Ok(session) => session,
-                    Err(err) => {
-                        if let Ok(Some(claimed)) = self
-                            .pulse_engine
-                            .claim_next_bot_turn(member_id, Utc::now())
-                            .await
-                        {
-                            let _ = store.fail_bot_turn(&claimed.primary.id).await;
-                        }
-                        return Err(err.to_string());
+                Ok(session) => session,
+                Err(err) => {
+                    if let Ok(Some(claimed)) = self
+                        .pulse_engine
+                        .claim_next_bot_turn(member_id, Utc::now())
+                        .await
+                    {
+                        let _ = store.fail_bot_turn(&claimed.primary.id).await;
                     }
-                };
+                    return Err(err.to_string());
+                }
+            };
 
             if find_active_turn_id(&self.pool, bot_session.conversation_id)
                 .await
@@ -586,7 +583,11 @@ impl ServerApplicationDomains {
             sender_member_id: None,
         };
 
-        let mode_override = Some(self.bots.resolve_group_highest_permission_mode(&agent_id).await);
+        let mode_override = Some(
+            self.bots
+                .resolve_group_highest_permission_mode(&agent_id)
+                .await,
+        );
         let submission = with_bot_session_mcp_scope(
             identity,
             port.submit_input(SubmitConversationInput {

@@ -587,10 +587,11 @@ async fn pi_oauth_and_api_key_entries_coexist_as_authenticated() {
         "openrouter": { "type": "api_key", "key": "sk-or-v1-test" }
     });
     assert!(account_evidence.matches(&mixed_auth));
-    filesystem.files.lock().unwrap().insert(
-        auth_path.clone(),
-        serde_json::to_vec(&mixed_auth).unwrap(),
-    );
+    filesystem
+        .files
+        .lock()
+        .unwrap()
+        .insert(auth_path.clone(), serde_json::to_vec(&mixed_auth).unwrap());
     let snapshot = provider.read(&pi, true).await.unwrap();
     assert_eq!(snapshot.authentication, AgentAuthenticationStatus::Account);
 

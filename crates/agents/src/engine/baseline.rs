@@ -242,7 +242,11 @@ pub fn build_native_controls_snapshot(
             .unwrap_or_default();
         let default_tier = active_model
             .and_then(|m| m.default_service_tier.clone())
-            .filter(|tier| active_choices.iter().any(|c| c.value.as_str() == Some(tier)))
+            .filter(|tier| {
+                active_choices
+                    .iter()
+                    .any(|c| c.value.as_str() == Some(tier))
+            })
             .or_else(|| {
                 active_choices
                     .first()
@@ -473,7 +477,10 @@ mod tests {
             .filter_map(|c| c.value.as_str())
             .collect();
         assert_eq!(top_ids, vec!["high", "max", "ultra"]);
-        let dep = effort.dependency.as_ref().expect("model -> effort dependency");
+        let dep = effort
+            .dependency
+            .as_ref()
+            .expect("model -> effort dependency");
         assert_eq!(dep.parent_key, "model");
         let sol_ids: Vec<&str> = dep.choices_by_parent_value["gpt-5.6-sol"]
             .iter()

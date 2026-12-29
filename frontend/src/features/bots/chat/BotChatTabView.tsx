@@ -54,8 +54,6 @@ import {
   resolveGuidedOfferProvider,
 } from './SafeMcpOfferCard';
 
-
-
 export interface BotChatMessage {
   id: string;
   role: 'user' | 'coordinator';
@@ -103,17 +101,16 @@ export interface NormalizedConnectorOffer {
   createdAtMs: number | null;
 }
 
-export function parseIsoTimeMs(value: string | null | undefined): number | null {
+export function parseIsoTimeMs(
+  value: string | null | undefined
+): number | null {
   if (!value || typeof value !== 'string') return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export const VALID_CONNECTOR_KINDS: ReadonlySet<string> = new Set<ConnectorBindingKind>([
-  'im_channel',
-  'mcp_server',
-  'pulse_source',
-]);
+export const VALID_CONNECTOR_KINDS: ReadonlySet<string> =
+  new Set<ConnectorBindingKind>(['im_channel', 'mcp_server', 'pulse_source']);
 
 export function slugifyBindingId(value: string): string {
   return value
@@ -198,7 +195,6 @@ export function normalizePersistedOffer(
     createdAtMs: parseIsoTimeMs(raw.createdAt),
   };
 }
-
 
 export function BotChatTabView(props: any) {
   const {
@@ -356,151 +352,150 @@ export function BotChatTabView(props: any) {
                   })}
                   className="pointer-events-auto dialog-surface absolute right-3 top-full mt-1.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-lg p-1.5"
                 >
-                    <div className="flex items-center justify-between px-2 py-1">
-                      <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        {t('chat.sessionSwitcher.heading', {
-                          defaultValue: 'Chat sessions',
-                        })}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isSessionActionPending}
-                        onClick={() => void handleQuickNewSession()}
-                        className="text-2xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50"
-                      >
-                        +{' '}
-                        {t('chat.sessionSwitcher.newChat', {
-                          defaultValue: 'New chat',
-                        })}
-                      </button>
-                    </div>
-                    {sessionActionError ? (
-                      <p
-                        role="alert"
-                        className="px-2 py-1 text-2xs text-[var(--status-danger-text)]"
-                      >
-                        {sessionActionError}
-                      </p>
-                    ) : null}
-                    <div
-                      className="bot-chat-session-history-list pt-1"
-                      data-testid="bot-chat-session-history-list"
+                  <div className="flex items-center justify-between px-2 py-1">
+                    <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {t('chat.sessionSwitcher.heading', {
+                        defaultValue: 'Chat sessions',
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isSessionActionPending}
+                      onClick={() => void handleQuickNewSession()}
+                      className="text-2xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50"
                     >
-                      {chatSessionsQuery.isLoading ? (
-                        <p className="px-2 py-2 text-xs text-muted-foreground">
-                          {t('common.loading', { defaultValue: 'Loading…' })}
-                        </p>
-                      ) : chatSessions.length === 0 ? (
-                        <p className="px-2 py-2 text-xs text-muted-foreground">
-                          {t('capsule.detailsNoSession')}
-                        </p>
-                      ) : (
-                        chatSessions.map((session: any) => {
-                          const isCurrent =
-                            session.isActive ||
-                            (Boolean(liveChat.conversationId) &&
-                              session.conversationId ===
-                                liveChat.conversationId);
-                          const sessionLabel =
-                            session.name?.trim() ||
-                            t('capsule.detailsSessionFallbackName');
-                          const sessionAge = formatCompactRelativeTime(
-                            session.updatedAt || session.createdAt,
-                            t
-                          );
-                          const resolvedAgentId =
-                            session.agentId?.trim() ||
-                            bot.defaultAgentId?.trim() ||
-                            null;
-                          const sessionTone = sessionStatusTone(session.status);
-                          const sessionStatusTitle = t(
-                            `sidebar.sessionStatus.${sessionTone}`
-                          );
-                          return (
-                            <div
-                              key={session.conversationId}
-                              className={cn(
-                                'workspace-session-row group/session relative min-w-0',
-                                isCurrent && 'is-selected'
-                              )}
+                      +{' '}
+                      {t('chat.sessionSwitcher.newChat', {
+                        defaultValue: 'New chat',
+                      })}
+                    </button>
+                  </div>
+                  {sessionActionError ? (
+                    <p
+                      role="alert"
+                      className="px-2 py-1 text-2xs text-[var(--status-danger-text)]"
+                    >
+                      {sessionActionError}
+                    </p>
+                  ) : null}
+                  <div
+                    className="bot-chat-session-history-list pt-1"
+                    data-testid="bot-chat-session-history-list"
+                  >
+                    {chatSessionsQuery.isLoading ? (
+                      <p className="px-2 py-2 text-xs text-muted-foreground">
+                        {t('common.loading', { defaultValue: 'Loading…' })}
+                      </p>
+                    ) : chatSessions.length === 0 ? (
+                      <p className="px-2 py-2 text-xs text-muted-foreground">
+                        {t('capsule.detailsNoSession')}
+                      </p>
+                    ) : (
+                      chatSessions.map((session: any) => {
+                        const isCurrent =
+                          session.isActive ||
+                          (Boolean(liveChat.conversationId) &&
+                            session.conversationId === liveChat.conversationId);
+                        const sessionLabel =
+                          session.name?.trim() ||
+                          t('capsule.detailsSessionFallbackName');
+                        const sessionAge = formatCompactRelativeTime(
+                          session.updatedAt || session.createdAt,
+                          t
+                        );
+                        const resolvedAgentId =
+                          session.agentId?.trim() ||
+                          bot.defaultAgentId?.trim() ||
+                          null;
+                        const sessionTone = sessionStatusTone(session.status);
+                        const sessionStatusTitle = t(
+                          `sidebar.sessionStatus.${sessionTone}`
+                        );
+                        return (
+                          <div
+                            key={session.conversationId}
+                            className={cn(
+                              'workspace-session-row group/session relative min-w-0',
+                              isCurrent && 'is-selected'
+                            )}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              data-testid={`bot-chat-session-option-${session.conversationId}`}
+                              aria-current={isCurrent ? 'true' : undefined}
+                              disabled={isSessionActionPending || isCurrent}
+                              onClick={() =>
+                                void handleQuickSwitchSession(
+                                  session.conversationId
+                                )
+                              }
+                              className="workspace-session-row-main flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
                             >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                data-testid={`bot-chat-session-option-${session.conversationId}`}
-                                aria-current={isCurrent ? 'true' : undefined}
-                                disabled={isSessionActionPending || isCurrent}
-                                onClick={() =>
-                                  void handleQuickSwitchSession(
-                                    session.conversationId
-                                  )
-                                }
-                                className="workspace-session-row-main flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                              <span
+                                className="collaboration-nested-session-icon"
+                                title={sessionStatusTitle}
                               >
-                                <span
-                                  className="collaboration-nested-session-icon"
-                                  title={sessionStatusTitle}
-                                >
-                                  {resolvedAgentId ? (
-                                    <AgentIcon
-                                      agent={resolvedAgentId}
-                                      className="h-3.5 w-3.5 shrink-0 opacity-80"
-                                    />
-                                  ) : (
-                                    <MessageSquare
-                                      className="h-3 w-3 shrink-0 opacity-60"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <CollaborationStatusDot
-                                    tone={sessionTone}
-                                    title={sessionStatusTitle}
-                                    data-testid={`bot-chat-session-status-${session.conversationId}`}
+                                {resolvedAgentId ? (
+                                  <AgentIcon
+                                    agent={resolvedAgentId}
+                                    className="h-3.5 w-3.5 shrink-0 opacity-80"
                                   />
-                                </span>
-                                <span className="workspace-session-title min-w-0 flex-1 truncate text-xs">
-                                  {sessionLabel}
-                                </span>
-                                {sessionAge ? (
-                                  <span
-                                    className={cn(
-                                      'workspace-session-age shrink-0 text-2xs text-muted-foreground transition-opacity',
-                                      !session.isPrimary &&
-                                        'group-hover/session:opacity-0 group-focus-within/session:opacity-0'
-                                    )}
-                                  >
-                                    {sessionAge}
-                                  </span>
-                                ) : null}
-                              </button>
-                              {!session.isPrimary ? (
-                                <button
-                                  type="button"
-                                  disabled={isSessionActionPending}
-                                  data-testid={`bot-chat-session-delete-${session.conversationId}`}
-                                  aria-label={t('sidebar.deleteSession')}
-                                  title={t('sidebar.deleteSession')}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    void handleQuickDeleteSession(
-                                      session.conversationId
-                                    );
-                                  }}
-                                  className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-[hsl(var(--destructive)/0.12)] hover:text-[hsl(var(--destructive))] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40 group-hover/session:opacity-100"
-                                >
-                                  <Trash2
-                                    className="h-3 w-3"
+                                ) : (
+                                  <MessageSquare
+                                    className="h-3 w-3 shrink-0 opacity-60"
                                     aria-hidden="true"
                                   />
-                                </button>
+                                )}
+                                <CollaborationStatusDot
+                                  tone={sessionTone}
+                                  title={sessionStatusTitle}
+                                  data-testid={`bot-chat-session-status-${session.conversationId}`}
+                                />
+                              </span>
+                              <span className="workspace-session-title min-w-0 flex-1 truncate text-xs">
+                                {sessionLabel}
+                              </span>
+                              {sessionAge ? (
+                                <span
+                                  className={cn(
+                                    'workspace-session-age shrink-0 text-2xs text-muted-foreground transition-opacity',
+                                    !session.isPrimary &&
+                                      'group-hover/session:opacity-0 group-focus-within/session:opacity-0'
+                                  )}
+                                >
+                                  {sessionAge}
+                                </span>
                               ) : null}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
+                            </button>
+                            {!session.isPrimary ? (
+                              <button
+                                type="button"
+                                disabled={isSessionActionPending}
+                                data-testid={`bot-chat-session-delete-${session.conversationId}`}
+                                aria-label={t('sidebar.deleteSession')}
+                                title={t('sidebar.deleteSession')}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void handleQuickDeleteSession(
+                                    session.conversationId
+                                  );
+                                }}
+                                className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-[hsl(var(--destructive)/0.12)] hover:text-[hsl(var(--destructive))] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40 group-hover/session:opacity-100"
+                              >
+                                <Trash2
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
-                ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -581,7 +576,10 @@ export function BotChatTabView(props: any) {
 
           <div
             ref={logRef}
-            className={cn('collaboration-thread-log', showTopBanners && '!pt-2')}
+            className={cn(
+              'collaboration-thread-log',
+              showTopBanners && '!pt-2'
+            )}
             onScroll={handleLogScroll}
             onWheel={handleUserScrollIntent}
             onPointerDown={handleUserScrollIntent}
@@ -603,10 +601,7 @@ export function BotChatTabView(props: any) {
                 data-testid="bot-chat-empty-onboarding"
               >
                 <div className="flex w-full max-w-md flex-col items-center gap-5 px-4 py-6 text-center">
-                  <div
-                    className="shrink-0"
-                    data-testid="bot-chat-empty-avatar"
-                  >
+                  <div className="shrink-0" data-testid="bot-chat-empty-avatar">
                     <MemberBotAvatar
                       config={avatar}
                       animated={isVisible}
@@ -700,225 +695,230 @@ export function BotChatTabView(props: any) {
                       );
                     }
 
-                  if (item.kind === 'google_setup_card') {
-                    if (!googleSetupSnapshot) return null;
+                    if (item.kind === 'google_setup_card') {
+                      if (!googleSetupSnapshot) return null;
+                      return (
+                        <div
+                          key={`google-setup-${item.card.cardId}`}
+                          className="py-1.5"
+                        >
+                          <GoogleSetupSingleCard
+                            snapshot={googleSetupSnapshot}
+                            card={item.card}
+                            botName={bot.name}
+                            isLatestCopy={item.isLatestCopy}
+                            onSnapshotChange={handleGoogleSnapshotChange}
+                          />
+                        </div>
+                      );
+                    }
+
+                    const { entry } = item;
+                    const guidedProviderId = resolveGuidedOfferProvider(
+                      entry.offer.connectorKind,
+                      entry.offer.provider,
+                      entry.suggestedConfig
+                    );
+                    const isGoogleOffer = guidedProviderId === 'google';
+                    const activeGoogleRun =
+                      googleSetupSnapshot?.run &&
+                      googleSetupSnapshot.run.state !== 'cancelled'
+                        ? googleSetupSnapshot.run
+                        : null;
+                    const isGoogleOfferStarted = Boolean(
+                      activeGoogleRun &&
+                        (!activeGoogleRun.offerId ||
+                          activeGoogleRun.offerId === entry.offer.offerId)
+                    );
+                    const isOtherGuidedExpanded =
+                      guidedProviderId !== null &&
+                      !isGoogleOffer &&
+                      (expandedGuidedOffers.has(entry.offer.offerId) ||
+                        (entry.suggestedConfig?.guidedWizard === true &&
+                          entry.suggestedConfig?.stageZero !== true));
+
                     return (
                       <div
-                        key={`google-setup-${item.card.cardId}`}
-                        className="py-1.5"
+                        key={`offer-${entry.offer.offerId}`}
+                        className="space-y-2 py-2"
+                        aria-label={t('chat.connectorOffersAria')}
                       >
-                        <GoogleSetupSingleCard
-                          snapshot={googleSetupSnapshot}
-                          card={item.card}
-                          botName={bot.name}
-                          isLatestCopy={item.isLatestCopy}
-                          onSnapshotChange={handleGoogleSnapshotChange}
-                        />
-                      </div>
-                    );
-                  }
-
-                  const { entry } = item;
-                  const guidedProviderId = resolveGuidedOfferProvider(
-                    entry.offer.connectorKind,
-                    entry.offer.provider,
-                    entry.suggestedConfig
-                  );
-                  const isGoogleOffer = guidedProviderId === 'google';
-                  const activeGoogleRun =
-                    googleSetupSnapshot?.run &&
-                    googleSetupSnapshot.run.state !== 'cancelled'
-                      ? googleSetupSnapshot.run
-                      : null;
-                  const isGoogleOfferStarted = Boolean(
-                    activeGoogleRun &&
-                      (!activeGoogleRun.offerId ||
-                        activeGoogleRun.offerId === entry.offer.offerId)
-                  );
-                  const isOtherGuidedExpanded =
-                    guidedProviderId !== null &&
-                    !isGoogleOffer &&
-                    (expandedGuidedOffers.has(entry.offer.offerId) ||
-                      (entry.suggestedConfig?.guidedWizard === true &&
-                        entry.suggestedConfig?.stageZero !== true));
-
-                  return (
-                    <div
-                      key={`offer-${entry.offer.offerId}`}
-                      className="space-y-2 py-2"
-                      aria-label={t('chat.connectorOffersAria')}
-                    >
-                      {isGoogleOffer ? (
-                        <>
+                        {isGoogleOffer ? (
+                          <>
+                            <ConnectorServiceOfferCard
+                              offer={entry.offer}
+                              providerId="google"
+                              connectedLabel={
+                                googleSetupSnapshot?.botConnectedEmail ?? null
+                              }
+                              started={isGoogleOfferStarted}
+                              busy={
+                                startingGoogleOfferId === entry.offer.offerId
+                              }
+                              onConnect={() => {
+                                void handleStartGoogleFromOffer(
+                                  entry.offer.offerId
+                                );
+                              }}
+                              onDismiss={handleDismissOffer}
+                            />
+                            {googleStartError ? (
+                              <p
+                                role="alert"
+                                className="text-xs text-[var(--status-danger-text)]"
+                              >
+                                {googleStartError}
+                              </p>
+                            ) : null}
+                          </>
+                        ) : guidedProviderId && !isOtherGuidedExpanded ? (
                           <ConnectorServiceOfferCard
                             offer={entry.offer}
-                            providerId="google"
-                            connectedLabel={
-                              googleSetupSnapshot?.botConnectedEmail ?? null
-                            }
-                            started={isGoogleOfferStarted}
-                            busy={startingGoogleOfferId === entry.offer.offerId}
+                            providerId={guidedProviderId}
                             onConnect={() => {
-                              void handleStartGoogleFromOffer(
-                                entry.offer.offerId
+                              const anchorIndex = resolvedMessages.length;
+                              setOfferAnchorById((prev: any) =>
+                                prev[entry.offer.offerId] !== undefined
+                                  ? prev
+                                  : {
+                                      ...prev,
+                                      [entry.offer.offerId]: anchorIndex,
+                                    }
                               );
+                              setExpandedGuidedOffers((prev: any) => {
+                                const next = new Set(prev);
+                                next.add(entry.offer.offerId);
+                                return next;
+                              });
                             }}
                             onDismiss={handleDismissOffer}
                           />
-                          {googleStartError ? (
-                            <p
-                              role="alert"
-                              className="text-xs text-[var(--status-danger-text)]"
-                            >
-                              {googleStartError}
-                            </p>
-                          ) : null}
-                        </>
-                      ) : guidedProviderId && !isOtherGuidedExpanded ? (
-                        <ConnectorServiceOfferCard
-                          offer={entry.offer}
-                          providerId={guidedProviderId}
-                          onConnect={() => {
-                            const anchorIndex = resolvedMessages.length;
-                            setOfferAnchorById((prev: any) =>
-                              prev[entry.offer.offerId] !== undefined
-                                ? prev
-                                : {
-                                    ...prev,
-                                    [entry.offer.offerId]: anchorIndex,
-                                  }
-                            );
-                            setExpandedGuidedOffers((prev: any) => {
-                              const next = new Set(prev);
-                              next.add(entry.offer.offerId);
-                              return next;
-                            });
-                          }}
-                          onDismiss={handleDismissOffer}
-                        />
-                      ) : guidedProviderId ? (
-                        <GuidedConnectorSetupCard
-                          offer={entry.offer}
-                          providerId={guidedProviderId}
-                          botName={bot.name}
-                          suggestedConfig={entry.suggestedConfig}
-                          onConnected={(binding) =>
-                            handleOfferAcceptedInternal(entry.offer, binding)
-                          }
-                          onDismiss={handleDismissOffer}
-                        />
-                      ) : needsSafeMcpConfig(
-                          entry.offer.connectorKind,
-                          entry.suggestedConfig
-                        ) ? (
-                        <SafeMcpOfferCard
-                          offer={entry.offer}
-                          suggestedConfig={entry.suggestedConfig}
-                          onAccepted={(binding) =>
-                            handleOfferAcceptedInternal(entry.offer, binding)
-                          }
-                          onDismiss={handleDismissOffer}
-                          onOpenConnectors={onOpenConnectors}
-                        />
-                      ) : (
-                        <ConnectorOfferCard
-                          offer={entry.offer}
-                          onAccepted={(binding) =>
-                            handleOfferAcceptedInternal(entry.offer, binding)
-                          }
-                          onDismiss={handleDismissOffer}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-
-                <BotInlineNeedsYouCards
-                  botName={bot.name}
-                  items={needsYouItems.map(({ item }: any) => item)}
-                  wakeFailures={wakeFailures}
-                  onDismissWakeFailure={(id) =>
-                    setWakeFailures((prev: any) => prev.filter((item: any) => item.id !== id))
-                  }
-                  onRetryWakeFailure={(failure) => {
-                    setWakeFailures((prev: any) =>
-                      prev.filter((item: any) => item.id !== failure.id)
+                        ) : guidedProviderId ? (
+                          <GuidedConnectorSetupCard
+                            offer={entry.offer}
+                            providerId={guidedProviderId}
+                            botName={bot.name}
+                            suggestedConfig={entry.suggestedConfig}
+                            onConnected={(binding) =>
+                              handleOfferAcceptedInternal(entry.offer, binding)
+                            }
+                            onDismiss={handleDismissOffer}
+                          />
+                        ) : needsSafeMcpConfig(
+                            entry.offer.connectorKind,
+                            entry.suggestedConfig
+                          ) ? (
+                          <SafeMcpOfferCard
+                            offer={entry.offer}
+                            suggestedConfig={entry.suggestedConfig}
+                            onAccepted={(binding) =>
+                              handleOfferAcceptedInternal(entry.offer, binding)
+                            }
+                            onDismiss={handleDismissOffer}
+                            onOpenConnectors={onOpenConnectors}
+                          />
+                        ) : (
+                          <ConnectorOfferCard
+                            offer={entry.offer}
+                            onAccepted={(binding) =>
+                              handleOfferAcceptedInternal(entry.offer, binding)
+                            }
+                            onDismiss={handleDismissOffer}
+                          />
+                        )}
+                      </div>
                     );
-                    void handleSend(
-                      t('chat.internalWakeRetryPrompt', {
-                        defaultValue: 'Please continue from the latest update.',
-                      })
-                    ).catch(() => undefined);
-                  }}
-                />
+                  })}
 
-                {showWorkingBubble ? (
-                  <article
-                    className="collaboration-message"
-                    data-testid="bot-chat-working-indicator"
-                    aria-live="polite"
-                  >
-                    <div className="collaboration-message-row">
-                      <div className="collaboration-message-main">
-                        <div className="conv-entry-item conv-assistant-msg collaboration-member-msg px-4 py-1.5 text-sm">
-                          <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--member">
-                            <div className="collaboration-bubble-shell">
-                              <div className="conv-assistant-body collaboration-member-bubble text-muted-foreground animate-pulse">
-                                {workingStatusLabel}
+                  <BotInlineNeedsYouCards
+                    botName={bot.name}
+                    items={needsYouItems.map(({ item }: any) => item)}
+                    wakeFailures={wakeFailures}
+                    onDismissWakeFailure={(id) =>
+                      setWakeFailures((prev: any) =>
+                        prev.filter((item: any) => item.id !== id)
+                      )
+                    }
+                    onRetryWakeFailure={(failure) => {
+                      setWakeFailures((prev: any) =>
+                        prev.filter((item: any) => item.id !== failure.id)
+                      );
+                      void handleSend(
+                        t('chat.internalWakeRetryPrompt', {
+                          defaultValue:
+                            'Please continue from the latest update.',
+                        })
+                      ).catch(() => undefined);
+                    }}
+                  />
+
+                  {showWorkingBubble ? (
+                    <article
+                      className="collaboration-message"
+                      data-testid="bot-chat-working-indicator"
+                      aria-live="polite"
+                    >
+                      <div className="collaboration-message-row">
+                        <div className="collaboration-message-main">
+                          <div className="conv-entry-item conv-assistant-msg collaboration-member-msg px-4 py-1.5 text-sm">
+                            <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--member">
+                              <div className="collaboration-bubble-shell">
+                                <div className="conv-assistant-body collaboration-member-bubble text-muted-foreground animate-pulse">
+                                  {workingStatusLabel}
+                                </div>
                               </div>
                             </div>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  </article>
-                ) : null}
+                    </article>
+                  ) : null}
 
-                {activeTurnError ? (
-                  <div
-                    role="alert"
-                    data-testid="bot-chat-turn-error"
-                    className="mx-auto my-2 flex w-full max-w-2xl items-start justify-between gap-3 rounded-lg border border-[hsl(var(--destructive)/0.28)] bg-[hsl(var(--destructive)/0.06)] px-3.5 py-2.5 text-xs"
-                  >
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <AlertCircle
-                        className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger-text)]"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-medium text-foreground">
-                          {t('chat.turnFailed', {
-                            defaultValue: 'Response failed',
-                          })}
-                        </p>
-                        <p className="break-words text-muted-foreground">
-                          {activeTurnError.message}
-                        </p>
-                      </div>
-                    </div>
-                    {lastUserMessage && effectiveSend ? (
-                      <button
-                        type="button"
-                        disabled={sending || isArchived}
-                        data-testid="bot-chat-turn-error-retry"
-                        onClick={() => {
-                          if (isArchived) return;
-                          void handleRetryLastTurn();
-                        }}
-                        className="raised-control inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <RotateCcw
-                          className="h-3.5 w-3.5"
+                  {activeTurnError ? (
+                    <div
+                      role="alert"
+                      data-testid="bot-chat-turn-error"
+                      className="mx-auto my-2 flex w-full max-w-2xl items-start justify-between gap-3 rounded-lg border border-[hsl(var(--destructive)/0.28)] bg-[hsl(var(--destructive)/0.06)] px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <AlertCircle
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger-text)]"
                           aria-hidden="true"
                         />
-                        <span>
-                          {t('common.retry', { defaultValue: 'Retry' })}
-                        </span>
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-medium text-foreground">
+                            {t('chat.turnFailed', {
+                              defaultValue: 'Response failed',
+                            })}
+                          </p>
+                          <p className="break-words text-muted-foreground">
+                            {activeTurnError.message}
+                          </p>
+                        </div>
+                      </div>
+                      {lastUserMessage && effectiveSend ? (
+                        <button
+                          type="button"
+                          disabled={sending || isArchived}
+                          data-testid="bot-chat-turn-error-retry"
+                          onClick={() => {
+                            if (isArchived) return;
+                            void handleRetryLastTurn();
+                          }}
+                          className="raised-control inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {t('common.retry', { defaultValue: 'Retry' })}
+                          </span>
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </SubagentLifecycleProvider>
             )}
           </div>

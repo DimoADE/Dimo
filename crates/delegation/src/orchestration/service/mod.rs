@@ -1062,7 +1062,6 @@ impl OrchestrationService {
 
         Ok(self.serialize_delegation_record(&updated).await)
     }
-
 }
 
 mod threads;

@@ -744,7 +744,9 @@ describe('liveText overlay ordering and suffix deduplication', () => {
       });
     }
 
-    const turns = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const turns = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(turns).toHaveLength(1);
     expect(turns[0]?.turn.blocks).toEqual([
       { type: 'thinking', text: 'First thought.' },
@@ -792,7 +794,9 @@ describe('liveText overlay ordering and suffix deduplication', () => {
       },
     });
 
-    const turns = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const turns = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(turns[0]?.turn.blocks).toEqual([
       { type: 'text', text: 'function f() {\n  if (ok) {\n  }\n}\n' },
     ]);
@@ -816,7 +820,9 @@ describe('optimistic-to-persisted React/virtualizer key stability (Issue #150)',
       ]),
     });
 
-    const stage1 = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const stage1 = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(stage1).toHaveLength(2);
     const stage1UserKey = stage1[0]!.key;
     const stage1AssistantKey = stage1[1]!.key;
@@ -846,7 +852,9 @@ describe('optimistic-to-persisted React/virtualizer key stability (Issue #150)',
       },
     });
 
-    const stage2a = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const stage2a = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(stage2a).toHaveLength(2);
     expect(stage2a[0]!.key).toBe(stage1UserKey);
     expect(stage2a[1]!.key).toBe(stage1AssistantKey);
@@ -871,7 +879,9 @@ describe('optimistic-to-persisted React/virtualizer key stability (Issue #150)',
       },
     });
 
-    const stage2b = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const stage2b = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(stage2b).toHaveLength(2);
     expect(stage2b[0]!.key).toBe(stage1UserKey);
     expect(stage2b[1]!.key).toBe(stage1AssistantKey);
@@ -910,7 +920,9 @@ describe('optimistic-to-persisted React/virtualizer key stability (Issue #150)',
       },
     });
 
-    const stage3 = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const stage3 = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(stage3).toHaveLength(2);
     expect(stage3[0]!.key).toBe(stage1UserKey);
     expect(stage3[1]!.key).toBe(stage1AssistantKey);
@@ -955,7 +967,9 @@ describe('optimistic-to-persisted React/virtualizer key stability (Issue #150)',
       ),
     });
 
-    const stage4 = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    const stage4 = timelineTurnsForEntry(
+      state.byConversationId[CONVERSATION_ID]!
+    );
     expect(stage4.map((t) => t.key)).toEqual([
       stage1UserKey,
       stage1AssistantKey,

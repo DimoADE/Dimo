@@ -18,7 +18,10 @@ use crate::{
     client::{HostClient, HostConfig},
     commands::{
         CommandOutput,
-        automation::{MandateOrigin, compute_effective_hop_count_with_env, redact_secrets, resolve_mandate_origin},
+        automation::{
+            MandateOrigin, compute_effective_hop_count_with_env, redact_secrets,
+            resolve_mandate_origin,
+        },
         cli_install, dispatch,
         workflow_local::{execute_workflow_graph_patch, read_workflow_source},
     },
@@ -37,12 +40,9 @@ struct RecordedRequest {
     body: Value,
 }
 
-type MockResponder =
-    Arc<dyn Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static>;
+type MockResponder = Arc<dyn Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static>;
 
-async fn spawn_mock_host(
-    responder: MockResponder,
-) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+async fn spawn_mock_host(responder: MockResponder) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let addr = listener.local_addr().expect("local addr");
     let recorded: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
@@ -245,7 +245,10 @@ fn args_parses_global_flags_before_and_after_subcommand() {
 
     assert!(parsed.global.json);
     assert_eq!(parsed.global.env.as_deref(), Some("remote-prod"));
-    assert_eq!(parsed.global.idempotency_key.as_deref(), Some("op_replay_99"));
+    assert_eq!(
+        parsed.global.idempotency_key.as_deref(),
+        Some("op_replay_99")
+    );
     assert_eq!(parsed.global.timeout_secs, Some(45));
     assert_eq!(parsed.pos(0), Some("worker"));
     assert_eq!(parsed.pos(1), Some("dispatch"));
@@ -258,7 +261,8 @@ fn args_parses_global_flags_before_and_after_subcommand() {
 fn args_loads_at_file_utf8_cjk_multiline_quotes_and_large_payload() {
     let dir = tempfile::tempdir().expect("tempdir");
     let prompt_file = dir.path().join("brief.md");
-    let big_section = "中文测试 — \"double quotes\" & 'single quotes' & %PATH% & $HOME\n".repeat(700);
+    let big_section =
+        "中文测试 — \"double quotes\" & 'single quotes' & %PATH% & $HOME\n".repeat(700);
     assert!(
         big_section.len() > 35_000,
         "payload should exceed Windows 32KB CreateProcess ceiling"
@@ -281,11 +285,26 @@ fn args_rejects_missing_value_and_bad_timeout() {
 
 #[test]
 fn exit_code_classification_covers_all_deterministic_codes() {
-    assert_eq!(classify_exit_code(Some(400), "bad_request"), ExitCode::InvalidArgs);
-    assert_eq!(classify_exit_code(Some(422), "schema_violation"), ExitCode::InvalidArgs);
-    assert_eq!(classify_exit_code(Some(401), "unauthorized"), ExitCode::Forbidden);
-    assert_eq!(classify_exit_code(Some(403), "role_denied"), ExitCode::Forbidden);
-    assert_eq!(classify_exit_code(Some(404), "item_not_found"), ExitCode::NotFound);
+    assert_eq!(
+        classify_exit_code(Some(400), "bad_request"),
+        ExitCode::InvalidArgs
+    );
+    assert_eq!(
+        classify_exit_code(Some(422), "schema_violation"),
+        ExitCode::InvalidArgs
+    );
+    assert_eq!(
+        classify_exit_code(Some(401), "unauthorized"),
+        ExitCode::Forbidden
+    );
+    assert_eq!(
+        classify_exit_code(Some(403), "role_denied"),
+        ExitCode::Forbidden
+    );
+    assert_eq!(
+        classify_exit_code(Some(404), "item_not_found"),
+        ExitCode::NotFound
+    );
     assert_eq!(
         classify_exit_code(Some(409), "optimistic_lock_conflict"),
         ExitCode::Conflict
@@ -294,7 +313,10 @@ fn exit_code_classification_covers_all_deterministic_codes() {
         classify_exit_code(None, "host_transport_error"),
         ExitCode::TransportBlocked
     );
-    assert_eq!(classify_exit_code(Some(500), "internal_error"), ExitCode::RuntimeError);
+    assert_eq!(
+        classify_exit_code(Some(500), "internal_error"),
+        ExitCode::RuntimeError
+    );
 }
 
 #[test]
@@ -374,7 +396,9 @@ async fn skills_list_get_and_installed_work_offline() {
     }
 
     let missing = parse_args(&["skills", "get", "nonexistent"]).expect("parse");
-    let err = dispatch(&missing, &client).await.expect_err("unknown topic");
+    let err = dispatch(&missing, &client)
+        .await
+        .expect_err("unknown topic");
     assert_eq!(err.exit_code, ExitCode::NotFound);
 
     // Installed skills discovery in a controlled temp dir.
@@ -386,7 +410,8 @@ async fn skills_list_get_and_installed_work_offline() {
         "---\nname: my-deploy\ndescription: \"Deploy Dimo cleanly\"\n---\n# Body\n",
     )
     .unwrap();
-    let discovered = skills::list_installed_skills_in(&[("dimo".to_string(), dir.path().to_path_buf())]);
+    let discovered =
+        skills::list_installed_skills_in(&[("dimo".to_string(), dir.path().to_path_buf())]);
     assert_eq!(discovered["builtIn"].as_array().unwrap().len(), 9);
     let installed = discovered["installed"].as_array().unwrap();
     assert_eq!(installed.len(), 1);
@@ -415,9 +440,15 @@ fn host_config_discovers_runtime_endpoint_file_and_ignores_legacy_vibex_env() {
     // File discovery when env vars are absent.
     let cfg = HostConfig::discover_with(|_| None, vec![endpoint_file.clone()], &global);
     assert_eq!(cfg.host_url.as_deref(), Some("http://127.0.0.1:17891"));
-    assert_eq!(cfg.ipc_endpoint.as_deref(), Some("\\\\.\\pipe\\dimo-host-1"));
+    assert_eq!(
+        cfg.ipc_endpoint.as_deref(),
+        Some("\\\\.\\pipe\\dimo-host-1")
+    );
     assert_eq!(cfg.bearer_token.as_deref(), Some("file_tok_123456"));
-    assert_eq!(cfg.runtime_endpoint_file.as_deref(), Some(endpoint_file.as_path()));
+    assert_eq!(
+        cfg.runtime_endpoint_file.as_deref(),
+        Some(endpoint_file.as_path())
+    );
     assert_eq!(cfg.host_id, "remote-1");
     assert_eq!(cfg.operation_id, "op_custom_1");
     assert_eq!(cfg.timeout, Duration::from_secs(25));
@@ -449,7 +480,9 @@ async fn unreachable_host_maps_to_exit_10_with_sandbox_marker() {
 
     let client = test_client(&format!("http://127.0.0.1:{port}"));
     let args = parse_args(&["env", "capabilities", "--json"]).expect("parse");
-    let err = dispatch(&args, &client).await.expect_err("connection refused");
+    let err = dispatch(&args, &client)
+        .await
+        .expect_err("connection refused");
     assert_eq!(err.exit_code, ExitCode::TransportBlocked);
     assert!(err.sandbox_blocked);
     assert!(
@@ -471,7 +504,9 @@ async fn call_command_posts_directly_to_api_v1_call_without_probing_commands() {
     let (base_url, recorded) = spawn_mock_host(responder).await;
     let client = test_client(&base_url);
     let args = parse_args(&["bot", "list", "--json"]).expect("parse");
-    let out = dispatch(&args, &client).await.expect("direct v1 call succeeds");
+    let out = dispatch(&args, &client)
+        .await
+        .expect("direct v1 call succeeds");
     match out {
         CommandOutput::Structured(val) => assert_eq!(val[0]["id"], "bot_1"),
         other => panic!("unexpected output: {other:?}"),
@@ -527,7 +562,10 @@ async fn host_error_statuses_and_mcp_violations_map_accurately() {
                 );
             }
         }
-        (404, json!({"error_code": "not_found", "message": "missing"}).to_string())
+        (
+            404,
+            json!({"error_code": "not_found", "message": "missing"}).to_string(),
+        )
     });
 
     let (base_url, _) = spawn_mock_host(responder).await;
@@ -537,7 +575,16 @@ async fn host_error_statuses_and_mcp_violations_map_accurately() {
     let err = dispatch(&forbidden, &client).await.unwrap_err();
     assert_eq!(err.exit_code, ExitCode::Forbidden);
 
-    let conflict = parse_args(&["item", "update", "itm_1", "--version", "2", "--status", "done"]).unwrap();
+    let conflict = parse_args(&[
+        "item",
+        "update",
+        "itm_1",
+        "--version",
+        "2",
+        "--status",
+        "done",
+    ])
+    .unwrap();
     let err = dispatch(&conflict, &client).await.unwrap_err();
     assert_eq!(err.exit_code, ExitCode::Conflict);
     assert!(err.retryable);
@@ -768,7 +815,11 @@ async fn orca_parity_commands_ask_status_search_agent_context_work() {
     assert_eq!(status_out["host"]["reachable"], true);
     assert_eq!(status_out["context"]["botId"], "bot_alpha");
     assert_eq!(status_out["context"]["authenticated"], true);
-    assert!(!status_out.to_string().contains("dimo_cst_test_secret_token_1234567890"));
+    assert!(
+        !status_out
+            .to_string()
+            .contains("dimo_cst_test_secret_token_1234567890")
+    );
 
     // 3. dimo search (hits /api/v1/call/conversation_search directly)
     let search_args = parse_args(&[
@@ -794,15 +845,27 @@ async fn orca_parity_commands_ask_status_search_agent_context_work() {
 
     // 4. dimo agent-context (offline, complete schema)
     let ctx_args = parse_args(&["agent-context", "--json"]).unwrap();
-    let CommandOutput::Structured(ctx_out) =
-        dispatch(&ctx_args, &client).await.expect("agent-context ok")
+    let CommandOutput::Structured(ctx_out) = dispatch(&ctx_args, &client)
+        .await
+        .expect("agent-context ok")
     else {
         panic!("expected structured agent-context output");
     };
     assert_eq!(ctx_out["cli"]["name"], "dimo");
-    assert_eq!(ctx_out["exitCodes"]["10"], "transport_blocked (DIMO_SANDBOX_TRANSPORT_BLOCKED)");
+    assert_eq!(
+        ctx_out["exitCodes"]["10"],
+        "transport_blocked (DIMO_SANDBOX_TRANSPORT_BLOCKED)"
+    );
     let domains = ctx_out["domains"].as_array().expect("domains array");
-    for expected in ["status", "search", "ask", "agent-context", "pulse", "workflow", "skills"] {
+    for expected in [
+        "status",
+        "search",
+        "ask",
+        "agent-context",
+        "pulse",
+        "workflow",
+        "skills",
+    ] {
         assert!(
             domains.iter().any(|d| d["domain"] == expected),
             "agent-context missing domain {expected}"
@@ -824,7 +887,11 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let spec_file = dir.path().join("spec.json");
-    fs::write(&spec_file, r#"{"workers":[{"item_id":"itm_1","prompt":"go"}]}"#).unwrap();
+    fs::write(
+        &spec_file,
+        r#"{"workers":[{"item_id":"itm_1","prompt":"go"}]}"#,
+    )
+    .unwrap();
     let spec_str = spec_file.to_string_lossy().to_string();
 
     let def_file = dir.path().join("def.json");
@@ -837,111 +904,596 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
 
     let cases: Vec<(Vec<&str>, &str, &str)> = vec![
         // Bot v2 items
-        (vec!["item", "create", "--title", "Fix CI", "--priority", "high"], "mcp", "bot_item_create"),
-        (vec!["item", "update", "itm_1", "--version", "1", "--status", "working"], "mcp", "bot_item_update"),
-        (vec!["item", "list", "--status", "open", "--limit", "10"], "mcp", "bot_item_list"),
-        (vec!["item", "resolve", "itm_1", "--version", "2"], "mcp", "bot_item_update"),
+        (
+            vec!["item", "create", "--title", "Fix CI", "--priority", "high"],
+            "mcp",
+            "bot_item_create",
+        ),
+        (
+            vec![
+                "item",
+                "update",
+                "itm_1",
+                "--version",
+                "1",
+                "--status",
+                "working",
+            ],
+            "mcp",
+            "bot_item_update",
+        ),
+        (
+            vec!["item", "list", "--status", "open", "--limit", "10"],
+            "mcp",
+            "bot_item_list",
+        ),
+        (
+            vec!["item", "resolve", "itm_1", "--version", "2"],
+            "mcp",
+            "bot_item_update",
+        ),
         // Workers
-        (vec!["worker", "dispatch", "--item", "itm_1", "--prompt", "Run tests", "--worktree", "new", "--grant", "gh"], "mcp", "worker_dispatch"),
-        (vec!["worker", "batch-dispatch", "--file", &spec_str], "mcp", "worker_batch_dispatch"),
+        (
+            vec![
+                "worker",
+                "dispatch",
+                "--item",
+                "itm_1",
+                "--prompt",
+                "Run tests",
+                "--worktree",
+                "new",
+                "--grant",
+                "gh",
+            ],
+            "mcp",
+            "worker_dispatch",
+        ),
+        (
+            vec!["worker", "batch-dispatch", "--file", &spec_str],
+            "mcp",
+            "worker_batch_dispatch",
+        ),
         (vec!["worker", "inspect", "wrk_1"], "mcp", "worker_inspect"),
-        (vec!["worker", "steer", "wrk_1", "--message", "Focus on unit tests"], "mcp", "worker_steer"),
-        (vec!["worker", "respond", "wrk_1", "--payload", "{\"decision\":\"allow_once\"}"], "mcp", "worker_respond"),
-        (vec!["worker", "cancel", "wrk_1", "--reason", "superseded"], "mcp", "worker_cancel"),
-        (vec!["worker", "transfer", "wrk_1", "--to-bot", "bot_beta", "--note", "review"], "call", "bot_v2.worker_transfer"),
+        (
+            vec![
+                "worker",
+                "steer",
+                "wrk_1",
+                "--message",
+                "Focus on unit tests",
+            ],
+            "mcp",
+            "worker_steer",
+        ),
+        (
+            vec![
+                "worker",
+                "respond",
+                "wrk_1",
+                "--payload",
+                "{\"decision\":\"allow_once\"}",
+            ],
+            "mcp",
+            "worker_respond",
+        ),
+        (
+            vec!["worker", "cancel", "wrk_1", "--reason", "superseded"],
+            "mcp",
+            "worker_cancel",
+        ),
+        (
+            vec![
+                "worker", "transfer", "wrk_1", "--to-bot", "bot_beta", "--note", "review",
+            ],
+            "call",
+            "bot_v2.worker_transfer",
+        ),
         // Sessions
-        (vec!["session", "launch", "--agent", "codex", "--prompt", "Audit auth", "--worktree", "worktree"], "mcp", "thread_launch"),
-        (vec!["session", "list", "--limit", "5"], "mcp", "thread_list"),
-        (vec!["session", "list", "--workspace", "ws_1"], "companion", "collaborate"),
-        (vec!["session", "read", "conv_1", "--tail"], "mcp", "thread_read"),
-        (vec!["session", "read", "conv_1", "--item-id", "item_9"], "companion", "session_info"),
-        (vec!["session", "send", "conv_1", "--message", "Continue", "--mode", "steer"], "mcp", "thread_send"),
-        (vec!["session", "wait", "conv_1", "--timeout", "2"], "mcp", "thread_wait"),
-        (vec!["session", "wait", "conv_1", "--after-sequence", "12", "--timeout", "2"], "companion", "session_wait"),
-        (vec!["session", "cancel", "conv_1"], "mcp", "thread_interrupt"),
-        (vec!["session", "transfer", "conv_1", "--to-agent", "claude_code"], "mcp", "thread_transfer"),
-        (vec!["session", "hand-to-bot", "conv_1", "--bot", "bot_alpha", "--note", "take over"], "call", "bot_v2.session_hand_to_bot"),
-        (vec!["session", "info", "conv_1"], "companion", "session_info"),
-        (vec!["session", "create", "--agent", "codex"], "companion", "collaborate"),
-        (vec!["session", "pending", "conv_1"], "mcp", "pending_request"),
+        (
+            vec![
+                "session",
+                "launch",
+                "--agent",
+                "codex",
+                "--prompt",
+                "Audit auth",
+                "--worktree",
+                "worktree",
+            ],
+            "mcp",
+            "thread_launch",
+        ),
+        (
+            vec!["session", "list", "--limit", "5"],
+            "mcp",
+            "thread_list",
+        ),
+        (
+            vec!["session", "list", "--workspace", "ws_1"],
+            "companion",
+            "collaborate",
+        ),
+        (
+            vec!["session", "read", "conv_1", "--tail"],
+            "mcp",
+            "thread_read",
+        ),
+        (
+            vec!["session", "read", "conv_1", "--item-id", "item_9"],
+            "companion",
+            "session_info",
+        ),
+        (
+            vec![
+                "session",
+                "send",
+                "conv_1",
+                "--message",
+                "Continue",
+                "--mode",
+                "steer",
+            ],
+            "mcp",
+            "thread_send",
+        ),
+        (
+            vec!["session", "wait", "conv_1", "--timeout", "2"],
+            "mcp",
+            "thread_wait",
+        ),
+        (
+            vec![
+                "session",
+                "wait",
+                "conv_1",
+                "--after-sequence",
+                "12",
+                "--timeout",
+                "2",
+            ],
+            "companion",
+            "session_wait",
+        ),
+        (
+            vec!["session", "cancel", "conv_1"],
+            "mcp",
+            "thread_interrupt",
+        ),
+        (
+            vec!["session", "transfer", "conv_1", "--to-agent", "claude_code"],
+            "mcp",
+            "thread_transfer",
+        ),
+        (
+            vec![
+                "session",
+                "hand-to-bot",
+                "conv_1",
+                "--bot",
+                "bot_alpha",
+                "--note",
+                "take over",
+            ],
+            "call",
+            "bot_v2.session_hand_to_bot",
+        ),
+        (
+            vec!["session", "info", "conv_1"],
+            "companion",
+            "session_info",
+        ),
+        (
+            vec!["session", "create", "--agent", "codex"],
+            "companion",
+            "collaborate",
+        ),
+        (
+            vec!["session", "pending", "conv_1"],
+            "mcp",
+            "pending_request",
+        ),
         // Tasks, Worktrees, Projects, Env
-        (vec!["task", "delegate", "--agent", "codex", "--prompt", "Check logs"], "mcp", "delegate_task"),
+        (
+            vec![
+                "task",
+                "delegate",
+                "--agent",
+                "codex",
+                "--prompt",
+                "Check logs",
+            ],
+            "mcp",
+            "delegate_task",
+        ),
         (vec!["task", "status", "run_1"], "mcp", "task_status"),
         (vec!["task", "cancel", "run_1"], "mcp", "task_cancel"),
         (vec!["worktree", "status"], "mcp", "worktree_status"),
-        (vec!["worktree", "switch", "feat/cli"], "mcp", "worktree_switch"),
+        (
+            vec!["worktree", "switch", "feat/cli"],
+            "mcp",
+            "worktree_switch",
+        ),
         (vec!["project", "list"], "mcp", "project_list"),
         (vec!["project", "read", "proj_1"], "mcp", "project_read"),
-        (vec!["project", "create", "--name", "Demo", "--path", "/tmp/demo"], "mcp", "project_create"),
-        (vec!["project", "clone", "--url", "https://example.com/repo.git", "--dest", "/tmp/repo"], "mcp", "project_clone"),
-        (vec!["env", "capabilities"], "mcp", "orchestrator_capabilities"),
+        (
+            vec!["project", "create", "--name", "Demo", "--path", "/tmp/demo"],
+            "mcp",
+            "project_create",
+        ),
+        (
+            vec![
+                "project",
+                "clone",
+                "--url",
+                "https://example.com/repo.git",
+                "--dest",
+                "/tmp/repo",
+            ],
+            "mcp",
+            "project_clone",
+        ),
+        (
+            vec!["env", "capabilities"],
+            "mcp",
+            "orchestrator_capabilities",
+        ),
         (vec!["env", "links"], "mcp", "environment_links"),
         (vec!["env", "topology"], "mcp", "workspace_topology"),
         // Bot & Group
-        (vec!["bot", "offer", "--provider", "google", "--reason", "Read Gmail"], "mcp", "connector_offer"),
-        (vec!["bot", "google-setup", "status"], "mcp", "google_setup_control"),
-        (vec!["bot", "memory", "read", "--path", "MEMORY.md"], "mcp", "memory_read"),
-        (vec!["bot", "memory", "write", "--path", "memory/topics/ci.md", "--content", "Always run check"], "mcp", "memory_write"),
-        (vec!["bot", "memory", "search", "ci"], "mcp", "memory_search"),
-        (vec!["bot", "automation", "list"], "mcp", "bot_automation_list"),
-        (vec!["bot", "automation", "upsert", "--name", "Morning", "--prompt", "Digest", "--cron", "0 8 * * *"], "mcp", "bot_automation_upsert"),
-        (vec!["bot", "automation", "delete", "auto_1"], "mcp", "bot_automation_delete"),
+        (
+            vec![
+                "bot",
+                "offer",
+                "--provider",
+                "google",
+                "--reason",
+                "Read Gmail",
+            ],
+            "mcp",
+            "connector_offer",
+        ),
+        (
+            vec!["bot", "google-setup", "status"],
+            "mcp",
+            "google_setup_control",
+        ),
+        (
+            vec!["bot", "memory", "read", "--path", "MEMORY.md"],
+            "mcp",
+            "memory_read",
+        ),
+        (
+            vec![
+                "bot",
+                "memory",
+                "write",
+                "--path",
+                "memory/topics/ci.md",
+                "--content",
+                "Always run check",
+            ],
+            "mcp",
+            "memory_write",
+        ),
+        (
+            vec!["bot", "memory", "search", "ci"],
+            "mcp",
+            "memory_search",
+        ),
+        (
+            vec!["bot", "automation", "list"],
+            "mcp",
+            "bot_automation_list",
+        ),
+        (
+            vec![
+                "bot",
+                "automation",
+                "upsert",
+                "--name",
+                "Morning",
+                "--prompt",
+                "Digest",
+                "--cron",
+                "0 8 * * *",
+            ],
+            "mcp",
+            "bot_automation_upsert",
+        ),
+        (
+            vec!["bot", "automation", "delete", "auto_1"],
+            "mcp",
+            "bot_automation_delete",
+        ),
         (vec!["bot", "list"], "call", "bot_v2.list"),
         (vec!["bot", "get", "bot_alpha"], "call", "bot_v2.get"),
-        (vec!["bot", "create", "--name", "SecBot", "--agent", "codex"], "call", "bot_v2.create"),
-        (vec!["bot", "update", "bot_alpha", "--status", "paused"], "call", "bot_v2.update"),
+        (
+            vec!["bot", "create", "--name", "SecBot", "--agent", "codex"],
+            "call",
+            "bot_v2.create",
+        ),
+        (
+            vec!["bot", "update", "bot_alpha", "--status", "paused"],
+            "call",
+            "bot_v2.update",
+        ),
         (vec!["group", "list"], "call", "group_v2.list"),
         (vec!["group", "get", "grp_1"], "call", "group_v2.get"),
-        (vec!["group", "create", "--name", "Core Team"], "call", "group_v2.create"),
-        (vec!["group", "update", "grp_1", "--name", "Core Platform"], "call", "group_v2.update"),
+        (
+            vec!["group", "create", "--name", "Core Team"],
+            "call",
+            "group_v2.create",
+        ),
+        (
+            vec!["group", "update", "grp_1", "--name", "Core Platform"],
+            "call",
+            "group_v2.update",
+        ),
         // Space, Feedback, Approval, Secret, Ask (all directly on /internal/companion!)
         (vec!["space", "list"], "companion", "collaborate"),
         (vec!["space", "read", "grp_1"], "companion", "collaborate"),
-        (vec!["space", "post", "grp_1", "--message", "Ready for review"], "companion", "collaborate"),
+        (
+            vec!["space", "post", "grp_1", "--message", "Ready for review"],
+            "companion",
+            "collaborate",
+        ),
         (vec!["feedback", "check"], "companion", "feedback"),
-        (vec!["feedback", "commit", "--id", "fb_1"], "companion", "commit_feedback"),
-        (vec!["approval", "request", "--title", "Deploy", "--summary", "Push v1", "--async"], "companion", "collaborate"),
-        (vec!["secret", "offer", "--key", "api_key", "--label", "API Key", "--scope", "bot"], "companion", "request_secret"),
+        (
+            vec!["feedback", "commit", "--id", "fb_1"],
+            "companion",
+            "commit_feedback",
+        ),
+        (
+            vec![
+                "approval",
+                "request",
+                "--title",
+                "Deploy",
+                "--summary",
+                "Push v1",
+                "--async",
+            ],
+            "companion",
+            "collaborate",
+        ),
+        (
+            vec![
+                "secret", "offer", "--key", "api_key", "--label", "API Key", "--scope", "bot",
+            ],
+            "companion",
+            "request_secret",
+        ),
         // Browser (all 14)
         (vec!["browser", "tabs"], "mcp", "browser_list_tabs"),
-        (vec!["browser", "open", "https://example.com"], "mcp", "browser_open_tab"),
-        (vec!["browser", "navigate", "https://example.com/docs", "--tab", "t1"], "mcp", "browser_navigate"),
+        (
+            vec!["browser", "open", "https://example.com"],
+            "mcp",
+            "browser_open_tab",
+        ),
+        (
+            vec![
+                "browser",
+                "navigate",
+                "https://example.com/docs",
+                "--tab",
+                "t1",
+            ],
+            "mcp",
+            "browser_navigate",
+        ),
         (vec!["browser", "close", "t1"], "mcp", "browser_close_tab"),
         (vec!["browser", "snapshot"], "mcp", "browser_snapshot"),
-        (vec!["browser", "console", "--min-level", "warn"], "mcp", "browser_console_messages"),
-        (vec!["browser", "screenshot", "--format", "png"], "mcp", "browser_screenshot"),
-        (vec!["browser", "prefer", "t1", "--reduced-motion"], "mcp", "browser_prefer"),
-        (vec!["browser", "click", "e1", "--generation", "g1"], "mcp", "browser_click"),
-        (vec!["browser", "hover", "e2", "--generation", "g1"], "mcp", "browser_hover"),
-        (vec!["browser", "type", "e3", "hello", "--generation", "g1"], "mcp", "browser_type"),
-        (vec!["browser", "press", "Enter", "--generation", "g1"], "mcp", "browser_press_key"),
-        (vec!["browser", "select", "e4", "opt1", "--generation", "g1"], "mcp", "browser_select_option"),
-        (vec!["browser", "eval", "document.title"], "mcp", "browser_eval"),
+        (
+            vec!["browser", "console", "--min-level", "warn"],
+            "mcp",
+            "browser_console_messages",
+        ),
+        (
+            vec!["browser", "screenshot", "--format", "png"],
+            "mcp",
+            "browser_screenshot",
+        ),
+        (
+            vec!["browser", "prefer", "t1", "--reduced-motion"],
+            "mcp",
+            "browser_prefer",
+        ),
+        (
+            vec!["browser", "click", "e1", "--generation", "g1"],
+            "mcp",
+            "browser_click",
+        ),
+        (
+            vec!["browser", "hover", "e2", "--generation", "g1"],
+            "mcp",
+            "browser_hover",
+        ),
+        (
+            vec!["browser", "type", "e3", "hello", "--generation", "g1"],
+            "mcp",
+            "browser_type",
+        ),
+        (
+            vec!["browser", "press", "Enter", "--generation", "g1"],
+            "mcp",
+            "browser_press_key",
+        ),
+        (
+            vec!["browser", "select", "e4", "opt1", "--generation", "g1"],
+            "mcp",
+            "browser_select_option",
+        ),
+        (
+            vec!["browser", "eval", "document.title"],
+            "mcp",
+            "browser_eval",
+        ),
         // Pulse (direct /api/v1/call/*)
-        (vec!["pulse", "event-define", "--event-type", "ci.build.failed", "--summary", "CI fail", "--schema", "{\"type\":\"object\"}"], "call", "pulse_event_schema_define"),
-        (vec!["pulse", "event-emit", "--event-type", "ci.build.failed", "--payload", "{\"repo\":\"dimo\"}"], "call", "pulse_event_emit"),
-        (vec!["pulse", "timer", "--name", "Daily", "--temporal", "{\"kind\":\"cron\"}", "--targets", "[]"], "call", "pulse_rule_save"),
-        (vec!["pulse", "rule-save", "--file", "{\"name\":\"r1\"}"], "call", "pulse_rule_save"),
-        (vec!["pulse", "rule-dry-run", "--file", "{\"rule\":{}}"], "call", "pulse_rule_dry_run"),
-        (vec!["pulse", "subscribe", "--thread-key", "github:org/repo#1"], "call", "pulse_thread_subscribe"),
+        (
+            vec![
+                "pulse",
+                "event-define",
+                "--event-type",
+                "ci.build.failed",
+                "--summary",
+                "CI fail",
+                "--schema",
+                "{\"type\":\"object\"}",
+            ],
+            "call",
+            "pulse_event_schema_define",
+        ),
+        (
+            vec![
+                "pulse",
+                "event-emit",
+                "--event-type",
+                "ci.build.failed",
+                "--payload",
+                "{\"repo\":\"dimo\"}",
+            ],
+            "call",
+            "pulse_event_emit",
+        ),
+        (
+            vec![
+                "pulse",
+                "timer",
+                "--name",
+                "Daily",
+                "--temporal",
+                "{\"kind\":\"cron\"}",
+                "--targets",
+                "[]",
+            ],
+            "call",
+            "pulse_rule_save",
+        ),
+        (
+            vec!["pulse", "rule-save", "--file", "{\"name\":\"r1\"}"],
+            "call",
+            "pulse_rule_save",
+        ),
+        (
+            vec!["pulse", "rule-dry-run", "--file", "{\"rule\":{}}"],
+            "call",
+            "pulse_rule_dry_run",
+        ),
+        (
+            vec!["pulse", "subscribe", "--thread-key", "github:org/repo#1"],
+            "call",
+            "pulse_thread_subscribe",
+        ),
         // Workflow (direct /api/v1/call/*)
-        (vec!["workflow", "validate", "--file", &def_str], "call", "workflow_validate"),
-        (vec!["workflow", "publish", "flow.dimo-workflow.json", "--file", &def_str], "call", "workflow_publish"),
-        (vec!["workflow", "start", "ver_1", "--workspace", "ws_1"], "call", "workflow_start"),
-        (vec!["workflow", "debug", "flow.dimo-workflow.json", "--file", &def_str, "--step", "step_1"], "call", "workflow_debug"),
-        (vec!["workflow", "debug", "run_1", "--from-step", "step_2"], "call", "workflow_fork"),
+        (
+            vec!["workflow", "validate", "--file", &def_str],
+            "call",
+            "workflow_validate",
+        ),
+        (
+            vec![
+                "workflow",
+                "publish",
+                "flow.dimo-workflow.json",
+                "--file",
+                &def_str,
+            ],
+            "call",
+            "workflow_publish",
+        ),
+        (
+            vec!["workflow", "start", "ver_1", "--workspace", "ws_1"],
+            "call",
+            "workflow_start",
+        ),
+        (
+            vec![
+                "workflow",
+                "debug",
+                "flow.dimo-workflow.json",
+                "--file",
+                &def_str,
+                "--step",
+                "step_1",
+            ],
+            "call",
+            "workflow_debug",
+        ),
+        (
+            vec!["workflow", "debug", "run_1", "--from-step", "step_2"],
+            "call",
+            "workflow_fork",
+        ),
         (vec!["workflow", "pause", "run_1"], "call", "workflow_pause"),
-        (vec!["workflow", "resume", "run_1"], "call", "workflow_resume_run"),
-        (vec!["workflow", "cancel", "run_1"], "call", "workflow_cancel"),
-        (vec!["workflow", "step", "pause", "run_1", "--step", "step_1"], "call", "workflow_pause_step"),
-        (vec!["workflow", "step", "continue", "run_1", "--step", "step_1", "--text", "continue"], "call", "workflow_step_input"),
-        (vec!["workflow", "step", "accept", "run_1", "--step", "step_1", "--candidate", "cand_1"], "call", "workflow_accept_candidate"),
-        (vec!["workflow", "step", "review", "run_1", "--step", "step_1", "--decision", "accept"], "call", "workflow_resume"),
-        (vec!["workflow", "approve", "run_1", "--step", "gate_1", "--decision", "approve"], "call", "workflow_decide"),
+        (
+            vec!["workflow", "resume", "run_1"],
+            "call",
+            "workflow_resume_run",
+        ),
+        (
+            vec!["workflow", "cancel", "run_1"],
+            "call",
+            "workflow_cancel",
+        ),
+        (
+            vec!["workflow", "step", "pause", "run_1", "--step", "step_1"],
+            "call",
+            "workflow_pause_step",
+        ),
+        (
+            vec![
+                "workflow", "step", "continue", "run_1", "--step", "step_1", "--text", "continue",
+            ],
+            "call",
+            "workflow_step_input",
+        ),
+        (
+            vec![
+                "workflow",
+                "step",
+                "accept",
+                "run_1",
+                "--step",
+                "step_1",
+                "--candidate",
+                "cand_1",
+            ],
+            "call",
+            "workflow_accept_candidate",
+        ),
+        (
+            vec![
+                "workflow",
+                "step",
+                "review",
+                "run_1",
+                "--step",
+                "step_1",
+                "--decision",
+                "accept",
+            ],
+            "call",
+            "workflow_resume",
+        ),
+        (
+            vec![
+                "workflow",
+                "approve",
+                "run_1",
+                "--step",
+                "gate_1",
+                "--decision",
+                "approve",
+            ],
+            "call",
+            "workflow_decide",
+        ),
     ];
 
     for (argv, expected_transport, expected_target) in cases {
-        let parsed = parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
+        let parsed =
+            parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
         let out = dispatch(&parsed, &client)
             .await
             .unwrap_or_else(|e| panic!("dispatch {:?}: {}", argv, e.message));
@@ -955,11 +1507,25 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
             argv
         );
         match expected_transport {
-            "mcp" => assert_eq!(data["tool"].as_str(), Some(expected_target), "for {:?}", argv),
+            "mcp" => assert_eq!(
+                data["tool"].as_str(),
+                Some(expected_target),
+                "for {:?}",
+                argv
+            ),
             "call" => {
-                assert_eq!(data["command"].as_str(), Some(expected_target), "for {:?}", argv)
+                assert_eq!(
+                    data["command"].as_str(),
+                    Some(expected_target),
+                    "for {:?}",
+                    argv
+                )
             }
-            "companion" => assert!(data["received"].get(expected_target).is_some(), "for {:?}", argv),
+            "companion" => assert!(
+                data["received"].get(expected_target).is_some(),
+                "for {:?}",
+                argv
+            ),
             _ => unreachable!(),
         }
     }
@@ -982,13 +1548,20 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
     else {
         panic!("expected workflow catalog");
     };
-    assert!(wf_cat.as_array().unwrap().iter().any(|w| w["id"] == "def_1"));
+    assert!(
+        wf_cat
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == "def_1")
+    );
 
-    let CommandOutput::Structured(wf_ins) =
-        dispatch(&parse_args(&["workflow", "inspect", "run_1"]).unwrap(), &client)
-            .await
-            .expect("workflow inspect")
-    else {
+    let CommandOutput::Structured(wf_ins) = dispatch(
+        &parse_args(&["workflow", "inspect", "run_1"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("workflow inspect") else {
         panic!("expected workflow inspect");
     };
     assert_eq!(wf_ins["run"]["id"], "run_1");
@@ -1003,7 +1576,10 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
         Some("Bearer dimo_cst_test_secret_token_1234567890")
     );
     assert_eq!(
-        first.headers.get("x-dimo-conversation-id").map(String::as_str),
+        first
+            .headers
+            .get("x-dimo-conversation-id")
+            .map(String::as_str),
         Some("11111111-1111-1111-1111-111111111111")
     );
     assert_eq!(
@@ -1011,7 +1587,10 @@ async fn round_trip_covers_every_command_domain_and_verifies_headers() {
         Some("bot_alpha")
     );
     assert_eq!(
-        first.headers.get("x-dimo-mandate-origin").map(String::as_str),
+        first
+            .headers
+            .get("x-dimo-mandate-origin")
+            .map(String::as_str),
         Some("explicit_human")
     );
     assert_eq!(
@@ -1044,8 +1623,8 @@ fn cli_install_status_conflict_and_uninstall_in_tempdir() {
         .expect_err("must refuse non-Dimo binary");
     assert_eq!(err.exit_code, ExitCode::Conflict);
 
-    let installed = cli_install::install_into(&fake_exe, dst_dir.path(), true, false)
-        .expect("force install");
+    let installed =
+        cli_install::install_into(&fake_exe, dst_dir.path(), true, false).expect("force install");
     assert_eq!(installed["installed"], true);
 
     let post_status = cli_install::inspect_status(&fake_exe, dst_dir.path());
@@ -1215,8 +1794,9 @@ async fn agent_context_schema_domain_filter_and_dynamic_plugin_x_merge() {
 
     // Offline Host: `dimo agent-context` gracefully skips `plugin_cli_catalog` without failing.
     let offline_client = test_client("http://127.0.0.1:9");
-    let CommandOutput::Structured(offline_ctx) =
-        dispatch(&full_args, &offline_client).await.expect("offline ok")
+    let CommandOutput::Structured(offline_ctx) = dispatch(&full_args, &offline_client)
+        .await
+        .expect("offline ok")
     else {
         panic!("expected structured");
     };
@@ -1305,11 +1885,12 @@ async fn phase1_open_host_validation_and_agent_commands() {
     assert_eq!(listed["agents"][0]["agentId"], "codex");
     assert_eq!(listed["agents"][0]["defaultModel"], "gpt-5.4");
 
-    let CommandOutput::Structured(listed_all) =
-        dispatch(&parse_args(&["agent", "list", "--all", "--json"]).unwrap(), &client)
-            .await
-            .expect("agent list --all")
-    else {
+    let CommandOutput::Structured(listed_all) = dispatch(
+        &parse_args(&["agent", "list", "--all", "--json"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("agent list --all") else {
         panic!("expected structured");
     };
     assert_eq!(listed_all["count"], 2);
@@ -1320,8 +1901,7 @@ async fn phase1_open_host_validation_and_agent_commands() {
         &client,
     )
     .await
-    .expect("agent models")
-    else {
+    .expect("agent models") else {
         panic!("expected structured");
     };
     assert_eq!(models["defaultModel"], "gpt-5.4");
@@ -1341,8 +1921,7 @@ async fn phase1_open_host_validation_and_agent_commands() {
         &client,
     )
     .await
-    .expect("agent detail")
-    else {
+    .expect("agent detail") else {
         panic!("expected structured");
     };
     assert_eq!(detail["command"], "agent_management_detail");
@@ -1353,8 +1932,7 @@ async fn phase1_open_host_validation_and_agent_commands() {
         &client,
     )
     .await
-    .expect("agent install")
-    else {
+    .expect("agent install") else {
         panic!("expected structured");
     };
     assert_eq!(inst["command"], "agent_registry_add_and_install");
@@ -1382,54 +1960,273 @@ async fn phase2_workbench_worktree_file_terminal_and_browser_deepening() {
 
     let cases: Vec<(Vec<&str>, &str, &str)> = vec![
         // Expanded worktree
-        (vec!["worktree", "list", "--limit", "5"], "call", "get_workspaces"),
-        (vec!["worktree", "list", "--project", "proj_1"], "call", "get_project_workspaces"),
+        (
+            vec!["worktree", "list", "--limit", "5"],
+            "call",
+            "get_workspaces",
+        ),
+        (
+            vec!["worktree", "list", "--project", "proj_1"],
+            "call",
+            "get_project_workspaces",
+        ),
         (vec!["worktree", "show", "ws_42"], "call", "get_workspace"),
-        (vec!["worktree", "create", "--project", "proj_1", "--branch", "feat/x", "--base-ref", "main"], "call", "worktree_create"),
-        (vec!["worktree", "rm", "ws_42", "--force"], "call", "delete_workspace"),
-        (vec!["worktree", "git-status", "ws_42"], "call", "get_workspace_git_status"),
-        (vec!["worktree", "diff", "ws_42", "--file", "src/main.rs"], "call", "get_workspace_file_diffs"),
-        (vec!["worktree", "ps", "--limit", "10", "--project", "proj_1"], "call", "workspace_ps"),
+        (
+            vec![
+                "worktree",
+                "create",
+                "--project",
+                "proj_1",
+                "--branch",
+                "feat/x",
+                "--base-ref",
+                "main",
+            ],
+            "call",
+            "worktree_create",
+        ),
+        (
+            vec!["worktree", "rm", "ws_42", "--force"],
+            "call",
+            "delete_workspace",
+        ),
+        (
+            vec!["worktree", "git-status", "ws_42"],
+            "call",
+            "get_workspace_git_status",
+        ),
+        (
+            vec!["worktree", "diff", "ws_42", "--file", "src/main.rs"],
+            "call",
+            "get_workspace_file_diffs",
+        ),
+        (
+            vec!["worktree", "ps", "--limit", "10", "--project", "proj_1"],
+            "call",
+            "workspace_ps",
+        ),
         // File
-        (vec!["file", "open", "src/main.rs", "--line", "10", "--column", "2", "--focus"], "call", "ui.open_file"),
-        (vec!["file", "diff", "src/main.rs", "--staged", "--workspace", "ws_42"], "call", "ui.open_diff"),
-        (vec!["file", "open-changed", "--mode", "both", "--focus"], "call", "ui.open_changed_files"),
+        (
+            vec![
+                "file",
+                "open",
+                "src/main.rs",
+                "--line",
+                "10",
+                "--column",
+                "2",
+                "--focus",
+            ],
+            "call",
+            "ui.open_file",
+        ),
+        (
+            vec![
+                "file",
+                "diff",
+                "src/main.rs",
+                "--staged",
+                "--workspace",
+                "ws_42",
+            ],
+            "call",
+            "ui.open_diff",
+        ),
+        (
+            vec!["file", "open-changed", "--mode", "both", "--focus"],
+            "call",
+            "ui.open_changed_files",
+        ),
         // Terminal
-        (vec!["terminal", "list", "--workspace", "ws_42"], "call", "terminal_list"),
-        (vec!["terminal", "create", "--workspace", "ws_42", "--title", "Dev", "--command", "cargo test"], "call", "create_terminal"),
-        (vec!["terminal", "read", "term_1", "--lines", "40"], "call", "terminal_snapshot"),
-        (vec!["terminal", "send", "term_1", "--text", "ls", "--enter"], "call", "terminal_send"),
-        (vec!["terminal", "send", "term_1", "--interrupt"], "call", "terminal_send"),
-        (vec!["terminal", "wait", "term_1", "--for", "pattern", "--pattern", "READY", "--timeout", "5"], "call", "terminal_wait"),
-        (vec!["terminal", "close", "term_1"], "call", "close_terminal"),
+        (
+            vec!["terminal", "list", "--workspace", "ws_42"],
+            "call",
+            "terminal_list",
+        ),
+        (
+            vec![
+                "terminal",
+                "create",
+                "--workspace",
+                "ws_42",
+                "--title",
+                "Dev",
+                "--command",
+                "cargo test",
+            ],
+            "call",
+            "create_terminal",
+        ),
+        (
+            vec!["terminal", "read", "term_1", "--lines", "40"],
+            "call",
+            "terminal_snapshot",
+        ),
+        (
+            vec!["terminal", "send", "term_1", "--text", "ls", "--enter"],
+            "call",
+            "terminal_send",
+        ),
+        (
+            vec!["terminal", "send", "term_1", "--interrupt"],
+            "call",
+            "terminal_send",
+        ),
+        (
+            vec![
+                "terminal",
+                "wait",
+                "term_1",
+                "--for",
+                "pattern",
+                "--pattern",
+                "READY",
+                "--timeout",
+                "5",
+            ],
+            "call",
+            "terminal_wait",
+        ),
+        (
+            vec!["terminal", "close", "term_1"],
+            "call",
+            "close_terminal",
+        ),
         // 8 new CLI-native browser operations route directly through `browser.dispatch`
-        (vec!["browser", "upload", "--ref", "e5", "--files", "a.pdf,b.png", "--expect-url", "https://app.test/up"], "call", "browser.dispatch"),
-        (vec!["browser", "dialog", "accept", "--text", "ok", "--tab", "t1"], "call", "browser.dispatch"),
-        (vec!["browser", "wait", "--selector", "#done", "--idle", "--timeout", "3000"], "call", "browser.dispatch"),
-        (vec!["browser", "storage", "local", "set", "--key", "k1", "--value", "v1"], "call", "browser.dispatch"),
-        (vec!["browser", "cookie", "list", "--domain", "example.com"], "call", "browser.dispatch"),
-        (vec!["browser", "pdf", "--out", "out.pdf", "--tab", "t1"], "call", "browser.dispatch"),
-        (vec!["browser", "profile", "create", "--name", "work"], "call", "browser.dispatch"),
-        (vec!["browser", "annotations", "--tab", "t1"], "call", "browser.dispatch"),
-        (vec!["browser", "click", "e1", "--expect-url", "https://app.test"], "mcp", "browser_click"),
-        (vec!["browser", "type", "e2", "hi", "--expect-url", "https://app.test"], "mcp", "browser_type"),
-        (vec!["browser", "press", "Enter", "--expect-url", "https://app.test"], "mcp", "browser_press_key"),
-        (vec!["browser", "select", "e3", "opt", "--expect-url", "https://app.test"], "mcp", "browser_select_option"),
-        (vec!["browser", "eval", "1+1", "--expect-url", "https://app.test"], "mcp", "browser_eval"),
+        (
+            vec![
+                "browser",
+                "upload",
+                "--ref",
+                "e5",
+                "--files",
+                "a.pdf,b.png",
+                "--expect-url",
+                "https://app.test/up",
+            ],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec!["browser", "dialog", "accept", "--text", "ok", "--tab", "t1"],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec![
+                "browser",
+                "wait",
+                "--selector",
+                "#done",
+                "--idle",
+                "--timeout",
+                "3000",
+            ],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec![
+                "browser", "storage", "local", "set", "--key", "k1", "--value", "v1",
+            ],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec!["browser", "cookie", "list", "--domain", "example.com"],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec!["browser", "pdf", "--out", "out.pdf", "--tab", "t1"],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec!["browser", "profile", "create", "--name", "work"],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec!["browser", "annotations", "--tab", "t1"],
+            "call",
+            "browser.dispatch",
+        ),
+        (
+            vec!["browser", "click", "e1", "--expect-url", "https://app.test"],
+            "mcp",
+            "browser_click",
+        ),
+        (
+            vec![
+                "browser",
+                "type",
+                "e2",
+                "hi",
+                "--expect-url",
+                "https://app.test",
+            ],
+            "mcp",
+            "browser_type",
+        ),
+        (
+            vec![
+                "browser",
+                "press",
+                "Enter",
+                "--expect-url",
+                "https://app.test",
+            ],
+            "mcp",
+            "browser_press_key",
+        ),
+        (
+            vec![
+                "browser",
+                "select",
+                "e3",
+                "opt",
+                "--expect-url",
+                "https://app.test",
+            ],
+            "mcp",
+            "browser_select_option",
+        ),
+        (
+            vec!["browser", "eval", "1+1", "--expect-url", "https://app.test"],
+            "mcp",
+            "browser_eval",
+        ),
     ];
 
     for (argv, expected_transport, expected_target) in cases {
-        let parsed = parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
+        let parsed =
+            parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
         let CommandOutput::Structured(data) = dispatch(&parsed, &client)
             .await
             .unwrap_or_else(|e| panic!("dispatch {:?}: {}", argv, e.message))
         else {
             panic!("expected structured for {:?}", argv);
         };
-        assert_eq!(data["transport"].as_str(), Some(expected_transport), "for {:?}", argv);
+        assert_eq!(
+            data["transport"].as_str(),
+            Some(expected_transport),
+            "for {:?}",
+            argv
+        );
         match expected_transport {
-            "call" => assert_eq!(data["command"].as_str(), Some(expected_target), "for {:?}", argv),
-            "mcp" => assert_eq!(data["tool"].as_str(), Some(expected_target), "for {:?}", argv),
+            "call" => assert_eq!(
+                data["command"].as_str(),
+                Some(expected_target),
+                "for {:?}",
+                argv
+            ),
+            "mcp" => assert_eq!(
+                data["tool"].as_str(),
+                Some(expected_target),
+                "for {:?}",
+                argv
+            ),
             _ => unreachable!(),
         }
     }
@@ -1452,12 +2249,14 @@ async fn phase2_workbench_worktree_file_terminal_and_browser_deepening() {
         &client,
     )
     .await
-    .expect("worktree create + agent")
-    else {
+    .expect("worktree create + agent") else {
         panic!("expected structured");
     };
     assert_eq!(created_combo["workspace"]["command"], "worktree_create");
-    assert_eq!(created_combo["conversation"]["command"], "conversation_create");
+    assert_eq!(
+        created_combo["conversation"]["command"],
+        "conversation_create"
+    );
     assert_eq!(created_combo["conversation"]["args"]["agentId"], "codex");
 
     // Verify `--expect-url`, `--files`, and `outPath` on recorded `browser.dispatch` requests.
@@ -1498,18 +2297,18 @@ async fn phase3_connectors_and_saas_shortcuts() {
         &client,
     )
     .await
-    .expect("connector list")
-    else {
+    .expect("connector list") else {
         panic!("expected structured");
     };
     assert_eq!(list_out["command"], "connector.list");
     assert_eq!(list_out["args"]["provider"], "google");
 
-    let CommandOutput::Structured(tools_out) =
-        dispatch(&parse_args(&["connector", "tools", "slack"]).unwrap(), &client)
-            .await
-            .expect("connector tools")
-    else {
+    let CommandOutput::Structured(tools_out) = dispatch(
+        &parse_args(&["connector", "tools", "slack"]).unwrap(),
+        &client,
+    )
+    .await
+    .expect("connector tools") else {
         panic!("expected structured");
     };
     assert_eq!(tools_out["command"], "connector.list");
@@ -1528,8 +2327,7 @@ async fn phase3_connectors_and_saas_shortcuts() {
         &client,
     )
     .await
-    .expect("connector call")
-    else {
+    .expect("connector call") else {
         panic!("expected structured");
     };
     assert_eq!(call_out["command"], "connector.call");
@@ -1551,46 +2349,250 @@ async fn phase3_connectors_and_saas_shortcuts() {
     // All ergonomic SaaS shortcuts -> connector.call with exact provider + tool names.
     let tool_cases: Vec<(Vec<&str>, &str, &str)> = vec![
         // Google (14 tools)
-        (vec!["google", "mail", "search", "is:unread", "--max-results", "5"], "google", "gmail_search_messages"),
-        (vec!["google", "mail", "read", "msg_1"], "google", "gmail_get_message"),
-        (vec!["google", "mail", "draft", "--to", "a@b.com", "--subject", "Hi", "--body", "Body"], "google", "gmail_create_draft"),
-        (vec!["google", "mail", "send", "--draft-id", "drf_1"], "google", "gmail_send_message"),
-        (vec!["google", "calendar", "list", "--max-results", "10"], "google", "google_calendar_list_events"),
-        (vec!["google", "calendar", "create", "--summary", "Sync", "--start", "2026-12-11T10:00:00Z", "--end", "2026-12-11T11:00:00Z"], "google", "google_calendar_create_event"),
-        (vec!["google", "calendar", "update", "ev_1", "--summary", "Updated"], "google", "google_calendar_update_event"),
-        (vec!["google", "calendar", "delete", "ev_1"], "google", "google_calendar_delete_event"),
-        (vec!["google", "drive", "search", "Q4"], "google", "google_drive_search_files"),
-        (vec!["google", "drive", "read", "file_1"], "google", "google_drive_read_file"),
-        (vec!["google", "docs", "append", "doc_1", "--text", "Notes"], "google", "google_docs_append_text"),
-        (vec!["google", "sheets", "read", "sheet_1", "Sheet1!A1:B5"], "google", "google_sheets_read_range"),
-        (vec!["google", "sheets", "update", "sheet_1", "Sheet1!A1:B1", "--values", "[[\"a\",\"b\"]]"], "google", "google_sheets_update_range"),
-        (vec!["google", "contacts", "search", "alice", "--limit", "5"], "google", "google_contacts_search"),
+        (
+            vec![
+                "google",
+                "mail",
+                "search",
+                "is:unread",
+                "--max-results",
+                "5",
+            ],
+            "google",
+            "gmail_search_messages",
+        ),
+        (
+            vec!["google", "mail", "read", "msg_1"],
+            "google",
+            "gmail_get_message",
+        ),
+        (
+            vec![
+                "google",
+                "mail",
+                "draft",
+                "--to",
+                "a@b.com",
+                "--subject",
+                "Hi",
+                "--body",
+                "Body",
+            ],
+            "google",
+            "gmail_create_draft",
+        ),
+        (
+            vec!["google", "mail", "send", "--draft-id", "drf_1"],
+            "google",
+            "gmail_send_message",
+        ),
+        (
+            vec!["google", "calendar", "list", "--max-results", "10"],
+            "google",
+            "google_calendar_list_events",
+        ),
+        (
+            vec![
+                "google",
+                "calendar",
+                "create",
+                "--summary",
+                "Sync",
+                "--start",
+                "2026-12-11T10:00:00Z",
+                "--end",
+                "2026-12-11T11:00:00Z",
+            ],
+            "google",
+            "google_calendar_create_event",
+        ),
+        (
+            vec![
+                "google",
+                "calendar",
+                "update",
+                "ev_1",
+                "--summary",
+                "Updated",
+            ],
+            "google",
+            "google_calendar_update_event",
+        ),
+        (
+            vec!["google", "calendar", "delete", "ev_1"],
+            "google",
+            "google_calendar_delete_event",
+        ),
+        (
+            vec!["google", "drive", "search", "Q4"],
+            "google",
+            "google_drive_search_files",
+        ),
+        (
+            vec!["google", "drive", "read", "file_1"],
+            "google",
+            "google_drive_read_file",
+        ),
+        (
+            vec!["google", "docs", "append", "doc_1", "--text", "Notes"],
+            "google",
+            "google_docs_append_text",
+        ),
+        (
+            vec!["google", "sheets", "read", "sheet_1", "Sheet1!A1:B5"],
+            "google",
+            "google_sheets_read_range",
+        ),
+        (
+            vec![
+                "google",
+                "sheets",
+                "update",
+                "sheet_1",
+                "Sheet1!A1:B1",
+                "--values",
+                "[[\"a\",\"b\"]]",
+            ],
+            "google",
+            "google_sheets_update_range",
+        ),
+        (
+            vec!["google", "contacts", "search", "alice", "--limit", "5"],
+            "google",
+            "google_contacts_search",
+        ),
         // Slack (5 tools)
-        (vec!["slack", "channels", "--limit", "20"], "slack", "slack_list_channels"),
-        (vec!["slack", "users", "--limit", "20"], "slack", "slack_list_users"),
-        (vec!["slack", "read", "C123", "--limit", "15"], "slack", "slack_read_channel_history"),
-        (vec!["slack", "post", "C123", "--text", "Hello", "--thread-ts", "123.456"], "slack", "slack_post_message"),
-        (vec!["slack", "search", "deploy", "--count", "10"], "slack", "slack_search_messages"),
+        (
+            vec!["slack", "channels", "--limit", "20"],
+            "slack",
+            "slack_list_channels",
+        ),
+        (
+            vec!["slack", "users", "--limit", "20"],
+            "slack",
+            "slack_list_users",
+        ),
+        (
+            vec!["slack", "read", "C123", "--limit", "15"],
+            "slack",
+            "slack_read_channel_history",
+        ),
+        (
+            vec![
+                "slack",
+                "post",
+                "C123",
+                "--text",
+                "Hello",
+                "--thread-ts",
+                "123.456",
+            ],
+            "slack",
+            "slack_post_message",
+        ),
+        (
+            vec!["slack", "search", "deploy", "--count", "10"],
+            "slack",
+            "slack_search_messages",
+        ),
         // Linear (6 tools)
         (vec!["linear", "teams"], "linear", "linear_list_teams"),
-        (vec!["linear", "search", "auth", "--limit", "10"], "linear", "linear_search_issues"),
-        (vec!["linear", "get", "ENG-123"], "linear", "linear_get_issue"),
-        (vec!["linear", "create", "--team", "team_1", "--title", "Bug", "--priority", "2"], "linear", "linear_create_issue"),
-        (vec!["linear", "update", "ENG-123", "--title", "Fixed", "--priority", "1"], "linear", "linear_update_issue"),
-        (vec!["linear", "comment", "ENG-123", "--body", "Done"], "linear", "linear_add_comment"),
+        (
+            vec!["linear", "search", "auth", "--limit", "10"],
+            "linear",
+            "linear_search_issues",
+        ),
+        (
+            vec!["linear", "get", "ENG-123"],
+            "linear",
+            "linear_get_issue",
+        ),
+        (
+            vec![
+                "linear",
+                "create",
+                "--team",
+                "team_1",
+                "--title",
+                "Bug",
+                "--priority",
+                "2",
+            ],
+            "linear",
+            "linear_create_issue",
+        ),
+        (
+            vec![
+                "linear",
+                "update",
+                "ENG-123",
+                "--title",
+                "Fixed",
+                "--priority",
+                "1",
+            ],
+            "linear",
+            "linear_update_issue",
+        ),
+        (
+            vec!["linear", "comment", "ENG-123", "--body", "Done"],
+            "linear",
+            "linear_add_comment",
+        ),
         // GitHub (8 tools)
-        (vec!["github", "repos", "--per-page", "10"], "github", "github_list_repos"),
-        (vec!["github", "file", "acme/app", "README.md", "--ref", "main"], "github", "github_get_file"),
-        (vec!["github", "issues", "repo:acme/app is:open"], "github", "github_search_issues"),
-        (vec!["github", "issue-get", "acme/app", "42"], "github", "github_get_issue"),
-        (vec!["github", "issue-create", "acme/app", "--title", "Crash", "--label", "bug"], "github", "github_create_issue"),
-        (vec!["github", "comment", "acme/app", "42", "--body", "Fixed"], "github", "github_add_comment"),
-        (vec!["github", "prs", "acme/app", "--state", "open"], "github", "github_list_prs"),
-        (vec!["github", "runs", "acme/app", "--per-page", "5"], "github", "github_list_workflow_runs"),
+        (
+            vec!["github", "repos", "--per-page", "10"],
+            "github",
+            "github_list_repos",
+        ),
+        (
+            vec!["github", "file", "acme/app", "README.md", "--ref", "main"],
+            "github",
+            "github_get_file",
+        ),
+        (
+            vec!["github", "issues", "repo:acme/app is:open"],
+            "github",
+            "github_search_issues",
+        ),
+        (
+            vec!["github", "issue-get", "acme/app", "42"],
+            "github",
+            "github_get_issue",
+        ),
+        (
+            vec![
+                "github",
+                "issue-create",
+                "acme/app",
+                "--title",
+                "Crash",
+                "--label",
+                "bug",
+            ],
+            "github",
+            "github_create_issue",
+        ),
+        (
+            vec!["github", "comment", "acme/app", "42", "--body", "Fixed"],
+            "github",
+            "github_add_comment",
+        ),
+        (
+            vec!["github", "prs", "acme/app", "--state", "open"],
+            "github",
+            "github_list_prs",
+        ),
+        (
+            vec!["github", "runs", "acme/app", "--per-page", "5"],
+            "github",
+            "github_list_workflow_runs",
+        ),
     ];
 
     for (argv, expected_provider, expected_tool) in tool_cases {
-        let parsed = parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
+        let parsed =
+            parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
         let CommandOutput::Structured(data) = dispatch(&parsed, &client)
             .await
             .unwrap_or_else(|e| panic!("dispatch {:?}: {}", argv, e.message))
@@ -1598,7 +2600,11 @@ async fn phase3_connectors_and_saas_shortcuts() {
             panic!("expected structured for {:?}", argv);
         };
         assert_eq!(data["command"], "connector.call", "for {:?}", argv);
-        assert_eq!(data["args"]["provider"], expected_provider, "for {:?}", argv);
+        assert_eq!(
+            data["args"]["provider"], expected_provider,
+            "for {:?}",
+            argv
+        );
         assert_eq!(data["args"]["tool"], expected_tool, "for {:?}", argv);
     }
 }
@@ -1616,25 +2622,75 @@ async fn phase4_plugin_runtime_and_isolated_dimo_x_routing() {
     // 1. Plugin runtime HostCommandRegistry routes
     let plugin_cases: Vec<(Vec<&str>, &str)> = vec![
         (vec!["plugin", "list"], "plugin_control_catalog"),
-        (vec!["plugin", "info", "acme.notes"], "plugin_product_detail"),
-        (vec!["plugin", "enable", "acme.notes"], "plugin_control_set_enabled"),
-        (vec!["plugin", "disable", "acme.notes"], "plugin_control_set_enabled"),
-        (vec!["plugin", "install", "./local-plugin"], "plugin_control_import"),
-        (vec!["plugin", "install", "acme/notes", "--tag", "v1.2.0"], "plugin_marketplace_install"),
-        (vec!["plugin", "update", "acme.notes"], "plugin_control_update"),
-        (vec!["plugin", "uninstall", "acme.notes", "--delete-data"], "plugin_control_uninstall"),
-        (vec!["plugin", "logs", "acme.notes", "--tail", "25"], "plugin_control_logs"),
-        (vec!["plugin", "doctor", "acme.notes"], "plugin_control_diagnostics"),
-        (vec!["plugin", "marketplace", "notes"], "plugin_marketplace_catalog"),
-        (vec!["plugin", "mcp-status", "acme.notes"], "plugin_mcp_status"),
-        (vec!["plugin", "invoke", "acme.notes", "sync", "--payload", "{\"full\":true}"], "plugin_command_invoke"),
+        (
+            vec!["plugin", "info", "acme.notes"],
+            "plugin_product_detail",
+        ),
+        (
+            vec!["plugin", "enable", "acme.notes"],
+            "plugin_control_set_enabled",
+        ),
+        (
+            vec!["plugin", "disable", "acme.notes"],
+            "plugin_control_set_enabled",
+        ),
+        (
+            vec!["plugin", "install", "./local-plugin"],
+            "plugin_control_import",
+        ),
+        (
+            vec!["plugin", "install", "acme/notes", "--tag", "v1.2.0"],
+            "plugin_marketplace_install",
+        ),
+        (
+            vec!["plugin", "update", "acme.notes"],
+            "plugin_control_update",
+        ),
+        (
+            vec!["plugin", "uninstall", "acme.notes", "--delete-data"],
+            "plugin_control_uninstall",
+        ),
+        (
+            vec!["plugin", "logs", "acme.notes", "--tail", "25"],
+            "plugin_control_logs",
+        ),
+        (
+            vec!["plugin", "doctor", "acme.notes"],
+            "plugin_control_diagnostics",
+        ),
+        (
+            vec!["plugin", "marketplace", "notes"],
+            "plugin_marketplace_catalog",
+        ),
+        (
+            vec!["plugin", "mcp-status", "acme.notes"],
+            "plugin_mcp_status",
+        ),
+        (
+            vec![
+                "plugin",
+                "invoke",
+                "acme.notes",
+                "sync",
+                "--payload",
+                "{\"full\":true}",
+            ],
+            "plugin_command_invoke",
+        ),
         (vec!["plugin", "cli-alias", "list"], "plugin_cli_alias_list"),
-        (vec!["plugin", "cli-alias", "set", "notes", "acme/notes"], "plugin_cli_alias_set"),
-        (vec!["plugin", "cli-alias", "clear", "notes"], "plugin_cli_alias_clear"),
+        (
+            vec!["plugin", "cli-alias", "set", "notes", "acme/notes"],
+            "plugin_cli_alias_set",
+        ),
+        (
+            vec!["plugin", "cli-alias", "clear", "notes"],
+            "plugin_cli_alias_clear",
+        ),
     ];
 
     for (argv, expected_cmd) in plugin_cases {
-        let parsed = parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
+        let parsed =
+            parse_args(&argv).unwrap_or_else(|e| panic!("parse {:?}: {}", argv, e.message));
         let CommandOutput::Structured(data) = dispatch(&parsed, &client)
             .await
             .unwrap_or_else(|e| panic!("dispatch {:?}: {}", argv, e.message))
@@ -1650,16 +2706,16 @@ async fn phase4_plugin_runtime_and_isolated_dimo_x_routing() {
         &client,
     )
     .await
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected structured");
     };
     assert_eq!(uninst["args"]["retainData"], false);
 
     // 2. `dimo x` and `dimo x list` -> `plugin_cli_catalog`.
     for argv in [vec!["x"], vec!["x", "list"]] {
-        let CommandOutput::Structured(cat) =
-            dispatch(&parse_args(&argv).unwrap(), &client).await.unwrap()
+        let CommandOutput::Structured(cat) = dispatch(&parse_args(&argv).unwrap(), &client)
+            .await
+            .unwrap()
         else {
             panic!("expected structured");
         };
@@ -1682,12 +2738,14 @@ async fn phase4_plugin_runtime_and_isolated_dimo_x_routing() {
         &client,
     )
     .await
-    .expect("dimo x namespace")
-    else {
+    .expect("dimo x namespace") else {
         panic!("expected structured");
     };
     assert_eq!(ns_inv["command"], "plugin_cli_invoke");
-    assert_eq!(ns_inv["args"]["target"], json!({ "kind": "namespace", "namespace": "notes" }));
+    assert_eq!(
+        ns_inv["args"]["target"],
+        json!({ "kind": "namespace", "namespace": "notes" })
+    );
     assert_eq!(ns_inv["args"]["subcommand"], "sync");
     assert_eq!(ns_inv["args"]["arguments"]["folder"], "inbox");
     assert_eq!(ns_inv["args"]["arguments"]["text"], "hello from file");
@@ -1707,8 +2765,7 @@ async fn phase4_plugin_runtime_and_isolated_dimo_x_routing() {
         &client,
     )
     .await
-    .expect("dimo x canonical")
-    else {
+    .expect("dimo x canonical") else {
         panic!("expected structured");
     };
     assert_eq!(can_inv["command"], "plugin_cli_invoke");
@@ -2142,7 +3199,10 @@ async fn agent_list_and_models_parse_real_snake_case_management_view_and_config_
     assert_eq!(agy["installed"], true);
     assert_eq!(agy["authStatus"], "account");
     assert_eq!(agy["version"], "2.4.1");
-    assert_eq!(agy["executablePath"], "C:\\Program Files\\Antigravity\\agy.exe");
+    assert_eq!(
+        agy["executablePath"],
+        "C:\\Program Files\\Antigravity\\agy.exe"
+    );
     assert_eq!(agy["defaultModel"], "gemini-3.5-pro");
 
     let claude = &listed["agents"][1];
@@ -2169,8 +3229,7 @@ async fn agent_list_and_models_parse_real_snake_case_management_view_and_config_
         &client,
     )
     .await
-    .expect("agent models")
-    else {
+    .expect("agent models") else {
         panic!("expected structured agent models");
     };
     assert_eq!(models["agentId"], "antigravity");
@@ -2331,8 +3390,7 @@ async fn workflow_control_flow_payloads_match_application_request_contracts() {
         &client,
     )
     .await
-    .expect("workflow approve")
-    else {
+    .expect("workflow approve") else {
         panic!("expected structured approve output");
     };
     assert_eq!(approve_out["command"], "workflow_decide");
@@ -2359,8 +3417,7 @@ async fn workflow_control_flow_payloads_match_application_request_contracts() {
         &client,
     )
     .await
-    .expect("workflow step continue")
-    else {
+    .expect("workflow step continue") else {
         panic!("expected structured step continue output");
     };
     assert_eq!(cont_out["command"], "workflow_step_input");
@@ -2370,19 +3427,11 @@ async fn workflow_control_flow_payloads_match_application_request_contracts() {
 
     // 3. workflow debug --from-step auto-fetches definitionVersionId via workflow_show
     let CommandOutput::Structured(fork_out) = dispatch(
-        &parse_args(&[
-            "workflow",
-            "debug",
-            run_uuid,
-            "--from-step",
-            "step_2",
-        ])
-        .unwrap(),
+        &parse_args(&["workflow", "debug", run_uuid, "--from-step", "step_2"]).unwrap(),
         &client,
     )
     .await
-    .expect("workflow debug --from-step")
-    else {
+    .expect("workflow debug --from-step") else {
         panic!("expected structured workflow fork output");
     };
     assert_eq!(fork_out["command"], "workflow_fork");
@@ -2393,8 +3442,7 @@ async fn workflow_control_flow_payloads_match_application_request_contracts() {
 
     // 4. workflow debug <path> requires --step
     let missing_step = dispatch(
-        &parse_args(&["workflow", "debug", "flow.json", "--file", "{}"])
-            .unwrap(),
+        &parse_args(&["workflow", "debug", "flow.json", "--file", "{}"]).unwrap(),
         &client,
     )
     .await
@@ -2408,11 +3456,13 @@ async fn workflow_control_flow_payloads_match_application_request_contracts() {
         &client,
     )
     .await
-    .expect("workflow start auto workspace")
-    else {
+    .expect("workflow start auto workspace") else {
         panic!("expected structured workflow start");
     };
-    assert_eq!(start_out["args"]["request"]["definitionVersionId"], ver_uuid);
+    assert_eq!(
+        start_out["args"]["request"]["definitionVersionId"],
+        ver_uuid
+    );
     assert_eq!(start_out["args"]["request"]["workspaceId"], ws_uuid);
 
     let proj_err = dispatch(
@@ -2492,8 +3542,7 @@ async fn terminal_read_decodes_base64_strips_ansi_slices_lines_and_redacts_secre
         &client,
     )
     .await
-    .expect("terminal read")
-    else {
+    .expect("terminal read") else {
         panic!("expected structured terminal read");
     };
 
@@ -2575,8 +3624,7 @@ async fn browser_screenshot_out_writes_png_file_and_wait_timeout_does_not_pollut
         &client,
     )
     .await
-    .expect("screenshot --out")
-    else {
+    .expect("screenshot --out") else {
         panic!("expected structured screenshot output");
     };
     assert_eq!(shot["ok"], true);
@@ -2587,9 +3635,8 @@ async fn browser_screenshot_out_writes_png_file_and_wait_timeout_does_not_pollut
     assert!(shot.get("data").is_none());
     assert_eq!(std::fs::read(&out_file).unwrap(), fake_png);
 
-    let CommandOutput::Structured(wait_out) = dispatch(&parsed_wait, &client)
-        .await
-        .expect("browser wait")
+    let CommandOutput::Structured(wait_out) =
+        dispatch(&parsed_wait, &client).await.expect("browser wait")
     else {
         panic!("expected structured wait output");
     };
@@ -2623,8 +3670,7 @@ async fn bot_and_group_create_update_map_soul_and_charter_contracts() {
         &client,
     )
     .await
-    .expect("bot create")
-    else {
+    .expect("bot create") else {
         panic!("expected structured bot create");
     };
     assert_eq!(bc["args"]["request"]["soulMarkdown"], "Be concise");
@@ -2636,8 +3682,7 @@ async fn bot_and_group_create_update_map_soul_and_charter_contracts() {
         &client,
     )
     .await
-    .expect("bot update soul only")
-    else {
+    .expect("bot update soul only") else {
         panic!("expected structured bot update");
     };
     assert_eq!(bu_soul["command"], "bot_v2.home_write_file");
@@ -2648,20 +3693,13 @@ async fn bot_and_group_create_update_map_soul_and_charter_contracts() {
     // bot update with --name + --soul calls both bot_v2.update and bot_v2.home_write_file
     let CommandOutput::Structured(bu_both) = dispatch(
         &parse_args(&[
-            "bot",
-            "update",
-            "bot_1",
-            "--name",
-            "Ops2",
-            "--soul",
-            "New soul",
+            "bot", "update", "bot_1", "--name", "Ops2", "--soul", "New soul",
         ])
         .unwrap(),
         &client,
     )
     .await
-    .expect("bot update both")
-    else {
+    .expect("bot update both") else {
         panic!("expected structured bot update both");
     };
     assert_eq!(bu_both["bot"]["command"], "bot_v2.update");
@@ -2683,11 +3721,13 @@ async fn bot_and_group_create_update_map_soul_and_charter_contracts() {
         &client,
     )
     .await
-    .expect("group create")
-    else {
+    .expect("group create") else {
         panic!("expected structured group create");
     };
-    assert_eq!(gc["args"]["request"]["charterMarkdown"], "Group charter text");
+    assert_eq!(
+        gc["args"]["request"]["charterMarkdown"],
+        "Group charter text"
+    );
     assert!(gc["args"]["request"].get("description").is_none());
 
     // group update --description calls group_v2.charter_write
@@ -2703,8 +3743,7 @@ async fn bot_and_group_create_update_map_soul_and_charter_contracts() {
         &client,
     )
     .await
-    .expect("group update charter")
-    else {
+    .expect("group update charter") else {
         panic!("expected structured group update");
     };
     assert_eq!(gu["command"], "group_v2.charter_write");
@@ -2746,8 +3785,7 @@ async fn connector_status_and_plugin_edge_cases_work() {
             &client,
         )
         .await
-        .unwrap_or_else(|e| panic!("{provider} status failed: {}", e.message))
-        else {
+        .unwrap_or_else(|e| panic!("{provider} status failed: {}", e.message)) else {
             panic!("expected structured status for {provider}");
         };
         assert_eq!(out["command"], "connector.list");
@@ -2760,8 +3798,7 @@ async fn connector_status_and_plugin_edge_cases_work() {
         &client,
     )
     .await
-    .expect("plugin marketplace list")
-    else {
+    .expect("plugin marketplace list") else {
         panic!("expected structured marketplace list");
     };
     assert_eq!(mp_list["command"], "plugin_marketplace_catalog");
@@ -2773,8 +3810,7 @@ async fn connector_status_and_plugin_edge_cases_work() {
         &client,
     )
     .await
-    .expect("plugin marketplace query")
-    else {
+    .expect("plugin marketplace query") else {
         panic!("expected structured marketplace query");
     };
     assert_eq!(mp_query["args"]["query"], "notes");

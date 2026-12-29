@@ -100,9 +100,9 @@ export function useCanvasSessionSync({
   const presentIdsKeyRef = useRef('');
   const windowIdsKeyRef = useRef('');
 
-  const sessionStoreRef = useRef<ReturnType<typeof createCanvasSessionStore> | null>(
-    null
-  );
+  const sessionStoreRef = useRef<ReturnType<
+    typeof createCanvasSessionStore
+  > | null>(null);
   const previousLiveSessionsRef =
     useRef<readonly KanbanProjectSessionRecord[]>(sessions);
   const displaySessions = preferLiveKanbanSessions(

@@ -174,8 +174,9 @@ export function HostSelector() {
   const [connectDialogSeed, setConnectDialogSeed] =
     useState<ConnectDialogSeed | null>(null);
   const [sshDialogOpen, setSshDialogOpen] = useState(false);
-  const [sshPrefill, setSshPrefill] =
-    useState<Partial<SshTargetInput> | null>(null);
+  const [sshPrefill, setSshPrefill] = useState<Partial<SshTargetInput> | null>(
+    null
+  );
 
   const accountDir = useAccountHostDirectory({ enabled: open && isSignedIn });
 
@@ -375,7 +376,10 @@ export function HostSelector() {
         await loadStatus();
         setOpen(false);
       } catch (error) {
-        if (isNeedsTokenError(error) && (await tryReconnectWithAccountGrant())) {
+        if (
+          isNeedsTokenError(error) &&
+          (await tryReconnectWithAccountGrant())
+        ) {
           return;
         }
         setOpen(false);

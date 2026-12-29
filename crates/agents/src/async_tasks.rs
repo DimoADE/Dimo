@@ -251,8 +251,8 @@ pub fn parse_antigravity_child_update(params: &Value) -> Option<(Option<String>,
         .or_else(|| non_empty_str(obj, "root_session_id"))
         .or_else(|| non_empty_str(obj, "sessionId"))
         .or_else(|| non_empty_str(obj, "session_id"));
-    let child_id = non_empty_str(obj, "childSessionId")
-        .or_else(|| non_empty_str(obj, "child_session_id"))?;
+    let child_id =
+        non_empty_str(obj, "childSessionId").or_else(|| non_empty_str(obj, "child_session_id"))?;
     let label = non_empty_str(obj, "label");
     let kind = non_empty_str(obj, "type")?;
     match kind.as_str() {
@@ -267,13 +267,16 @@ pub fn parse_antigravity_child_update(params: &Value) -> Option<(Option<String>,
                 other => other,
             }
             .to_string();
-            let usage = obj.get("tokens").and_then(Value::as_u64).and_then(|tokens| {
-                (tokens > 0).then_some(AsyncTaskUsage {
-                    total_tokens: Some(tokens),
-                    tool_uses: None,
-                    duration_ms: None,
-                })
-            });
+            let usage = obj
+                .get("tokens")
+                .and_then(Value::as_u64)
+                .and_then(|tokens| {
+                    (tokens > 0).then_some(AsyncTaskUsage {
+                        total_tokens: Some(tokens),
+                        tool_uses: None,
+                        duration_ms: None,
+                    })
+                });
             Some((
                 root_session_id,
                 AsyncTaskDelta {
@@ -438,7 +441,10 @@ mod tests {
         assert_eq!(working.task_type.as_deref(), Some("subagent"));
         assert_eq!(working.name.as_deref(), Some("Codebase Researcher"));
         assert_eq!(working.state.as_deref(), Some("running"));
-        assert_eq!(working.usage.as_ref().and_then(|u| u.total_tokens), Some(4200));
+        assert_eq!(
+            working.usage.as_ref().and_then(|u| u.total_tokens),
+            Some(4200)
+        );
 
         let (_, idle) = parse_antigravity_child_update(&json!({
             "type": "status",
@@ -448,7 +454,9 @@ mod tests {
         }))
         .expect("idle status");
         assert_eq!(idle.state.as_deref(), Some("paused"));
-        assert!(!async_task_state_is_terminal(idle.state.as_deref().unwrap()));
+        assert!(!async_task_state_is_terminal(
+            idle.state.as_deref().unwrap()
+        ));
 
         let (_, completed) = parse_antigravity_child_update(&json!({
             "type": "status",

@@ -266,7 +266,6 @@ export function clearConversationPromptSuggestion(
   dispatch({ type: 'clear_prompt_suggestion', conversationId });
 }
 
-
 export function beginConversationEngineHandoff(
   conversationId: string | null | undefined,
   nextAgentId: string | null | undefined,
@@ -1460,7 +1459,6 @@ async function loadOlder(conversationId: string): Promise<void> {
     }
   }
 }
-
 
 function buildView(
   conversationId: string,

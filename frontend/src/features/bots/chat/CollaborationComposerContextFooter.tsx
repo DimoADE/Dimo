@@ -239,7 +239,10 @@ export function CollaborationComposerContextFooter({
         return;
       }
       if (permissionControl.optionKey) {
-        sessionControls.onSelectConfigOption(permissionControl.optionKey, value);
+        sessionControls.onSelectConfigOption(
+          permissionControl.optionKey,
+          value
+        );
       }
     },
     [permissionControl, sessionControls]

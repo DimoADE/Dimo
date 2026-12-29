@@ -697,13 +697,14 @@ pub(super) async fn execute_bundle_member_deletions(
                     }
                     removed_worktrees.push(member.repo_id);
                 } else {
-                    let member_path = match resolve_safe_member_child_path(dir, &member.member_dir_name) {
-                        Ok(path) => path,
-                        Err(err) => {
-                            errors.push(err);
-                            continue;
-                        }
-                    };
+                    let member_path =
+                        match resolve_safe_member_child_path(dir, &member.member_dir_name) {
+                            Ok(path) => path,
+                            Err(err) => {
+                                errors.push(err);
+                                continue;
+                            }
+                        };
                     if member_path.exists() {
                         let member_canon = WorkspaceManager::canonicalize_for_safety(&member_path);
                         if WorkspaceManager::paths_equal(&member_canon, &repo_canon) {
@@ -870,8 +871,9 @@ pub(crate) fn remove_empty_parent_slug_dir_sync(container_dir: &Path) {
         return;
     };
     let parent_canon = WorkspaceManager::canonicalize_for_safety(parent);
-    let default_base =
-        WorkspaceManager::canonicalize_for_safety(&WorktreeManager::get_default_worktree_base_dir());
+    let default_base = WorkspaceManager::canonicalize_for_safety(
+        &WorktreeManager::get_default_worktree_base_dir(),
+    );
     let current_base =
         WorkspaceManager::canonicalize_for_safety(&WorkspaceManager::get_workspace_base_dir());
     if WorkspaceManager::paths_equal(&parent_canon, &default_base)

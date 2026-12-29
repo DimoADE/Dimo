@@ -89,7 +89,9 @@ const BUILTIN_PULSE_TEMPLATE_IDS = new Set<string>([
   BUILTIN_USAGE_LIMIT_RESUME_ID,
 ]);
 
-const EVENT_TOPIC_SUGGESTIONS: Partial<Record<EventSourceKind, readonly string[]>> = {
+const EVENT_TOPIC_SUGGESTIONS: Partial<
+  Record<EventSourceKind, readonly string[]>
+> = {
   github: [
     'github.pull_request.opened',
     'github.pull_request.synchronize',
@@ -97,15 +99,8 @@ const EVENT_TOPIC_SUGGESTIONS: Partial<Record<EventSourceKind, readonly string[]
     'github.issue_comment.created',
     'github.push',
   ],
-  feishu: [
-    'feishu.im.message.receive_v1',
-    'feishu.drive.file.edit_v1',
-  ],
-  jira: [
-    'jira.issue.created',
-    'jira.issue.updated',
-    'jira.comment.created',
-  ],
+  feishu: ['feishu.im.message.receive_v1', 'feishu.drive.file.edit_v1'],
+  jira: ['jira.issue.created', 'jira.issue.updated', 'jira.comment.created'],
   webhook_standard: ['webhook.event', 'alert.triggered', 'deploy.finished'],
   sdk_custom: ['custom.event'],
   system_internal: ['system.task.completed', 'system.alert'],
@@ -788,7 +783,9 @@ export function BotAutomationsTab({
                 <Input
                   value={createEventTopic}
                   onChange={(event) => setCreateEventTopic(event.target.value)}
-                  placeholder={t('automations.quickCreate.eventTopicPlaceholder')}
+                  placeholder={t(
+                    'automations.quickCreate.eventTopicPlaceholder'
+                  )}
                   aria-label={t('automations.quickCreate.eventTopicLabel')}
                   list="automation-event-topic-suggestions"
                   className="h-7 min-w-[180px] flex-1 font-mono text-xs"

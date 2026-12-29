@@ -134,8 +134,7 @@ export function HostBrowserPanel({
   const dispatchRef = useRef<BrowserDispatchFn>(dispatch);
   dispatchRef.current = dispatch;
 
-  const isElectronSurface =
-    hasElectronDesktopRuntime() && isLocalDesktopHost();
+  const isElectronSurface = hasElectronDesktopRuntime() && isLocalDesktopHost();
   const currentUrl = tab?.url || address;
   const retryUrl = completeBrowserAddress(currentUrl || requestedUrl || '');
 

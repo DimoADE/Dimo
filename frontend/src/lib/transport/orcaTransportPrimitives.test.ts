@@ -57,7 +57,10 @@ describe('Orca Transport Governance Primitives', () => {
         bodyText: string;
         incarnation?: string;
       }) => void;
-      const sidecarListeners = new Map<string, Set<(payload: unknown) => void>>();
+      const sidecarListeners = new Map<
+        string,
+        Set<(payload: unknown) => void>
+      >();
       const cancelSpy = vi.fn();
 
       (window as unknown as Record<string, unknown>).dimoDesktop = {
@@ -154,7 +157,9 @@ describe('Orca Transport Governance Primitives', () => {
       expect(classifyCommandChannel('plugin_invoke_contribution')).toBe('bulk');
       expect(classifyCommandChannel('conversation_export')).toBe('bulk');
       expect(classifyCommandChannel('get_projects')).toBe('interactive');
-      expect(classifyCommandChannel('conversation_cancel_turn')).toBe('control');
+      expect(classifyCommandChannel('conversation_cancel_turn')).toBe(
+        'control'
+      );
 
       const budget = new ChannelBudget({ bulk: 2, interactive: 8, control: 4 });
 
@@ -206,9 +211,10 @@ describe('Orca Transport Governance Primitives', () => {
       vi.useFakeTimers();
 
       const pingHealth = vi.fn(
-        () => new Promise<boolean>(() => {
-          // Never resolves -> triggers 5s ping timeout
-        })
+        () =>
+          new Promise<boolean>(() => {
+            // Never resolves -> triggers 5s ping timeout
+          })
       );
       const onStallDetected = vi.fn();
 
@@ -281,9 +287,12 @@ describe('Orca Transport Governance Primitives', () => {
         }),
         reportSidecarStall,
         hostRpc: {
-          call: vi.fn(() => new Promise(() => {
-            // Simulates wedged RPC
-          })),
+          call: vi.fn(
+            () =>
+              new Promise(() => {
+                // Simulates wedged RPC
+              })
+          ),
           cancel: vi.fn(),
           healthPing,
         },

@@ -57,8 +57,8 @@ async fn dynamic_plugin_commands_route_through_domain_port_and_aliases_parse() {
     use serde_json::{Value, json};
 
     use crate::{
-        ApplicationCore, ApplicationDomainPort, ApplicationError, CommandRegistry,
-        DomainCommand, Principal, SqliteConversationRepository,
+        ApplicationCore, ApplicationDomainPort, ApplicationError, CommandRegistry, DomainCommand,
+        Principal, SqliteConversationRepository,
     };
 
     struct FakeDomainPort;

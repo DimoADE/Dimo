@@ -159,16 +159,13 @@ function GlobalGroupWorkbenchInner({
     []
   );
 
-  const handleWorkerHandedOver = useCallback(
-    (result: WorkerHandOverResult) => {
-      setTimelineTarget({
-        conversationId: result.promotedConversationId,
-        targetEnvironmentId: result.worker.targetEnvironmentId,
-        targetProjectId: result.worker.targetProjectId,
-      });
-    },
-    []
-  );
+  const handleWorkerHandedOver = useCallback((result: WorkerHandOverResult) => {
+    setTimelineTarget({
+      conversationId: result.promotedConversationId,
+      targetEnvironmentId: result.worker.targetEnvironmentId,
+      targetProjectId: result.worker.targetProjectId,
+    });
+  }, []);
 
   const {
     data: groupDetail,

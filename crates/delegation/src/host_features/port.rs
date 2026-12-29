@@ -1220,4 +1220,3 @@ async fn collaboration_tool(
         )),
     }
 }
-

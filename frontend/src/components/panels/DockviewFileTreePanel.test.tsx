@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -97,7 +103,11 @@ vi.mock('@/components/file-tree/FileTreePanel', () => ({
     workspacePath: string;
     files: string[];
     directories: string[];
-    revealTarget?: { path: string; nodeType: 'file' | 'folder'; requestId: number } | null;
+    revealTarget?: {
+      path: string;
+      nodeType: 'file' | 'folder';
+      requestId: number;
+    } | null;
     onOpenInExternalEditor?: (relativePath: string) => void;
   }) => (
     <div data-testid="mock-file-tree-panel">

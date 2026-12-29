@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type IDockviewPanelProps } from 'dockview-react';
 import '@/components/previews/markdownFileProse.css';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
@@ -1019,4 +1013,3 @@ export function CollaborationSpaceCollectionDockviewPanel(
     </div>
   );
 }
-

@@ -3,9 +3,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use crate::connector_oauth::StoredProviderCredentials;
-
 use super::{optional_str, optional_u64, required_str, truncate_chars};
+use crate::connector_oauth::StoredProviderCredentials;
 
 const MAX_FILE_CHARS: usize = 32_000;
 
@@ -257,9 +256,12 @@ pub async fn call_tool(
                 payload["labels"] = labels.clone();
             }
             let url = format!("https://api.github.com/repos/{owner}/{repo}/issues");
-            let created =
-                github_request(client.post(&url).json(&payload), token, "GitHub create issue")
-                    .await?;
+            let created = github_request(
+                client.post(&url).json(&payload),
+                token,
+                "GitHub create issue",
+            )
+            .await?;
             Ok(json!({
                 "number": created.get("number"),
                 "title": created.get("title"),
@@ -309,9 +311,8 @@ pub async fn call_tool(
                 .and_then(Value::as_u64)
                 .ok_or_else(|| "missing required integer `issue_number`".to_string())?;
             let body = required_str(args, "body")?;
-            let url = format!(
-                "https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments"
-            );
+            let url =
+                format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments");
             let created = github_request(
                 client.post(&url).json(&json!({ "body": body })),
                 token,

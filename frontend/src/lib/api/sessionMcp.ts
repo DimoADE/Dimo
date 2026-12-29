@@ -5,7 +5,13 @@ export interface SessionMcpServerView {
   displayName: string;
   source: 'plugin' | 'local' | string;
   transport: 'plugin' | 'stdio' | 'http' | 'sse' | string;
-  status: 'connected' | 'disabled' | 'needs_auth' | 'failed' | 'stopped' | string;
+  status:
+    | 'connected'
+    | 'disabled'
+    | 'needs_auth'
+    | 'failed'
+    | 'stopped'
+    | string;
   enabled: boolean;
   toolCount: number;
   tools: string[];

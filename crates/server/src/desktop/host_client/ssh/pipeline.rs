@@ -1,8 +1,4 @@
-use std::{
-    net::IpAddr,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{net::IpAddr, path::PathBuf, time::Duration};
 
 use regex::Regex;
 use tokio_util::sync::CancellationToken;
@@ -20,7 +16,9 @@ use super::{
 
 pub const LOG_CAP: usize = 300;
 pub const LINE_CAP: usize = 400;
-pub const STEP_IDS: &[&str] = &["probe", "install", "start", "tunnel", "pair", "save", "connect"];
+pub const STEP_IDS: &[&str] = &[
+    "probe", "install", "start", "tunnel", "pair", "save", "connect",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProbeResult {
@@ -78,7 +76,11 @@ fn host_from_origin(origin: &str) -> String {
     Url::parse(&raw)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
-        .map(|host| host.trim_start_matches('[').trim_end_matches(']').to_string())
+        .map(|host| {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -230,10 +232,8 @@ pub fn parse_probe_output(output: &str) -> Result<ProbeResult, String> {
     let exec_start = extract_line_value(output, "execstart=");
     let node = extract_line_value(output, "node=");
     let npm = extract_line_value(output, "npm=");
-    let running = Regex::new(r#""status"\s*:\s*"ok""#)
-        .is_ok_and(|re| re.is_match(&health));
-    let has_launcher = Regex::new(r"(?m)^/.+\bdimo\b")
-        .is_ok_and(|re| re.is_match(output))
+    let running = Regex::new(r#""status"\s*:\s*"ok""#).is_ok_and(|re| re.is_match(&health));
+    let has_launcher = Regex::new(r"(?m)^/.+\bdimo\b").is_ok_and(|re| re.is_match(output))
         || output.contains("/dimo\n");
     let has_server = output.contains("dimo-server");
     let has_node = !node.is_empty() && !npm.is_empty();
@@ -380,7 +380,8 @@ fn remote_find_bin_lines() -> Vec<String> {
         "bin=\"\"".to_string(),
         "if [ -x \"$HOME/.local/bin/dimo\" ]; then bin=\"$HOME/.local/bin/dimo\"".to_string(),
         "elif command -v dimo >/dev/null 2>&1; then bin=$(command -v dimo)".to_string(),
-        "elif command -v dimo-server >/dev/null 2>&1; then bin=$(command -v dimo-server)".to_string(),
+        "elif command -v dimo-server >/dev/null 2>&1; then bin=$(command -v dimo-server)"
+            .to_string(),
         "else".to_string(),
         "  for candidate in \"$HOME/.dimo/host-family/\"*/*/family/dimo-server; do".to_string(),
         "    if [ -x \"$candidate\" ]; then bin=$candidate; break; fi".to_string(),
@@ -396,7 +397,10 @@ pub fn reuse_existing_start_script(data_dir: &str) -> String {
         "export PATH=\"$HOME/.local/bin:$PATH\"".to_string(),
     ];
     if !dir.is_empty() {
-        lines.push(format!("export DIMO_DATA_DIR='{}'", dir.replace('\'', "'\\''")));
+        lines.push(format!(
+            "export DIMO_DATA_DIR='{}'",
+            dir.replace('\'', "'\\''")
+        ));
     }
     lines.extend(remote_print_addrs_lines());
     lines.extend([
@@ -407,10 +411,12 @@ pub fn reuse_existing_start_script(data_dir: &str) -> String {
         "fi".to_string(),
         "started_with=nohup".to_string(),
         "if command -v systemctl >/dev/null 2>&1; then".to_string(),
-        "  if [ \"$(id -u)\" -eq 0 ] && [ -f /etc/systemd/system/dimo-server.service ]; then".to_string(),
+        "  if [ \"$(id -u)\" -eq 0 ] && [ -f /etc/systemd/system/dimo-server.service ]; then"
+            .to_string(),
         "    if systemctl start dimo-server.service; then started_with=systemd; fi".to_string(),
         "  elif [ -f \"$HOME/.config/systemd/user/dimo-server.service\" ]; then".to_string(),
-        "    if systemctl --user start dimo-server.service; then started_with=systemd-user; fi".to_string(),
+        "    if systemctl --user start dimo-server.service; then started_with=systemd-user; fi"
+            .to_string(),
         "  fi".to_string(),
         "fi".to_string(),
     ]);
@@ -424,7 +430,8 @@ pub fn reuse_existing_start_script(data_dir: &str) -> String {
         "  nohup \"$bin\" serve --port 17891 >/tmp/dimo-server.log 2>&1 &".to_string(),
         "fi".to_string(),
         "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do".to_string(),
-        "  if curl -fsS --max-time 2 http://127.0.0.1:17891/health >/dev/null 2>&1; then".to_string(),
+        "  if curl -fsS --max-time 2 http://127.0.0.1:17891/health >/dev/null 2>&1; then"
+            .to_string(),
         "    printf 'started\\n'".to_string(),
         "    print_addrs".to_string(),
         "    exit 0".to_string(),
@@ -445,7 +452,10 @@ pub fn start_script(data_dir: &str) -> String {
         "export PATH=\"$HOME/.local/bin:$PATH\"".to_string(),
     ];
     if !dir.is_empty() {
-        lines.push(format!("export DIMO_DATA_DIR='{}'", dir.replace('\'', "'\\''")));
+        lines.push(format!(
+            "export DIMO_DATA_DIR='{}'",
+            dir.replace('\'', "'\\''")
+        ));
     }
     lines.extend(remote_print_addrs_lines());
     lines.extend(remote_find_bin_lines());
@@ -468,10 +478,14 @@ pub fn start_script(data_dir: &str) -> String {
         "ExecStart=$bin serve --port 17891".to_string(),
         "Restart=always".to_string(),
         "RestartSec=2".to_string(),
-        "Environment=PATH=$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin".to_string(),
+        "Environment=PATH=$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+            .to_string(),
     ]);
     if !dir.is_empty() {
-        lines.push(format!("Environment=DIMO_DATA_DIR={}", dir.replace('\'', "")));
+        lines.push(format!(
+            "Environment=DIMO_DATA_DIR={}",
+            dir.replace('\'', "")
+        ));
     }
     lines.extend([
         "StandardOutput=append:/tmp/dimo-server.log".to_string(),
@@ -560,7 +574,12 @@ where
     F: FnMut(&str, &str),
 {
     let output = session
-        .exec(&remote_probe_script(), Duration::from_secs(30), cancel, on_chunk)
+        .exec(
+            &remote_probe_script(),
+            Duration::from_secs(30),
+            cancel,
+            on_chunk,
+        )
         .await?;
     parse_probe_output(&output)
 }
@@ -582,8 +601,12 @@ where
     } else if !seen.installed {
         let platform = platform_from_probe(&seen.os, &seen.arch)?;
         let tag = resolve_latest_tag(client, GITHUB_REPO, cancel).await?;
-        let archive = format!("Dimo-{}-{platform}-server.tar.gz", tag.trim_start_matches('v'));
-        let tmp_dir = std::env::temp_dir().join(format!("dimo-host-family-{}", Uuid::new_v4().simple()));
+        let archive = format!(
+            "Dimo-{}-{platform}-server.tar.gz",
+            tag.trim_start_matches('v')
+        );
+        let tmp_dir =
+            std::env::temp_dir().join(format!("dimo-host-family-{}", Uuid::new_v4().simple()));
         tokio::fs::create_dir_all(&tmp_dir)
             .await
             .map_err(|error| error.to_string())?;
@@ -592,8 +615,12 @@ where
         let remote_archive = format!("/tmp/{archive}");
 
         let install_res = async {
-            on_chunk("stdout", &format!("Downloading {archive} on this machine\n"));
-            let canonical = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{archive}");
+            on_chunk(
+                "stdout",
+                &format!("Downloading {archive} on this machine\n"),
+            );
+            let canonical =
+                format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{archive}");
             download_first_ok(
                 client,
                 &canonical,
@@ -651,11 +678,17 @@ where
 {
     let platform = platform_from_probe(&seen.os, &seen.arch)?;
     let Some(artifact) = node_artifact(&platform) else {
-        on_chunk("stdout", &format!("Skipping Node.js bootstrap on {platform}\n"));
+        on_chunk(
+            "stdout",
+            &format!("Skipping Node.js bootstrap on {platform}\n"),
+        );
         return Ok(());
     };
     if artifact.extension != "tar.gz" {
-        on_chunk("stdout", &format!("Skipping Node.js bootstrap on {platform}\n"));
+        on_chunk(
+            "stdout",
+            &format!("Skipping Node.js bootstrap on {platform}\n"),
+        );
         return Ok(());
     }
     let archive = node_archive_name(&platform)?;

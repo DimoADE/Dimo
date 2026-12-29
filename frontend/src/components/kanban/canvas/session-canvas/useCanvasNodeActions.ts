@@ -27,6 +27,7 @@ export function useCanvasNodeActions({
   sessionsById,
   sessionsByIdRef,
   documentRef,
+  morphStore,
   selectedIds,
   selectedIdsRef,
   setSelectedIds,
@@ -63,6 +64,7 @@ export function useCanvasNodeActions({
   const mutations = useCanvasNodeMutations({
     sessionsByIdRef,
     documentRef,
+    morphStore,
     selectedIds,
     setSelectedIds,
     updateNodes,

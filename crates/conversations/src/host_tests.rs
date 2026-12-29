@@ -343,14 +343,15 @@ fn host_default_disallows_primary_checkout_access_and_provider_controls_it() {
 
     let default_host = DefaultConversationHost::default();
     assert!(!default_host.allow_primary_checkout_access());
-    assert!(!ConversationHost::allow_primary_checkout_access(&default_host));
+    assert!(!ConversationHost::allow_primary_checkout_access(
+        &default_host
+    ));
 
     let enabled = Arc::new(AtomicBool::new(false));
     let provider_flag = Arc::clone(&enabled);
-    let host = DefaultConversationHost::default()
-        .with_primary_checkout_access_provider(Arc::new(move || {
-            provider_flag.load(Ordering::Relaxed)
-        }));
+    let host = DefaultConversationHost::default().with_primary_checkout_access_provider(Arc::new(
+        move || provider_flag.load(Ordering::Relaxed),
+    ));
 
     assert!(!host.allow_primary_checkout_access());
     enabled.store(true, Ordering::Relaxed);
@@ -363,10 +364,18 @@ fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_c
     use std::sync::Arc;
 
     let container = "/Users/dev/.dimo/worktrees/bundle-1";
-    let primary_member =
-        sample_test_member("api", "/Users/dev/repos/team-a/api", Some("team-a-api"), true);
-    let sibling_member =
-        sample_test_member("api", "/Users/dev/repos/team-b/api", Some("team-b-api"), false);
+    let primary_member = sample_test_member(
+        "api",
+        "/Users/dev/repos/team-a/api",
+        Some("team-a-api"),
+        true,
+    );
+    let sibling_member = sample_test_member(
+        "api",
+        "/Users/dev/repos/team-b/api",
+        Some("team-b-api"),
+        false,
+    );
     let members = vec![primary_member.clone(), sibling_member.clone()];
 
     // Both explicit agent_working_dir and None fallback resolve to <container>/<primary_member_dir_name>.
@@ -414,8 +423,8 @@ fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_c
     assert!(strict_single.is_empty());
 
     // Explicit opt-in: includes sibling member worktree AND both members' primary checkouts.
-    let opt_in_host = DefaultConversationHost::default()
-        .with_primary_checkout_access_provider(Arc::new(|| true));
+    let opt_in_host =
+        DefaultConversationHost::default().with_primary_checkout_access_provider(Arc::new(|| true));
     let opt_in_dirs = opt_in_host.resolve_additional_directories(
         &explicit_ws,
         container,

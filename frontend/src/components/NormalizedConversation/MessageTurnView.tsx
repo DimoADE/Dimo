@@ -367,9 +367,7 @@ function AssistantStreamingStatus({ hasContent }: { hasContent: boolean }) {
       if (!isStreamingIndicatorVisible(el)) {
         return;
       }
-      el!.textContent = formatLoadingElapsed(
-        Date.now() - startedAtRef.current
-      );
+      el!.textContent = formatLoadingElapsed(Date.now() - startedAtRef.current);
     };
     updateElapsed();
     const ticker = window.setInterval(updateElapsed, 1000);

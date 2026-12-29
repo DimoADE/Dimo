@@ -168,7 +168,11 @@ impl DelegationBroker {
     /// Move a task to `completed` (with eviction), tear down the child, persist
     /// terminal meta, emit the completed event, and wake status waiters. Shared
     /// by normal completion and the setup-window early-resolution path.
-    pub(super) async fn finalize(&self, ctx: FinalizeCtx, outcome: DelegationOutcome) -> DelegationTaskReport {
+    pub(super) async fn finalize(
+        &self,
+        ctx: FinalizeCtx,
+        outcome: DelegationOutcome,
+    ) -> DelegationTaskReport {
         let outcome = with_elapsed(outcome, ctx.duration_ms);
         let (status, text, error_code, message) = terminal_fields(&outcome, ctx.max_result_bytes);
         let completed = CompletedTask {
@@ -564,7 +568,11 @@ impl DelegationBroker {
     /// Test/inspection helper: number of currently-running tasks.
     #[cfg(test)]
     pub(super) fn running_count(&self) -> usize {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).running.len()
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running
+            .len()
     }
 
     /// Test/inspection helper: clone a completed task's report, if cached.
@@ -588,7 +596,10 @@ pub(super) fn running_matches(scope: &DelegationScope, task: &RunningTask) -> bo
         && task.parent_conversation_id == scope.parent_conversation_id
 }
 
-pub(super) fn remove_pre_canceled(pending: &mut PendingInner, tombstone: &(DelegationScope, String)) -> bool {
+pub(super) fn remove_pre_canceled(
+    pending: &mut PendingInner,
+    tombstone: &(DelegationScope, String),
+) -> bool {
     let removed = pending.pre_canceled_handles.remove(tombstone);
     if removed {
         pending
@@ -701,7 +712,10 @@ pub(super) fn completed_report(call_id: &str, task: &CompletedTask) -> Delegatio
     }
 }
 
-pub(super) fn report_from_record(call_id: &str, record: &ChildStatusRecord) -> DelegationTaskReport {
+pub(super) fn report_from_record(
+    call_id: &str,
+    record: &ChildStatusRecord,
+) -> DelegationTaskReport {
     DelegationTaskReport {
         task_id: Some(call_id.to_string()),
         status: record.status,
@@ -786,4 +800,3 @@ pub(super) fn terminal_meta(task: &CompletedTask) -> serde_json::Value {
         "duration_ms": task.duration_ms,
     })
 }
-

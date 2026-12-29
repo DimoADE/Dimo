@@ -106,7 +106,9 @@ const PluginConfirmDialogImpl = NiceModal.create<PluginConfirmDialogProps>(
               {computerMeta.thumbnailDataUrl ? (
                 <img
                   src={computerMeta.thumbnailDataUrl}
-                  alt={computerMeta.windowTitle || computerMeta.appName || title}
+                  alt={
+                    computerMeta.windowTitle || computerMeta.appName || title
+                  }
                   className="h-20 w-32 shrink-0 rounded-md border border-border/70 bg-background object-cover"
                 />
               ) : (

@@ -798,9 +798,7 @@ export function ConnectorMarketplace({
     <div
       className={cn(
         'dsh-connector-marketplace flex w-full flex-col text-foreground',
-        embedded
-          ? 'min-h-0'
-          : 'min-h-0 flex-1 overflow-hidden',
+        embedded ? 'min-h-0' : 'min-h-0 flex-1 overflow-hidden',
         mode === 'page' && !embedded && 'h-full'
       )}
     >
@@ -1493,4 +1491,3 @@ export function ConnectorMarketplace({
     </div>
   );
 }
-

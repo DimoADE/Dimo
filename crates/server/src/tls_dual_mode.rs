@@ -70,7 +70,9 @@ impl EphemeralTlsIdentity {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|error| {
-            std::io::Error::other(format!("failed to generate ephemeral ECDSA P-256 key: {error}"))
+            std::io::Error::other(format!(
+                "failed to generate ephemeral ECDSA P-256 key: {error}"
+            ))
         })?;
 
         let mut params = CertificateParams::default();
@@ -102,7 +104,9 @@ impl EphemeralTlsIdentity {
         let mut server_config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|error| {
-                std::io::Error::other(format!("failed to configure TLS protocol versions: {error}"))
+                std::io::Error::other(format!(
+                    "failed to configure TLS protocol versions: {error}"
+                ))
             })?
             .with_no_client_auth()
             .with_single_cert(vec![cert_der.clone()], key_der)
@@ -487,9 +491,11 @@ mod tests {
         let app = Router::new()
             .route(
                 "/echo/{id}",
-                get(|axum::extract::Path(id): axum::extract::Path<usize>| async move {
-                    format!("h2-ok-{id}")
-                }),
+                get(
+                    |axum::extract::Path(id): axum::extract::Path<usize>| async move {
+                        format!("h2-ok-{id}")
+                    },
+                ),
             )
             .route(
                 "/stream",
@@ -512,7 +518,9 @@ mod tests {
                 get(|ws: WebSocketUpgrade| async move {
                     ws.on_upgrade(|mut socket| async move {
                         if let Some(Ok(Message::Text(text))) = socket.recv().await {
-                            let _ = socket.send(Message::Text(format!("echo:{text}").into())).await;
+                            let _ = socket
+                                .send(Message::Text(format!("echo:{text}").into()))
+                                .await;
                         }
                     })
                 }),
@@ -543,12 +551,10 @@ mod tests {
             "dual-mode TLS acceptor must negotiate HTTP/2 (h2)"
         );
 
-        let (h2_sender, h2_conn) = hyper::client::conn::http2::handshake(
-            TokioExecutor::new(),
-            TokioIo::new(tls_stream),
-        )
-        .await
-        .expect("h2 handshake");
+        let (h2_sender, h2_conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls_stream))
+                .await
+                .expect("h2 handshake");
         let h2_driver = tokio::spawn(async move {
             let _ = h2_conn.await;
         });
@@ -568,7 +574,12 @@ mod tests {
                     let resp = sender.send_request(req).await.expect("send h2 req");
                     assert_eq!(resp.status(), hyper::StatusCode::OK);
                     assert_eq!(resp.version(), hyper::Version::HTTP_2);
-                    let body = resp.into_body().collect().await.expect("collect").to_bytes();
+                    let body = resp
+                        .into_body()
+                        .collect()
+                        .await
+                        .expect("collect")
+                        .to_bytes();
                     assert_eq!(body.as_ref(), format!("h2-ok-{idx}").as_bytes());
                 });
             }
@@ -585,7 +596,12 @@ mod tests {
             let resp = sender.send_request(req).await.expect("send stream req");
             assert_eq!(resp.status(), hyper::StatusCode::OK);
             assert_eq!(resp.version(), hyper::Version::HTTP_2);
-            let collected = resp.into_body().collect().await.expect("stream body").to_bytes();
+            let collected = resp
+                .into_body()
+                .collect()
+                .await
+                .expect("stream body")
+                .to_bytes();
             assert_eq!(collected.len(), 16 * 16 * 1024);
         };
 
@@ -618,7 +634,9 @@ mod tests {
                     .await
                     .expect("connect ws://");
             ws_stream
-                .send(tokio_tungstenite::tungstenite::Message::Text("plain-ws".into()))
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    "plain-ws".into(),
+                ))
                 .await
                 .expect("send ws");
             let reply = ws_stream.next().await.expect("ws msg").expect("ws ok");
@@ -644,7 +662,9 @@ mod tests {
             .await
             .expect("wss upgrade");
             ws_stream
-                .send(tokio_tungstenite::tungstenite::Message::Text("tls-wss".into()))
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    "tls-wss".into(),
+                ))
                 .await
                 .expect("send wss");
             let reply = ws_stream.next().await.expect("wss msg").expect("wss ok");

@@ -66,7 +66,8 @@ function createWsTicketFetchMock(
       status: 200,
       headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => ({ operation_id: 'op-default', data: {} }),
-      text: async () => JSON.stringify({ operation_id: 'op-default', data: {} }),
+      text: async () =>
+        JSON.stringify({ operation_id: 'op-default', data: {} }),
     };
   });
 }
@@ -1531,10 +1532,7 @@ describe('WebTransport', () => {
       baseUrl: 'http://192.168.1.20:17891',
       token: 'failover-token',
       hostId: 'host_failover',
-      endpoints: [
-        'http://192.168.1.20:17891',
-        'https://box.example.com/dimo',
-      ],
+      endpoints: ['http://192.168.1.20:17891', 'https://box.example.com/dimo'],
       onRouteChange: (info) => routeChanges.push(info),
     });
 

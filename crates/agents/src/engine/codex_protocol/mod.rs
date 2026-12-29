@@ -329,7 +329,11 @@ fn parse_codex_service_tiers(item: &Value) -> Vec<EngineSelectChoice> {
         }
     }
 
-    if !out.is_empty() && !out.iter().any(|choice| choice.id.eq_ignore_ascii_case("default")) {
+    if !out.is_empty()
+        && !out
+            .iter()
+            .any(|choice| choice.id.eq_ignore_ascii_case("default"))
+    {
         out.insert(
             0,
             EngineSelectChoice {
@@ -377,10 +381,12 @@ pub(crate) fn parse_codex_models_response(result: &Value) -> Vec<EngineModelInfo
         let label = str_any(item, &["displayName", "title", "name"]).unwrap_or_else(|| id.clone());
         let description = str_any(item, &["description"]);
         let supported_efforts = parse_codex_supported_efforts(item);
-        let default_effort = str_any(item, &["defaultReasoningEffort", "default_reasoning_effort"]);
+        let default_effort = str_any(
+            item,
+            &["defaultReasoningEffort", "default_reasoning_effort"],
+        );
         let service_tiers = parse_codex_service_tiers(item);
-        let default_service_tier =
-            str_any(item, &["defaultServiceTier", "default_service_tier"]);
+        let default_service_tier = str_any(item, &["defaultServiceTier", "default_service_tier"]);
         out.push(EngineModelInfo {
             id,
             label,
@@ -402,7 +408,12 @@ pub(crate) fn build_codex_turn_policy(
     working_dir: &Path,
     additional_directories: &[PathBuf],
 ) -> (Option<&'static str>, Option<Value>) {
-    build_codex_turn_policy_with_options(permission_mode, working_dir, additional_directories, false)
+    build_codex_turn_policy_with_options(
+        permission_mode,
+        working_dir,
+        additional_directories,
+        false,
+    )
 }
 
 /// Maps Dimo / Codex mode identifiers + workspace directories onto Codex `approvalPolicy`
@@ -1039,7 +1050,6 @@ mod codex_model_effort_tests {
         );
     }
 }
-
 
 mod notifications;
 pub use notifications::*;

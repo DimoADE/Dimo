@@ -38,7 +38,11 @@ pub fn is_stateless_plugin_mcp_spec(spec: &SharedPluginMcpSpec) -> bool {
     if spec.stateless == Some(false) {
         return false;
     }
-    if spec.cwd.as_deref().is_some_and(|dir| !dir.trim().is_empty()) {
+    if spec
+        .cwd
+        .as_deref()
+        .is_some_and(|dir| !dir.trim().is_empty())
+    {
         return false;
     }
     if spec.env.keys().any(|k| {
@@ -107,7 +111,8 @@ impl SharedMultiplexedStdioBackend {
     }
 
     pub(super) fn terminate_sync(&self) {
-        self.transport.close("shared stateless plugin MCP backend terminated");
+        self.transport
+            .close("shared stateless plugin MCP backend terminated");
         if let Ok(mut guard) = self.process_job.lock()
             && let Some(job) = guard.take()
         {
@@ -149,8 +154,8 @@ impl SharedMultiplexedStdioBackend {
             .kill_on_drop(true);
         utils::process::scrub_host_secret_env_tokio(&mut cmd);
 
-        let (mut child, process_job) =
-            utils::process::spawn_tokio_in_managed_job(&mut cmd).map_err(|err| {
+        let (mut child, process_job) = utils::process::spawn_tokio_in_managed_job(&mut cmd)
+            .map_err(|err| {
                 ForwardError::Transport(format!(
                     "failed to spawn shared stateless plugin MCP command: {err}"
                 ))
@@ -338,7 +343,9 @@ impl SharedPluginMcpRelayState {
         spec: SharedPluginMcpSpec,
     ) -> Result<String, &'static str> {
         if !is_stateless_plugin_mcp_spec(&spec) {
-            return Err("stateful or workspace-bound MCP server cannot be registered in shared stateless relay");
+            return Err(
+                "stateful or workspace-bound MCP server cannot be registered in shared stateless relay",
+            );
         }
         let server_key = server_key.into();
         let fingerprint = compute_stdio_fingerprint(&spec.command, &spec.args, None, &spec.env);
@@ -578,7 +585,10 @@ impl SharedPluginMcpRelayState {
 /// shared stateless plugin MCP servers.
 pub fn shared_plugin_mcp_relay_router(state: SharedPluginMcpRelayState) -> Router {
     Router::new()
-        .route("/mcp/plugin/{server_key}", post(handle_shared_plugin_mcp_jsonrpc))
+        .route(
+            "/mcp/plugin/{server_key}",
+            post(handle_shared_plugin_mcp_jsonrpc),
+        )
         .with_state(state)
 }
 
@@ -695,4 +705,3 @@ pub(super) async fn handle_shared_plugin_mcp_jsonrpc(
         }
     }
 }
-

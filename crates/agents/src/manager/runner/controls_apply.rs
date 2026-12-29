@@ -208,9 +208,7 @@ impl AgentConnectionRunner {
                 }
                 Some(requested) => {
                     !synthetic_yolo_active
-                        && wire_mode_id
-                            .as_deref()
-                            .is_none_or(|wire| wire == requested)
+                        && wire_mode_id.as_deref().is_none_or(|wire| wire == requested)
                 }
                 None => true,
             }

@@ -1598,8 +1598,14 @@ async fn converted_delayed_input_promotes_to_queued_preserving_payload_and_on_do
         active_queued[0].payload.display_text.as_deref(),
         Some("Check @deploy.yml")
     );
-    assert_eq!(active_queued[0].payload.images, vec!["img-1.png".to_string()]);
-    assert_eq!(active_queued[0].payload.mode_override.as_deref(), Some("plan"));
+    assert_eq!(
+        active_queued[0].payload.images,
+        vec!["img-1.png".to_string()]
+    );
+    assert_eq!(
+        active_queued[0].payload.mode_override.as_deref(),
+        Some("plan")
+    );
     assert_eq!(
         active_queued[0].payload.file_refs,
         vec![agents::ConversationFileRef {

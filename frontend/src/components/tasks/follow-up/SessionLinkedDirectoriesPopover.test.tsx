@@ -267,10 +267,7 @@ describe('SessionLinkedDirectoriesPopover', () => {
       screen.queryByTestId('linked-dirs-project-option-proj-1')
     ).not.toBeInTheDocument();
 
-    await user.type(
-      screen.getByRole('textbox'),
-      'Backend'
-    );
+    await user.type(screen.getByRole('textbox'), 'Backend');
     expect(
       screen.queryByTestId('linked-dirs-project-option-proj-3')
     ).not.toBeInTheDocument();
@@ -337,23 +334,21 @@ describe('SessionLinkedDirectoriesPopover', () => {
   });
 
   it('refetches when session-extra-directories-changed event fires', async () => {
-    mocks.listExtraDirectories
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        makeDir({
-          id: 'ov-live',
-          path: '/workspace/live',
-          display_name: 'live',
-        }),
-      ]);
+    mocks.listExtraDirectories.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      makeDir({
+        id: 'ov-live',
+        path: '/workspace/live',
+        display_name: 'live',
+      }),
+    ]);
 
     renderPopover();
 
     await waitFor(() => {
       expect(mocks.listExtraDirectories).toHaveBeenCalledTimes(1);
-      expect(
-        mocks.listeners.has('session-extra-directories-changed')
-      ).toBe(true);
+      expect(mocks.listeners.has('session-extra-directories-changed')).toBe(
+        true
+      );
     });
 
     act(() => {
@@ -648,9 +643,9 @@ describe('SessionLinkedDirectoriesPopover', () => {
       screen.getByTestId('linked-dir-unisolated-proj-2')
     ).toHaveTextContent('Backend API');
     // Non-git project link remains visible under From Project
-    expect(
-      screen.getByTestId('linked-dirs-project-section')
-    ).toHaveTextContent('Docs');
+    expect(screen.getByTestId('linked-dirs-project-section')).toHaveTextContent(
+      'Docs'
+    );
 
     const joinBtn = screen.getByTestId('linked-dir-join-isolation-proj-2');
     await user.click(joinBtn);

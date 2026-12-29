@@ -122,7 +122,10 @@ describe('WorkspaceSidebar', () => {
     const panel = screen.getByTestId('workspace-sidebar-panel');
     const rail = screen.getByTestId('mock-activity-rail');
 
-    expect(aside).toHaveAttribute('data-workspace-sidebar-panel-visible', 'true');
+    expect(aside).toHaveAttribute(
+      'data-workspace-sidebar-panel-visible',
+      'true'
+    );
     expect(aside).not.toHaveClass('is-panel-hidden');
     expect(aside).toHaveStyle({ width: '280px' });
     expect(panel).toHaveClass('flex-1');
@@ -182,7 +185,10 @@ describe('WorkspaceSidebar', () => {
       />
     );
 
-    expect(aside).toHaveAttribute('data-workspace-sidebar-panel-visible', 'true');
+    expect(aside).toHaveAttribute(
+      'data-workspace-sidebar-panel-visible',
+      'true'
+    );
     expect(aside).not.toHaveClass('is-panel-hidden');
     expect(aside).toHaveStyle({ width: '280px' });
     expect(panel).toHaveClass('flex-1');
@@ -255,7 +261,11 @@ describe('WorkspaceSidebar', () => {
       grid: {
         root: {
           type: 'leaf',
-          data: { id: 'group-sidebar', views: ['file-tree'], activeView: 'file-tree' },
+          data: {
+            id: 'group-sidebar',
+            views: ['file-tree'],
+            activeView: 'file-tree',
+          },
         },
         width: 240,
         height: 600,
@@ -310,7 +320,11 @@ describe('WorkspaceSidebar', () => {
       grid: {
         root: {
           type: 'leaf',
-          data: { id: 'group-sidebar', views: ['file-tree'], activeView: 'file-tree' },
+          data: {
+            id: 'group-sidebar',
+            views: ['file-tree'],
+            activeView: 'file-tree',
+          },
         },
         width: 240,
         height: 600,
@@ -322,7 +336,11 @@ describe('WorkspaceSidebar', () => {
       grid: {
         root: {
           type: 'leaf',
-          data: { id: 'group-sidebar', views: ['bots', 'session-list'], activeView: 'bots' },
+          data: {
+            id: 'group-sidebar',
+            views: ['bots', 'session-list'],
+            activeView: 'bots',
+          },
         },
         width: 240,
         height: 600,

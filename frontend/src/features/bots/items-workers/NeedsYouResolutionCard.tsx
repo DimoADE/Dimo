@@ -80,9 +80,7 @@ export function NeedsYouResolutionCard({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const decision =
-      parsed.kind === 'question'
-        ? selectedOption || 'answered'
-        : 'approve';
+      parsed.kind === 'question' ? selectedOption || 'answered' : 'approve';
     void submitDecision(decision);
   };
 

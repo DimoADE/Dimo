@@ -37,9 +37,10 @@ const VALID_STAGES = new Set<string>([
 function parseProgressPayload(raw: unknown): PluginInstallProgress | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
-  const stage = typeof record.stage === 'string' && VALID_STAGES.has(record.stage)
-    ? (record.stage as PluginInstallStage)
-    : null;
+  const stage =
+    typeof record.stage === 'string' && VALID_STAGES.has(record.stage)
+      ? (record.stage as PluginInstallStage)
+      : null;
   if (!stage) return null;
   const percentRaw =
     typeof record.percent === 'number' && Number.isFinite(record.percent)
@@ -162,7 +163,10 @@ export function PluginInstallProgressBar({
 }) {
   const { t } = useTranslation('settings');
   const stage: PluginInstallStage = progress?.stage ?? 'preparing';
-  const percent = Math.max(0, Math.min(100, Math.round(progress?.percent ?? 10)));
+  const percent = Math.max(
+    0,
+    Math.min(100, Math.round(progress?.percent ?? 10))
+  );
   const label = installStageLabel(stage, t);
   const byteDetail =
     stage === 'downloading' && progress?.downloadedBytes != null

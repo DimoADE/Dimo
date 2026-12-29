@@ -8,7 +8,10 @@ pub(in super::super) struct TerminalPathProbe {
 }
 
 #[cfg(not(windows))]
-pub(in super::super) async fn terminal_path_probe(command: &str, app_path: &[PathBuf]) -> TerminalPathProbe {
+pub(in super::super) async fn terminal_path_probe(
+    command: &str,
+    app_path: &[PathBuf],
+) -> TerminalPathProbe {
     if !command
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
@@ -840,4 +843,3 @@ pub(in super::super) fn apply_environment_patch(
     }
     Ok(project_agent_environment(request.agent_id, environment))
 }
-

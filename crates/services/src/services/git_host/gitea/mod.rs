@@ -141,9 +141,7 @@ impl GiteaProvider {
         }
 
         let pr_number = segments[3].parse::<i64>().map_err(|err| {
-            GitHostError::PullRequest(format!(
-                "Invalid Gitea PR number in URL '{pr_url}': {err}"
-            ))
+            GitHostError::PullRequest(format!("Invalid Gitea PR number in URL '{pr_url}': {err}"))
         })?;
 
         Ok((
@@ -231,7 +229,10 @@ impl GiteaProvider {
         repo: &GiteaRepoRef,
         pr_number: i64,
     ) -> Result<Vec<GiteaIssueComment>, GitHostError> {
-        let path = format!("repos/{}/{}/issues/{pr_number}/comments", repo.owner, repo.repo);
+        let path = format!(
+            "repos/{}/{}/issues/{pr_number}/comments",
+            repo.owner, repo.repo
+        );
         self.send_json::<Vec<GiteaIssueComment>>(Method::GET, &path, &[], None::<&()>)
             .await
     }
@@ -241,7 +242,10 @@ impl GiteaProvider {
         repo: &GiteaRepoRef,
         pr_number: i64,
     ) -> Result<Vec<GiteaPullReview>, GitHostError> {
-        let path = format!("repos/{}/{}/pulls/{pr_number}/reviews", repo.owner, repo.repo);
+        let path = format!(
+            "repos/{}/{}/pulls/{pr_number}/reviews",
+            repo.owner, repo.repo
+        );
         self.send_json::<Vec<GiteaPullReview>>(Method::GET, &path, &[], None::<&()>)
             .await
     }
@@ -276,7 +280,10 @@ impl GiteaProvider {
             .filter(|u| !u.is_empty())
             .or_else(|| pr.url.filter(|u| !u.is_empty()))
             .unwrap_or_else(|| {
-                format!("{}/{}/{}/pulls/{}", self.base_url, repo.owner, repo.repo, pr.number)
+                format!(
+                    "{}/{}/{}/pulls/{}",
+                    self.base_url, repo.owner, repo.repo, pr.number
+                )
             });
 
         PullRequestInfo {
@@ -342,9 +349,7 @@ impl GitHostProvider for GiteaProvider {
     async fn get_pr_status(&self, pr_url: &str) -> Result<PullRequestInfo, GitHostError> {
         let (repo, pr_number) = self.parse_pr_url(pr_url)?;
         let path = format!("repos/{}/{}/pulls/{pr_number}", repo.owner, repo.repo);
-        let pr: GiteaPullRequest = self
-            .send_json(Method::GET, &path, &[], None::<&()>)
-            .await?;
+        let pr: GiteaPullRequest = self.send_json(Method::GET, &path, &[], None::<&()>).await?;
         Ok(self.pr_to_info(&repo, pr))
     }
 
@@ -590,7 +595,10 @@ impl GitHostProvider for GiteaProvider {
 
 fn strip_base_path<'a>(path: &'a str, base_prefix: Option<&str>) -> &'a str {
     let trimmed = path.trim_start_matches('/');
-    let Some(prefix) = base_prefix.map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()) else {
+    let Some(prefix) = base_prefix
+        .map(|p| p.trim_matches('/'))
+        .filter(|p| !p.is_empty())
+    else {
         return trimmed;
     };
     trimmed
@@ -783,7 +791,11 @@ mod tests {
 
     async fn start_mock_gitea_server<F>(
         handler: F,
-    ) -> (String, Arc<Mutex<Vec<RecordedRequest>>>, tokio::task::JoinHandle<()>)
+    ) -> (
+        String,
+        Arc<Mutex<Vec<RecordedRequest>>>,
+        tokio::task::JoinHandle<()>,
+    )
     where
         F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
     {
@@ -875,7 +887,11 @@ mod tests {
             }
         });
 
-        (format!("http://127.0.0.1:{}", addr.port()), recorded, handle)
+        (
+            format!("http://127.0.0.1:{}", addr.port()),
+            recorded,
+            handle,
+        )
     }
 
     #[test]
@@ -1120,14 +1136,17 @@ mod tests {
         assert_eq!(gh_service.provider_kind(), ProviderKind::GitHub);
 
         let remote_url = format!("{base_url}/alice/demo.git");
-        let service = GitHostService::from_url_with_registry(&remote_url, &registry)
-            .expect("Gitea service");
+        let service =
+            GitHostService::from_url_with_registry(&remote_url, &registry).expect("Gitea service");
         assert_eq!(service.provider_kind(), ProviderKind::Gitea);
 
         let dummy_path = Path::new(".");
 
         // 1. list_open_prs
-        let open_prs = service.list_open_prs(dummy_path, &remote_url).await.unwrap();
+        let open_prs = service
+            .list_open_prs(dummy_path, &remote_url)
+            .await
+            .unwrap();
         assert_eq!(open_prs.len(), 1);
         assert_eq!(open_prs[0].number, 7);
         assert_eq!(open_prs[0].head_branch, "feat/gitea");
@@ -1233,13 +1252,20 @@ mod tests {
         .unwrap();
 
         let err = provider
-            .list_issues(Path::new("."), &format!("{base_url}/alice/demo.git"), "open")
+            .list_issues(
+                Path::new("."),
+                &format!("{base_url}/alice/demo.git"),
+                "open",
+            )
             .await
             .expect_err("401 should fail");
 
         match err {
             GitHostError::AuthFailed(msg) => {
-                assert!(msg.contains("Gitea"), "expected Gitea context in error: {msg}");
+                assert!(
+                    msg.contains("Gitea"),
+                    "expected Gitea context in error: {msg}"
+                );
                 assert!(msg.contains("401"), "expected HTTP 401 in error: {msg}");
             }
             other => panic!("expected AuthFailed, got {other:?}"),

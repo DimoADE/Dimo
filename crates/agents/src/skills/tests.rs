@@ -689,7 +689,10 @@ fn dimo_bot_skill_states_space_protocol_and_core_tools() {
     for (doc_name, body) in [
         ("dimo-bot/SPACE-RULES.md", playbook),
         ("dimo-bot/MEMORY.md", memory),
-        ("dimo-browser/SKILL.md", include_str!("dimo-browser/SKILL.md")),
+        (
+            "dimo-browser/SKILL.md",
+            include_str!("dimo-browser/SKILL.md"),
+        ),
     ] {
         assert!(
             !body
@@ -1009,8 +1012,8 @@ fn sync_bot_home_skills_projects_dimo_bot_browser_and_dimo_cli() {
 #[test]
 fn embedded_dimo_cli_skill_matches_repo_copy_and_all_builtins_are_cli_first() {
     let embedded_cli = include_str!("dimo-cli/SKILL.md");
-    let repo_cli_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.agents/skills/dimo-cli/SKILL.md");
+    let repo_cli_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.agents/skills/dimo-cli/SKILL.md");
     let repo_cli = std::fs::read_to_string(&repo_cli_path).unwrap_or_else(|err| {
         panic!(
             "failed to read repo dimo-cli skill at {}: {err}",
@@ -1174,13 +1177,10 @@ async fn list_agent_skills_discovers_bot_home_skills_directory_directly() {
 
     // ClaudeCode discovers `<bot_home>/skills/release-check` directly (even before `.claude/skills` sync)
     // AND projected `.agents/skills/dimo-bot`.
-    let claude = list_agent_skills_with_storage(
-        "claude_code".to_string(),
-        Some(bot_home_str.clone()),
-        None,
-    )
-    .await
-    .unwrap();
+    let claude =
+        list_agent_skills_with_storage("claude_code".to_string(), Some(bot_home_str.clone()), None)
+            .await
+            .unwrap();
     assert!(claude.supported);
     assert!(claude.project_supported);
     let project_ids: Vec<&str> = claude

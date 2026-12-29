@@ -354,9 +354,7 @@ pub(super) async fn handle_worker_inspect(
         .cloned();
     let pending_question = snapshot.pending_question.as_ref().and_then(|v| {
         if v.get("pendingQuestion").is_some() || v.get("pendingPermission").is_some() {
-            v.get("pendingQuestion")
-                .filter(|q| !q.is_null())
-                .cloned()
+            v.get("pendingQuestion").filter(|q| !q.is_null()).cloned()
         } else {
             Some(v.clone())
         }
@@ -543,19 +541,20 @@ pub(super) async fn handle_connector_offer(
                 .map(|url| json!({ "endpointUrl": url }))
         });
     let has_custom_transport = suggested_config.as_ref().is_some_and(|cfg| {
-        ["endpoint", "endpointUrl", "endpoint_url", "url", "command"].iter().any(|key| {
-            cfg.get(*key)
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-        })
+        ["endpoint", "endpointUrl", "endpoint_url", "url", "command"]
+            .iter()
+            .any(|key| {
+                cfg.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            })
     });
-    let guided_builtin = if connector_kind == ConnectorBindingKind::McpServer
-        && !has_custom_transport
-    {
-        crate::connector_providers::BuiltinConnectorProvider::parse(&provider)
-    } else {
-        None
-    };
+    let guided_builtin =
+        if connector_kind == ConnectorBindingKind::McpServer && !has_custom_transport {
+            crate::connector_providers::BuiltinConnectorProvider::parse(&provider)
+        } else {
+            None
+        };
     if let Some(builtin) = guided_builtin {
         let mut map = match suggested_config.take() {
             Some(Value::Object(existing)) => existing,
@@ -627,7 +626,10 @@ pub(super) async fn handle_connector_offer(
             },
         );
         if let Some(group_id) = origin_group_id {
-            events.emit(BOT_V2_HOST_EVENT, BotHostEvent::GroupSpaceChanged { group_id });
+            events.emit(
+                BOT_V2_HOST_EVENT,
+                BotHostEvent::GroupSpaceChanged { group_id },
+            );
         }
     }
     if let Some(sink) = &ctx.offer_sink {

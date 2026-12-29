@@ -51,10 +51,7 @@ pub(super) async fn acquire_ws_auth_protocol(
             .await
             .map_err(|e| WsConnectError::Retryable(format!("ws-ticket request failed: {e}")))?;
         let status = response.status();
-        if status == reqwest::StatusCode::PRECONDITION_FAILED
-            && attempt == 0
-            && session.is_some()
-        {
+        if status == reqwest::StatusCode::PRECONDITION_FAILED && attempt == 0 && session.is_some() {
             profile.state.write().await.e2ee = None;
             continue;
         }
@@ -117,7 +114,9 @@ pub(super) async fn connect_remote_socket(
     ),
     WsConnectError,
 > {
-    use tokio_tungstenite::tungstenite::{Error as WsError, client::IntoClientRequest, http::HeaderValue};
+    use tokio_tungstenite::tungstenite::{
+        Error as WsError, client::IntoClientRequest, http::HeaderValue,
+    };
 
     for attempt in 0..2 {
         let (base_url, auth_proto, e2ee) =
@@ -139,7 +138,9 @@ pub(super) async fn connect_remote_socket(
         );
         match tokio_tungstenite::connect_async(request).await {
             Ok((stream, _)) => return Ok((stream, e2ee)),
-            Err(WsError::Http(resp)) if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 => {
+            Err(WsError::Http(resp))
+                if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 =>
+            {
                 return Err(WsConnectError::Unauthorized(format!(
                     "WebSocket upgrade rejected with HTTP {}",
                     resp.status().as_u16()
@@ -231,8 +232,7 @@ async fn probe_routes(
     if failed_origin.is_some_and(|origin| origin != snapshot.active_base_url) {
         return true;
     }
-    if snapshot.candidate_endpoints.len() <= 1
-    {
+    if snapshot.candidate_endpoints.len() <= 1 {
         return false;
     }
 
@@ -426,48 +426,50 @@ pub(super) async fn run_multiplexed_ws_loop(
             }
         }
 
-        let (mut stream, e2ee, connection_epoch) = match connect_remote_socket(&http_client, &profile).await {
-            Ok((stream, e2ee)) => {
-                let epoch = {
-                    let mut state = profile.state.write().await;
-                    state.connection_epoch = state.connection_epoch.saturating_add(1);
-                    state.consecutive_ws_failures = 0;
-                    state.connection_epoch
-                };
-                backoff_ms = WS_INITIAL_BACKOFF_MS;
-                (stream, e2ee, epoch)
-            }
-            Err(WsConnectError::Unauthorized(reason)) => {
-                tracing::warn!(%reason, "remote desktop multiplexed WS unauthorized");
-                let sinks = drain_event_stream_sinks(&subscriptions).await;
-                for sink in sinks {
-                    sink(serde_json::json!({
-                        "kind": "subscription_error",
-                        "payload": { "code": "unauthorized", "message": reason },
-                        "sequence": 0,
-                    }));
-                    emit_subscription_closed(&sink);
-                }
-                return;
-            }
-            Err(WsConnectError::Retryable(reason)) => {
-                tracing::debug!(%reason, "remote desktop multiplexed WS connect failed");
-                {
-                    let mut state = profile.state.write().await;
-                    state.e2ee = None;
-                    state.consecutive_ws_failures = state.consecutive_ws_failures.saturating_add(1);
-                }
-                if try_failover_route(&http_client, &profile, &events).await {
+        let (mut stream, e2ee, connection_epoch) =
+            match connect_remote_socket(&http_client, &profile).await {
+                Ok((stream, e2ee)) => {
+                    let epoch = {
+                        let mut state = profile.state.write().await;
+                        state.connection_epoch = state.connection_epoch.saturating_add(1);
+                        state.consecutive_ws_failures = 0;
+                        state.connection_epoch
+                    };
                     backoff_ms = WS_INITIAL_BACKOFF_MS;
-                    continue;
+                    (stream, e2ee, epoch)
                 }
-                if sleep_or_shutdown(&mut control_rx, backoff_ms).await {
+                Err(WsConnectError::Unauthorized(reason)) => {
+                    tracing::warn!(%reason, "remote desktop multiplexed WS unauthorized");
+                    let sinks = drain_event_stream_sinks(&subscriptions).await;
+                    for sink in sinks {
+                        sink(serde_json::json!({
+                            "kind": "subscription_error",
+                            "payload": { "code": "unauthorized", "message": reason },
+                            "sequence": 0,
+                        }));
+                        emit_subscription_closed(&sink);
+                    }
                     return;
                 }
-                backoff_ms = (backoff_ms * 2).min(WS_MAX_BACKOFF_MS);
-                continue;
-            }
-        };
+                Err(WsConnectError::Retryable(reason)) => {
+                    tracing::debug!(%reason, "remote desktop multiplexed WS connect failed");
+                    {
+                        let mut state = profile.state.write().await;
+                        state.e2ee = None;
+                        state.consecutive_ws_failures =
+                            state.consecutive_ws_failures.saturating_add(1);
+                    }
+                    if try_failover_route(&http_client, &profile, &events).await {
+                        backoff_ms = WS_INITIAL_BACKOFF_MS;
+                        continue;
+                    }
+                    if sleep_or_shutdown(&mut control_rx, backoff_ms).await {
+                        return;
+                    }
+                    backoff_ms = (backoff_ms * 2).min(WS_MAX_BACKOFF_MS);
+                    continue;
+                }
+            };
 
         let mut attached_ids = HashSet::new();
         let initial_attaches: Vec<(Uuid, Value)> = {
@@ -748,7 +750,12 @@ pub(super) async fn dispatch_incoming_frame(
             };
             let message = &value[msg_type];
             match delivery {
-                SubscriptionDelivery::HostEvent { emitter, window_label, channel, .. } => {
+                SubscriptionDelivery::HostEvent {
+                    emitter,
+                    window_label,
+                    channel,
+                    ..
+                } => {
                     if let Some(payload) = message.get("payload") {
                         emitter(&window_label, &channel, payload);
                     }
@@ -785,7 +792,8 @@ pub(super) async fn dispatch_incoming_frame(
                 } else {
                     tracing::warn!(%id, %code, "remote host event subscription failed");
                     if let Some(ready) = entry.ready {
-                        let message = value.pointer("/error/message")
+                        let message = value
+                            .pointer("/error/message")
                             .and_then(Value::as_str)
                             .unwrap_or("remote event subscription rejected");
                         let _ = ready.send(Err(format!("{code}: {message}")));
@@ -833,7 +841,10 @@ pub(super) async fn dispatch_incoming_frame(
     }
 }
 
-pub(super) fn decode_command_bytes(status: reqwest::StatusCode, body: &[u8]) -> Result<Value, DesktopError> {
+pub(super) fn decode_command_bytes(
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> Result<Value, DesktopError> {
     if status.is_success() {
         return serde_json::from_slice::<CommandResponse<Value>>(body)
             .map(|response| response.data)

@@ -669,10 +669,9 @@ impl AcpClientBridge {
                             stored.wire_mode_id = raw_pushed_mode.clone();
                         }
                         if has_synthetic_yolo && stored.synthetic_yolo_mode {
-                            if raw_pushed_mode
-                                .as_deref()
-                                .is_some_and(|mode| wire_mode_matches_synthetic_yolo(agent_kind, mode))
-                            {
+                            if raw_pushed_mode.as_deref().is_some_and(|mode| {
+                                wire_mode_matches_synthetic_yolo(agent_kind, mode)
+                            }) {
                                 apply_current_mode_to_config_options(
                                     &mut config_options,
                                     SYNTHETIC_YOLO_MODE_ID,
@@ -860,10 +859,7 @@ impl AcpClientBridge {
         }
         drop(tracked);
 
-        Some(
-            antigravity_update_steps_to_plan(raw_input)
-                .map(|plan| AgentEvent::Plan { plan }),
-        )
+        Some(antigravity_update_steps_to_plan(raw_input).map(|plan| AgentEvent::Plan { plan }))
     }
 }
 
@@ -1338,7 +1334,10 @@ mod edit_diff_tests {
         }))
         .unwrap();
         bridge.session_notification(finish).await.unwrap();
-        assert!(rx.try_recv().is_err(), "expected update_steps completion to be dropped");
+        assert!(
+            rx.try_recv().is_err(),
+            "expected update_steps completion to be dropped"
+        );
     }
 
     #[tokio::test]

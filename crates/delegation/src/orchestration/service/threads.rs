@@ -888,7 +888,10 @@ impl OrchestrationService {
         ))
     }
 
-    pub(super) async fn serialize_delegation_record(&self, record: &ConversationDelegationRecord) -> Value {
+    pub(super) async fn serialize_delegation_record(
+        &self,
+        record: &ConversationDelegationRecord,
+    ) -> Value {
         let pending = self
             .pending_permissions
             .list_entries(record.child_conversation_id)
@@ -1023,7 +1026,6 @@ impl OrchestrationService {
         emit_parent_completion_event(&self.runtime, &updated).await;
     }
 }
-
 
 /// Recursively append `?env=<env_id>` to any `dimo://conversation/<id>` deep
 /// links returned by a remote Host so links open on the right environment.

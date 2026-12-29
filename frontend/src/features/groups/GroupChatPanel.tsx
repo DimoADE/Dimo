@@ -88,7 +88,9 @@ export function GroupChatPanel({
     governanceMode && groupStatus && groupHomePath ? null : groupId
   );
   const effectiveGroupHomePath =
-    groupHomePath?.trim() || groupDetailQuery.data?.group.homePath?.trim() || null;
+    groupHomePath?.trim() ||
+    groupDetailQuery.data?.group.homePath?.trim() ||
+    null;
   const sendGroupChat = useSendGroupChat();
   const updateGroup = useUpdateGlobalGroup();
   const avatarVersion = useBotAvatarVersion();
@@ -146,7 +148,8 @@ export function GroupChatPanel({
     [groupSessionsQuery.data]
   );
   const activeGroupSessionId = useMemo(
-    () => groupSessions.find((session) => session.isActive)?.conversationId ?? null,
+    () =>
+      groupSessions.find((session) => session.isActive)?.conversationId ?? null,
     [groupSessions]
   );
 
@@ -255,7 +258,9 @@ export function GroupChatPanel({
       resetThreadLocalState();
     } catch (error) {
       setSessionActionError(
-        error instanceof Error ? error.message : t('capsule.detailsSessionError')
+        error instanceof Error
+          ? error.message
+          : t('capsule.detailsSessionError')
       );
     }
   }, [
@@ -491,20 +496,17 @@ export function GroupChatPanel({
     return () => observer.disconnect();
   }, [groupId, hasEntries, pinLogToBottom]);
 
-  const handleUserScrollIntent = useCallback(
-    (event?: { deltaY?: number }) => {
-      if (pinRafRef.current !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(pinRafRef.current);
-        pinRafRef.current = null;
-      }
-      pinningRef.current = false;
-      smoothPinningRef.current = false;
-      if (typeof event?.deltaY === 'number' && event.deltaY < 0) {
-        stickToBottomRef.current = false;
-      }
-    },
-    []
-  );
+  const handleUserScrollIntent = useCallback((event?: { deltaY?: number }) => {
+    if (pinRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(pinRafRef.current);
+      pinRafRef.current = null;
+    }
+    pinningRef.current = false;
+    smoothPinningRef.current = false;
+    if (typeof event?.deltaY === 'number' && event.deltaY < 0) {
+      stickToBottomRef.current = false;
+    }
+  }, []);
 
   const handleLogScroll = useCallback(() => {
     if (pinningRef.current) return;
@@ -595,7 +597,9 @@ export function GroupChatPanel({
 
   const memberAvatars = useMemo(() => {
     void avatarVersion;
-    const resolved = memberBots.map(({ bot }) => getBotAvatar(bot.id, bot.name));
+    const resolved = memberBots.map(({ bot }) =>
+      getBotAvatar(bot.id, bot.name)
+    );
     return resolved.length > 0
       ? resolved
       : deriveFallbackGroupAvatars(groupId, groupName);
@@ -661,7 +665,9 @@ export function GroupChatPanel({
   const promptContextMessages = useMemo<PromptEnhancementContextMessage[]>(
     () =>
       entries
-        .filter((entry) => !entry.isInternalEvent && entry.content.trim().length > 0)
+        .filter(
+          (entry) => !entry.isInternalEvent && entry.content.trim().length > 0
+        )
         .slice(-10)
         .map((entry) => ({
           role: 'user',
@@ -697,7 +703,9 @@ export function GroupChatPanel({
       .map((line) => `> ${line}`)
       .join('\n');
     const current = draftRef.current;
-    const next = current.trim() ? `${current}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+    const next = current.trim()
+      ? `${current}\n\n${quoted}\n\n`
+      : `${quoted}\n\n`;
     replaceDraftRef.current?.(next);
   }, []);
 
@@ -1014,7 +1022,6 @@ export function GroupChatPanel({
       )
     );
   }, [activeMemberConversationIds, transport]);
-
 
   return (
     <GroupChatPanelView

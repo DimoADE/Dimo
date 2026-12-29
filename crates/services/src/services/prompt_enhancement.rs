@@ -142,7 +142,10 @@ fn is_context_dependent_prompt(draft_prompt: &str) -> bool {
         "它",
         "这个问题",
     ];
-    if ZH_MARKERS.iter().any(|marker| draft_prompt.contains(marker)) {
+    if ZH_MARKERS
+        .iter()
+        .any(|marker| draft_prompt.contains(marker))
+    {
         return true;
     }
 
@@ -172,22 +175,8 @@ fn is_context_dependent_prompt(draft_prompt: &str) -> bool {
     }
 
     const EN_WORDS: &[&str] = &[
-        "continue",
-        "above",
-        "previous",
-        "earlier",
-        "before",
-        "this",
-        "that",
-        "these",
-        "those",
-        "it",
-        "its",
-        "same",
-        "again",
-        "here",
-        "there",
-        "followup",
+        "continue", "above", "previous", "earlier", "before", "this", "that", "these", "those",
+        "it", "its", "same", "again", "here", "there", "followup",
     ];
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -450,7 +439,9 @@ mod tests {
         assert!(is_context_dependent_prompt("Please continue the refactor."));
         assert!(is_context_dependent_prompt("Fix this failing test"));
         assert!(is_context_dependent_prompt("Explain this error"));
-        assert!(is_context_dependent_prompt("Check the previous output above"));
+        assert!(is_context_dependent_prompt(
+            "Check the previous output above"
+        ));
         assert!(is_context_dependent_prompt("Apply the same change to it"));
         assert!(is_context_dependent_prompt("What does that mean?"));
         assert!(is_context_dependent_prompt("Keep going with the migration"));

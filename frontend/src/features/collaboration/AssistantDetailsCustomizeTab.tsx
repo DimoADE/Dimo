@@ -80,7 +80,9 @@ export function AssistantDetailsCustomizeTab({
         setConfigValues(
           stringRecord(config?.config_values ?? config?.configValues)
         );
-        setPersonaPrompt(configField(config, 'persona_prompt', 'personaPrompt'));
+        setPersonaPrompt(
+          configField(config, 'persona_prompt', 'personaPrompt')
+        );
       })
       .catch((cause: unknown) => {
         if (active) setError(surfaceErrorCopy(cause));

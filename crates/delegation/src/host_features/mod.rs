@@ -756,10 +756,11 @@ async fn update_bot_v2_record(
     ensure_v2_tables(pool).await?;
     let now = Utc::now().to_rfc3339();
     if let Some(true) = is_supervisor {
-        let _ = sqlx::query("UPDATE bots SET is_supervisor = 0 WHERE is_supervisor != 0 AND id != ?")
-            .bind(bot_id)
-            .execute(pool)
-            .await;
+        let _ =
+            sqlx::query("UPDATE bots SET is_supervisor = 0 WHERE is_supervisor != 0 AND id != ?")
+                .bind(bot_id)
+                .execute(pool)
+                .await;
     }
     if let Some(name) = name.map(str::trim).filter(|v| !v.is_empty()) {
         sqlx::query("UPDATE bots SET name = ?, updated_at = ? WHERE id = ?")
@@ -939,7 +940,6 @@ async fn upsert_group_v2_membership(
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests;

@@ -530,9 +530,7 @@ pub(super) fn resolve_official_package(
         .contains('@');
     let package_spec = match (runtime.as_str(), package.registry_type.trim(), version) {
         ("uvx", "pypi", Some(version)) => format!("{identifier}=={version}"),
-        ("npx", _, Some(version))
-            if !has_explicit_version && !identifier.starts_with("http") =>
-        {
+        ("npx", _, Some(version)) if !has_explicit_version && !identifier.starts_with("http") => {
             format!("{identifier}@{version}")
         }
         _ => identifier.to_string(),
@@ -638,9 +636,11 @@ pub(super) fn official_entry_to_item(entry: &OfficialServerResponse) -> McpMarke
         .split_once('/')
         .map(|(ns, _)| ns.trim().to_string())
         .filter(|ns| !ns.is_empty());
-    let default_spec = build_official_install_options(server).ok().and_then(|opts| {
-        super::types::select_default_install_option(&opts).map(|opt| opt.spec.clone())
-    });
+    let default_spec = build_official_install_options(server)
+        .ok()
+        .and_then(|opts| {
+            super::types::select_default_install_option(&opts).map(|opt| opt.spec.clone())
+        });
     McpMarketplaceItem {
         provider_id: MARKETPLACE_OFFICIAL.to_string(),
         server_id: server.name.clone(),
@@ -766,8 +766,8 @@ pub(super) fn build_official_install_options(
             id: format!("official:package:{index}:{protocol}"),
             protocol: protocol.to_string(),
             label: if protocol == "stdio" {
-                let runtime_label = infer_package_runtime(package)
-                    .unwrap_or_else(|| "runtime".to_string());
+                let runtime_label =
+                    infer_package_runtime(package).unwrap_or_else(|| "runtime".to_string());
                 format!("stdio ({runtime_label})")
             } else {
                 format!("{protocol} (package)")

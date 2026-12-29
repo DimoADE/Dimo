@@ -385,7 +385,9 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/api/v1/secrets/pending?conversation_id={conversation_id}"))
+                    .uri(format!(
+                        "/api/v1/secrets/pending?conversation_id={conversation_id}"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -398,7 +400,9 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/api/v1/secrets/pending?conversation_id={conversation_id}"))
+                    .uri(format!(
+                        "/api/v1/secrets/pending?conversation_id={conversation_id}"
+                    ))
                     .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
                     .body(Body::empty())
                     .unwrap(),
@@ -506,7 +510,8 @@ mod tests {
     async fn oauth_public_admin_and_dual_auth_mcp_routes_work_end_to_end() {
         let host_token = ServerToken::new(TEST_HOST_TOKEN);
         let vault = Arc::new(SecretVault::new());
-        let oauth = Arc::new(McpOAuthStore::new_in_memory().with_issuer_origin("https://dimo.test"));
+        let oauth =
+            Arc::new(McpOAuthStore::new_in_memory().with_issuer_origin("https://dimo.test"));
         let app = test_runtime(&host_token, vault, Arc::clone(&oauth))
             .await
             .router();
@@ -524,7 +529,10 @@ mod tests {
             .unwrap();
         assert_eq!(prm.status(), StatusCode::OK);
         let prm_json = read_json(prm).await;
-        assert_eq!(prm_json["authorization_servers"], json!(["https://dimo.test"]));
+        assert_eq!(
+            prm_json["authorization_servers"],
+            json!(["https://dimo.test"])
+        );
 
         let asm = app
             .clone()

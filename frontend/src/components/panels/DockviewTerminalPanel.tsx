@@ -621,9 +621,7 @@ function TerminalTabContent({
 
   return (
     <div
-      className={`absolute inset-0 px-2 pt-1 ${
-        isActive ? 'block' : 'hidden'
-      }`}
+      className={`absolute inset-0 px-2 pt-1 ${isActive ? 'block' : 'hidden'}`}
       aria-hidden={!isActive}
       data-terminal-tab={tabId}
     >

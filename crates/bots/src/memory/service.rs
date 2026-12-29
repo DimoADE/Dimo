@@ -295,7 +295,8 @@ impl BotMemoryService for DefaultBotMemoryService {
         let recent_turns = self
             .load_recent_coordinator_turns(&request.bot_id, DEFAULT_TIDY_RECENT_TURNS_LIMIT)
             .await;
-        self.trigger_tidy_up_with_turns(request, &recent_turns).await
+        self.trigger_tidy_up_with_turns(request, &recent_turns)
+            .await
     }
 
     async fn list_tidy_history(

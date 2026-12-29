@@ -208,9 +208,7 @@ export function ChatChannelFormDialog({
         {draft.kind === 'qq' ? (
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Label className="text-xs">
-                {t('chatChannels.qqHttpLabel')}
-              </Label>
+              <Label className="text-xs">{t('chatChannels.qqHttpLabel')}</Label>
               <TextInput
                 label={t('chatChannels.qqHttpLabel')}
                 isLabelHidden
@@ -421,10 +419,7 @@ export function ChatChannelFormDialog({
         </div>
 
         {errorMessage ? (
-          <p
-            role="alert"
-            className="text-xs text-[var(--status-danger-text)]"
-          >
+          <p role="alert" className="text-xs text-[var(--status-danger-text)]">
             {errorMessage}
           </p>
         ) : null}

@@ -13,7 +13,9 @@ import {
 describe('mcpAppHost', () => {
   it('extracts MCP App descriptors from tool metadata and inline ui:// resources', () => {
     const fromMeta = extractMcpAppDescriptor({
-      meta: { ui: { resourceUri: 'ui://analytics/chart', title: 'Sales Chart' } },
+      meta: {
+        ui: { resourceUri: 'ui://analytics/chart', title: 'Sales Chart' },
+      },
       toolName: 'render_chart',
       serverName: 'analytics',
       toolInput: { range: '7d' },
@@ -64,7 +66,7 @@ describe('mcpAppHost', () => {
     expect(sanitized).not.toContain('<base');
     expect(sanitized).toContain('http-equiv="Content-Security-Policy"');
     expect(sanitized).toContain("default-src 'none'");
-    expect(sanitized).toContain('connect-src \'none\' https://api.example.com');
+    expect(sanitized).toContain("connect-src 'none' https://api.example.com");
     expect(sanitized).toContain("form-action 'none'");
     expect(buildMcpAppCspPolicy(null)).toContain("frame-src 'none'");
   });

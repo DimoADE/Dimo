@@ -88,10 +88,7 @@ export class ConversationErrorBoundary extends Component<
 
     if (this.state.retryGeneration > 0) {
       return (
-        <div
-          key={this.state.retryGeneration}
-          className="contents"
-        >
+        <div key={this.state.retryGeneration} className="contents">
           {this.props.children}
         </div>
       );

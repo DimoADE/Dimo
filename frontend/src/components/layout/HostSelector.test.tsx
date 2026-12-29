@@ -555,7 +555,9 @@ describe('HostSelector', () => {
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.includes('/api/account/hosts/remote-workstation/access-grant')) {
+        if (
+          url.includes('/api/account/hosts/remote-workstation/access-grant')
+        ) {
           return new Response(
             JSON.stringify({
               grantToken: 'grant.payload.sig',

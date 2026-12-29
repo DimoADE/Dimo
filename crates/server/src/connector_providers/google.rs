@@ -7,16 +7,16 @@ use base64::{
 };
 use serde_json::{Value, json};
 
-use crate::connector_oauth::StoredProviderCredentials;
-
 use super::{optional_str, optional_u64, required_str, truncate_chars};
+use crate::connector_oauth::StoredProviderCredentials;
 
 const MAX_READ_CHARS: usize = 32_000;
 
 fn encode_path_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
-        let is_unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
         if is_unreserved {
             out.push(*byte as char);
         } else {
@@ -281,8 +281,12 @@ async fn google_json_request(
     if text.trim().is_empty() {
         return Ok(json!({ "ok": true }));
     }
-    serde_json::from_str(&text)
-        .map_err(|err| format!("{context} invalid JSON: {err} ({})", truncate_chars(&text, 200)))
+    serde_json::from_str(&text).map_err(|err| {
+        format!(
+            "{context} invalid JSON: {err} ({})",
+            truncate_chars(&text, 200)
+        )
+    })
 }
 
 async fn contacts_search(
@@ -299,7 +303,10 @@ async fn contacts_search(
             .bearer_auth(token)
             .query(&[
                 ("query", query),
-                ("readMask", "names,emailAddresses,phoneNumbers,organizations"),
+                (
+                    "readMask",
+                    "names,emailAddresses,phoneNumbers,organizations",
+                ),
                 ("pageSize", &limit.to_string()),
             ]),
         "Google People searchContacts",
@@ -704,7 +711,10 @@ async fn calendar_update_event(
     }
 
     google_json_request(
-        client.patch(&url).bearer_auth(token).json(&Value::Object(patch)),
+        client
+            .patch(&url)
+            .bearer_auth(token)
+            .json(&Value::Object(patch)),
         "Google Calendar events.patch",
     )
     .await

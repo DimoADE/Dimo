@@ -37,7 +37,10 @@ fn composition_serves_previews_and_plugin_artifacts_on_main_port_and_shuts_down_
         let upstream_listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind upstream");
-        let upstream_port = upstream_listener.local_addr().expect("upstream addr").port();
+        let upstream_port = upstream_listener
+            .local_addr()
+            .expect("upstream addr")
+            .port();
         let upstream_task = tokio::spawn(async move {
             let app = Router::new().route("/", get(|| async { "preview-ok" }));
             let _ = axum::serve(upstream_listener, app).await;
@@ -81,7 +84,10 @@ fn composition_serves_previews_and_plugin_artifacts_on_main_port_and_shuts_down_
             .await
             .expect("preview url set on desktop server bind");
         assert!(
-            preview_url.starts_with(&format!("http://127.0.0.1:{}/api/v1/previews/", bound_addr.port())),
+            preview_url.starts_with(&format!(
+                "http://127.0.0.1:{}/api/v1/previews/",
+                bound_addr.port()
+            )),
             "expected preview URL on main server port {}, got {preview_url}",
             bound_addr.port()
         );
@@ -141,7 +147,10 @@ fn composition_serves_previews_and_plugin_artifacts_on_main_port_and_shuts_down_
             .await
             .expect("graceful shutdown must finish within 10s")
             .expect("serve task join");
-        assert!(serve_result.is_ok(), "serve returned error: {serve_result:?}");
+        assert!(
+            serve_result.is_ok(),
+            "serve returned error: {serve_result:?}"
+        );
 
         upstream_task.abort();
     });

@@ -452,10 +452,7 @@ pub(crate) fn reconstruct_tool_calls_from_events(
         } else {
             Some(serde_json::to_string(&tool_call.images)?)
         };
-        let normalized_status = tool_call
-            .status
-            .as_deref()
-            .map(normalize_tool_call_status);
+        let normalized_status = tool_call.status.as_deref().map(normalize_tool_call_status);
 
         if let Some(existing) = by_id.get_mut(&tool_call.tool_call_id) {
             existing.turn_id = turn_id;
@@ -682,8 +679,8 @@ mod tests {
                     text: "hello".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;
@@ -812,8 +809,8 @@ mod tests {
                     text: "second".to_string(),
                 }],
                 workflow_refs: Vec::new(),
-            visibility: agents::ConversationInputVisibility::User,
-            internal_event_kind: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
         )
         .await;
@@ -924,10 +921,9 @@ mod tests {
         )
         .await;
 
-        let legacy_rows =
-            ConversationToolCallRecord::list_for_conversation(&pool, conversation_id)
-                .await
-                .expect("legacy table query");
+        let legacy_rows = ConversationToolCallRecord::list_for_conversation(&pool, conversation_id)
+            .await
+            .expect("legacy table query");
         assert!(
             legacy_rows.is_empty(),
             "conversation_tool_calls must receive zero new writes"

@@ -42,8 +42,11 @@ fn init_git_repo(repo_path: &Path) -> String {
     run(&["init"]);
     run(&["config", "user.name", "Dimo Test"]);
     run(&["config", "user.email", "test@dimo.local"]);
-    std::fs::write(repo_path.join("app.rs"), "fn main() {\n    println!(\"v0\");\n}\n")
-        .expect("write app.rs");
+    std::fs::write(
+        repo_path.join("app.rs"),
+        "fn main() {\n    println!(\"v0\");\n}\n",
+    )
+    .expect("write app.rs");
     std::fs::write(repo_path.join("keep.txt"), "keep-v0\n").expect("write keep.txt");
     run(&["add", "."]);
     run(&["commit", "-m", "initial"]);
@@ -133,7 +136,8 @@ async fn l2_dual_read_legacy_inline_and_git_ref_checkpoints_diff_and_rollback_id
         .await
         .expect("local deployment");
     let write_pool = deployment.db().writer().as_pool();
-    let (_ws_id, repo_id, session_id) = seed_workspace_repo_and_session(write_pool, &repo_path).await;
+    let (_ws_id, repo_id, session_id) =
+        seed_workspace_repo_and_session(write_pool, &repo_path).await;
 
     // Pre-turn dirty state (before turn starts).
     let pre_turn_app = "fn main() {\n    println!(\"v1-before-turn\");\n}\n";
@@ -160,9 +164,16 @@ async fn l2_dual_read_legacy_inline_and_git_ref_checkpoints_diff_and_rollback_id
         }],
     })
     .to_string();
-    SessionCheckpoint::insert(write_pool, Uuid::new_v4(), session_id, 1, repo_id, &base_head)
-        .await
-        .expect("insert legacy session_checkpoint");
+    SessionCheckpoint::insert(
+        write_pool,
+        Uuid::new_v4(),
+        session_id,
+        1,
+        repo_id,
+        &base_head,
+    )
+    .await
+    .expect("insert legacy session_checkpoint");
     let legacy_turn_id = Uuid::new_v4();
     ConversationTurnRecord::create_pending(
         write_pool,
@@ -253,7 +264,8 @@ async fn l2_dual_read_legacy_inline_and_git_ref_checkpoints_diff_and_rollback_id
     .expect("insert v3 conversation_checkpoint");
 
     // 3. Simulate agent edits during the turn.
-    let post_turn_app = "fn main() {\n    println!(\"v2-after-turn\");\n    println!(\"extra-line\");\n}\n";
+    let post_turn_app =
+        "fn main() {\n    println!(\"v2-after-turn\");\n    println!(\"extra-line\");\n}\n";
     std::fs::write(repo_path.join("app.rs"), post_turn_app).expect("write post-turn app.rs");
     std::fs::write(repo_path.join("keep.txt"), "keep-v1-modified\n").expect("modify keep.txt");
 
@@ -332,7 +344,8 @@ async fn compactor_is_idempotent_preserves_missing_workspaces_and_prunes_duplica
     let read_pool = db.reader().as_pool();
     let write_pool = db.writer().as_pool();
 
-    let (_ws_id, repo_id, session_id) = seed_workspace_repo_and_session(write_pool, &repo_path).await;
+    let (_ws_id, repo_id, session_id) =
+        seed_workspace_repo_and_session(write_pool, &repo_path).await;
 
     // 1. Valid legacy row with oversized inline payload AND double-embedded `diff_summary_json.before`.
     let big_body = format!("{}\n", "line-payload-for-compaction".repeat(200));
@@ -473,13 +486,10 @@ async fn compactor_is_idempotent_preserves_missing_workspaces_and_prunes_duplica
     .expect("insert huge raw_diagnostic");
 
     // First run compacts the live Git row, skips the missing workspace row, prunes 2 duplicate events, trims 1 diagnostic.
-    let first = compact_legacy_checkpoints(
-        read_pool,
-        write_pool,
-        CheckpointCompactorOptions::default(),
-    )
-    .await
-    .expect("first compaction");
+    let first =
+        compact_legacy_checkpoints(read_pool, write_pool, CheckpointCompactorOptions::default())
+            .await
+            .expect("first compaction");
     assert_eq!(first.rows_scanned, 2);
     assert_eq!(first.rows_compacted, 1);
     assert_eq!(first.duplicate_events_pruned, 2);
@@ -505,17 +515,18 @@ async fn compactor_is_idempotent_preserves_missing_workspaces_and_prunes_duplica
     .fetch_one(read_pool)
     .await
     .expect("fetch compacted row");
-    assert!(new_before.len() < 500, "compacted row too large: {}", new_before.len());
+    assert!(
+        new_before.len() < 500,
+        "compacted row too large: {}",
+        new_before.len()
+    );
     assert!(!new_diff.contains("\"before\""));
 
     // Second run MUST be idempotent (0 rows compacted, 0 duplicate events pruned, 0 diagnostics trimmed).
-    let second = compact_legacy_checkpoints(
-        read_pool,
-        write_pool,
-        CheckpointCompactorOptions::default(),
-    )
-    .await
-    .expect("second compaction");
+    let second =
+        compact_legacy_checkpoints(read_pool, write_pool, CheckpointCompactorOptions::default())
+            .await
+            .expect("second compaction");
     assert_eq!(second.rows_compacted, 0);
     assert_eq!(second.duplicate_events_pruned, 0);
     assert_eq!(second.diagnostics_trimmed, 0);
@@ -532,10 +543,12 @@ async fn l2_database_compact_now_enforces_2x_disk_guard_and_enables_incremental_
 
     // Seed and delete a sizable payload to create genuine SQLite freelist pages.
     let write_pool = db.writer().as_pool();
-    sqlx::query("CREATE TABLE IF NOT EXISTS _compact_test_junk (id INTEGER PRIMARY KEY, blob TEXT)")
-        .execute(write_pool)
-        .await
-        .expect("create junk table");
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _compact_test_junk (id INTEGER PRIMARY KEY, blob TEXT)",
+    )
+    .execute(write_pool)
+    .await
+    .expect("create junk table");
     let chunk = "X".repeat(16 * 1024);
     for i in 0..40 {
         sqlx::query("INSERT INTO _compact_test_junk (id, blob) VALUES (?, ?)")
@@ -586,10 +599,9 @@ async fn l2_database_compact_now_enforces_2x_disk_guard_and_enables_incremental_
     }
 
     // Also verify stats reports `can_compact = false` when free <= 2x.
-    let low_disk_stats =
-        collect_database_maintenance_stats(&db, Some(temp.path()), Some(exact_2x))
-            .await
-            .expect("low disk stats");
+    let low_disk_stats = collect_database_maintenance_stats(&db, Some(temp.path()), Some(exact_2x))
+        .await
+        .expect("low disk stats");
     assert!(!low_disk_stats.can_compact);
 
     // 2. Sufficient disk space (> 2x DB size): MUST succeed, switch to INCREMENTAL, and reclaim bytes!

@@ -982,7 +982,6 @@ export function openSessionWindow(
   );
 }
 
-
 export function closeSessionWindow(
   nodes: readonly SessionCanvasNode[],
   instanceId: string
@@ -1038,4 +1037,3 @@ export function isOverflowHidden(
   const plan = planSessionGrid(sessions.length, parent);
   return sessions.findIndex((child) => child.id === node.id) >= plan.visible;
 }
-

@@ -1157,4 +1157,3 @@ pub struct GoogleSetupStartOAuthRequest {
     #[ts(optional)]
     pub offer_id: Option<String>,
 }
-

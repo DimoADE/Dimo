@@ -291,8 +291,7 @@
   gap: 2px;
   overflow-y: auto;
   flex: 1;
-  padding-right: 2px;
-  padding-top: 2px;
+  padding: 4px 6px 8px;
   min-height: 0;
   scrollbar-width: none;
 }
@@ -644,19 +643,22 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
   }
 }
 
-.file-tree-row {
+.file-tree-panel .file-tree-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px;
-  border-radius: var(--radius);
+  height: 26px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-inner);
   cursor: pointer;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-emphasis);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1;
   text-align: left;
   width: 100%;
+  transition: background-color 100ms ease;
 }
 
 .file-tree-row-wrap {
@@ -672,11 +674,14 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
 .file-tree-row:hover,
 .file-tree-row-wrap:hover .file-tree-row {
   background: var(--surface-hover);
-  border-color: var(--border-subtle);
+  border-color: transparent;
 }
 
-.file-tree-row.is-selected {
-  background: var(--surface-hover);
+.file-tree-row.is-selected,
+.file-tree-row.is-selected:hover,
+.file-tree-row-wrap:hover .file-tree-row.is-selected {
+  background: color-mix(in srgb, var(--surface-active) 72%, transparent);
+  border-color: transparent;
 }
 
 .file-tree-row.is-drop-target {
@@ -695,7 +700,7 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
 }
 
 .file-tree-row.is-folder {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .file-tree-row.is-root {
@@ -727,9 +732,6 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
 .file-tree-chevron {
   width: 14px;
   height: 14px;
-  /* Opposing margins move only the glyph, not the icon column. */
-  margin-left: 4px;
-  margin-right: -4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -814,6 +816,7 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
 .file-tree-row-wrap:hover .file-tree-inline-new-row,
 .file-tree-row.file-tree-inline-new-row:hover {
   cursor: default;
+  height: 26px;
   min-height: 26px;
   padding-top: 2px;
   padding-bottom: 2px;
@@ -830,10 +833,10 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
   align-items: center;
   gap: 4px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--radius-inner);
   background: var(--surface-raised-control);
-  border: 1px solid var(--border-accent);
+  border: 1px solid var(--border-subtle);
   transition: border-color 120ms ease;
 }
 
@@ -849,12 +852,13 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
   margin: 0;
   padding: 0;
   border: 0;
+  border-radius: 0 !important;
   outline: none;
   box-shadow: none;
-  background: transparent;
+  background: transparent !important;
   color: var(--text-emphasis);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 400;
   line-height: 20px;
@@ -1353,8 +1357,8 @@ html[data-gpu-mode='software'] .file-tree-skeleton-row {
   width: 100%;
 }
 
-.file-tree-row.is-focused {
-  outline: 1px solid color-mix(in srgb, var(--border-accent) 65%, transparent);
+.file-tree-row.is-focused:focus-visible {
+  outline: 1px solid var(--border-strong);
   outline-offset: -1px;
 }
 

@@ -190,6 +190,11 @@ describe('SidecarRecoveryBanner', () => {
     });
 
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveClass('fixed', 'bottom-9', 'z-[19000]', 'bg-background');
+    expect(alert).toHaveClass(
+      'fixed',
+      'bottom-9',
+      'z-[19000]',
+      'bg-background'
+    );
   });
 });

@@ -243,7 +243,9 @@ pub fn search_workspace_text_at_path(
     let mut state = collected
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.files.sort_by(|left, right| left.path.cmp(&right.path));
+    state
+        .files
+        .sort_by(|left, right| left.path.cmp(&right.path));
     let file_count = state.files.len();
 
     Ok(TextSearchResponse {

@@ -22,7 +22,6 @@ function extractQueueSubmitErrorMessage(error: unknown): string {
 
 export function useSessionComposerSubmitActions({
   localMessage,
-  conflictResolutionInstructions,
   reviewMarkdown,
   attachedImagePaths,
   effectiveExecutorProfile,
@@ -43,7 +42,6 @@ export function useSessionComposerSubmitActions({
   onOpenMcpTray,
 }: {
   localMessage: string;
-  conflictResolutionInstructions: string | null | undefined;
   reviewMarkdown: string | null | undefined;
   attachedImagePaths: string[];
   effectiveExecutorProfile: ExecutorProfileId | null;
@@ -82,7 +80,6 @@ export function useSessionComposerSubmitActions({
       const capturedImages = [...attachedImagePaths];
       const queuedFollowUp = buildQueuedFollowUp({
         message: acceptedMessage,
-        conflictMarkdown: conflictResolutionInstructions,
         reviewMarkdown,
         images: capturedImages,
         executorProfile: effectiveExecutorProfile,
@@ -119,7 +116,6 @@ export function useSessionComposerSubmitActions({
       attachedImagePaths,
       cancelDebouncedSave,
       clearStopping,
-      conflictResolutionInstructions,
       effectiveExecutorProfile,
       localMessage,
       onAfterQueueCleanup,
@@ -149,7 +145,6 @@ export function useSessionComposerSubmitActions({
       if (action === 'steer') {
         const queuedFollowUp = buildQueuedFollowUp({
           message: submittedMessage,
-          conflictMarkdown: conflictResolutionInstructions,
           reviewMarkdown,
           images: attachedImagePaths,
           executorProfile: effectiveExecutorProfile,
@@ -166,7 +161,6 @@ export function useSessionComposerSubmitActions({
       if (action === 'queue') {
         const queuedFollowUp = buildQueuedFollowUp({
           message: submittedMessage,
-          conflictMarkdown: conflictResolutionInstructions,
           reviewMarkdown,
           images: attachedImagePaths,
           executorProfile: effectiveExecutorProfile,
@@ -188,7 +182,6 @@ export function useSessionComposerSubmitActions({
       attachedImagePaths,
       canSendFollowUp,
       cancelDebouncedSave,
-      conflictResolutionInstructions,
       effectiveExecutorProfile,
       handleQueueMessage,
       isAttemptRunning,

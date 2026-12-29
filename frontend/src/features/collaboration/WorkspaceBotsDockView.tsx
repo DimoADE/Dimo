@@ -265,7 +265,9 @@ export function WorkspaceBotsDockView(props: any) {
           value={state.avatar}
           onChange={(nextAvatar) =>
             setInlineRename((prev: any) =>
-              prev && prev.kind === 'bot' ? { ...prev, avatar: nextAvatar } : prev
+              prev && prev.kind === 'bot'
+                ? { ...prev, avatar: nextAvatar }
+                : prev
             )
           }
         />
@@ -310,7 +312,9 @@ export function WorkspaceBotsDockView(props: any) {
       >
         <ul
           className="flex flex-col"
-          aria-label={t('sidebar.sessionsListAria', { name: params.entityName })}
+          aria-label={t('sidebar.sessionsListAria', {
+            name: params.entityName,
+          })}
         >
           {params.sessions.map((session) => {
             const isSelected =
@@ -323,7 +327,9 @@ export function WorkspaceBotsDockView(props: any) {
             );
             const resolvedAgentId =
               params.entityKind === 'bot'
-                ? session.agentId?.trim() || params.defaultAgentId?.trim() || null
+                ? session.agentId?.trim() ||
+                  params.defaultAgentId?.trim() ||
+                  null
                 : null;
             const sessionTone = sessionStatusTone(session.status);
             const sessionStatusTitle = t(
@@ -506,8 +512,12 @@ export function WorkspaceBotsDockView(props: any) {
             }
           }}
           onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setGroupDropTargetId((prev: any) => (prev === group.id ? null : prev));
+            if (
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            ) {
+              setGroupDropTargetId((prev: any) =>
+                prev === group.id ? null : prev
+              );
             }
           }}
           onDrop={(event) => {
@@ -676,9 +686,15 @@ export function WorkspaceBotsDockView(props: any) {
                       }}
                     >
                       {isSessionsCollapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <ChevronRight
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
                       ) : (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        <ChevronDown
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
                       )}
                     </Button>
                   ) : null}
@@ -712,7 +728,9 @@ export function WorkspaceBotsDockView(props: any) {
                                 isCurrent && 'is-selected'
                               )}
                               onClick={() => {
-                                const nextColorId = isCurrent ? null : preset.id;
+                                const nextColorId = isCurrent
+                                  ? null
+                                  : preset.id;
                                 saveGroupTag(group.id, nextColorId);
                                 updateGroupMutation.mutate({
                                   groupId: group.id,
@@ -722,7 +740,9 @@ export function WorkspaceBotsDockView(props: any) {
                             >
                               <span
                                 className="collaboration-space-tag-dot"
-                                style={{ backgroundColor: `hsl(${preset.hue})` }}
+                                style={{
+                                  backgroundColor: `hsl(${preset.hue})`,
+                                }}
                                 aria-hidden="true"
                               />
                               <span>{preset.label}</span>
@@ -769,7 +789,11 @@ export function WorkspaceBotsDockView(props: any) {
       inlineRename?.kind === 'bot' && inlineRename.id === bot.id;
     if (isRenaming) {
       return (
-        <div key={entry.key} className="collaboration-chat-direct" data-chat-type="direct">
+        <div
+          key={entry.key}
+          className="collaboration-chat-direct"
+          data-chat-type="direct"
+        >
           {renderInlineRenameCard(inlineRename)}
         </div>
       );
@@ -1363,7 +1387,9 @@ export function WorkspaceBotsDockView(props: any) {
                 <span className="collaboration-global-search-item-body">
                   <span className="collaboration-global-search-item-title">
                     {item.bot.name}
-                    {item.isSupervisor ? ` · ${t('sidebar.supervisorRoleBadge')}` : ''}
+                    {item.isSupervisor
+                      ? ` · ${t('sidebar.supervisorRoleBadge')}`
+                      : ''}
                   </span>
                   <span className="text-2xs text-muted-foreground truncate">
                     <InlineMarkdownPreview text={item.subtitle} />
@@ -1431,10 +1457,7 @@ export function WorkspaceBotsDockView(props: any) {
             if (storedSupervisorId === deletedId) {
               setSupervisorBotId(null);
             }
-            if (
-              activeTarget?.type === 'bot' &&
-              activeTarget.id === deletedId
-            ) {
+            if (activeTarget?.type === 'bot' && activeTarget.id === deletedId) {
               setActiveTarget(null);
             }
             setDeleteBotTarget(null);

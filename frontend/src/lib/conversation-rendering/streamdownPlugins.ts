@@ -140,7 +140,10 @@ function normalizeBareImageReferences(value: string): string {
         return line;
       }
 
-      if (/\s/.test(trimmed) && !EXPLICIT_LOCAL_PATH_PREFIX_REGEX.test(trimmed)) {
+      if (
+        /\s/.test(trimmed) &&
+        !EXPLICIT_LOCAL_PATH_PREFIX_REGEX.test(trimmed)
+      ) {
         return line;
       }
 

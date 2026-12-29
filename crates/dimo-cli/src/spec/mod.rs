@@ -383,16 +383,25 @@ const fn pos(name: &'static str, required: bool, description: &'static str) -> P
 mod commands_a;
 mod commands_b;
 mod commands_c;
+mod commands_d;
+mod commands_e;
+mod commands_f;
 
 static ALL_COMMAND_SPECS: std::sync::LazyLock<Vec<CommandSpec>> = std::sync::LazyLock::new(|| {
     let mut specs = Vec::with_capacity(
         commands_a::COMMAND_SPECS_A.len()
+            + commands_d::COMMAND_SPECS_D.len()
             + commands_b::COMMAND_SPECS_B.len()
-            + commands_c::COMMAND_SPECS_C.len(),
+            + commands_e::COMMAND_SPECS_E.len()
+            + commands_c::COMMAND_SPECS_C.len()
+            + commands_f::COMMAND_SPECS_F.len(),
     );
     specs.extend_from_slice(commands_a::COMMAND_SPECS_A);
+    specs.extend_from_slice(commands_d::COMMAND_SPECS_D);
     specs.extend_from_slice(commands_b::COMMAND_SPECS_B);
+    specs.extend_from_slice(commands_e::COMMAND_SPECS_E);
     specs.extend_from_slice(commands_c::COMMAND_SPECS_C);
+    specs.extend_from_slice(commands_f::COMMAND_SPECS_F);
     specs
 });
 
@@ -716,9 +725,7 @@ pub fn build_agent_context_json(
     domain_filter: Option<&str>,
     plugin_catalog: Option<&Value>,
 ) -> Value {
-    let filter = domain_filter
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let filter = domain_filter.map(str::trim).filter(|s| !s.is_empty());
 
     let mut commands: Vec<Value> = all_commands()
         .iter()
@@ -796,7 +803,10 @@ pub fn build_agent_context_json(
             "payloadSafety": "Pass large or multiline UTF-8 text/JSON via @<file-path> or - (stdin) on --prompt, --message, --content, --payload, --text, --body, and --file.",
         }),
     );
-    root.insert("reservedDomains".to_string(), json!(RESERVED_OFFICIAL_DOMAINS));
+    root.insert(
+        "reservedDomains".to_string(),
+        json!(RESERVED_OFFICIAL_DOMAINS),
+    );
     root.insert("commands".to_string(), Value::Array(commands));
     root.insert("domains".to_string(), Value::Array(domains));
     root.insert("globalFlags".to_string(), Value::Array(global_flags));
@@ -937,4 +947,3 @@ fn plugin_command_to_agent_context_json(pcmd: &Value) -> Option<Value> {
         "namespace": namespace,
     }))
 }
-

@@ -43,7 +43,11 @@ export function isUnsupportedProjectSummariesError(error: unknown): boolean {
     }
   }
   const message =
-    error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : '';
   return /unknown\s+command|command\s+.*not\s+found|not\s+implemented|unimplemented|method\s+not\s+found/i.test(
     message
   );
@@ -67,10 +71,7 @@ export function applyProjectSummariesEvent(
     return toSummaryMap(event.summaries);
   }
   if (event.kind === 'delta') {
-    if (
-      event.updated.length === 0 &&
-      event.removedProjectIds.length === 0
-    ) {
+    if (event.updated.length === 0 && event.removedProjectIds.length === 0) {
       return current;
     }
     const next = { ...current };

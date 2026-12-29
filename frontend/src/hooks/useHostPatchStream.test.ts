@@ -684,9 +684,7 @@ describe('usePatchStream', () => {
 
   it('deduplicates shared streams per transport and delivers initialized snapshot synchronously to late subscribers', async () => {
     let returned = false;
-    let resolveTail:
-      | ((value: IteratorResult<RemoteEvent>) => void)
-      | undefined;
+    let resolveTail: ((value: IteratorResult<RemoteEvent>) => void) | undefined;
 
     const subscribe = vi.fn(() => {
       let step = 0;
@@ -775,7 +773,11 @@ describe('usePatchStream', () => {
       // Late subscriber (e.g. Infinite Canvas mounting after WorkspaceSessionListPanel)
       // must immediately see the initialized snapshot without opening a second stream.
       let firstRenderSnapshot:
-        | ReturnType<typeof usePatchStream<{ workspaces: Record<string, { id: string; name: string }> }>>
+        | ReturnType<
+            typeof usePatchStream<{
+              workspaces: Record<string, { id: string; name: string }>;
+            }>
+          >
         | undefined;
       const second = renderHook(() => {
         const state = usePatchStream({

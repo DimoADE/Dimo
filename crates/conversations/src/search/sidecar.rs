@@ -27,11 +27,11 @@ use sqlx::{
 use tokio::sync::{RwLock, mpsc, oneshot};
 use uuid::Uuid;
 
+use self::registry::ensure_soft_delete_hook_registered;
+pub use self::registry::{close_sidecar_for_dir, sidecar_for_main_db};
 pub(crate) use self::registry::{
     enqueue_write_ops_for_conn, resolve_main_db_file, sidecar_indexed_conversation_ids,
 };
-pub use self::registry::{close_sidecar_for_dir, sidecar_for_main_db};
-use self::registry::ensure_soft_delete_hook_registered;
 
 /// Filename of the independent search sidecar stored beside `db.sqlite`.
 pub const SEARCH_SIDECAR_FILENAME: &str = "conversation-search.sqlite";
@@ -985,10 +985,7 @@ fn deduplicate_sidecar_ops(ops: &[SearchWriteOp]) -> Vec<usize> {
     keep
 }
 
-async fn commit_sidecar_ops(
-    pool: &SqlitePool,
-    ops: &[SearchWriteOp],
-) -> Result<(), sqlx::Error> {
+async fn commit_sidecar_ops(pool: &SqlitePool, ops: &[SearchWriteOp]) -> Result<(), sqlx::Error> {
     let effective_indices = deduplicate_sidecar_ops(ops);
     if effective_indices.is_empty() {
         return Ok(());
@@ -1215,10 +1212,9 @@ async fn try_open_and_validate_sidecar(sidecar_path: &Path) -> Result<SidecarPoo
         .await?;
 
         // Probe the FTS5 virtual table directly so broken shadow tables fail immediately.
-        let _: i64 =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversation_fts LIMIT 1)")
-                .fetch_one(&write_pool)
-                .await?;
+        let _: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversation_fts LIMIT 1)")
+            .fetch_one(&write_pool)
+            .await?;
         Ok::<(), sqlx::Error>(())
     }
     .await;
@@ -1306,7 +1302,9 @@ mod dedup_tests {
             upsert(c1, "r1", "v1"),
             upsert(c1, "r1", "v2"),
             upsert(c2, "r1", "other"),
-            SearchWriteOp::DeleteConversation { conversation_id: c1 },
+            SearchWriteOp::DeleteConversation {
+                conversation_id: c1,
+            },
             upsert(c1, "r1", "v3"),
             upsert(c1, "r1", "v4"),
             SearchWriteOp::DeleteRow {

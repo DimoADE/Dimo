@@ -1188,7 +1188,6 @@ function applyRowOpBatch(
   };
 }
 
-
 function createEntry(conversationId: string): ConversationStoreEntry {
   return {
     conversationId,
@@ -1238,4 +1237,3 @@ function updateEntry(
     byConversationId: nextByConversationId,
   };
 }
-

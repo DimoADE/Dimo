@@ -142,10 +142,7 @@ pub fn is_antigravity_provider_failure_chunk(chunk_text: &str) -> bool {
     {
         return true;
     }
-    let Some(after_warn) = trimmed
-        .strip_prefix(WARNING_SIGN)
-        .map(str::trim_start)
-    else {
+    let Some(after_warn) = trimmed.strip_prefix(WARNING_SIGN).map(str::trim_start) else {
         return false;
     };
     if after_warn.starts_with("agent executor error:")

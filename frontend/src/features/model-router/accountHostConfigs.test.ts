@@ -601,11 +601,9 @@ describe('accountHostConfigs', () => {
     const lease = vi
       .spyOn(hostTunnelApi, 'setAccountLease')
       .mockRejectedValue(new Error('unexpected local lease call'));
-    const prefs = vi
-      .spyOn(frontendPreferencesApi, 'get')
-      .mockResolvedValue({
-        [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: { username: 'alice' },
-      });
+    const prefs = vi.spyOn(frontendPreferencesApi, 'get').mockResolvedValue({
+      [DESKTOP_SHARED_ACCOUNT_OWNER_KEY]: { username: 'alice' },
+    });
     const view = render(createElement(AccountHostConfigSyncBridge));
     try {
       await waitFor(() =>

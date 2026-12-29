@@ -93,7 +93,8 @@ function toConnectorOffer(record: BotConnectorOfferRecord): BotConnectorOffer {
     offerId: record.offerId,
     botId: record.botId,
     provider,
-    connectorKind: (record.connectorKind ?? 'mcp_server') as ConnectorBindingKind,
+    connectorKind: (record.connectorKind ??
+      'mcp_server') as ConnectorBindingKind,
     suggestedBindingId:
       record.suggestedBindingId?.trim() || record.name || record.offerId,
     reason: record.summary,
@@ -180,7 +181,10 @@ export function GroupInlineInteractiveCards({
         cfg
       );
       if (guided) {
-        latestGuidedByBotProvider.set(`${offer.botId}:${guided}`, offer.offerId);
+        latestGuidedByBotProvider.set(
+          `${offer.botId}:${guided}`,
+          offer.offerId
+        );
       }
     }
     for (const offer of rawOffers) {
@@ -192,7 +196,8 @@ export function GroupInlineInteractiveCards({
       );
       if (
         guided &&
-        latestGuidedByBotProvider.get(`${offer.botId}:${guided}`) !== offer.offerId
+        latestGuidedByBotProvider.get(`${offer.botId}:${guided}`) !==
+          offer.offerId
       ) {
         continue;
       }
@@ -240,7 +245,9 @@ export function GroupInlineInteractiveCards({
     });
   };
 
-  const handleStartGoogleFromOffer = async (record: BotConnectorOfferRecord) => {
+  const handleStartGoogleFromOffer = async (
+    record: BotConnectorOfferRecord
+  ) => {
     setCardError(null);
     setStartingOfferId(record.offerId);
     try {
@@ -308,9 +315,7 @@ export function GroupInlineInteractiveCards({
             testId={`group-wake-failure-${failure.botId}`}
             onDismiss={onDismissWakeFailure}
             onRetry={
-              onRetryWakeFailure
-                ? () => onRetryWakeFailure(failure)
-                : undefined
+              onRetryWakeFailure ? () => onRetryWakeFailure(failure) : undefined
             }
           />
         );

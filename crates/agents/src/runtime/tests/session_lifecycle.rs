@@ -1339,8 +1339,7 @@ async fn prepare_session_retries_on_fresh_connection_when_antigravity_returns_no
         .replace_command_sender(failed_connection_id, mock_tx)
         .await;
     tokio::spawn(async move {
-        if let Some(AgentConnectionCommand::PrepareSession { result_tx, .. }) =
-            mock_rx.recv().await
+        if let Some(AgentConnectionCommand::PrepareSession { result_tx, .. }) = mock_rx.recv().await
         {
             let _ = result_tx.send(Err(AgentError::Runtime(
                 "ACP session preparation failed: Internal error: \"Antigravity returned no models. Check the active account or gateway in Settings.\"".into(),

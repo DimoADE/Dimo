@@ -295,8 +295,9 @@ async fn compact_single_checkpoint_row(
                             })
                             .to_string();
                             if compact_value.len() < raw_before.len() {
-                                bytes_saved = bytes_saved
-                                    .saturating_add((raw_before.len() - compact_value.len()) as u64);
+                                bytes_saved = bytes_saved.saturating_add(
+                                    (raw_before.len() - compact_value.len()) as u64,
+                                );
                             }
                             new_before_snapshot_json = Some(compact_value);
                             row_modified = true;
@@ -327,7 +328,8 @@ async fn compact_single_checkpoint_row(
         )
         .await?;
         report.rows_compacted = report.rows_compacted.saturating_add(1);
-        report.bytes_reclaimed_estimate = report.bytes_reclaimed_estimate.saturating_add(bytes_saved);
+        report.bytes_reclaimed_estimate =
+            report.bytes_reclaimed_estimate.saturating_add(bytes_saved);
     }
 
     Ok(())
@@ -475,9 +477,7 @@ async fn migrate_repos_to_git_refs(
                 .verify_commit_matches_entries(repo_path, oid, &entries)
                 .await
                 .unwrap_or(false)
-            && let Ok(tree_oid) = checkpoint_ref
-                .alias_ref(repo_path, &target_ref, oid)
-                .await
+            && let Ok(tree_oid) = checkpoint_ref.alias_ref(repo_path, &target_ref, oid).await
         {
             (oid.clone(), tree_oid)
         } else {
@@ -577,11 +577,12 @@ async fn resolve_conversation_repo_paths(
             paths.insert(None, p);
         }
     }
-    let members = db::models::workspace_repo::WorkspaceRepo::find_repos_with_target_branch_for_workspace(
-        pool,
-        workspace.id,
-    )
-    .await?;
+    let members =
+        db::models::workspace_repo::WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            pool,
+            workspace.id,
+        )
+        .await?;
     for member in &members {
         if let Some(repo_path) = workspace.repo_path_for_workspace_repo(member) {
             paths.insert(Some(member.repo.id), repo_path);
@@ -939,8 +940,7 @@ pub fn available_disk_space_bytes(path: &Path) -> std::io::Result<u64> {
 
     #[cfg(unix)]
     {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
         #[repr(C)]
         struct StatVfs {

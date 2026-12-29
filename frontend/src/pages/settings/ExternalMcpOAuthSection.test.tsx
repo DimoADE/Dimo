@@ -10,9 +10,10 @@ const revokeMcpOAuthGrant = vi.hoisted(() =>
 );
 
 vi.mock('@/lib/api/mcpOAuth', async () => {
-  const actual = await vi.importActual<typeof import('@/lib/api/mcpOAuth')>(
-    '@/lib/api/mcpOAuth'
-  );
+  const actual =
+    await vi.importActual<typeof import('@/lib/api/mcpOAuth')>(
+      '@/lib/api/mcpOAuth'
+    );
   return {
     ...actual,
     listMcpOAuthGrants: () => listMcpOAuthGrants(),
@@ -115,7 +116,9 @@ describe('ExternalMcpOAuthSection', () => {
     expect(
       await screen.findByTestId('external-mcp-grant-grant-1')
     ).toBeInTheDocument();
-    expect(screen.getByTestId('external-mcp-grant-grant-2')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('external-mcp-grant-grant-2')
+    ).toBeInTheDocument();
     expect(
       screen.queryByTestId('external-mcp-grant-grant-revoked')
     ).not.toBeInTheDocument();

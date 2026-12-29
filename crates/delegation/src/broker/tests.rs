@@ -5,8 +5,7 @@ use uuid::Uuid;
 use super::*;
 use crate::{
     testing::{
-        MockDepthLookup, MockSpawner, MockStatusLookup, RecordingEventEmitter,
-        RecordingMetaWriter,
+        MockDepthLookup, MockSpawner, MockStatusLookup, RecordingEventEmitter, RecordingMetaWriter,
     },
     types::{DelegationMatchKey, DelegationOutcome, DelegationSuccess},
 };
@@ -264,8 +263,7 @@ async fn unknown_writers_are_serialized_for_the_same_working_directory() {
     let second_broker = h.broker.clone();
     let mut second_request = request(Uuid::nil());
     second_request.workspace_access = DelegationWorkspaceAccess::WriteSerialized;
-    let second =
-        tokio::spawn(async move { second_broker.start_delegation(second_request).await });
+    let second = tokio::spawn(async move { second_broker.start_delegation(second_request).await });
     tokio::task::yield_now().await;
     assert_eq!(
         h.spawner.calls.lock().unwrap().spawned.len(),

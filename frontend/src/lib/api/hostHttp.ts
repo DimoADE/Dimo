@@ -85,9 +85,7 @@ export async function hostRequestJson<T>(
       timeoutMs: init?.timeoutMs,
     });
     if (!response.ok) {
-      throw new Error(
-        response.message || `HTTP ${response.status ?? 'error'}`
-      );
+      throw new Error(response.message || `HTTP ${response.status ?? 'error'}`);
     }
     if (!response.bodyText.trim()) {
       return undefined as T;

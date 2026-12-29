@@ -3,6 +3,7 @@ import {
   useCallback,
   useRef,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { ViewportPortal } from '@xyflow/react';
@@ -12,6 +13,10 @@ import { CollaborationCreateOverlay } from '@/features/collaboration/Collaborati
 import { cn } from '@/lib/utils';
 import { isGroupNode, type CanvasDropHint } from '../canvasGrouping';
 import type { AlignmentGuide, SessionCanvasNode } from '../canvasModel';
+import type {
+  CanvasCollapseGhost,
+  CanvasMorphStore,
+} from '../canvasMorphStore';
 import type { OpenCanvasPanelRequest } from '../canvasWorkspaceBridge';
 import { SessionCanvasDock } from '../SessionCanvasDock';
 import { SessionCanvasHistoryDock } from '../SessionCanvasHistoryDock';
@@ -23,6 +28,71 @@ const NOOP_ALIGN_GUIDES_STORE: CanvasAlignGuidesStore = {
   getSnapshot: () => EMPTY_ALIGN_GUIDES,
   subscribe: () => () => {},
 };
+const EMPTY_COLLAPSE_GHOSTS: readonly CanvasCollapseGhost[] = [];
+const NOOP_GHOSTS_SUBSCRIBE = () => () => {};
+
+interface CanvasMorphGhostsPortalProps {
+  morphStore?: CanvasMorphStore;
+}
+
+export const CanvasMorphGhostsPortal = memo(function CanvasMorphGhostsPortal({
+  morphStore,
+}: CanvasMorphGhostsPortalProps) {
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      morphStore
+        ? morphStore.subscribeGhosts(onChange)
+        : NOOP_GHOSTS_SUBSCRIBE(),
+    [morphStore]
+  );
+  const getSnapshot = useCallback(
+    () => morphStore?.getGhosts() ?? EMPTY_COLLAPSE_GHOSTS,
+    [morphStore]
+  );
+  const ghosts = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  if (ghosts.length === 0) return null;
+
+  return (
+    <ViewportPortal>
+      {ghosts.map((ghost) => {
+        const sx =
+          ghost.from.width > 0
+            ? Math.max(0.12, Math.min(1, ghost.to.width / ghost.from.width))
+            : 0.2;
+        const sy =
+          ghost.from.height > 0
+            ? Math.max(0.08, Math.min(1, ghost.to.height / ghost.from.height))
+            : 0.1;
+        return (
+          <div
+            key={`${ghost.id}-${ghost.token}`}
+            aria-hidden="true"
+            data-testid="canvas-morph-collapse-ghost"
+            className="canvas-morph-ghost flex flex-col"
+            style={
+              {
+                width: ghost.from.width,
+                height: ghost.from.height,
+                '--canvas-ghost-from-x': `${ghost.from.x}px`,
+                '--canvas-ghost-from-y': `${ghost.from.y}px`,
+                '--canvas-ghost-to-x': `${ghost.to.x}px`,
+                '--canvas-ghost-to-y': `${ghost.to.y}px`,
+                '--canvas-ghost-sx': String(sx),
+                '--canvas-ghost-sy': String(sy),
+                ...(ghost.slotHue
+                  ? { backgroundColor: `hsl(${ghost.slotHue} / 0.14)` }
+                  : {}),
+              } as CSSProperties
+            }
+          >
+            <div className="h-8 shrink-0" />
+            <div className="min-h-0 flex-1 rounded-t-xl bg-background" />
+          </div>
+        );
+      })}
+    </ViewportPortal>
+  );
+});
 
 interface CanvasAlignGuidesPortalProps {
   alignGuides?: readonly AlignmentGuide[];
