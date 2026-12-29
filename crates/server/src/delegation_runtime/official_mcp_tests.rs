@@ -1173,8 +1173,17 @@ async fn resolve_visible_project_id_skips_hidden_bot_home_projects() {
     );
 }
 
+#[path = "../../tests/support/locale.rs"]
+mod locale;
+
 #[tokio::test]
-async fn process_before_turn_hook_injects_turn_one_locale_directive_for_en_and_zh() {
+async fn turn_one_prefers_saved_language_over_desktop_locale() {
+    if !locale::in_isolated_home(
+        "delegation_runtime::official_mcp_tests::turn_one_prefers_saved_language_over_desktop_locale",
+        "fr-FR",
+    ) {
+        return;
+    }
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -1210,6 +1219,14 @@ async fn process_before_turn_hook_injects_turn_one_locale_directive_for_en_and_z
         display_text: "Hello".into(),
         origin: "user".into(),
     };
+
+    // A GUI launch can have only DIMO_SYSTEM_LOCALE and no saved language.
+    let desktop_blocks = build_process_before_turn_blocks(&target, &ctx, true).await;
+    let desktop_locale = desktop_blocks
+        .iter()
+        .find(|b| b.plugin_id == "dimo.locale")
+        .expect("Turn 1 should use the desktop locale without POSIX locale variables");
+    assert!(desktop_locale.content.contains("Respond in French"));
 
     // English UI -> English Turn-1 directive
     tokio::fs::write(&settings_path, r#"{"frontend":{"language":"en"}}"#)

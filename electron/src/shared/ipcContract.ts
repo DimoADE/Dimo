@@ -292,6 +292,7 @@ export interface SidecarRestartedPayload {
 export interface BootstrapPayload {
   windowLabel: string;
   platform: NodeJS.Platform;
+  systemLocale?: string;
   hostname?: string;
   appVersion: string;
   backend: ElectronBackendConnectionInfo | null;

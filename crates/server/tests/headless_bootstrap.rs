@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 
 use agents::{AgentConnectionId, AgentEvent, AgentId, AgentSessionId};
+use application::Principal;
 use automation::{
     AgentSelectionIntent, AutomationDraft, AutomationDraftInput, IsolationSpec, ScheduleSpec,
     TurnLaunchSpecInput, WorkspaceTarget,
@@ -10,10 +11,98 @@ use axum::{
     http::{Request, StatusCode},
 };
 use plugins::PromptBlock;
+use remote_protocol::OperationId;
 use server::{HeadlessServer, ServerBootstrapConfig, ServerConfig};
 use tempfile::TempDir;
 use tower::ServiceExt;
+use utils::ui_locale::UiLocale;
 use uuid::Uuid;
+
+#[path = "support/locale.rs"]
+mod locale;
+
+#[tokio::test]
+async fn bootstrap_reads_ui_language_from_configured_data_dir() {
+    if !locale::in_isolated_home("bootstrap_reads_ui_language_from_configured_data_dir", "en") {
+        return;
+    }
+    let data_dir = TempDir::new().unwrap();
+    std::fs::write(
+        utils::assets::settings_path(),
+        r#"{"frontend":{"language":"en"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data_dir.path().join("settings.json"),
+        r#"{"frontend":{"language":"zh-CN"}}"#,
+    )
+    .unwrap();
+
+    let _server = HeadlessServer::bootstrap(ServerBootstrapConfig::new(data_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(UiLocale::current(), UiLocale::ZhCn);
+}
+
+#[tokio::test]
+async fn saving_frontend_language_updates_ui_locale_before_returning() {
+    if !locale::in_isolated_home(
+        "saving_frontend_language_updates_ui_locale_before_returning",
+        "en",
+    ) {
+        return;
+    }
+
+    // A headless host has no desktop watcher to mask a missing refresh on save.
+    let config = ServerBootstrapConfig::new(utils::assets::host_data_dir());
+    let server = HeadlessServer::bootstrap(config).await.unwrap();
+    assert_eq!(UiLocale::current(), UiLocale::En);
+    for (language, expected) in [("zh-CN", UiLocale::ZhCn), ("en", UiLocale::En)] {
+        server
+            .runtime()
+            .commands()
+            .execute_name(
+                &Principal::local_desktop(),
+                "update_frontend_preferences",
+                OperationId::new(),
+                serde_json::json!({"preferences": {"language": language}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(UiLocale::current(), expected);
+    }
+}
+
+#[tokio::test]
+async fn clearing_local_data_returns_to_the_system_language() {
+    if !locale::in_isolated_home("clearing_local_data_returns_to_the_system_language", "en") {
+        return;
+    }
+
+    let data_dir = utils::assets::host_data_dir();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        data_dir.join("settings.json"),
+        r#"{"frontend":{"language":"zh-CN"}}"#,
+    )
+    .unwrap();
+    let server = HeadlessServer::bootstrap(ServerBootstrapConfig::new(data_dir))
+        .await
+        .unwrap();
+    assert_eq!(UiLocale::current(), UiLocale::ZhCn);
+    server
+        .runtime()
+        .commands()
+        .execute_name(
+            &Principal::local_desktop(),
+            "clear_local_app_data",
+            OperationId::new(),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(UiLocale::current(), UiLocale::En);
+}
 
 #[tokio::test]
 async fn headless_bootstrap_uses_loopback_and_reuses_the_persisted_hash() {
