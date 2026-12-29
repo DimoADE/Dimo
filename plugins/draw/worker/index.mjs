@@ -885,6 +885,7 @@ export function createDrawWorkerController(options = {}) {
         ...(src.count !== undefined ? { count: src.count } : {}), ...(src.transparentBg !== undefined ? { transparentBg: src.transparentBg } : {}),
         ...(src.profileId ? { profileId: src.profileId } : {}), ...(src.modelId ? { modelId: src.modelId } : {}),
       },
+      ...(typeof src.previewImageUrl === 'string' && src.previewImageUrl.trim() ? { previewImageUrl: src.previewImageUrl.trim() } : {}),
       skillIds: src.skillIds,
     });
     return { template: hydrateTemplate(saved) };
@@ -900,6 +901,28 @@ export function createDrawWorkerController(options = {}) {
   async function deleteSkill(rawInput = {}) {
     const res = await privateSkillsStore.remove(String(asObj(rawInput).id ?? asObj(rawInput).skillId ?? '').trim());
     return { removed: res.removed, deleted: res.removed };
+  }
+  async function listSkillPackageFiles(rawInput = {}) {
+    const i = asObj(rawInput);
+    const res = await privateSkillsStore.listPackageFiles(String(i.id ?? i.skillId ?? '').trim());
+    return { ...res, skill: normalizeSkillOut(res.skill) };
+  }
+  async function readSkillPackageFile(rawInput = {}) {
+    const i = asObj(rawInput);
+    return privateSkillsStore.readPackageFile(String(i.id ?? i.skillId ?? '').trim(), String(i.path ?? '').trim());
+  }
+  async function writeSkillPackageFile(rawInput = {}) {
+    const i = asObj(rawInput);
+    const res = await privateSkillsStore.writePackageFile(
+      String(i.id ?? i.skillId ?? '').trim(),
+      String(i.path ?? '').trim(),
+      String(i.content ?? ''),
+    );
+    return { ...res, skill: normalizeSkillOut(res.skill) };
+  }
+  async function deleteSkillPackageFile(rawInput = {}) {
+    const i = asObj(rawInput);
+    return privateSkillsStore.deletePackageFile(String(i.id ?? i.skillId ?? '').trim(), String(i.path ?? '').trim());
   }
   async function readBlob(rawInput = {}) {
     const blobId = String(asObj(rawInput).blobId ?? '').trim();
@@ -1042,6 +1065,8 @@ export function createDrawWorkerController(options = {}) {
     'draw.gallery.delete': deleteGalleryItem, 'draw.gallery.export': exportGalleryImage,
     'draw.templates.list': listTemplates, 'draw.templates.save': saveTemplate, 'draw.templates.delete': deleteTemplate,
     'draw.skills.list': listSkills, 'draw.skills.save': saveSkill, 'draw.skills.delete': deleteSkill,
+    'draw.skills.package.list': listSkillPackageFiles, 'draw.skills.package.readFile': readSkillPackageFile,
+    'draw.skills.package.writeFile': writeSkillPackageFile, 'draw.skills.package.deleteFile': deleteSkillPackageFile,
     'draw.blob.read': readBlob, 'draw.storage.clearThumbs': clearThumbs,
     'cli.generate': cliGenerate, 'cli.edit': cliEdit, 'cli.batch': cliBatch,
     'cli.recordsList': cliRecordsList, 'cli.recordsGet': cliRecordsGet,
@@ -1077,6 +1102,7 @@ export const DRAW_HANDLER_IDS = Object.freeze([
   'draw.gallery.list', 'draw.gallery.addAsset', 'draw.gallery.promote', 'draw.gallery.toggleStar',
   'draw.gallery.delete', 'draw.gallery.export', 'draw.templates.list', 'draw.templates.save',
   'draw.templates.delete', 'draw.skills.list', 'draw.skills.save', 'draw.skills.delete',
+  'draw.skills.package.list', 'draw.skills.package.readFile', 'draw.skills.package.writeFile', 'draw.skills.package.deleteFile',
   'draw.blob.read', 'draw.storage.clearThumbs',
   'cli.generate', 'cli.edit', 'cli.batch', 'cli.recordsList', 'cli.recordsGet',
   'cli.galleryList', 'cli.galleryAddAsset', 'cli.galleryExport', 'cli.templatesList',

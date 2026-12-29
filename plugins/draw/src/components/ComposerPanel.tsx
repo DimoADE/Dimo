@@ -213,6 +213,7 @@ export function ComposerPanel({
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchText, setBatchText] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [drawerCollapsed, setDrawerCollapsed] = useState(false);
 
   const stackRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
@@ -258,6 +259,13 @@ export function ComposerPanel({
         (sk.summary || '').toLowerCase().includes(q),
     );
   }, [skills, skillQuery]);
+
+  // Reset drawer collapse state whenever attachments are cleared
+  useEffect(() => {
+    if (pendingAttachments.length === 0 && drawerCollapsed) {
+      setDrawerCollapsed(false);
+    }
+  }, [pendingAttachments.length, drawerCollapsed]);
 
   // Keep activeSkillIdx in bounds when filteredSkills changes
   useEffect(() => {
@@ -711,38 +719,48 @@ export function ComposerPanel({
         </div>
       ) : null}
 
-      {/* Independent Attachment Drawer perched directly above Composer Shell */}
+      {/* Dimo ComposerDrawer-style Collapsible Attachment Drawer tucked seamlessly behind Composer */}
       {pendingAttachments.length > 0 ? (
-        <div className="dimo-draw-attachment-drawer" aria-label="已引用图片附件">
-          <div className="dimo-draw-drawer-head">
-            <span className="dimo-draw-tnum">参考附件 · {pendingAttachments.length}</span>
-            <button
-              type="button"
-              className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs"
-              onClick={onClearAttachments}
-            >
-              清空
-            </button>
-          </div>
-          <div className="dimo-draw-drawer-row">
-            {pendingAttachments.map((att) => {
-              const thumb = att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || '';
-              return (
-                <div key={att.id} className="dimo-draw-drawer-card" title={att.label}>
-                  {thumb ? <img src={thumb} alt={att.label} /> : null}
-                  <button
-                    type="button"
-                    className="dimo-draw-drawer-remove"
-                    aria-label={`移除附件 ${att.label}`}
-                    onClick={() => onRemoveAttachment(att.id)}
-                  >
-                    <XIcon size={10} />
-                  </button>
-                  <span className="dimo-draw-drawer-badge">{att.label}</span>
-                </div>
-              );
-            })}
-          </div>
+        <div
+          className={`dimo-draw-attachment-drawer ${drawerCollapsed ? 'is-collapsed' : ''}`}
+          aria-label="已引用图片附件"
+        >
+          <button
+            type="button"
+            className="dimo-draw-drawer-handle-btn"
+            aria-expanded={!drawerCollapsed}
+            aria-label={drawerCollapsed ? '展开附件抽屉' : '收起附件抽屉'}
+            title={drawerCollapsed ? '展开附件' : '收起附件'}
+            onClick={() => setDrawerCollapsed((v) => !v)}
+          >
+            <span className="dimo-draw-drawer-handle-bar" aria-hidden="true" />
+            {drawerCollapsed ? (
+              <span className="dimo-draw-drawer-collapsed-meta dimo-draw-tnum">
+                附件 · {pendingAttachments.length}
+              </span>
+            ) : null}
+          </button>
+
+          {!drawerCollapsed ? (
+            <div className="dimo-draw-drawer-row">
+              {pendingAttachments.map((att) => {
+                const thumb = att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || '';
+                return (
+                  <div key={att.id} className="dimo-draw-drawer-card" title={att.label}>
+                    {thumb ? <img src={thumb} alt={att.label} /> : null}
+                    <button
+                      type="button"
+                      className="dimo-draw-drawer-remove"
+                      aria-label={`移除附件 ${att.label}`}
+                      onClick={() => onRemoveAttachment(att.id)}
+                    >
+                      <XIcon size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -1174,7 +1192,7 @@ export function ComposerPanel({
             disabled={!canSend}
             onClick={handleSubmit}
           >
-            {isGenerating ? '生成中…' : '生成'}
+            生成
             <SendIcon size={13} />
           </button>
         </div>

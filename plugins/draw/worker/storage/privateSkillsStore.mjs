@@ -232,6 +232,109 @@ export function createPrivateSkillsStore(paths = resolveDataPaths()) {
     return target;
   }
 
+  function skillPackageDir(id) {
+    if (!SKILL_ID_PATTERN.test(id)) {
+      throw new Error(`Invalid skill id "${id}"`);
+    }
+    const target = path.resolve(paths.skillsDir, id);
+    const rel = path.relative(paths.skillsDir, target);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`Skill package "${id}" escapes private skills directory`);
+    }
+    return target;
+  }
+
+  function resolvePackageFilePath(id, relPath) {
+    const pkgDir = skillPackageDir(id);
+    const normalized = String(relPath ?? '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (!normalized || normalized.endsWith('/')) {
+      throw new Error(`Invalid package file path: "${String(relPath ?? '')}"`);
+    }
+    const segments = normalized.split('/');
+    if (segments.some((seg) => !seg || seg === '.' || seg === '..' || /[\0<>:"|?*]/.test(seg))) {
+      throw new Error(`Unsafe package file path: "${normalized}"`);
+    }
+    const absPath = path.resolve(pkgDir, normalized);
+    const relCheck = path.relative(pkgDir, absPath);
+    if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+      throw new Error(`Package file "${normalized}" escapes skill directory`);
+    }
+    return { pkgDir, relPath: normalized, absPath };
+  }
+
+  async function ensureSkillPackageDir(skill) {
+    const pkgDir = skillPackageDir(skill.id);
+    await fs.mkdir(pkgDir, { recursive: true });
+    const skillMdPath = path.join(pkgDir, 'SKILL.md');
+    let hasSkillMd = false;
+    try {
+      await fs.access(skillMdPath);
+      hasSkillMd = true;
+    } catch {
+      hasSkillMd = false;
+    }
+    if (!hasSkillMd) {
+      await atomicWriteFile(skillMdPath, serializeSkillMarkdown(skill));
+    }
+    // Seed starter supporting package docs if package only contains SKILL.md on first open
+    const entries = await fs.readdir(pkgDir);
+    if (entries.length <= 1) {
+      const refDir = path.join(pkgDir, 'references');
+      const exDir = path.join(pkgDir, 'examples');
+      await fs.mkdir(refDir, { recursive: true });
+      await fs.mkdir(exDir, { recursive: true });
+      const checklistPath = path.join(refDir, 'checklist.md');
+      const examplesPath = path.join(exDir, 'prompts.md');
+      await atomicWriteFile(
+        checklistPath,
+        [
+          `# ${skill.name} · 质检清单`,
+          '',
+          `- 分类：${skill.category}`,
+          '- 主体构图与核心规则是否完整落实',
+          '- 色调与光影层次是否保持克制一致',
+          '- 细节边缘是否干净、无多余伪影或杂乱文字',
+          '',
+        ].join('\n'),
+      );
+      await atomicWriteFile(
+        examplesPath,
+        [
+          `# ${skill.name} · 示例提示词`,
+          '',
+          '```text',
+          `$${skill.name} 极简工业风桌面产品主视觉，柔和漫反射光影，干净留白`,
+          '```',
+          '',
+        ].join('\n'),
+      );
+    }
+    return pkgDir;
+  }
+
+  async function walkPackageDir(rootDir, currentDir = rootDir, out = []) {
+    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        await walkPackageDir(rootDir, full, out);
+      } else if (entry.isFile()) {
+        const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+        const st = await fs.stat(full);
+        const ext = path.extname(entry.name).toLowerCase();
+        const isBinary = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.pdf', '.zip'].includes(ext);
+        out.push({
+          path: rel,
+          size: st.size,
+          isBinary,
+          updatedAt: st.mtime.toISOString(),
+        });
+      }
+    }
+    return out;
+  }
+
   async function ensureInitialized() {
     if (initialized) return;
     if (initPromise) return initPromise;
@@ -366,11 +469,21 @@ export function createPrivateSkillsStore(paths = resolveDataPaths()) {
     };
 
     await atomicWriteFile(skillFilePath(id), serializeSkillMarkdown(skill));
+    // Keep <id>/SKILL.md synchronized if package directory exists
+    const pkgDir = skillPackageDir(id);
+    try {
+      const stat = await fs.stat(pkgDir);
+      if (stat.isDirectory()) {
+        await atomicWriteFile(path.join(pkgDir, 'SKILL.md'), serializeSkillMarkdown(skill));
+      }
+    } catch {
+      // Lazy-created when package inspector opens
+    }
     return skill;
   }
 
   /**
-   * Delete a private drawing skill by ID.
+   * Delete a private drawing skill by ID (both `<id>.md` and `<id>/` package folder).
    *
    * @param {string} id
    * @returns {Promise<{ removed: boolean }>}
@@ -380,14 +493,115 @@ export function createPrivateSkillsStore(paths = resolveDataPaths()) {
     if (typeof id !== 'string' || !SKILL_ID_PATTERN.test(id.trim())) {
       return { removed: false };
     }
-    const targetPath = skillFilePath(id.trim());
+    const cleanId = id.trim();
+    const targetPath = skillFilePath(cleanId);
+    let removed = false;
     try {
       await fs.unlink(targetPath);
-      return { removed: true };
+      removed = true;
     } catch (err) {
-      if (err && err.code === 'ENOENT') return { removed: false };
-      throw err;
+      if (!err || err.code !== 'ENOENT') throw err;
     }
+    try {
+      await fs.rm(skillPackageDir(cleanId), { recursive: true, force: true });
+    } catch {
+      // Ignore missing package dir
+    }
+    return { removed };
+  }
+
+  async function listPackageFiles(idOrName) {
+    const skill = await get(idOrName);
+    if (!skill) throw new Error(`Private drawing skill not found: ${String(idOrName ?? '')}`);
+    const pkgDir = await ensureSkillPackageDir(skill);
+    // Always sync SKILL.md from authoritative <id>.md if <id>.md is newer
+    const flatStat = await fs.stat(skillFilePath(skill.id)).catch(() => null);
+    const pkgMdPath = path.join(pkgDir, 'SKILL.md');
+    const pkgMdStat = await fs.stat(pkgMdPath).catch(() => null);
+    if (flatStat && (!pkgMdStat || flatStat.mtimeMs > pkgMdStat.mtimeMs + 10)) {
+      await atomicWriteFile(pkgMdPath, await fs.readFile(skillFilePath(skill.id), 'utf8'));
+    }
+    const files = await walkPackageDir(pkgDir);
+    files.sort((a, b) => {
+      if (a.path === 'SKILL.md') return -1;
+      if (b.path === 'SKILL.md') return 1;
+      return a.path.localeCompare(b.path);
+    });
+    return {
+      skill,
+      rootPath: `plugin-private://dimo.draw/skills/${skill.id}/`,
+      files,
+    };
+  }
+
+  async function readPackageFile(idOrName, relPath) {
+    const skill = await get(idOrName);
+    if (!skill) throw new Error(`Private drawing skill not found: ${String(idOrName ?? '')}`);
+    await ensureSkillPackageDir(skill);
+    const { relPath: cleanRel, absPath } = resolvePackageFilePath(skill.id, relPath);
+    const buf = await fs.readFile(absPath);
+    const ext = path.extname(cleanRel).toLowerCase();
+    const mimeMap = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+    };
+    const isBinary = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.pdf', '.zip'].includes(ext);
+    return {
+      path: cleanRel,
+      size: buf.length,
+      isBinary,
+      mimeType: mimeMap[ext] || (isBinary ? 'application/octet-stream' : 'text/plain; charset=utf-8'),
+      content: isBinary ? '' : buf.toString('utf8'),
+      ...(mimeMap[ext] && isBinary ? { dataUrl: `data:${mimeMap[ext]};base64,${buf.toString('base64')}` } : {}),
+    };
+  }
+
+  async function writePackageFile(idOrName, relPath, content) {
+    const skill = await get(idOrName);
+    if (!skill) throw new Error(`Private drawing skill not found: ${String(idOrName ?? '')}`);
+    await ensureSkillPackageDir(skill);
+    const { relPath: cleanRel, absPath } = resolvePackageFilePath(skill.id, relPath);
+    const text = String(content ?? '');
+    await fs.mkdir(path.dirname(absPath), { recursive: true });
+    await atomicWriteFile(absPath, text);
+
+    let updatedSkill = skill;
+    if (cleanRel === 'SKILL.md') {
+      const parsed = parseSkillMarkdown(text, skill.id);
+      updatedSkill = {
+        id: skill.id,
+        name: parsed.name || skill.name,
+        category: parsed.category || skill.category,
+        rule: parsed.rule,
+        updatedAt: new Date().toISOString(),
+      };
+      // Write back synchronized <id>.md and keep frontmatter/body intact in SKILL.md
+      await atomicWriteFile(skillFilePath(skill.id), text);
+    }
+    const pkg = await listPackageFiles(skill.id);
+    return {
+      ok: true,
+      path: cleanRel,
+      skill: updatedSkill,
+      files: pkg.files,
+    };
+  }
+
+  async function deletePackageFile(idOrName, relPath) {
+    const skill = await get(idOrName);
+    if (!skill) throw new Error(`Private drawing skill not found: ${String(idOrName ?? '')}`);
+    await ensureSkillPackageDir(skill);
+    const { relPath: cleanRel, absPath } = resolvePackageFilePath(skill.id, relPath);
+    if (cleanRel === 'SKILL.md') {
+      throw new Error('Cannot delete SKILL.md; delete the skill itself instead.');
+    }
+    await fs.unlink(absPath);
+    const pkg = await listPackageFiles(skill.id);
+    return { ok: true, deleted: true, path: cleanRel, files: pkg.files };
   }
 
   /**
@@ -450,5 +664,9 @@ export function createPrivateSkillsStore(paths = resolveDataPaths()) {
     save,
     remove,
     resolveTokens,
+    listPackageFiles,
+    readPackageFile,
+    writePackageFile,
+    deletePackageFile,
   });
 }

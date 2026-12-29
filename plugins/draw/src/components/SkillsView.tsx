@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { DrawingSkill } from '../types';
+import { SkillPackagePage } from './SkillPackagePage';
 import { TahoeSelect } from './TahoeControls';
 
 export const SKILL_CATEGORIES = [
@@ -15,14 +16,17 @@ export type SkillCategory = (typeof SKILL_CATEGORIES)[number];
 export interface SkillsViewProps {
   skills: DrawingSkill[];
   activeDraftSkillIds?: string[];
+  invoke: <T = unknown>(handler: string, input?: Record<string, unknown>) => Promise<T>;
   onSaveSkill: (payload: {
     id?: string;
     name: string;
     category: string;
     rule: string;
   }) => Promise<void> | void;
+  onSkillUpdated?: (skill: DrawingSkill) => void;
   onDeleteSkill: (skillId: string) => Promise<void> | void;
   onInsertSkillToSession: (skill: DrawingSkill) => void;
+  onNotify?: (message: string, kind?: 'info' | 'error') => void;
 }
 
 type FlexibleSkill = DrawingSkill & {
@@ -47,10 +51,14 @@ function normalizeCategoryBucket(rawCategory: string): string {
 export function SkillsView({
   skills,
   activeDraftSkillIds = [],
+  invoke,
   onSaveSkill,
+  onSkillUpdated,
   onDeleteSkill,
   onInsertSkillToSession,
+  onNotify,
 }: SkillsViewProps) {
+  const [inspectSkillId, setInspectSkillId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('全部');
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -106,6 +114,24 @@ export function SkillsView({
       setSaving(false);
     }
   };
+
+  const inspectSkill = useMemo(
+    () => (inspectSkillId ? skills.find((s) => s.id === inspectSkillId) ?? null : null),
+    [inspectSkillId, skills],
+  );
+
+  if (inspectSkill) {
+    return (
+      <SkillPackagePage
+        skill={inspectSkill}
+        invoke={invoke}
+        onBack={() => setInspectSkillId(null)}
+        onInsertSkillToSession={onInsertSkillToSession}
+        onSkillUpdated={(updated) => onSkillUpdated?.(updated)}
+        onNotify={onNotify}
+      />
+    );
+  }
 
   return (
     <div
@@ -402,7 +428,16 @@ export function SkillsView({
             return (
               <div
                 key={sk.id}
-                className="dimo-draw-inset-row"
+                role="button"
+                tabIndex={0}
+                className="dimo-draw-inset-row dimo-draw-skill-list-row"
+                onClick={() => setInspectSkillId(sk.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setInspectSkillId(sk.id);
+                  }
+                }}
                 style={{
                   padding: '14px 16px',
                   display: 'flex',
@@ -410,6 +445,7 @@ export function SkillsView({
                   justifyContent: 'space-between',
                   gap: '16px',
                   position: 'relative',
+                  cursor: 'pointer',
                   borderTop:
                     index > 0
                       ? '1px solid var(--border-subtle, rgba(128,128,128,0.12))'
@@ -497,6 +533,7 @@ export function SkillsView({
 
                 {/* Row Actions */}
                 <div
+                  onClick={(e) => e.stopPropagation()}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -504,6 +541,22 @@ export function SkillsView({
                     flexShrink: 0,
                   }}
                 >
+                  <button
+                    type="button"
+                    onClick={() => setInspectSkillId(sk.id)}
+                    style={{
+                      height: '28px',
+                      padding: '0 9px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--draw-text-muted, var(--muted-foreground))',
+                      fontSize: '11px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    查看内容包
+                  </button>
                   <button
                     type="button"
                     onClick={() => onInsertSkillToSession(sk)}

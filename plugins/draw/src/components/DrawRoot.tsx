@@ -21,8 +21,13 @@ import type {
 } from '../types';
 import { GalleryView } from './GalleryView';
 import {
+  AnnotateIcon,
+  CopyIcon,
+  DownloadIcon,
+  ExternalIcon,
   GalleryIcon,
   HistoryIcon,
+  PlusIcon,
   SettingsIcon,
   SparklesIcon,
   StudioIcon,
@@ -56,6 +61,62 @@ const sanitizeFilename = (raw: string) =>
 const extensionForMime = (mime?: string) =>
   mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : mime === 'image/svg+xml' ? 'svg' : 'png';
 
+async function imageUrlToPngBlob(src: string): Promise<Blob> {
+  const res = await fetch(src);
+  const blob = await res.blob();
+  if (blob.type === 'image/png') return blob;
+  return new Promise<Blob>((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || 1024;
+      canvas.height = img.naturalHeight || 1024;
+      const ctx2d = canvas.getContext('2d');
+      if (!ctx2d) {
+        reject(new Error('Canvas context unavailable'));
+        return;
+      }
+      ctx2d.drawImage(img, 0, 0);
+      canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('PNG conversion failed'))), 'image/png');
+    };
+    img.onerror = () => reject(new Error('Failed to decode image'));
+    img.src = src;
+  });
+}
+
+async function saveImageUrlAs(src: string, filename: string, mimeType?: string): Promise<void> {
+  const res = await fetch(src);
+  const blob = await res.blob();
+  const ext = extensionForMime(mimeType || blob.type);
+  const finalName = filename.endsWith(`.${ext}`) ? filename : `${filename}.${ext}`;
+  const picker = (
+    window as unknown as {
+      showSaveFilePicker?: (opts?: unknown) => Promise<{
+        createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    }
+  ).showSaveFilePicker;
+  if (typeof picker === 'function') {
+    const handle = await picker({
+      suggestedName: finalName,
+      types: [{ description: 'Image', accept: { [blob.type || 'image/png']: [`.${ext}`] } }],
+    });
+    const writable = await handle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+    return;
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = finalName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+}
+
 const makeFallbackRecord = (): DrawingRecord => {
   const now = new Date().toISOString();
   return {
@@ -72,34 +133,6 @@ const makeFallbackRecord = (): DrawingRecord => {
     messages: [],
     annotationDraft: null,
   };
-};
-
-const CTX_MENU_STYLE: React.CSSProperties = {
-  position: 'fixed',
-  width: '214px',
-  background: 'var(--draw-surface-popover, var(--popover, #ffffff))',
-  border: '1px solid var(--draw-border-subtle, var(--border))',
-  borderRadius: '12px',
-  boxShadow: 'var(--draw-shadow-popover, 0 14px 36px rgba(13,18,28,0.18))',
-  padding: '5px',
-  zIndex: 120,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '2px',
-};
-
-const CTX_ITEM_STYLE: React.CSSProperties = {
-  height: '30px',
-  padding: '0 9px',
-  border: 'none',
-  borderRadius: '7px',
-  background: 'transparent',
-  color: 'var(--draw-text-strong, var(--foreground))',
-  fontSize: '12px',
-  textAlign: 'left',
-  cursor: 'pointer',
-  display: 'flex',
-  alignItems: 'center',
 };
 
 export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
@@ -121,6 +154,11 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [draftSkillIds, setDraftSkillIds] = useState<string[]>([]);
   const [composerText, setComposerText] = useState('');
+  const [generatingInfo, setGeneratingInfo] = useState<{
+    recordId: string;
+    startedAt: number;
+    label: string;
+  } | null>(null);
   const [focusImageId, setFocusImageId] = useState<string | null>(null);
   const [focusTrigger, setFocusTrigger] = useState(0);
   const [annotatingImageId, setAnnotatingImageId] = useState<string | null>(null);
@@ -556,25 +594,79 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
       if (!trimmed && validBatch.length === 0) return;
 
       await flushPendingSnapshot();
+
+      const targetRecordId = activeRecord.id;
+      const recordId = targetRecordId !== 'rec_local_empty' ? targetRecordId : undefined;
+      const snapshotAttachments = [...pendingAttachments];
+      const snapshotDraftSkillIds = [...draftSkillIds];
+      const wireAttachments = snapshotAttachments.map(({ kind, imageId, blobId, dataUrl, mimeType, label }) => ({
+        kind, imageId, blobId, dataUrl, mimeType, label,
+      }));
+
+      const inlineTokenNames = extractSkillTokens(trimmed);
+      const resolvedInlineIds = inlineTokenNames
+        .map((name) => skills.find((s) => s.name === name || s.id === name)?.id)
+        .filter((id): id is string => Boolean(id));
+      const effectiveSkillIds = Array.from(new Set([...snapshotDraftSkillIds, ...resolvedInlineIds]));
+
+      const annoAtt = snapshotAttachments.find((a) => a.kind === 'annotation' || (a.annotations && a.annotations.length > 0));
+      const mode = annoAtt ? 'inpaint' : snapshotAttachments.length > 0 ? 'edit' : 'generate';
+
+      const optimisticUserMsgId = `opt_user_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const optimisticText =
+        validBatch.length > 0
+          ? `批量任务（${validBatch.length} 项）\n${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join('\n')}${validBatch.length > 6 ? `\n… 共 ${validBatch.length} 项` : ''}`
+          : trimmed;
+      const optimisticUserMsg: DrawingMessage = {
+        id: optimisticUserMsgId,
+        role: 'user',
+        createdAt: new Date().toISOString(),
+        text: optimisticText,
+        ...(effectiveSkillIds.length > 0 ? { skillIds: effectiveSkillIds } : {}),
+        ...(snapshotAttachments.length > 0
+          ? {
+              attachments: snapshotAttachments.map((att) => ({
+                kind: att.kind,
+                imageId: att.imageId,
+                blobId: att.blobId || '',
+                label: att.label,
+                previewUrl: att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || '',
+                annotations: att.annotations,
+              })),
+            }
+          : {}),
+      };
+
+      const statusLabel =
+        validBatch.length > 0
+          ? `批量生成中（${validBatch.length} 项）…`
+          : mode === 'inpaint'
+            ? '局部重绘中…'
+            : mode === 'edit'
+              ? '改图生成中…'
+              : '正在生成图像…';
+
+      // Immediately dispatch message into stream and clear Composer (Dimo conversation UX)
+      setComposerText('');
+      setDraftSkillIds([]);
+      setPendingAttachments([]);
+      setRecords((prev) =>
+        prev.map((r) =>
+          r.id !== targetRecordId
+            ? r
+            : { ...r, messages: [...r.messages, optimisticUserMsg] },
+        ),
+      );
       setBusy(true);
+      setGeneratingInfo({ recordId: targetRecordId, startedAt: Date.now(), label: statusLabel });
+
       try {
-        const recordId = activeRecord.id !== 'rec_local_empty' ? activeRecord.id : undefined;
-        const wireAttachments = pendingAttachments.map(({ kind, imageId, blobId, dataUrl, mimeType, label }) => ({
-          kind, imageId, blobId, dataUrl, mimeType, label,
-        }));
-
-        const inlineTokenNames = extractSkillTokens(trimmed);
-        const resolvedInlineIds = inlineTokenNames
-          .map((name) => skills.find((s) => s.name === name || s.id === name)?.id)
-          .filter((id): id is string => Boolean(id));
-        const effectiveSkillIds = Array.from(new Set([...draftSkillIds, ...resolvedInlineIds]));
-
         if (validBatch.length > 0) {
           const res = await invokeWorker<{ record?: DrawingRecord; newImages?: GalleryItemWithDataUrl[]; imageMap?: Record<string, GalleryItemWithDataUrl>; completed?: number; total?: number }>('draw.batch', {
             recordId,
             items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: effectiveSkillIds })),
             params: activeRecord.params,
-            mode: pendingAttachments.length > 0 ? 'edit' : 'generate',
+            mode: snapshotAttachments.length > 0 ? 'edit' : 'generate',
           });
           if (res?.record) upsertRecord(res.record);
           if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
@@ -583,19 +675,14 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
             setFocusImageId(res.newImages[0].id);
             setFocusTrigger((n) => n + 1);
           }
-          setComposerText('');
-          setDraftSkillIds([]);
-          setPendingAttachments([]);
           showToast(`批量任务完成：${res?.completed ?? 0}/${res?.total ?? validBatch.length} 成功`);
           return;
         }
 
-        const annoAtt = pendingAttachments.find((a) => a.kind === 'annotation' || (a.annotations && a.annotations.length > 0));
-        const mode = annoAtt ? 'inpaint' : pendingAttachments.length > 0 ? 'edit' : 'generate';
         const res = await invokeWorker<{ record?: DrawingRecord; newImages?: GalleryItemWithDataUrl[]; imageMap?: Record<string, GalleryItemWithDataUrl> }>('draw.generate', {
           recordId, prompt: trimmed, params: activeRecord.params, attachments: wireAttachments, skillIds: effectiveSkillIds, mode,
           annotations: annoAtt?.annotations ?? [], maskDataUrl: annoAtt?.maskDataUrl,
-          annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl, parentImageId: annoAtt?.imageId ?? pendingAttachments[0]?.imageId,
+          annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl, parentImageId: annoAtt?.imageId ?? snapshotAttachments[0]?.imageId,
         });
 
         if (res?.record) upsertRecord(res.record);
@@ -605,15 +692,24 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
           setFocusImageId(res.newImages[0].id);
           setFocusTrigger((n) => n + 1);
         }
-        setComposerText('');
-        setDraftSkillIds([]);
-        setPendingAttachments([]);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        // Roll back optimistic message and restore draft if user hasn't typed a new one
+        setRecords((prev) =>
+          prev.map((r) =>
+            r.id !== targetRecordId
+              ? r
+              : { ...r, messages: r.messages.filter((m) => m.id !== optimisticUserMsgId) },
+          ),
+        );
+        setComposerText((curr) => (curr ? curr : trimmed));
+        setPendingAttachments((curr) => (curr.length > 0 ? curr : snapshotAttachments));
+        setDraftSkillIds((curr) => (curr.length > 0 ? curr : snapshotDraftSkillIds));
         showToast(msg, 'error');
         if (msg.includes('绘图工坊') || msg.includes('模型 API') || msg.includes('服务商')) setActiveTab('settings');
       } finally {
         setBusy(false);
+        setGeneratingInfo(null);
       }
     },
     [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
@@ -715,24 +811,55 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
     e.preventDefault();
     e.stopPropagation();
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 212));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 280));
     setContextMenu({ x, y, imageId });
   }, []);
 
-  const handleCtxAction = async (kind: 'record' | 'annotate' | 'promote' | 'reuse' | 'export') => {
+  const handleCtxAction = async (
+    kind: 'copy' | 'save-as' | 'record' | 'annotate' | 'promote' | 'reference' | 'reuse' | 'export',
+  ) => {
     if (!contextMenu) return;
     const { imageId } = contextMenu;
     const item = imageMap[imageId];
     setContextMenu(null);
     if (!item) return;
 
-    if (kind === 'record') {
+    if (kind === 'copy') {
+      const src = resolveImageUrl(item);
+      if (!src) {
+        showToast('图片尚未加载，无法复制', 'error');
+        return;
+      }
+      try {
+        const pngBlob = await imageUrlToPngBlob(src);
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+        showToast('已复制图片到剪贴板');
+      } catch (err) {
+        showToast(`复制图片失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    } else if (kind === 'save-as') {
+      const src = resolveImageUrl(item);
+      if (!src) {
+        showToast('图片尚未加载，无法另存为', 'error');
+        return;
+      }
+      try {
+        const baseName = `${sanitizeFilename(item.title)}-${item.id.slice(-6)}`;
+        await saveImageUrlAs(src, baseName, item.mimeType);
+        showToast('图片已另存为');
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        showToast(`另存为失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    } else if (kind === 'record') {
       void handleOpenRecord(item.provenance?.recordId || activeRecord.id, item.id);
       showToast('已还原所属绘画记录并定位画布图像');
     } else if (kind === 'annotate') {
       setActiveRecordId(item.provenance?.recordId || activeRecord.id);
       setActiveTab('studio');
       setAnnotatingImageId(item.id);
+    } else if (kind === 'reference') {
+      handleReferenceAsset(item);
     } else if (kind === 'promote') {
       try {
         const res = await invokeWorker<{ item?: GalleryItemWithDataUrl }>('draw.gallery.promote', { outputId: imageId });
@@ -834,6 +961,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
             draftSkillIds={draftSkillIds}
             composerText={composerText}
             isGenerating={busy}
+            generatingInfo={generatingInfo && generatingInfo.recordId === activeRecord.id ? generatingInfo : null}
             focusImageId={focusImageId}
             focusTrigger={focusTrigger}
             annotatingImageId={annotatingImageId}
@@ -888,6 +1016,8 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
             templates={templates}
             skills={skills}
             activeRecord={activeRecord}
+            imageMap={imageMap}
+            onNotify={(msg) => showToast(msg)}
             onUseTemplate={async ({ template, prompt }) => {
               const tplParams: Partial<ComposerDrawParams> = {
                 ...DEFAULT_COMPOSER_PARAMS,
@@ -930,6 +1060,11 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
           <SkillsView
             skills={skills}
             activeDraftSkillIds={draftSkillIds}
+            invoke={invokeWorker}
+            onSkillUpdated={(updated) => {
+              setSkills((prev) => [updated, ...prev.filter((s) => s.id !== updated.id)]);
+            }}
+            onNotify={showToast}
             onSaveSkill={async (skill) => {
               const res = await invokeWorker<{ skill?: DrawingSkill }>('draw.skills.save', { skill });
               if (res?.skill) {
@@ -962,31 +1097,56 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
         )}
       </div>
 
-      {/* Shared Right-Click ContextMenu */}
-      {contextMenu ? (
-        <div
-          role="menu"
-          onClick={(e) => e.stopPropagation()}
-          style={{ ...CTX_MENU_STYLE, top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }}
-        >
-          {(
-            [
-              ['record', '打开所属绘画记录'],
-              ['annotate', '进入标注修改'],
-              ['promote', '转存为素材参考'],
-              ['reuse', '复用提示词与参数'],
-            ] as const
-          ).map(([kind, label]) => (
-            <button key={kind} type="button" role="menuitem" onClick={() => void handleCtxAction(kind)} style={CTX_ITEM_STYLE}>
-              {label}
+      {/* Shared Right-Click ContextMenu for Gallery & Canvas Images */}
+      {contextMenu && imageMap[contextMenu.imageId] ? (() => {
+        const ctxItem = imageMap[contextMenu.imageId];
+        const isOutput = ctxItem.kind === 'output';
+        return (
+          <div
+            role="menu"
+            className="dimo-draw-ctx-menu"
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }}
+          >
+            <button type="button" role="menuitem" onClick={() => void handleCtxAction('copy')} className="dimo-draw-ctx-item">
+              <CopyIcon size={13} />
+              复制图片
             </button>
-          ))}
-          <div style={{ height: '1px', background: 'var(--draw-border-subtle, var(--border))', margin: '3px 6px' }} />
-          <button type="button" role="menuitem" onClick={() => void handleCtxAction('export')} style={CTX_ITEM_STYLE}>
-            导出到项目目录
-          </button>
-        </div>
-      ) : null}
+            <button type="button" role="menuitem" onClick={() => void handleCtxAction('save-as')} className="dimo-draw-ctx-item">
+              <DownloadIcon size={13} />
+              另存为…
+            </button>
+            {isOutput ? (
+              <button type="button" role="menuitem" onClick={() => void handleCtxAction('record')} className="dimo-draw-ctx-item">
+                <HistoryIcon size={13} />
+                打开绘画记录
+              </button>
+            ) : null}
+            <div className="dimo-draw-ctx-sep" />
+            {isOutput ? (
+              <>
+                <button type="button" role="menuitem" onClick={() => void handleCtxAction('annotate')} className="dimo-draw-ctx-item">
+                  <AnnotateIcon size={13} />
+                  进入标注修改
+                </button>
+                <button type="button" role="menuitem" onClick={() => void handleCtxAction('promote')} className="dimo-draw-ctx-item">
+                  <PlusIcon size={13} />
+                  转存为素材参考
+                </button>
+              </>
+            ) : (
+              <button type="button" role="menuitem" onClick={() => void handleCtxAction('reference')} className="dimo-draw-ctx-item">
+                <PlusIcon size={13} />
+                引用到当前画室
+              </button>
+            )}
+            <button type="button" role="menuitem" onClick={() => void handleCtxAction('export')} className="dimo-draw-ctx-item">
+              <ExternalIcon size={13} />
+              导出到项目目录
+            </button>
+          </div>
+        );
+      })() : null}
 
       {/* Non-blocking Toast */}
       {toast ? (

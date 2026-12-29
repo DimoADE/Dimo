@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import type { DrawingRecord, GalleryItem } from '../types';
+import { PlusIcon, StarIcon, TrashIcon, UploadIcon } from './Icons';
 
 export interface GalleryViewProps {
   items: GalleryItem[];
@@ -33,7 +34,6 @@ function getItemSrc(item: GalleryItem): string | null {
 
 export function GalleryView({
   items,
-  records,
   initialTab = 'outputs',
   onUploadAsset,
   onToggleStar,
@@ -48,14 +48,6 @@ export function GalleryView({
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const recordTitleById = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const rec of records) {
-      map[rec.id] = rec.title || '未命名画室';
-    }
-    return map;
-  }, [records]);
 
   const { outputs, assets } = useMemo(() => {
     const out: GalleryItem[] = [];
@@ -112,17 +104,7 @@ export function GalleryView({
   };
 
   return (
-    <div
-      className="dimo-draw-page-scroll"
-      style={{
-        flex: 1,
-        overflowY: 'auto',
-        padding: '20px 24px',
-        background: 'var(--surface-page, var(--background))',
-        color: 'var(--text-strong, var(--foreground))',
-      }}
-    >
-      {/* Hidden local file input for importing reference assets */}
+    <div className="dimo-draw-page-scroll">
       <input
         ref={fileInputRef}
         type="file"
@@ -132,66 +114,22 @@ export function GalleryView({
         style={{ display: 'none' }}
       />
 
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-          marginBottom: '14px',
-        }}
-      >
+      <div className="dimo-draw-page-header">
         <div>
-          <div style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '-0.01em' }}>
-            图片库
-          </div>
-          <div
-            style={{
-              fontSize: '12px',
-              color: 'var(--text-muted, var(--muted-foreground))',
-              marginTop: '2px',
-            }}
-          >
-            严格区分「产物」与「素材」；产物右键或点 ⋯ 可直接溯源所属绘画记录
+          <div className="dimo-draw-page-title">图片库</div>
+          <div className="dimo-draw-page-sub">
+            右键图片可复制、另存为或打开所属绘画记录
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          {/* Segmented switcher: Outputs vs Assets */}
-          <div
-            role="tablist"
-            aria-label="图片库分区"
-            style={{
-              display: 'inline-flex',
-              padding: '2px',
-              borderRadius: '8px',
-              background: 'var(--surface-control, rgba(128,128,128,0.1))',
-              gap: '2px',
-            }}
-          >
+        <div className="dimo-draw-toolbar-group" style={{ flexWrap: 'wrap' }}>
+          <div className="dimo-draw-seg-control" role="tablist" aria-label="图片库分区">
             <button
               type="button"
               role="tab"
               aria-selected={tab === 'outputs'}
               onClick={() => setTab('outputs')}
-              style={{
-                height: '26px',
-                padding: '0 11px',
-                border: 'none',
-                borderRadius: '6px',
-                fontSize: '12px',
-                fontWeight: 500,
-                fontVariantNumeric: 'tabular-nums',
-                cursor: 'pointer',
-                background:
-                  tab === 'outputs' ? 'var(--surface-raised, var(--card))' : 'transparent',
-                color:
-                  tab === 'outputs'
-                    ? 'var(--text-strong, var(--foreground))'
-                    : 'var(--text-muted, var(--muted-foreground))',
-                boxShadow: tab === 'outputs' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-              }}
+              className={`dimo-draw-seg-item dimo-draw-tnum ${tab === 'outputs' ? 'active' : ''}`}
             >
               产物 ({outputs.length})
             </button>
@@ -200,23 +138,7 @@ export function GalleryView({
               role="tab"
               aria-selected={tab === 'assets'}
               onClick={() => setTab('assets')}
-              style={{
-                height: '26px',
-                padding: '0 11px',
-                border: 'none',
-                borderRadius: '6px',
-                fontSize: '12px',
-                fontWeight: 500,
-                fontVariantNumeric: 'tabular-nums',
-                cursor: 'pointer',
-                background:
-                  tab === 'assets' ? 'var(--surface-raised, var(--card))' : 'transparent',
-                color:
-                  tab === 'assets'
-                    ? 'var(--text-strong, var(--foreground))'
-                    : 'var(--text-muted, var(--muted-foreground))',
-                boxShadow: tab === 'assets' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-              }}
+              className={`dimo-draw-seg-item dimo-draw-tnum ${tab === 'assets' ? 'active' : ''}`}
             >
               素材 ({assets.length})
             </button>
@@ -226,44 +148,23 @@ export function GalleryView({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={tab === 'outputs' ? '搜索产物、模型或提示词…' : '搜索素材名称或标签…'}
+            placeholder={tab === 'outputs' ? '搜索产物…' : '搜索素材…'}
             aria-label="搜索图片库"
-            style={{
-              height: '30px',
-              width: '190px',
-              padding: '0 10px',
-              borderRadius: '10px',
-              border: '1px solid var(--border-subtle, var(--border))',
-              background: 'var(--surface-raised, var(--card))',
-              color: 'var(--text-strong, var(--foreground))',
-              fontSize: '12px',
-              outline: 'none',
-            }}
+            className="dimo-draw-input"
+            style={{ width: 176 }}
           />
 
           {tab === 'outputs' ? (
             <button
               type="button"
               onClick={() => setStarredOnly((v) => !v)}
-              style={{
-                height: '30px',
-                padding: '0 10px',
-                borderRadius: '10px',
-                border: starredOnly
-                  ? '1px solid var(--ink-primary, var(--primary))'
-                  : '1px solid var(--border-subtle, var(--border))',
-                background: starredOnly
-                  ? 'var(--ink-primary, var(--primary))'
-                  : 'var(--surface-raised, var(--card))',
-                color: starredOnly
-                  ? 'var(--ink-primary-fg, var(--primary-foreground))'
-                  : 'var(--text-strong, var(--foreground))',
-                fontSize: '12px',
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
+              className={`dimo-draw-btn dimo-draw-btn-sm ${
+                starredOnly ? 'dimo-draw-btn-primary' : 'dimo-draw-btn-secondary'
+              }`}
+              title="仅显示已收藏"
             >
-              {starredOnly ? '★ 仅收藏' : '☆ 仅收藏'}
+              <StarIcon size={12} filled={starredOnly} />
+              收藏
             </button>
           ) : null}
 
@@ -271,80 +172,25 @@ export function GalleryView({
             type="button"
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
-            style={{
-              height: '30px',
-              padding: '0 12px',
-              borderRadius: '10px',
-              border: '1px solid var(--border-subtle, var(--border))',
-              background: 'var(--surface-raised, var(--card))',
-              color: 'var(--text-strong, var(--foreground))',
-              fontSize: '12px',
-              fontWeight: 500,
-              cursor: uploading ? 'wait' : 'pointer',
-            }}
+            className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
           >
-            {uploading ? '导入中…' : '+ 导入本地素材'}
+            <UploadIcon size={12} />
+            {uploading ? '导入中…' : '导入素材'}
           </button>
         </div>
       </div>
 
-      {/* Hint Bar */}
-      <div
-        style={{
-          padding: '8px 12px',
-          borderRadius: '10px',
-          background: 'var(--surface-frame, var(--muted, #f4f4f4))',
-          fontSize: '12px',
-          color: 'var(--text-muted, var(--muted-foreground))',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '10px',
-          marginBottom: '14px',
-        }}
-      >
-        <span>
-          {tab === 'outputs'
-            ? '在任意产物卡片上右键（或点击右上角 ⋯），可打开所属绘画记录、进入标注修改、转存为素材参考、复用提示词参数或导出到项目目录。'
-            : '点击素材卡片或「+ 引用」，立即装入左侧 Composer 独立附件 Drawer 并切回画室。'}
-        </span>
-        <span style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-          共 {visibleItems.length} 项
-        </span>
-      </div>
-
       {/* Asset Tag Filter Chips */}
       {tab === 'assets' && assetTags.length > 0 ? (
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '6px',
-            marginBottom: '14px',
-          }}
-        >
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
           <button
             type="button"
             onClick={() => setSelectedTag(null)}
-            style={{
-              height: '24px',
-              padding: '0 10px',
-              borderRadius: '9999px',
-              border: '1px solid var(--border-subtle, var(--border))',
-              background:
-                selectedTag === null
-                  ? 'var(--ink-primary, var(--primary))'
-                  : 'var(--surface-raised, var(--card))',
-              color:
-                selectedTag === null
-                  ? 'var(--ink-primary-fg, var(--primary-foreground))'
-                  : 'var(--text-muted, var(--muted-foreground))',
-              fontSize: '11px',
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
+            className={`dimo-draw-btn dimo-draw-btn-xs ${
+              selectedTag === null ? 'dimo-draw-btn-primary' : 'dimo-draw-btn-secondary'
+            }`}
           >
-            全部标签
+            全部
           </button>
           {assetTags.map(([tag, count]) => {
             const active = selectedTag === tag;
@@ -353,22 +199,9 @@ export function GalleryView({
                 key={tag}
                 type="button"
                 onClick={() => setSelectedTag(active ? null : tag)}
-                style={{
-                  height: '24px',
-                  padding: '0 10px',
-                  borderRadius: '9999px',
-                  border: '1px solid var(--border-subtle, var(--border))',
-                  background: active
-                    ? 'var(--ink-primary, var(--primary))'
-                    : 'var(--surface-raised, var(--card))',
-                  color: active
-                    ? 'var(--ink-primary-fg, var(--primary-foreground))'
-                    : 'var(--text-muted, var(--muted-foreground))',
-                  fontSize: '11px',
-                  fontWeight: 500,
-                  fontVariantNumeric: 'tabular-nums',
-                  cursor: 'pointer',
-                }}
+                className={`dimo-draw-btn dimo-draw-btn-xs dimo-draw-tnum ${
+                  active ? 'dimo-draw-btn-primary' : 'dimo-draw-btn-secondary'
+                }`}
               >
                 #{tag} ({count})
               </button>
@@ -377,348 +210,91 @@ export function GalleryView({
         </div>
       ) : null}
 
-      {/* Grid */}
+      {/* Pure Image Grid — NO prompt text or metadata overlaid on images; icons only */}
       {visibleItems.length === 0 ? (
-        <div
-          style={{
-            padding: '44px 20px',
-            borderRadius: '12px',
-            border: '1px solid var(--border-subtle, var(--border))',
-            background: 'var(--surface-card, var(--card))',
-            textAlign: 'center',
-            color: 'var(--text-muted, var(--muted-foreground))',
-            fontSize: '13px',
-          }}
-        >
+        <div className="dimo-draw-gallery-empty">
           <div>
             {tab === 'outputs'
               ? '暂无生成产物，回到画室生成图片或通过 dimo x draw 创建'
-              : '暂无参考素材，点击上方「+ 导入本地素材」或从产物转存'}
+              : '暂无参考素材，点击右上角「导入素材」或从产物右键转存'}
           </div>
           {tab === 'assets' ? (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              style={{
-                marginTop: '12px',
-                height: '30px',
-                padding: '0 12px',
-                borderRadius: '10px',
-                border: '1px solid var(--border-subtle, var(--border))',
-                background: 'var(--surface-raised, var(--card))',
-                color: 'var(--text-strong, var(--foreground))',
-                fontSize: '12px',
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
+              className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
+              style={{ marginTop: 12 }}
             >
+              <UploadIcon size={12} />
               选择本地图片导入
             </button>
           ) : null}
         </div>
       ) : (
-        <div
-          className="dimo-draw-grid-4"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-            gap: '12px',
-          }}
-        >
+        <div className="dimo-draw-masonry-grid">
           {visibleItems.map((item) => {
             const src = getItemSrc(item);
-            const sourceRecordTitle = item.provenance?.recordId
-              ? recordTitleById[item.provenance.recordId]
-              : undefined;
-
             return (
               <div
                 key={item.id}
-                onContextMenu={
-                  item.kind === 'output'
-                    ? (e) => {
-                        e.preventDefault();
-                        onOpenContextMenu(e, item.id);
-                      }
-                    : undefined
-                }
+                className={`dimo-draw-media-tile ${item.starred ? 'is-starred' : ''}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onOpenContextMenu(e, item.id);
+                }}
                 onClick={() => {
-                  if (item.kind === 'asset') {
-                    onReferenceAsset(item);
-                  }
+                  if (item.kind === 'asset') onReferenceAsset(item);
                 }}
                 onDoubleClick={() => {
                   if (item.kind === 'output' && onOpenRecordForImage) {
                     onOpenRecordForImage(item.id);
                   }
                 }}
-                className="dimo-draw-surface-card"
-                style={{
-                  background: 'var(--surface-card, var(--card))',
-                  border: '1px solid var(--border-subtle, var(--border))',
-                  borderRadius: '12px',
-                  overflow: 'hidden',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  cursor: item.kind === 'asset' ? 'pointer' : 'default',
-                  transition: 'border-color 140ms ease-out',
-                }}
               >
-                {/* Media Frame */}
+                {src ? (
+                  <img src={src} alt="" loading="lazy" draggable={false} />
+                ) : (
+                  <div className="dimo-draw-media-tile-placeholder" />
+                )}
+
+                {/* Pure icon-only overlay controls */}
                 <div
-                  style={{
-                    position: 'relative',
-                    aspectRatio: '16 / 10',
-                    background: 'var(--surface-frame, var(--muted, #f4f4f4))',
-                    overflow: 'hidden',
-                  }}
+                  className="dimo-draw-media-tile-icons"
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  {src ? (
-                    <img
-                      src={src}
-                      alt={item.title}
-                      loading="lazy"
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        objectFit: 'cover',
-                        display: 'block',
-                      }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: '11px',
-                        color: 'var(--text-subtle, var(--muted-foreground))',
-                      }}
-                    >
-                      {item.ratio || '1:1'}
-                    </div>
-                  )}
-
-                  {/* Top-right floating controls */}
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '7px',
-                      right: '7px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {item.kind === 'output' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void onToggleStar(item.id)}
-                          title={item.starred ? '取消收藏' : '收藏产物'}
-                          aria-label={item.starred ? '取消收藏' : '收藏产物'}
-                          style={{
-                            width: '26px',
-                            height: '26px',
-                            borderRadius: '7px',
-                            border: '1px solid rgba(255,255,255,0.2)',
-                            background: 'rgba(18,18,18,0.72)',
-                            color: item.starred ? '#f2ae49' : '#ffffff',
-                            fontSize: '12px',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          {item.starred ? '★' : '☆'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenContextMenu(e, item.id);
-                          }}
-                          title="更多操作（溯源记录 / 标注 / 导出）"
-                          aria-label="更多操作"
-                          style={{
-                            width: '26px',
-                            height: '26px',
-                            borderRadius: '7px',
-                            border: '1px solid rgba(255,255,255,0.2)',
-                            background: 'rgba(18,18,18,0.72)',
-                            color: '#ffffff',
-                            fontSize: '14px',
-                            lineHeight: 1,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          ⋯
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onReferenceAsset(item)}
-                          style={{
-                            height: '26px',
-                            padding: '0 9px',
-                            borderRadius: '7px',
-                            border: '1px solid rgba(255,255,255,0.2)',
-                            background: 'rgba(18,18,18,0.78)',
-                            color: '#ffffff',
-                            fontSize: '11px',
-                            fontWeight: 500,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          + 引用
-                        </button>
-                        {onDeleteItem ? (
-                          <button
-                            type="button"
-                            onClick={() => void onDeleteItem(item.id)}
-                            title="删除素材"
-                            aria-label="删除素材"
-                            style={{
-                              width: '26px',
-                              height: '26px',
-                              borderRadius: '7px',
-                              border: '1px solid rgba(255,255,255,0.2)',
-                              background: 'rgba(18,18,18,0.72)',
-                              color: '#ffffff',
-                              fontSize: '12px',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            ×
-                          </button>
-                        ) : null}
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {/* Card Meta */}
-                <div
-                  style={{
-                    padding: '10px 11px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                    flex: 1,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '6px',
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                      title={item.title}
-                    >
-                      {item.title}
-                    </div>
-                    <span
-                      style={{
-                        fontSize: '10px',
-                        color: 'var(--text-subtle, var(--muted-foreground))',
-                        fontVariantNumeric: 'tabular-nums',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {item.ratio}
-                      {item.provenance?.resolution ? ` · ${item.provenance.resolution}` : ''}
-                    </span>
-                  </div>
-
                   {item.kind === 'output' ? (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '6px',
-                        fontSize: '11px',
-                        color: 'var(--text-muted, var(--muted-foreground))',
-                      }}
+                    <button
+                      type="button"
+                      className={`dimo-draw-media-icon-btn ${item.starred ? 'is-pinned' : ''}`}
+                      onClick={() => void onToggleStar(item.id)}
+                      title={item.starred ? '取消收藏' : '收藏'}
+                      aria-label={item.starred ? '取消收藏' : '收藏'}
                     >
-                      <span
-                        style={{
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                        title={sourceRecordTitle || item.provenance?.modelId || ''}
-                      >
-                        {sourceRecordTitle
-                          ? `记录：${sourceRecordTitle}`
-                          : item.provenance?.modelId || '生成产物'}
-                      </span>
-                      {item.width > 0 && item.height > 0 ? (
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            fontVariantNumeric: 'tabular-nums',
-                            flexShrink: 0,
-                            opacity: 0.78,
-                          }}
-                        >
-                          {item.width}×{item.height}
-                        </span>
-                      ) : null}
-                    </div>
+                      <StarIcon size={12} filled={item.starred} />
+                    </button>
                   ) : (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: 'auto' }}>
-                      {(item.tags ?? []).length > 0 ? (
-                        item.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            style={{
-                              height: '18px',
-                              padding: '0 6px',
-                              borderRadius: '9999px',
-                              background: 'var(--surface-control, rgba(128,128,128,0.1))',
-                              color: 'var(--text-muted, var(--muted-foreground))',
-                              fontSize: '10px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                            }}
-                          >
-                            #{tag}
-                          </span>
-                        ))
-                      ) : (
-                        <span
-                          style={{
-                            fontSize: '11px',
-                            color: 'var(--text-subtle, var(--muted-foreground))',
-                          }}
+                    <>
+                      <button
+                        type="button"
+                        className="dimo-draw-media-icon-btn"
+                        onClick={() => onReferenceAsset(item)}
+                        title="引用到当前画室"
+                        aria-label="引用到当前画室"
+                      >
+                        <PlusIcon size={12} />
+                      </button>
+                      {onDeleteItem ? (
+                        <button
+                          type="button"
+                          className="dimo-draw-media-icon-btn"
+                          onClick={() => void onDeleteItem(item.id)}
+                          title="删除素材"
+                          aria-label="删除素材"
                         >
-                          点击装入附件 Drawer
-                        </span>
-                      )}
-                    </div>
+                          <TrashIcon size={12} />
+                        </button>
+                      ) : null}
+                    </>
                   )}
                 </div>
               </div>

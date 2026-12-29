@@ -1,17 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ASPECT_RATIOS, RESOLUTIONS, interpolateTemplatePrompt } from '../../shared/contracts.mjs';
+import { resolveTemplateCoverUrl } from '../data/templateCovers';
 import type {
   ComposerDrawParams,
   DrawingRecord,
   DrawingSkill,
   DrawingTemplate,
+  GalleryItem,
 } from '../types';
+import { CopyIcon, PlusIcon, SparklesIcon, TrashIcon, XIcon } from './Icons';
 import { TahoeSelect } from './TahoeControls';
 
 export interface TemplatesViewProps {
   templates: DrawingTemplate[];
   skills: DrawingSkill[];
   activeRecord: DrawingRecord | null;
+  imageMap?: Record<string, GalleryItem>;
   onUseTemplate: (payload: {
     template: DrawingTemplate;
     prompt: string;
@@ -23,10 +27,12 @@ export interface TemplatesViewProps {
     description: string;
     category: string;
     promptTemplate: string;
+    previewImageUrl?: string;
     defaultParams: Partial<ComposerDrawParams>;
     skillIds: string[];
   }) => Promise<void> | void;
   onDeleteTemplate: (templateId: string) => Promise<void> | void;
+  onNotify?: (message: string) => void;
 }
 
 interface NormalizedVariable {
@@ -45,84 +51,8 @@ type FlexibleTemplate = DrawingTemplate & {
   variableDefs?: Array<{ key: string; label?: string; placeholder?: string; defaultValue?: string }>;
 };
 
-const S = {
-  page: {
-    flex: 1,
-    overflowY: 'auto',
-    padding: '20px 24px',
-    background: 'var(--draw-surface-page, var(--surface-page, var(--background)))',
-    color: 'var(--draw-text-strong, var(--text-strong, var(--foreground)))',
-    position: 'relative',
-  } as React.CSSProperties,
-  input: {
-    height: '32px',
-    padding: '0 10px',
-    borderRadius: '8px',
-    border: '1px solid var(--draw-border-subtle, var(--border))',
-    background: 'var(--draw-surface-raised, var(--card))',
-    color: 'var(--draw-text-strong, var(--foreground))',
-    fontSize: '12px',
-    outline: 'none',
-  } as React.CSSProperties,
-  fieldLabel: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '4px',
-    fontSize: '11px',
-    color: 'var(--draw-text-muted, var(--muted-foreground))',
-  } as React.CSSProperties,
-  btnPrimary: {
-    height: '30px',
-    padding: '0 13px',
-    borderRadius: '9px',
-    border: 'none',
-    background: 'var(--draw-ink-primary, var(--primary, #1B1B1B))',
-    color: 'var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))',
-    fontSize: '12px',
-    fontWeight: 500,
-    cursor: 'pointer',
-  } as React.CSSProperties,
-  btnSecondary: {
-    height: '30px',
-    padding: '0 12px',
-    borderRadius: '9px',
-    border: '1px solid var(--draw-border-subtle, var(--border))',
-    background: 'var(--draw-surface-raised, var(--card))',
-    color: 'var(--draw-text-strong, var(--foreground))',
-    fontSize: '12px',
-    fontWeight: 500,
-    cursor: 'pointer',
-  } as React.CSSProperties,
-  btnGhost: {
-    height: '26px',
-    padding: '0 8px',
-    borderRadius: '7px',
-    border: 'none',
-    background: 'transparent',
-    color: 'var(--draw-text-muted, var(--muted-foreground))',
-    fontSize: '11px',
-    cursor: 'pointer',
-  } as React.CSSProperties,
-  skillChip: {
-    height: '20px',
-    padding: '0 6px',
-    borderRadius: '6px',
-    background: 'var(--draw-skill-bg, rgba(22,163,74,0.11))',
-    border: '1px solid var(--draw-skill-border, rgba(22,163,74,0.24))',
-    color: 'var(--draw-skill-fg, #15803d)',
-    fontSize: '10px',
-    fontWeight: 500,
-    display: 'inline-flex',
-    alignItems: 'center',
-  } as React.CSSProperties,
-};
-
 function getTemplatePrompt(tpl: FlexibleTemplate): string {
   return String(tpl.promptTemplate ?? tpl.prompt ?? '').trim();
-}
-
-function getTemplateDescription(tpl: FlexibleTemplate): string {
-  return String(tpl.description ?? tpl.summary ?? '').trim();
 }
 
 function getTemplateRatio(tpl: FlexibleTemplate): string {
@@ -137,11 +67,12 @@ function getTemplateResolution(tpl: FlexibleTemplate): '1K' | '2K' | '4K' {
 function extractVariables(tpl: FlexibleTemplate): NormalizedVariable[] {
   const result: NormalizedVariable[] = [];
   const seen = new Set<string>();
-  const sourceList = Array.isArray(tpl.variableDefs) && tpl.variableDefs.length > 0
-    ? tpl.variableDefs
-    : Array.isArray(tpl.variables)
-      ? tpl.variables
-      : [];
+  const sourceList =
+    Array.isArray(tpl.variableDefs) && tpl.variableDefs.length > 0
+      ? tpl.variableDefs
+      : Array.isArray(tpl.variables)
+        ? tpl.variables
+        : [];
 
   for (const entry of sourceList) {
     if (typeof entry === 'string') {
@@ -174,16 +105,27 @@ function extractVariables(tpl: FlexibleTemplate): NormalizedVariable[] {
   return result;
 }
 
+function resolveItemUrl(item?: GalleryItem): string | undefined {
+  if (!item) return undefined;
+  const ext = item as GalleryItem & { dataUrl?: string; thumbDataUrl?: string };
+  return ext.dataUrl || ext.thumbDataUrl || ext.thumbUrl || ext.imageUrl || undefined;
+}
+
 export function TemplatesView({
   templates,
   skills,
   activeRecord,
+  imageMap,
   onUseTemplate,
   onSaveTemplate,
   onDeleteTemplate,
+  onNotify,
 }: TemplatesViewProps) {
   const [fillTarget, setFillTarget] = useState<FlexibleTemplate | null>(null);
   const [fillValues, setFillValues] = useState<Record<string, string>>({});
+  const [promptInspectTarget, setPromptInspectTarget] = useState<FlexibleTemplate | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; template: FlexibleTemplate } | null>(null);
+
   const [editorOpen, setEditorOpen] = useState(false);
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState('产品视觉');
@@ -192,7 +134,7 @@ export function TemplatesView({
   const [editRatio, setEditRatio] = useState('16:9');
   const [editRes, setEditRes] = useState<'1K' | '2K' | '4K'>('2K');
   const [editSkillIds, setEditSkillIds] = useState<string[]>([]);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editPreviewUrl, setEditPreviewUrl] = useState<string | undefined>(undefined);
   const [saving, setSaving] = useState(false);
 
   const skillById = useMemo(() => {
@@ -201,24 +143,44 @@ export function TemplatesView({
     return map;
   }, [skills]);
 
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onClose = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('click', onClose);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', onClose);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
   const openFromStudio = () => {
     const latestUserMsg = activeRecord?.messages
       ? [...activeRecord.messages].reverse().find((m) => m.role === 'user')
       : undefined;
+    const latestNode = activeRecord?.nodes?.length
+      ? activeRecord.nodes[activeRecord.nodes.length - 1]
+      : undefined;
+    const coverItem = latestNode && imageMap ? imageMap[latestNode.imageId] : undefined;
+
     setEditName(activeRecord?.title ? `${activeRecord.title} 模板` : '新绘图模板');
     setEditCategory('自定义模板');
-    setEditDesc('由当前画室参数与绘图技能保存');
+    setEditDesc('');
     setEditPrompt(
       latestUserMsg?.text ||
-        '为 {{主体名称}} 生成一张具备 {{材质风格}} 质感的现代产品视觉图，构图克制利落。'
+        '为 {{主体名称}} 生成一张具备 {{材质风格}} 质感的现代产品视觉图，构图克制利落。',
     );
     setEditRatio(activeRecord?.params?.ratio || '16:9');
     setEditRes(activeRecord?.params?.resolution || '2K');
     setEditSkillIds(Array.isArray(latestUserMsg?.skillIds) ? [...latestUserMsg.skillIds] : []);
+    setEditPreviewUrl(resolveItemUrl(coverItem));
     setEditorOpen(true);
   };
 
-  const handleTriggerUse = (tpl: FlexibleTemplate) => {
+  const handleStartWithTemplate = (tpl: FlexibleTemplate) => {
     const vars = extractVariables(tpl);
     if (vars.length === 0) {
       void onUseTemplate({ template: tpl, prompt: getTemplatePrompt(tpl), values: {} });
@@ -251,6 +213,7 @@ export function TemplatesView({
         description: editDesc.trim(),
         category: editCategory.trim() || '通用',
         promptTemplate: editPrompt.trim(),
+        previewImageUrl: editPreviewUrl,
         defaultParams: {
           ratio: editRatio,
           resolution: editRes,
@@ -265,21 +228,44 @@ export function TemplatesView({
     }
   };
 
+  const handleCopyPrompt = async (tpl: FlexibleTemplate) => {
+    const promptText = getTemplatePrompt(tpl);
+    try {
+      await navigator.clipboard.writeText(promptText);
+      onNotify?.('已复制模板提示词');
+    } catch {
+      onNotify?.('复制失败，请手动选中复制');
+    }
+  };
+
+  const handleOpenTemplateMenu = (e: React.MouseEvent, tpl: FlexibleTemplate) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 150));
+    setCtxMenu({ x, y, template: tpl });
+  };
+
   const fillTargetVars = fillTarget ? extractVariables(fillTarget) : [];
   const liveFillPreview = fillTarget
     ? interpolateTemplatePrompt(getTemplatePrompt(fillTarget), fillValues)
     : '';
 
   return (
-    <div className="dimo-draw-page-scroll" style={S.page}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginBottom: '16px' }}>
+    <div className="dimo-draw-page-scroll">
+      <div className="dimo-draw-page-header">
         <div>
-          <div style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '-0.01em' }}>模板库</div>
-          <div style={{ fontSize: '12px', color: 'var(--draw-text-muted, var(--muted-foreground))', marginTop: '2px' }}>
-            固化提示词骨架、{'{{变量}}'} 槽位、比例分辨率与私有 $技能 Token，一键新建画室
+          <div className="dimo-draw-page-title">模板库</div>
+          <div className="dimo-draw-page-sub">
+            右键任意模板图片可查看提示词或以该模板开始绘画
           </div>
         </div>
-        <button type="button" onClick={openFromStudio} style={S.btnSecondary}>
+        <button
+          type="button"
+          onClick={openFromStudio}
+          className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
+        >
+          <PlusIcon size={12} />
           从当前画室保存
         </button>
       </div>
@@ -287,33 +273,39 @@ export function TemplatesView({
       {/* Save-From-Studio Form */}
       {editorOpen ? (
         <div
-          style={{
-            marginBottom: '16px',
-            padding: '16px',
-            borderRadius: '12px',
-            border: '1px solid var(--draw-border-strong, var(--border))',
-            background: 'var(--draw-surface-card, var(--card))',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '11px',
-          }}
+          className="dimo-draw-settings-card"
+          style={{ padding: 16, marginBottom: 16, display: 'flex', flexDirection: 'column', gap: 11 }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '13px', fontWeight: 600 }}>保存为可复用模板</span>
-            <button type="button" onClick={() => setEditorOpen(false)} style={S.btnGhost}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>保存为可复用模板</span>
+            <button
+              type="button"
+              onClick={() => setEditorOpen(false)}
+              className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs"
+            >
               取消
             </button>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', gap: '10px' }}>
-            <label style={S.fieldLabel}>
-              模板名称
-              <input type="text" value={editName} onChange={(e) => setEditName(e.target.value)} style={S.input} />
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', gap: 10 }}>
+            <label className="dimo-draw-form-field">
+              <span>模板名称</span>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="dimo-draw-settings-input"
+              />
             </label>
-            <label style={S.fieldLabel}>
-              分类
-              <input type="text" value={editCategory} onChange={(e) => setEditCategory(e.target.value)} style={S.input} />
+            <label className="dimo-draw-form-field">
+              <span>分类</span>
+              <input
+                type="text"
+                value={editCategory}
+                onChange={(e) => setEditCategory(e.target.value)}
+                className="dimo-draw-settings-input"
+              />
             </label>
-            <div style={S.fieldLabel}>
+            <div className="dimo-draw-form-field">
               <span>画幅比例</span>
               <TahoeSelect
                 value={editRatio}
@@ -322,7 +314,7 @@ export function TemplatesView({
                 onChange={setEditRatio}
               />
             </div>
-            <div style={S.fieldLabel}>
+            <div className="dimo-draw-form-field">
               <span>分辨率</span>
               <TahoeSelect
                 value={editRes}
@@ -332,23 +324,19 @@ export function TemplatesView({
               />
             </div>
           </div>
-          <label style={S.fieldLabel}>
-            简介
-            <input type="text" value={editDesc} onChange={(e) => setEditDesc(e.target.value)} placeholder="简述该模板适用的画面场景…" style={S.input} />
-          </label>
-          <label style={S.fieldLabel}>
-            提示词骨架（使用 {'{{变量名}}'} 定义快速填充槽位）
+          <label className="dimo-draw-form-field">
+            <span>提示词骨架（使用 {'{{变量名}}'} 定义快速填充槽位）</span>
             <textarea
               value={editPrompt}
               onChange={(e) => setEditPrompt(e.target.value)}
               rows={3}
-              style={{ ...S.input, height: 'auto', padding: '8px 10px', lineHeight: 1.5, resize: 'vertical' }}
+              className="dimo-draw-settings-textarea"
             />
           </label>
           {skills.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--draw-text-muted, var(--muted-foreground))' }}>绑定私域绘图技能（$Token）</span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 11, color: 'var(--draw-text-muted)' }}>绑定私域绘图技能（$Token）</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {skills.map((sk) => {
                   const selected = editSkillIds.includes(sk.id);
                   return (
@@ -357,23 +345,11 @@ export function TemplatesView({
                       type="button"
                       onClick={() =>
                         setEditSkillIds((prev) =>
-                          prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id]
+                          prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id],
                         )
                       }
-                      style={{
-                        ...(selected ? S.skillChip : {
-                          height: '24px',
-                          padding: '0 9px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--draw-border-subtle, var(--border))',
-                          background: 'var(--draw-surface-raised, var(--card))',
-                          color: 'var(--draw-text-muted, var(--muted-foreground))',
-                          fontSize: '11px',
-                        }),
-                        height: '24px',
-                        padding: '0 9px',
-                        cursor: 'pointer',
-                      }}
+                      className={selected ? 'dimo-draw-skill-token' : 'dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs'}
+                      style={{ cursor: 'pointer', height: 24, padding: '0 8px' }}
                     >
                       ${sk.name}
                     </button>
@@ -382,13 +358,19 @@ export function TemplatesView({
               </div>
             </div>
           ) : null}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-            <button type="button" onClick={() => setEditorOpen(false)} style={S.btnSecondary}>取消</button>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setEditorOpen(false)}
+              className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm"
+            >
+              取消
+            </button>
             <button
               type="button"
               disabled={saving || !editName.trim() || !editPrompt.trim()}
               onClick={() => void handleSaveNewTemplate()}
-              style={{ ...S.btnPrimary, opacity: saving || !editName.trim() || !editPrompt.trim() ? 0.55 : 1 }}
+              className="dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm"
             >
               {saving ? '保存中…' : '保存模板'}
             </button>
@@ -396,197 +378,206 @@ export function TemplatesView({
         </div>
       ) : null}
 
-      {/* {{variable}} Quick-Fill Modal */}
-      {fillTarget ? (
+      {/* Pure Visual Image Masonry Grid — Natural aspect ratio, zero prompt text on cards */}
+      <div className="dimo-draw-masonry-grid">
+        {templates.map((rawTpl) => {
+          const tpl = rawTpl as FlexibleTemplate;
+          const coverSrc = resolveTemplateCoverUrl(tpl);
+          return (
+            <div
+              key={tpl.id}
+              className="dimo-draw-media-tile dimo-draw-template-tile"
+              onContextMenu={(e) => handleOpenTemplateMenu(e, tpl)}
+              onDoubleClick={() => handleStartWithTemplate(tpl)}
+            >
+              <img src={coverSrc} alt="" loading="lazy" draggable={false} />
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Template Right-Click Context Menu */}
+      {ctxMenu ? (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`填充模板变量：${fillTarget.name}`}
-          onClick={() => setFillTarget(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 80,
-            background: 'rgba(0, 0, 0, 0.36)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '20px',
-          }}
+          role="menu"
+          className="dimo-draw-ctx-menu"
+          style={{ top: `${ctxMenu.y}px`, left: `${ctxMenu.x}px` }}
+          onClick={(e) => e.stopPropagation()}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: 'min(520px, 100%)',
-              background: 'var(--draw-surface-popover, var(--card))',
-              border: '1px solid var(--draw-border-strong, var(--border))',
-              borderRadius: '14px',
-              boxShadow: 'var(--draw-shadow-popover, 0 18px 42px rgba(0,0,0,0.22))',
-              padding: '18px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
+          <button
+            type="button"
+            role="menuitem"
+            className="dimo-draw-ctx-item"
+            onClick={() => {
+              const target = ctxMenu.template;
+              setCtxMenu(null);
+              setPromptInspectTarget(target);
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ fontSize: '14px', fontWeight: 600 }}>{fillTarget.name}</div>
-                <div style={{ fontSize: '11px', color: 'var(--draw-text-muted, var(--muted-foreground))', marginTop: '2px', fontVariantNumeric: 'tabular-nums' }}>
-                  {getTemplateRatio(fillTarget)} · {getTemplateResolution(fillTarget)} · {(fillTarget.skillIds ?? []).length} 项 $技能
-                </div>
-              </div>
-              <button type="button" onClick={() => setFillTarget(null)} style={{ ...S.btnGhost, fontSize: '16px' }} aria-label="关闭">
-                ×
+            <CopyIcon size={13} />
+            查看提示词
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="dimo-draw-ctx-item"
+            onClick={() => {
+              const target = ctxMenu.template;
+              setCtxMenu(null);
+              handleStartWithTemplate(target);
+            }}
+          >
+            <SparklesIcon size={13} />
+            以该模板开始绘画
+          </button>
+          <div className="dimo-draw-ctx-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="dimo-draw-ctx-item"
+            style={{ color: 'var(--draw-status-danger)' }}
+            onClick={() => {
+              const id = ctxMenu.template.id;
+              setCtxMenu(null);
+              void onDeleteTemplate(id);
+            }}
+          >
+            <TrashIcon size={13} />
+            删除模板
+          </button>
+        </div>
+      ) : null}
+
+      {/* Inspect Prompt Modal */}
+      {promptInspectTarget ? (
+        <div
+          className="dimo-draw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="查看模板提示词"
+          onClick={() => setPromptInspectTarget(null)}
+        >
+          <div
+            className="dimo-draw-modal"
+            style={{ width: 'min(480px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div className="dimo-draw-modal-title">{promptInspectTarget.name}</div>
+              <button
+                type="button"
+                className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs"
+                aria-label="关闭"
+                onClick={() => setPromptInspectTarget(null)}
+              >
+                <XIcon size={14} />
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
-              {fillTargetVars.map((v) => (
-                <label key={v.key} style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', fontWeight: 500 }}>
-                  <span>
-                    {v.label}{' '}
-                    <code style={{ fontSize: '10px', color: 'var(--draw-text-subtle, var(--muted-foreground))', fontWeight: 400 }}>
-                      {`{{${v.key}}}`}
-                    </code>
-                  </span>
-                  <input
-                    type="text"
-                    value={fillValues[v.key] ?? ''}
-                    placeholder={v.placeholder}
-                    onChange={(e) => setFillValues((prev) => ({ ...prev, [v.key]: e.target.value }))}
-                    style={S.input}
-                  />
-                </label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <span className="dimo-draw-badge dimo-draw-tnum">
+                {getTemplateRatio(promptInspectTarget)} · {getTemplateResolution(promptInspectTarget)}
+              </span>
+              {(promptInspectTarget.skillIds ?? []).map((sid) => (
+                <span key={sid} className="dimo-draw-skill-token">
+                  <SparklesIcon size={11} />
+                  <span>${skillById[sid]?.name ?? sid}</span>
+                </span>
               ))}
             </div>
-            <div style={{ padding: '10px 11px', borderRadius: '9px', background: 'var(--draw-surface-frame, var(--muted))', fontSize: '12px', lineHeight: 1.5 }}>
-              <div style={{ fontSize: '10px', fontWeight: 600, color: 'var(--draw-text-muted, var(--muted-foreground))', marginBottom: '4px' }}>
-                最终提示词预览
-              </div>
-              <div>{liveFillPreview}</div>
+            <div className="dimo-draw-prompt-preview-box">
+              {getTemplatePrompt(promptInspectTarget)}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button type="button" onClick={() => setFillTarget(null)} style={S.btnSecondary}>取消</button>
-              <button type="button" disabled={saving} onClick={() => void handleConfirmFill()} style={S.btnPrimary}>
-                {saving ? '创建中…' : '创建画室并填入'}
+            <div className="dimo-draw-modal-actions">
+              <button
+                type="button"
+                className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
+                onClick={() => void handleCopyPrompt(promptInspectTarget)}
+              >
+                <CopyIcon size={12} />
+                复制提示词
+              </button>
+              <button
+                type="button"
+                className="dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm"
+                onClick={() => {
+                  const target = promptInspectTarget;
+                  setPromptInspectTarget(null);
+                  handleStartWithTemplate(target);
+                }}
+              >
+                <SparklesIcon size={12} />
+                以该模板开始绘画
               </button>
             </div>
           </div>
         </div>
       ) : null}
 
-      {/* 3-Column Template Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '14px' }}>
-        {templates.map((rawTpl) => {
-          const tpl = rawTpl as FlexibleTemplate;
-          const prompt = getTemplatePrompt(tpl);
-          const desc = getTemplateDescription(tpl);
-          const ratio = getTemplateRatio(tpl);
-          const resolution = getTemplateResolution(tpl);
-          const vars = extractVariables(tpl);
-          const skillIds = Array.isArray(tpl.skillIds) ? tpl.skillIds : [];
-          const isConfirmDelete = confirmDeleteId === tpl.id;
-
-          return (
-            <div
-              key={tpl.id}
-              style={{
-                background: 'var(--draw-surface-card, var(--card))',
-                border: '1px solid var(--draw-border-subtle, var(--border))',
-                borderRadius: '12px',
-                overflow: 'hidden',
-                display: 'flex',
-                flexDirection: 'column',
-              }}
-            >
-              <div
-                style={{
-                  height: '104px',
-                  background: 'var(--draw-surface-frame, var(--muted))',
-                  padding: '12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  position: 'relative',
-                  overflow: 'hidden',
-                }}
+      {/* {{variable}} Quick-Fill Modal */}
+      {fillTarget ? (
+        <div
+          className="dimo-draw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`填充模板变量：${fillTarget.name}`}
+          onClick={() => setFillTarget(null)}
+        >
+          <div
+            className="dimo-draw-modal"
+            style={{ width: 'min(500px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div className="dimo-draw-modal-title">{fillTarget.name}</div>
+                <div className="dimo-draw-settings-desc dimo-draw-tnum">
+                  {getTemplateRatio(fillTarget)} · {getTemplateResolution(fillTarget)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFillTarget(null)}
+                className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs"
+                aria-label="关闭"
               >
-                {tpl.previewImageUrl ? (
-                  <img src={tpl.previewImageUrl} alt={tpl.name} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                ) : (
-                  <>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                      <span style={{ height: '20px', padding: '0 7px', borderRadius: '9999px', background: 'var(--draw-surface-raised, var(--card))', border: '1px solid var(--draw-border-subtle, var(--border))', fontSize: '10px', fontWeight: 500, display: 'inline-flex', alignItems: 'center' }}>
-                        {tpl.category || '通用'}
-                      </span>
-                      <span style={{ fontSize: '11px', fontVariantNumeric: 'tabular-nums', color: 'var(--draw-text-muted, var(--muted-foreground))', fontWeight: 500 }}>
-                        {ratio} · {resolution}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: '11px', color: 'var(--draw-text-muted, var(--muted-foreground))', lineHeight: 1.45, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                      {prompt}
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{tpl.name}</div>
-                  <span style={{ ...S.skillChip, borderRadius: '9999px', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-                    $技能 {skillIds.length}
-                  </span>
-                </div>
-
-                {desc ? (
-                  <div style={{ fontSize: '12px', color: 'var(--draw-text-muted, var(--muted-foreground))', lineHeight: 1.45 }}>
-                    {desc}
-                  </div>
-                ) : null}
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                  {skillIds.map((sid) => (
-                    <span key={sid} style={S.skillChip}>
-                      ${skillById[sid]?.name ?? sid}
-                    </span>
-                  ))}
-                  {vars.length > 0 ? (
-                    <span style={{ height: '20px', padding: '0 6px', borderRadius: '6px', background: 'var(--draw-surface-control, rgba(128,128,128,0.1))', color: 'var(--draw-text-muted, var(--muted-foreground))', fontSize: '10px', fontVariantNumeric: 'tabular-nums', display: 'inline-flex', alignItems: 'center' }}>
-                      {vars.length} 个变量槽
-                    </span>
-                  ) : null}
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: 'auto', paddingTop: '6px' }}>
-                  <button type="button" onClick={() => handleTriggerUse(tpl)} style={{ ...S.btnPrimary, height: '28px', padding: '0 12px', borderRadius: '8px' }}>
-                    使用模板
-                  </button>
-                  {isConfirmDelete ? (
-                    <div style={{ display: 'flex', gap: '4px' }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          void onDeleteTemplate(tpl.id);
-                        }}
-                        style={{ ...S.btnGhost, background: 'rgba(245, 24, 24, 0.14)', color: 'var(--draw-status-danger, #dc2626)', fontWeight: 500 }}
-                      >
-                        确认删除
-                      </button>
-                      <button type="button" onClick={() => setConfirmDeleteId(null)} style={S.btnGhost}>
-                        取消
-                      </button>
-                    </div>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmDeleteId(tpl.id)} style={S.btnGhost}>
-                      删除
-                    </button>
-                  )}
-                </div>
-              </div>
+                <XIcon size={14} />
+              </button>
             </div>
-          );
-        })}
-      </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {fillTargetVars.map((v) => (
+                <label key={v.key} className="dimo-draw-form-field">
+                  <span>{v.label}</span>
+                  <input
+                    type="text"
+                    value={fillValues[v.key] ?? ''}
+                    placeholder={v.placeholder}
+                    onChange={(e) => setFillValues((prev) => ({ ...prev, [v.key]: e.target.value }))}
+                    className="dimo-draw-settings-input"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="dimo-draw-prompt-preview-box">{liveFillPreview}</div>
+            <div className="dimo-draw-modal-actions">
+              <button
+                type="button"
+                onClick={() => setFillTarget(null)}
+                className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleConfirmFill()}
+                className="dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm"
+              >
+                {saving ? '创建中…' : '以该模板开始绘画'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -274,13 +274,59 @@ export function createDrawStore(paths = resolveDataPaths()) {
       throw new Error(`Corrupted draw state file at ${paths.stateFile}: ${err.message}`);
     }
 
+    const seedTemplates = await loadDefaultTemplates();
+    const deletedBuiltins = new Set(
+      Array.isArray(parsed.deletedBuiltinTemplateIds)
+        ? parsed.deletedBuiltinTemplateIds.map(String)
+        : [],
+    );
+    const existingTemplates = Array.isArray(parsed.templates) ? [...parsed.templates] : [];
+    const existingIds = new Set(existingTemplates.map((t) => t?.id).filter(Boolean));
+    let seededNewBuiltins = false;
+    const now = new Date().toISOString();
+    for (const tpl of seedTemplates) {
+      const id = String(tpl.id || '');
+      if (!id || existingIds.has(id) || deletedBuiltins.has(id)) continue;
+      const promptTemplate = String(tpl.promptTemplate ?? tpl.prompt ?? '');
+      const vars = Array.isArray(tpl.variables) && tpl.variables.length > 0
+        ? tpl.variables.map((v) => (typeof v === 'string' ? v : String(v?.key || ''))).filter(Boolean)
+        : extractTemplateVariables(promptTemplate);
+      existingTemplates.push({
+        id,
+        name: String(tpl.name || '未命名模板'),
+        description: String(tpl.description ?? tpl.summary ?? ''),
+        category: String(tpl.category || '通用'),
+        promptTemplate,
+        variables: vars,
+        defaultParams: normalizeParams(
+          tpl.defaultParams ?? {
+            ratio: tpl.ratio,
+            resolution: tpl.resolution,
+            count: tpl.count,
+            transparentBg: tpl.transparentBg,
+          },
+        ),
+        skillIds: Array.isArray(tpl.skillIds) ? tpl.skillIds.map(String) : [],
+        builtin: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      existingIds.add(id);
+      seededNewBuiltins = true;
+    }
+
     stateCache = {
       version: typeof parsed.version === 'number' ? parsed.version : STATE_VERSION,
       records: Array.isArray(parsed.records) ? parsed.records : [],
       gallery: Array.isArray(parsed.gallery) ? parsed.gallery : [],
-      templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+      templates: existingTemplates,
+      deletedBuiltinTemplateIds: Array.from(deletedBuiltins),
     };
-    lastDiskSignature = diskSignature;
+    if (seededNewBuiltins) {
+      await persistStateLocked(stateCache);
+    } else {
+      lastDiskSignature = diskSignature;
+    }
     return stateCache;
   }
 
@@ -656,6 +702,11 @@ export function createDrawStore(paths = resolveDataPaths()) {
         skillIds: Array.isArray(tpl.skillIds)
           ? Array.from(new Set(tpl.skillIds.map((s) => String(s).trim()).filter(Boolean)))
           : [],
+        ...(typeof tpl.previewImageUrl === 'string' && tpl.previewImageUrl.trim()
+          ? { previewImageUrl: tpl.previewImageUrl.trim() }
+          : existingIdx >= 0 && state.templates[existingIdx].previewImageUrl
+            ? { previewImageUrl: state.templates[existingIdx].previewImageUrl }
+            : {}),
         createdAt: existingIdx >= 0 ? state.templates[existingIdx].createdAt : now,
         updatedAt: now,
       };
@@ -668,9 +719,15 @@ export function createDrawStore(paths = resolveDataPaths()) {
   const deleteTemplate = (id) =>
     withLock(async () => {
       const state = await loadStateLocked();
+      const target = state.templates.find((t) => t.id === id);
       const before = state.templates.length;
       state.templates = state.templates.filter((t) => t.id !== id);
       if (state.templates.length === before) return { deleted: false };
+      if (target?.builtin || String(id).startsWith('tpl-')) {
+        const set = new Set(Array.isArray(state.deletedBuiltinTemplateIds) ? state.deletedBuiltinTemplateIds : []);
+        set.add(id);
+        state.deletedBuiltinTemplateIds = Array.from(set);
+      }
       await persistStateLocked(state);
       return { deleted: true };
     });

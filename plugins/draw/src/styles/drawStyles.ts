@@ -601,15 +601,25 @@ export const DRAW_PLUGIN_CSS = `
   height: 44px; padding: 4px 14px 0; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.dimo-draw-root .dimo-draw-chat-provider-bar {
-  padding: 4px 14px 6px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.dimo-draw-root .dimo-draw-header-provider-select {
+  width: auto;
+  max-width: 152px;
 }
-.dimo-draw-root .dimo-draw-chat-provider-bar .dimo-draw-tahoe-select {
-  width: 100%;
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-tahoe-select-trigger {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+  gap: 5px;
+  border-radius: 8px;
+}
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-badge {
+  display: none;
+}
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-tahoe-select-menu {
+  min-width: 210px;
+}
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-tahoe-select-menu .dimo-draw-badge {
+  display: inline-flex;
 }
 .dimo-draw-root .dimo-draw-system-notice {
   display: flex;
@@ -685,9 +695,11 @@ export const DRAW_PLUGIN_CSS = `
 }
 
 .dimo-draw-root .dimo-draw-assistant { display: flex; flex-direction: column; gap: 7px; max-width: 100%; }
-.dimo-draw-root .dimo-draw-assistant-head {
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 11px; color: var(--draw-text-subtle);
+.dimo-draw-root .dimo-draw-assistant-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+}
+.dimo-draw-root .dimo-draw-assistant-time {
+  font-size: 11px; color: var(--draw-text-subtle); flex-shrink: 0;
 }
 .dimo-draw-root .dimo-draw-msg-text {
   font-size: 13px; color: var(--draw-text-strong); line-height: 1.55;
@@ -695,63 +707,205 @@ export const DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-result-card {
   background: var(--draw-surface-frame); border: 1px solid var(--draw-border-subtle);
-  border-radius: var(--draw-r-container); padding: 9px;
-  display: flex; flex-direction: column; gap: 8px;
+  border-radius: 14px; padding: 6px;
+  display: flex; flex-direction: column; gap: 6px;
+  max-width: 100%;
 }
-.dimo-draw-root .dimo-draw-result-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  font-size: 11px; color: var(--draw-text-muted);
+.dimo-draw-root .dimo-draw-result-card.single {
+  width: fit-content;
+  align-self: flex-start;
 }
-.dimo-draw-root .dimo-draw-thumb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.dimo-draw-root .dimo-draw-thumb-grid.single { grid-template-columns: 1fr; }
+.dimo-draw-root .dimo-draw-result-status {
+  display: flex; align-items: center; padding: 0 2px;
+}
+.dimo-draw-root .dimo-draw-thumb-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start; gap: 6px;
+}
+.dimo-draw-root .dimo-draw-thumb-grid.single {
+  display: flex;
+}
 .dimo-draw-root .dimo-draw-chat-thumb {
-  position: relative; border-radius: 8px; overflow: hidden; cursor: pointer;
-  aspect-ratio: 16 / 10; background: var(--draw-surface-page);
-  border: 1px solid var(--draw-border-subtle); padding: 0; width: 100%; display: block;
+  position: relative; border-radius: 9px; overflow: hidden; cursor: pointer;
+  background: var(--draw-surface-page);
+  border: 1px solid var(--draw-border-subtle); padding: 0;
+  display: block; line-height: 0; width: 100%;
+  transition: border-color 140ms ease-out, opacity 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-chat-thumb:hover { border-color: var(--draw-border-strong); }
-.dimo-draw-root .dimo-draw-chat-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.dimo-draw-root .dimo-draw-chat-thumb-tag {
-  position: absolute; bottom: 5px; left: 5px; max-width: calc(100% - 10px);
-  background: rgba(18, 18, 18, 0.74); color: #ffffff; font-size: 10px;
-  padding: 1px 6px; border-radius: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.dimo-draw-root .dimo-draw-thumb-grid.single .dimo-draw-chat-thumb {
+  width: auto;
+  max-width: 100%;
+}
+.dimo-draw-root .dimo-draw-chat-thumb:hover { border-color: var(--draw-border-strong); opacity: 0.96; }
+.dimo-draw-root .dimo-draw-chat-thumb img {
+  display: block; width: 100%; height: auto; max-height: 220px; object-fit: contain;
+}
+.dimo-draw-root .dimo-draw-thumb-grid.single .dimo-draw-chat-thumb img {
+  width: auto; max-width: 100%; max-height: 280px; height: auto;
 }
 .dimo-draw-root .dimo-draw-chat-thumb-state {
-  aspect-ratio: 16 / 10; border-radius: 8px; border: 1px solid var(--draw-border-subtle);
-  background: var(--draw-surface-page); padding: 8px; text-align: center;
+  min-height: 88px; border-radius: 9px; border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-page); padding: 10px; text-align: center;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   font-size: 11px; color: var(--draw-text-muted);
 }
-.dimo-draw-root .dimo-draw-result-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 
-/* ==================== COMPOSER STACK (ZERO TOP DIVIDER) ==================== */
+/* In-Stream Generating Indicator (Aligned with Dimo PixelGridLoader + Shimmer + Elapsed) */
+@keyframes dimo-draw-pixel-wave {
+  0%, 100% { opacity: 0.2; }
+  40% { opacity: 0.95; }
+}
+@keyframes dimo-draw-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+.dimo-draw-root .dimo-draw-stream-generating {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-pixel-grid {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 3.5px);
+  grid-template-rows: repeat(3, 3.5px);
+  gap: 1.5px;
+  flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-pixel-cell {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 1px;
+  background: var(--draw-text-strong);
+  opacity: 0.2;
+  animation: dimo-draw-pixel-wave 650ms ease-in-out infinite;
+}
+.dimo-draw-root .dimo-draw-shimmer-text {
+  font-weight: 500;
+  color: var(--draw-text-muted);
+  background: linear-gradient(
+    90deg,
+    var(--draw-text-subtle) 0%,
+    var(--draw-text-strong) 48%,
+    var(--draw-text-subtle) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: dimo-draw-shimmer 2.1s linear infinite;
+}
+.dimo-draw-root .dimo-draw-stream-elapsed {
+  font-size: 12px;
+  color: var(--draw-text-subtle);
+}
+
+/* ==================== COMPOSER STACK & DIMO COMPOSER DRAWER ==================== */
 .dimo-draw-root .dimo-draw-composer-stack {
   padding: 6px 12px 12px; background: var(--draw-surface-page); position: relative; flex-shrink: 0;
 }
 .dimo-draw-root .dimo-draw-attachment-drawer {
-  margin: 0 12px; padding: 7px 10px 9px; background: var(--draw-surface-drawer);
-  border: 1px solid var(--draw-border-subtle); border-bottom: none;
-  border-radius: 13px 13px 0 0; display: flex; flex-direction: column; gap: 6px;
+  position: relative;
+  z-index: 1;
+  margin: 0 0 calc(var(--draw-r-composer) * -1) 0;
+  padding: 8px 14px calc(var(--draw-r-composer) + 12px);
+  background: var(--draw-surface-drawer);
+  border: 1px solid var(--draw-border-subtle);
+  border-bottom: none;
+  border-radius: var(--draw-r-composer) var(--draw-r-composer) 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.dimo-draw-root .dimo-draw-drawer-head {
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 11px; color: var(--draw-text-muted); font-weight: 500;
+.dimo-draw-root .dimo-draw-attachment-drawer.is-collapsed {
+  padding: 7px 14px calc(var(--draw-r-composer) + 8px);
+  gap: 0;
 }
-.dimo-draw-root .dimo-draw-drawer-row { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 2px; }
+.dimo-draw-root .dimo-draw-drawer-handle-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.dimo-draw-root .dimo-draw-drawer-handle-bar {
+  width: 28px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--draw-text-subtle);
+  opacity: 0.55;
+  transition: opacity 130ms ease-out, width 130ms ease-out;
+}
+.dimo-draw-root .dimo-draw-drawer-handle-btn:hover .dimo-draw-drawer-handle-bar {
+  opacity: 0.9;
+  width: 34px;
+}
+.dimo-draw-root .dimo-draw-drawer-collapsed-meta {
+  font-size: 11px;
+  color: var(--draw-text-muted);
+  line-height: 1.3;
+}
+.dimo-draw-root .dimo-draw-drawer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
 .dimo-draw-root .dimo-draw-drawer-card {
-  position: relative; width: 68px; height: 48px; border-radius: 8px; overflow: hidden;
-  border: 1px solid var(--draw-border-subtle); flex-shrink: 0; background: var(--draw-surface-card);
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--draw-border-subtle);
+  flex-shrink: 0;
+  background: var(--draw-surface-raised);
 }
-.dimo-draw-root .dimo-draw-drawer-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-drawer-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .dimo-draw-root .dimo-draw-drawer-remove {
-  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%;
-  border: none; background: rgba(18, 18, 18, 0.78); color: #ffffff; cursor: pointer;
-  display: flex; align-items: center; justify-content: center; padding: 0;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--draw-border-subtle);
+  background: rgba(255, 255, 255, 0.92);
+  color: #171717;
+  box-shadow: 0 1px 3px rgba(13, 18, 28, 0.14);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 120ms ease-out, transform 120ms ease-out;
 }
-.dimo-draw-root .dimo-draw-drawer-badge {
-  position: absolute; left: 3px; bottom: 2px; right: 3px; font-size: 9px; color: #ffffff;
-  background: rgba(18, 18, 18, 0.74); border-radius: 4px; padding: 0 3px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.dimo-draw-root .dimo-draw-drawer-remove:hover {
+  background: #ffffff;
+  transform: scale(1.04);
+}
+.dark .dimo-draw-root .dimo-draw-drawer-remove,
+.dimo-draw-root.dark .dimo-draw-drawer-remove {
+  background: rgba(38, 38, 38, 0.92);
+  color: #fafafa;
+}
+.dark .dimo-draw-root .dimo-draw-drawer-remove:hover,
+.dimo-draw-root.dark .dimo-draw-drawer-remove:hover {
+  background: #333333;
 }
 
 .dimo-draw-root .dimo-draw-composer-box {
@@ -980,12 +1134,21 @@ export const DRAW_PLUGIN_CSS = `
 /* ==================== INFINITE CANVAS (LEFT SIDE, PURE WHITE BG, NO BORDER, WORKSPACE SVG DOTS) ==================== */
 .dimo-draw-root .dimo-draw-canvas {
   flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden;
-  background: var(--draw-canvas-bg); cursor: grab; user-select: none;
+  background: var(--draw-canvas-bg); cursor: default; user-select: none;
   margin: 0;
   border-radius: 0 16px 16px 0;
   border: none;
 }
+.dimo-draw-root .dimo-draw-canvas.space-pan { cursor: grab; }
 .dimo-draw-root .dimo-draw-canvas.panning { cursor: grabbing; }
+.dimo-draw-root .dimo-draw-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 22;
+  background: hsl(var(--primary, 0 0% 10.6%) / 0.08);
+  border: 1px solid hsl(var(--primary, 0 0% 10.6%) / 0.45);
+  border-radius: 4px;
+}
 .dimo-draw-root .dimo-draw-canvas-dots {
   position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
   display: block;
@@ -1036,10 +1199,10 @@ export const DRAW_PLUGIN_CSS = `
   box-shadow: 0 0 0 3px var(--draw-status-info-bg), var(--draw-shadow-node-hover);
 }
 .dimo-draw-root .dimo-draw-node.dragging { box-shadow: var(--draw-shadow-popover); z-index: 15; }
-.dimo-draw-root .dimo-draw-node-media { position: relative; aspect-ratio: 16 / 10; background: var(--draw-surface-frame); overflow: hidden; }
-.dimo-draw-root .dimo-draw-node-media img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.dimo-draw-root .dimo-draw-node-media { position: relative; background: var(--draw-surface-frame); overflow: hidden; line-height: 0; }
+.dimo-draw-root .dimo-draw-node-media img { width: 100%; height: auto; display: block; pointer-events: none; }
 .dimo-draw-root .dimo-draw-node-check {
-  position: absolute; top: 9px; left: 9px; width: 20px; height: 20px; border-radius: 6px;
+  position: absolute; top: 8px; left: 8px; width: 18px; height: 18px; border-radius: 5px;
   border: 1.5px solid rgba(255, 255, 255, 0.85); background: rgba(20, 20, 20, 0.45);
   color: #ffffff; display: flex; align-items: center; justify-content: center;
   cursor: pointer; padding: 0; opacity: 0; transition: opacity 140ms ease-out;
@@ -1051,23 +1214,20 @@ export const DRAW_PLUGIN_CSS = `
   background: var(--draw-ink-primary); border-color: var(--draw-ink-primary); color: var(--draw-ink-primary-fg);
 }
 .dimo-draw-root .dimo-draw-node-actions {
-  position: absolute; top: 8px; right: 8px; display: flex; gap: 5px;
+  position: absolute; top: 7px; right: 7px; display: flex; gap: 4px;
   opacity: 0; transition: opacity 140ms ease-out;
 }
 .dimo-draw-root .dimo-draw-node:hover .dimo-draw-node-actions { opacity: 1; }
 .dimo-draw-root .dimo-draw-overlay-pill {
-  height: 26px; padding: 0 9px; border-radius: 8px;
+  height: 22px; padding: 0 7px; border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(18, 18, 18, 0.78);
-  color: #ffffff; font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
-  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  color: #ffffff; font-size: 10px; font-weight: 500; font-family: var(--draw-font-ui);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1;
+}
+.dimo-draw-root .dimo-draw-overlay-pill-icon {
+  width: 22px; padding: 0; justify-content: center;
 }
 .dimo-draw-root .dimo-draw-overlay-pill:hover { background: rgba(18, 18, 18, 0.94); }
-.dimo-draw-root .dimo-draw-node-foot { padding: 8px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.dimo-draw-root .dimo-draw-tile-title {
-  font-size: 12px; font-weight: 500; color: var(--draw-text-strong);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.dimo-draw-root .dimo-draw-tile-meta { font-size: 11px; color: var(--draw-text-subtle); display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
 /* Floating Bottom Capsule Dock */
 .dimo-draw-root .dimo-draw-dock {
@@ -1160,11 +1320,389 @@ export const DRAW_PLUGIN_CSS = `
 }
 
 .dimo-draw-root .dimo-draw-surface-card {
-  background: var(--draw-surface-card); border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-card); border: 1px solid var(--draw-border-strong);
   border-radius: var(--draw-r-container); overflow: hidden;
-  display: flex; flex-direction: column; transition: border-color 140ms ease-out;
+  display: flex; flex-direction: column; transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-surface-card:hover { border-color: var(--draw-border-strong); }
+.dimo-draw-root .dimo-draw-surface-card:hover {
+  border-color: var(--draw-text-subtle);
+  box-shadow: var(--draw-shadow-node);
+}
+.dimo-draw-root .dimo-draw-record-card.is-active {
+  border-color: var(--draw-ink-primary);
+}
+
+/* Natural Aspect-Ratio Responsive Masonry Grid (Records, Gallery, Templates — Compact 210-250px columns at any viewport width) */
+.dimo-draw-root .dimo-draw-masonry-grid {
+  column-width: 210px;
+  column-gap: 12px;
+}
+.dimo-draw-root .dimo-draw-masonry-grid.cols-3 {
+  column-width: 230px;
+  column-gap: 14px;
+}
+.dimo-draw-root .dimo-draw-media-tile {
+  position: relative;
+  break-inside: avoid;
+  margin-bottom: 12px;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-frame);
+  overflow: hidden;
+  cursor: pointer;
+  line-height: 0;
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-media-tile:hover {
+  border-color: var(--draw-border-strong);
+  box-shadow: var(--draw-shadow-node);
+}
+.dimo-draw-root .dimo-draw-media-tile img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Records Pure-Image Tile with Bottom Black Gradient Overlay + White Prompt Text */
+.dimo-draw-root .dimo-draw-record-tile {
+  position: relative;
+  break-inside: avoid;
+  margin-bottom: 14px;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-strong);
+  background: var(--draw-surface-frame);
+  overflow: hidden;
+  cursor: pointer;
+  line-height: 0;
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-record-tile:hover {
+  border-color: var(--draw-text-subtle);
+  box-shadow: var(--draw-shadow-node);
+}
+.dimo-draw-root .dimo-draw-record-tile.is-active {
+  border: 1.5px solid var(--draw-ink-primary);
+}
+.dimo-draw-root .dimo-draw-record-img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.dimo-draw-root .dimo-draw-record-top-badges {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 2;
+}
+.dimo-draw-root .dimo-draw-record-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: rgba(18, 18, 18, 0.72);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+}
+.dimo-draw-root .dimo-draw-record-pill.is-active {
+  background: var(--draw-ink-primary);
+  color: var(--draw-ink-primary-fg);
+}
+.dimo-draw-root .dimo-draw-record-confirm-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 18, 18, 0.8);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+}
+.dimo-draw-root .dimo-draw-record-confirm-btn.is-danger {
+  background: rgba(220, 38, 38, 0.9);
+  border-color: transparent;
+}
+.dimo-draw-root .dimo-draw-record-gradient {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 12px 11px;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.82) 0%,
+    rgba(0, 0, 0, 0.48) 56%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  pointer-events: none;
+}
+.dimo-draw-root .dimo-draw-record-prompt {
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.dimo-draw-root .dimo-draw-record-inline-input {
+  pointer-events: auto;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(18, 18, 18, 0.78);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.dimo-draw-root .dimo-draw-record-tile:hover .dimo-draw-media-icon-btn {
+  opacity: 1;
+}
+
+/* Independent Skill Package Inspector & Multi-File Editor Page */
+.dimo-draw-root .dimo-draw-skill-list-row:hover {
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--draw-surface-page);
+  color: var(--draw-text-strong);
+  overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-header {
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--draw-border-subtle);
+  flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-root {
+  font-size: 11px;
+  color: var(--draw-text-subtle);
+  max-width: 300px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-tree {
+  width: 248px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-frame);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-tree-head {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-newfile {
+  padding: 0 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row {
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  transition: background 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row:hover {
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row.active {
+  background: var(--draw-surface-raised);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-path {
+  font-size: 12px;
+  color: var(--draw-text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-size {
+  font-size: 10px;
+  color: var(--draw-text-subtle);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-actions {
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row:hover .dimo-draw-skill-pkg-file-actions,
+.dimo-draw-root .dimo-draw-skill-pkg-file-row.active .dimo-draw-skill-pkg-file-actions {
+  opacity: 1;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-editor-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--draw-surface-page);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-editor-bar {
+  height: 38px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--draw-border-subtle);
+  flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  padding: 16px 20px;
+  border: none !important;
+  outline: none !important;
+  resize: none;
+  background: transparent;
+  color: var(--draw-text-strong);
+  font-size: 13px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-binary {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-binary img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-subtle);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-empty {
+  padding: 20px 14px;
+  font-size: 12px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-media-tile-placeholder {
+  width: 100%;
+  height: 100%;
+  background: var(--draw-surface-frame);
+}
+.dimo-draw-root .dimo-draw-media-tile-icons {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.dimo-draw-root .dimo-draw-media-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 18, 18, 0.72);
+  color: #ffffff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 130ms ease-out, background 130ms ease-out;
+}
+.dimo-draw-root .dimo-draw-media-tile:hover .dimo-draw-media-icon-btn,
+.dimo-draw-root .dimo-draw-media-icon-btn.is-pinned {
+  opacity: 1;
+}
+.dimo-draw-root .dimo-draw-media-icon-btn.is-pinned {
+  color: #f2ae49;
+}
+.dimo-draw-root .dimo-draw-media-icon-btn:hover {
+  background: rgba(18, 18, 18, 0.92);
+}
+.dimo-draw-root .dimo-draw-gallery-empty {
+  padding: 44px 20px;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-card);
+  text-align: center;
+  color: var(--draw-text-muted);
+  font-size: 13px;
+}
+.dimo-draw-root .dimo-draw-prompt-preview-box {
+  padding: 11px 12px;
+  border-radius: var(--draw-r-control);
+  background: var(--draw-surface-frame);
+  border: 1px solid var(--draw-border-subtle);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--draw-text-strong);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
 .dimo-draw-root .dimo-draw-mosaic { height: 124px; display: grid; grid-template-columns: 1.4fr 1fr; gap: 2px; background: var(--draw-surface-frame); }
 .dimo-draw-root .dimo-draw-mosaic-right { display: grid; grid-template-rows: 1fr 1fr; gap: 2px; }
 .dimo-draw-root .dimo-draw-mosaic-cell { overflow: hidden; background: var(--draw-surface-frame); }

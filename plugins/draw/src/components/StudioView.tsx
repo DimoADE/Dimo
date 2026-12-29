@@ -26,6 +26,7 @@ export interface StudioViewProps {
   draftSkillIds: string[];
   composerText: string;
   isGenerating?: boolean;
+  generatingInfo?: { startedAt: number; label: string } | null;
   focusImageId?: string | null;
   focusTrigger?: number;
   annotatingImageId: string | null;
@@ -93,6 +94,49 @@ function collectMessageAnnotations(msg: DrawingMessage): NormalizedAnnotation[] 
   return all;
 }
 
+const CHEVRON_DELAYS_MS = Array.from({ length: 9 }, (_, index) => {
+  const row = Math.floor(index / 3);
+  const col = index % 3;
+  return (col + Math.abs(row - 1)) * 90;
+});
+
+function formatElapsed(elapsedMs: number): string {
+  const totalSeconds = Math.max(0, elapsedMs) / 1000;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${seconds.toFixed(1).padStart(4, '0')}s`;
+}
+
+function StreamGeneratingStatus({ label, startedAt }: { label: string; startedAt: number }) {
+  const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - startedAt));
+
+  useEffect(() => {
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - startedAt));
+    tick();
+    const id = window.setInterval(tick, 100);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+
+  return (
+    <div className="dimo-draw-stream-generating" role="status" aria-live="polite" aria-label={label}>
+      <span className="dimo-draw-pixel-grid" aria-hidden="true">
+        {CHEVRON_DELAYS_MS.map((delay, idx) => (
+          <span
+            key={idx}
+            className="dimo-draw-pixel-cell"
+            style={{ animationDelay: `${delay}ms` }}
+          />
+        ))}
+      </span>
+      <span className="dimo-draw-shimmer-text">{label}</span>
+      <span className="dimo-draw-stream-elapsed dimo-draw-mono dimo-draw-tnum">
+        {formatElapsed(elapsedMs)}
+      </span>
+    </div>
+  );
+}
+
 const CHAT_WIDTH_STORAGE_KEY = 'dimo.draw.chatWidth';
 const DEFAULT_CHAT_WIDTH = 400;
 const MIN_CHAT_WIDTH = 320;
@@ -120,6 +164,7 @@ export function StudioView({
   draftSkillIds,
   composerText,
   isGenerating = false,
+  generatingInfo = null,
   focusImageId,
   focusTrigger = 0,
   annotatingImageId,
@@ -212,7 +257,7 @@ export function StudioView({
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [record.id, record.messages.length]);
+  }, [record.id, record.messages.length, Boolean(generatingInfo)]);
 
   const galleryById = useMemo(() => {
     const map: Record<string, GalleryItem> = {};
@@ -345,6 +390,35 @@ export function StudioView({
           </div>
 
           <div className="dimo-draw-toolbar-group">
+            {enabledProviders.length > 0 ? (
+              <TahoeSelect
+                size="sm"
+                align="right"
+                className="dimo-draw-header-provider-select"
+                ariaLabel="选择当前生图模型服务商"
+                value={activeProvider?.id ?? ''}
+                placeholder={t('noProviderConfigured')}
+                options={enabledProviders.map((p, idx) => ({
+                  value: p.id,
+                  label: p.name,
+                  badge: idx === 0 ? t('defaultProviderBadge') : undefined,
+                }))}
+                onChange={(nextId) => {
+                  if (nextId && nextId !== activeProvider?.id) {
+                    setPendingProviderId(nextId);
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
+                onClick={onOpenSettings}
+              >
+                <SettingsIcon size={12} />
+                配置服务商
+              </button>
+            )}
             <button
               type="button"
               className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm"
@@ -361,37 +435,6 @@ export function StudioView({
               新建
             </button>
           </div>
-        </div>
-
-        {/* Provider Switcher Bar at top of Conversation Column (ZERO horizontal divider) */}
-        <div className="dimo-draw-chat-provider-bar">
-          {enabledProviders.length > 0 ? (
-            <TahoeSelect
-              size="sm"
-              ariaLabel="选择当前生图模型服务商"
-              value={activeProvider?.id ?? ''}
-              placeholder={t('noProviderConfigured')}
-              options={enabledProviders.map((p, idx) => ({
-                value: p.id,
-                label: p.name,
-                badge: idx === 0 ? t('defaultProviderBadge') : undefined,
-              }))}
-              onChange={(nextId) => {
-                if (nextId && nextId !== activeProvider?.id) {
-                  setPendingProviderId(nextId);
-                }
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
-              onClick={onOpenSettings}
-            >
-              <SettingsIcon size={12} />
-              配置生图模型服务商
-            </button>
-          )}
         </div>
 
         {/* Message Stream */}
@@ -465,37 +508,37 @@ export function StudioView({
               }
 
               const oc = msg.outputContainer;
-              const firstDoneImageId = oc?.items.find(
-                (it) => it.status === 'done' && it.imageId,
-              )?.imageId;
+              const showStatusBadge =
+                oc && (oc.status === 'running' || oc.status === 'partial_failed' || oc.status === 'failed');
 
               return (
                 <div key={msg.id} className="dimo-draw-assistant">
-                  <div className="dimo-draw-assistant-head">
-                    <span>绘图助手</span>
-                    <span className="dimo-draw-tnum">{formatMessageTime(msg.createdAt)}</span>
-                  </div>
-                  {msg.text ? <div className="dimo-draw-msg-text">{msg.text}</div> : null}
+                  {!oc && msg.text ? (
+                    <div className="dimo-draw-assistant-row">
+                      <div className="dimo-draw-msg-text">{msg.text}</div>
+                      <span className="dimo-draw-assistant-time dimo-draw-tnum">
+                        {formatMessageTime(msg.createdAt)}
+                      </span>
+                    </div>
+                  ) : null}
 
                   {oc ? (
-                    <div className="dimo-draw-result-card">
-                      <div className="dimo-draw-result-head">
-                        <span className="dimo-draw-tnum">
-                          {oc.paramsSnapshot.modelId || '默认模型'} · {oc.paramsSnapshot.ratio} ·{' '}
-                          {oc.paramsSnapshot.resolution} · {oc.completed}/{oc.total}
-                        </span>
-                        {oc.status === 'running' ? (
-                          <span className="dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum">
-                            生成中 {oc.completed}/{oc.total}
-                          </span>
-                        ) : oc.status === 'partial_failed' ? (
-                          <span className="dimo-draw-badge dimo-draw-badge-warn">部分失败</span>
-                        ) : oc.status === 'failed' ? (
-                          <span className="dimo-draw-badge dimo-draw-badge-danger">失败</span>
-                        ) : (
-                          <span>点击定位至画布</span>
-                        )}
-                      </div>
+                    <div
+                      className={`dimo-draw-result-card ${oc.items.length === 1 ? 'single' : ''}`}
+                    >
+                      {showStatusBadge ? (
+                        <div className="dimo-draw-result-status">
+                          {oc.status === 'running' ? (
+                            <span className="dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum">
+                              生成中 {oc.completed}/{oc.total}
+                            </span>
+                          ) : oc.status === 'partial_failed' ? (
+                            <span className="dimo-draw-badge dimo-draw-badge-warn">部分失败</span>
+                          ) : (
+                            <span className="dimo-draw-badge dimo-draw-badge-danger">生成失败</span>
+                          )}
+                        </div>
+                      ) : null}
 
                       <div
                         className={`dimo-draw-thumb-grid ${oc.items.length === 1 ? 'single' : ''}`}
@@ -509,13 +552,11 @@ export function StudioView({
                                 key={`${oc.batchId}_${idx}`}
                                 type="button"
                                 className="dimo-draw-chat-thumb"
-                                title="点击平移无限画布定位此图"
+                                title="点击在画布中定位 · 右键更多操作"
                                 onClick={() => panToImage(item.imageId)}
+                                onContextMenu={(e) => onOpenContextMenu(e, item.imageId!)}
                               >
                                 {src ? <img src={src} alt={gal?.title ?? '生成图片'} /> : null}
-                                <span className="dimo-draw-chat-thumb-tag">
-                                  {gal?.title ?? `#${idx + 1}`}
-                                </span>
                               </button>
                             );
                           }
@@ -553,33 +594,18 @@ export function StudioView({
                           );
                         })}
                       </div>
-
-                      <div className="dimo-draw-result-foot">
-                        {firstDoneImageId ? (
-                          <button
-                            type="button"
-                            className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm"
-                            onClick={() => onOpenAnnotator(firstDoneImageId)}
-                          >
-                            标注首图
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm"
-                          onClick={() => onReuseMessageParams(oc.paramsSnapshot)}
-                        >
-                          复用参数
-                        </button>
-                      </div>
                     </div>
                   ) : null}
                 </div>
               );
             })
           )}
+          {generatingInfo ? (
+            <StreamGeneratingStatus
+              label={generatingInfo.label}
+              startedAt={generatingInfo.startedAt}
+            />
+          ) : null}
         </div>
 
         {/* Grounded Composer Stack (ZERO top horizontal divider) */}

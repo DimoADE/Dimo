@@ -388,6 +388,32 @@ test('worker harness end-to-end: secrets isolation, full record snapshots, galle
     });
     assert.equal(assetRes.item.kind, 'asset');
 
+    // 8. Private skill multi-file package inspector (SKILL.md + nested references + traversal guard)
+    const pkgList = await harness.invoke('draw.skills.package.list', { id: boot.skills[0].id });
+    assert.ok(pkgList.files.some((f) => f.path === 'SKILL.md'));
+    assert.ok(pkgList.files.length >= 2);
+    const createdPkgFile = await harness.invoke('draw.skills.package.writeFile', {
+      id: boot.skills[0].id,
+      path: 'references/palette.md',
+      content: '# Palette\n- Neutral #F4F4F4\n',
+    });
+    assert.ok(createdPkgFile.files.some((f) => f.path === 'references/palette.md'));
+    const readPkgFile = await harness.invoke('draw.skills.package.readFile', {
+      id: boot.skills[0].id,
+      path: 'references/palette.md',
+    });
+    assert.match(readPkgFile.content, /Neutral #F4F4F4/);
+    await assert.rejects(() =>
+      harness.invoke('draw.skills.package.readFile', {
+        id: boot.skills[0].id,
+        path: '../escape.md',
+      })
+    );
+    await harness.invoke('draw.skills.package.deleteFile', {
+      id: boot.skills[0].id,
+      path: 'references/palette.md',
+    });
+
     await harness.dispose();
   } finally {
     await fs.rm(dataRoot, { recursive: true, force: true });

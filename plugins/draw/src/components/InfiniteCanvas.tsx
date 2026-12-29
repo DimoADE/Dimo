@@ -12,12 +12,19 @@ import {
   ZoomOutIcon,
 } from './Icons';
 
-const MIN_ZOOM = 0.4;
+const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 2.0;
 const NODE_WIDTH = 316;
 const NODE_HEIGHT = 236;
 const GRID_COL_STEP = 356;
 const GRID_ROW_STEP = 266;
+const RIGHT_PAN_SLOP_PX = 3;
+const MARQUEE_SLOP_PX = 3;
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+}
 
 export interface InfiniteCanvasProps {
   record: DrawingRecord;
@@ -61,21 +68,45 @@ export function InfiniteCanvas({
   const [compareSplit, setCompareSplit] = useState(50);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<CanvasViewport>(viewport);
   const nodesRef = useRef<CanvasImageNode[]>(nodes);
+  const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  const spacePressedRef = useRef(false);
+  const suppressContextMenuRef = useRef(false);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const panStateRef = useRef<{
     active: boolean;
+    button: number;
+    pointerId: number | null;
+    captured: boolean;
     startX: number;
     startY: number;
     origVx: number;
     origVy: number;
-  }>({ active: false, startX: 0, startY: 0, origVx: 0, origVy: 0 });
+    moved: boolean;
+  }>({
+    active: false,
+    button: 2,
+    pointerId: null,
+    captured: false,
+    startX: 0,
+    startY: 0,
+    origVx: 0,
+    origVy: 0,
+    moved: false,
+  });
 
   const dragNodeRef = useRef<{
     active: boolean;
@@ -83,8 +114,7 @@ export function InfiniteCanvas({
     imageId: string;
     startX: number;
     startY: number;
-    origX: number;
-    origY: number;
+    origPositions: Map<string, { x: number; y: number }>;
     moved: boolean;
   }>({
     active: false,
@@ -92,13 +122,31 @@ export function InfiniteCanvas({
     imageId: '',
     startX: 0,
     startY: 0,
-    origX: 0,
-    origY: 0,
+    origPositions: new Map(),
+    moved: false,
+  });
+
+  const marqueeStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    additive: boolean;
+    baseSelected: Set<string>;
+    moved: boolean;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    additive: false,
+    baseSelected: new Set(),
     moved: false,
   });
 
   viewportRef.current = viewport;
   nodesRef.current = nodes;
+  selectedIdsRef.current = selectedIds;
 
   // Sync local state when switching records or receiving new server nodes
   useEffect(() => {
@@ -196,28 +244,80 @@ export function InfiniteCanvas({
     panToNode(focusImageId);
   }, [focusImageId, focusTrigger, panToNode]);
 
-  // Native non-passive wheel listener for smooth zoom-around-cursor
+  // Keyboard helpers aligned with Workspace Canvas: Escape clears selection, Space enables optional left-drag pan
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditable(e.target)) return;
+      if (e.code === 'Space' && !e.repeat) {
+        spacePressedRef.current = true;
+        setSpacePressed(true);
+      } else if (e.key === 'Escape') {
+        setSelectedIds(new Set());
+        setBatchSelectMode(false);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        spacePressedRef.current = false;
+        setSpacePressed(false);
+      }
+    };
+    const onBlur = () => {
+      spacePressedRef.current = false;
+      setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Native non-passive wheel listener matching Dimo Workspace Canvas:
+  // Ctrl/Cmd + wheel (and trackpad pinch) zooms around cursor; plain wheel/scroll pans canvas.
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
+    const mac = isMacPlatform();
     const onWheel = (e: WheelEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('.dimo-draw-anno-overlay, .dimo-draw-compare-float')) return;
       e.preventDefault();
 
-      const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
       const current = viewportRef.current;
-      const factor = e.deltaY < 0 ? 1.09 : 0.92;
-      const nextZoom = clampZoom(current.zoom * factor);
-      const nextVp: CanvasViewport = {
-        x: Math.round(mx - ((mx - current.x) / current.zoom) * nextZoom),
-        y: Math.round(my - ((my - current.y) / current.zoom) * nextZoom),
-        zoom: nextZoom,
-      };
-      setViewport(nextVp);
-      schedulePersist({ viewport: nextVp });
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const modeScale = e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002;
+        const pinchBoost = e.ctrlKey && mac ? 10 : 1;
+        const wheelDelta = -e.deltaY * modeScale * pinchBoost;
+        const nextZoom = clampZoom(current.zoom * Math.pow(2, wheelDelta));
+        const nextVp: CanvasViewport = {
+          x: Math.round(mx - ((mx - current.x) / current.zoom) * nextZoom),
+          y: Math.round(my - ((my - current.y) / current.zoom) * nextZoom),
+          zoom: nextZoom,
+        };
+        setViewport(nextVp);
+        schedulePersist({ viewport: nextVp });
+      } else {
+        const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
+        const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
+        const nextVp: CanvasViewport = {
+          ...current,
+          x: Math.round(current.x - dx),
+          y: Math.round(current.y - dy),
+        };
+        setViewport(nextVp);
+        schedulePersist({ viewport: nextVp });
+      }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -232,30 +332,95 @@ export function InfiniteCanvas({
     });
   };
 
+  // Window-level right-drag pan completion so dragging outside the canvas always finishes cleanly
+  useEffect(() => {
+    const finishRightPan = (e: PointerEvent) => {
+      const p = panStateRef.current;
+      if (!p.active || p.button !== 2) return;
+      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      const moved = p.moved;
+      p.active = false;
+      p.captured = false;
+      p.pointerId = null;
+      if (moved) {
+        suppressContextMenuRef.current = true;
+        window.setTimeout(() => {
+          suppressContextMenuRef.current = false;
+        }, 120);
+        setIsPanning(false);
+        schedulePersist({ viewport: viewportRef.current });
+      }
+    };
+    window.addEventListener('pointerup', finishRightPan, true);
+    window.addEventListener('pointercancel', finishRightPan, true);
+    return () => {
+      window.removeEventListener('pointerup', finishRightPan, true);
+      window.removeEventListener('pointercancel', finishRightPan, true);
+    };
+  }, [schedulePersist]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (
       target?.closest(
-        '.dimo-draw-dock, .dimo-draw-hud-tl, .dimo-draw-compare-float, .dimo-draw-anno-overlay, button',
+        '.dimo-draw-dock, .dimo-draw-hud-tl, .dimo-draw-compare-float, .dimo-draw-anno-overlay, button, input, textarea, [role="menu"]',
       )
     ) {
       return;
     }
 
+    // 1. Right-button drag (everywhere on board, matching Dimo Workspace Canvas) or Space + Left-drag -> Pan
+    if (e.button === 2 || (e.button === 0 && spacePressedRef.current)) {
+      if (e.button === 0) e.preventDefault();
+      panStateRef.current = {
+        active: true,
+        button: e.button,
+        pointerId: e.pointerId,
+        captured: false,
+        startX: e.clientX,
+        startY: e.clientY,
+        origVx: viewportRef.current.x,
+        origVy: viewportRef.current.y,
+        moved: false,
+      };
+      if (e.button === 0) {
+        setIsPanning(true);
+        panStateRef.current.captured = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture failures
+        }
+      }
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // 2. Left-button on image card -> Drag card (or multi-selected group) / click select
     const nodeEl = target?.closest<HTMLElement>('[data-draw-node-id]');
     if (nodeEl) {
       const nodeId = nodeEl.dataset.drawNodeId || '';
       const found = nodesRef.current.find((n) => n.nodeId === nodeId);
       if (!found) return;
+      const origPositions = new Map<string, { x: number; y: number }>();
+      const inSelection = selectedIdsRef.current.has(found.imageId);
+      if (inSelection && selectedIdsRef.current.size > 1) {
+        for (const n of nodesRef.current) {
+          if (selectedIdsRef.current.has(n.imageId)) {
+            origPositions.set(n.nodeId, { x: n.x, y: n.y });
+          }
+        }
+      } else {
+        origPositions.set(found.nodeId, { x: found.x, y: found.y });
+      }
       dragNodeRef.current = {
         active: true,
         nodeId: found.nodeId,
         imageId: found.imageId,
         startX: e.clientX,
         startY: e.clientY,
-        origX: found.x,
-        origY: found.y,
+        origPositions,
         moved: false,
       };
       setDraggingNodeId(found.nodeId);
@@ -263,18 +428,60 @@ export function InfiniteCanvas({
       return;
     }
 
-    panStateRef.current = {
+    // 3. Left-button on empty canvas -> Marquee box selection (matching Dimo Workspace Canvas `selectionOnDrag`)
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    marqueeStateRef.current = {
       active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      origVx: viewportRef.current.x,
-      origVy: viewportRef.current.y,
+      pointerId: e.pointerId,
+      startX: sx,
+      startY: sy,
+      additive: e.ctrlKey || e.metaKey || e.shiftKey,
+      baseSelected: new Set(selectedIdsRef.current),
+      moved: false,
     };
-    setIsPanning(true);
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // 1. Panning (right-drag or Space+left-drag)
+    if (panStateRef.current.active) {
+      const p = panStateRef.current;
+      // If right button was released outside window, stop panning cleanly
+      if (p.button === 2 && (e.buttons & 2) === 0) {
+        p.active = false;
+        if (p.moved) {
+          setIsPanning(false);
+          schedulePersist({ viewport: viewportRef.current });
+        }
+        return;
+      }
+      const dx = e.clientX - p.startX;
+      const dy = e.clientY - p.startY;
+      if (!p.moved) {
+        if (Math.hypot(dx, dy) <= RIGHT_PAN_SLOP_PX) return;
+        p.moved = true;
+        setIsPanning(true);
+        if (!p.captured) {
+          p.captured = true;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore capture errors
+          }
+        }
+      }
+      e.preventDefault();
+      setViewport((prev) => ({
+        ...prev,
+        x: Math.round(p.origVx + dx),
+        y: Math.round(p.origVy + dy),
+      }));
+      return;
+    }
+
+    // 2. Node dragging (single or multi-selected group)
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       const z = viewportRef.current.zoom;
@@ -283,42 +490,103 @@ export function InfiniteCanvas({
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
         d.moved = true;
       }
-      const nextX = Math.round(d.origX + dx);
-      const nextY = Math.round(d.origY + dy);
       setNodes((prev) =>
-        prev.map((n) => (n.nodeId === d.nodeId ? { ...n, x: nextX, y: nextY } : n)),
+        prev.map((n) => {
+          const orig = d.origPositions.get(n.nodeId);
+          if (!orig) return n;
+          return { ...n, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
+        }),
       );
       return;
     }
 
-    if (panStateRef.current.active) {
-      const p = panStateRef.current;
-      setViewport((prev) => ({
-        ...prev,
-        x: Math.round(p.origVx + (e.clientX - p.startX)),
-        y: Math.round(p.origVy + (e.clientY - p.startY)),
-      }));
+    // 3. Marquee box selection on empty canvas
+    if (marqueeStateRef.current.active) {
+      const m = marqueeStateRef.current;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      if (!m.moved && Math.hypot(cx - m.startX, cy - m.startY) <= MARQUEE_SLOP_PX) {
+        return;
+      }
+      m.moved = true;
+      const left = Math.min(m.startX, cx);
+      const top = Math.min(m.startY, cy);
+      const width = Math.abs(cx - m.startX);
+      const height = Math.abs(cy - m.startY);
+      setMarqueeRect({ left, top, width, height });
+
+      const vp = viewportRef.current;
+      const wx1 = (left - vp.x) / vp.zoom;
+      const wy1 = (top - vp.y) / vp.zoom;
+      const wx2 = (left + width - vp.x) / vp.zoom;
+      const wy2 = (top + height - vp.y) / vp.zoom;
+
+      const nextSelected = m.additive ? new Set(m.baseSelected) : new Set<string>();
+      for (const n of nodesRef.current) {
+        if (n.hidden) continue;
+        const item = galleryById[n.imageId];
+        if (!item) continue;
+        if (filter === 'starred' && !item.starred) continue;
+        const nw = n.width || NODE_WIDTH;
+        const nh =
+          item.width > 0 && item.height > 0
+            ? Math.round(nw * (item.height / item.width))
+            : n.height || NODE_HEIGHT;
+        const overlaps = n.x < wx2 && n.x + nw > wx1 && n.y < wy2 && n.y + nh > wy1;
+        if (overlaps) nextSelected.add(n.imageId);
+      }
+      setSelectedIds(nextSelected);
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (panStateRef.current.active) {
+      const p = panStateRef.current;
+      const moved = p.moved;
+      p.active = false;
+      p.captured = false;
+      p.pointerId = null;
+      if (moved) {
+        if (p.button === 2) {
+          suppressContextMenuRef.current = true;
+          window.setTimeout(() => {
+            suppressContextMenuRef.current = false;
+          }, 120);
+        }
+        setIsPanning(false);
+        schedulePersist({ viewport: viewportRef.current });
+      }
+    }
+
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       dragNodeRef.current.active = false;
       setDraggingNodeId(null);
       if (d.moved) {
         schedulePersist({ nodes: nodesRef.current }, true);
-      } else if (batchSelectMode) {
+      } else if (e.ctrlKey || e.metaKey || e.shiftKey || batchSelectMode) {
         toggleSelect(d.imageId);
       } else {
-        onOpenAnnotator(d.imageId);
+        setSelectedIds(new Set([d.imageId]));
       }
     }
 
-    if (panStateRef.current.active) {
-      panStateRef.current.active = false;
-      setIsPanning(false);
-      schedulePersist({ viewport: viewportRef.current });
+    if (marqueeStateRef.current.active) {
+      const m = marqueeStateRef.current;
+      marqueeStateRef.current.active = false;
+      setMarqueeRect(null);
+      if (!m.moved && !m.additive) {
+        setSelectedIds(new Set());
+      }
+    }
+  };
+
+  const handleCanvasContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    // Suppress native browser menu on empty canvas and after right-drag pan
+    e.preventDefault();
+    if (suppressContextMenuRef.current) {
+      e.stopPropagation();
     }
   };
 
@@ -406,11 +674,12 @@ export function InfiniteCanvas({
   return (
     <section
       ref={canvasRef}
-      className={`dimo-draw-canvas ${isPanning ? 'panning' : ''} ${batchSelectMode ? 'batch-mode' : ''}`}
+      className={`dimo-draw-canvas ${isPanning ? 'panning' : ''} ${spacePressed ? 'space-pan' : ''} ${batchSelectMode ? 'batch-mode' : ''}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onContextMenu={handleCanvasContextMenu}
       aria-label="无限画布"
     >
       {/* Zoom-synced SVG dot grid matching Dimo Workspace CanvasDotBackground */}
@@ -465,7 +734,7 @@ export function InfiniteCanvas({
           <div>
             {filter === 'starred'
               ? '可切换回「全部」查看本记录所有生成产物'
-              : '在右侧输入画面描述，生成的图片将平铺于此，支持自由拖拽、缩放与局部标注'}
+              : '在右侧输入画面描述，生成的图片将平铺于此；右键拖动画布、左键框选、Ctrl+滚轮缩放'}
           </div>
         </div>
       ) : null}
@@ -495,9 +764,14 @@ export function InfiniteCanvas({
                 top: `${node.y}px`,
                 width: `${node.width || NODE_WIDTH}px`,
               }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onOpenAnnotator(item.id);
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                if (suppressContextMenuRef.current) return;
                 onOpenContextMenu(e, item.id);
               }}
             >
@@ -523,32 +797,37 @@ export function InfiniteCanvas({
                     className="dimo-draw-overlay-pill"
                     onClick={() => onOpenAnnotator(item.id)}
                   >
-                    <AnnotateIcon size={12} />
+                    <AnnotateIcon size={10} />
                     标注修改
                   </button>
                   <button
                     type="button"
-                    className="dimo-draw-overlay-pill"
+                    className="dimo-draw-overlay-pill dimo-draw-overlay-pill-icon"
                     aria-label={item.starred ? '取消收藏' : '收藏'}
                     onClick={() => onToggleStar(item.id)}
                   >
-                    <StarIcon size={12} filled={item.starred} />
+                    <StarIcon size={10} filled={item.starred} />
                   </button>
-                </div>
-              </div>
-              <div className="dimo-draw-node-foot">
-                <div className="dimo-draw-tile-title">{item.title}</div>
-                <div className="dimo-draw-tile-meta dimo-draw-tnum">
-                  <span>
-                    {item.ratio}
-                    {item.provenance?.resolution ? ` · ${item.provenance.resolution}` : ''}
-                  </span>
                 </div>
               </div>
             </article>
           );
         })}
       </div>
+
+      {/* Left-Drag Marquee Selection Rectangle (Matching Dimo Workspace Canvas) */}
+      {marqueeRect ? (
+        <div
+          className="dimo-draw-marquee"
+          aria-hidden="true"
+          style={{
+            left: `${marqueeRect.left}px`,
+            top: `${marqueeRect.top}px`,
+            width: `${marqueeRect.width}px`,
+            height: `${marqueeRect.height}px`,
+          }}
+        />
+      ) : null}
 
       {/* Floating Before/After Split Compare Overlay */}
       {compareOpen ? (

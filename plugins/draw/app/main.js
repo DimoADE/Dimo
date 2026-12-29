@@ -2,7 +2,7 @@
 import { defineDimoPlugin } from "@dimoai/plugin-sdk";
 
 // plugins/draw/src/components/DrawRoot.tsx
-import { useCallback as useCallback5, useEffect as useEffect8, useMemo as useMemo9, useRef as useRef7, useState as useState12 } from "react";
+import { useCallback as useCallback6, useEffect as useEffect10, useMemo as useMemo9, useRef as useRef7, useState as useState13 } from "react";
 
 // plugins/draw/shared/contracts.mjs
 var ASPECT_RATIOS = Object.freeze([
@@ -196,6 +196,152 @@ var DEFAULT_TEMPLATES = Object.freeze([
     count: 2,
     transparentBg: false,
     skillIds: Object.freeze(["sk-three-layer-depth", "sk-industrial-grey"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-architecture-daylight",
+    name: "\u6781\u7B80\u5EFA\u7B51\u5149\u5F71\u7A7A\u95F4",
+    category: "\u5EFA\u7B51\u7A7A\u95F4",
+    summary: "\u6E05\u6C34\u6DF7\u51DD\u571F\u4E0E\u81EA\u7136\u659C\u5C04\u65E5\u5149\u7684\u6781\u7B80\u51E0\u4F55\u5EFA\u7B51\u6444\u5F71\u3002",
+    prompt: "\u6781\u7B80\u4E3B\u4E49\u73B0\u4EE3\u5EFA\u7B51\u5BA4\u5185\u7A7A\u95F4\u6444\u5F71\uFF0C{{\u5EFA\u7B51\u6750\u8D28}} \u5899\u9762\u4E0E\u67D4\u548C\u7684 {{\u65E5\u5149\u89D2\u5EA6}} \u51E0\u4F55\u6295\u5F71\u4EA4\u9519\uFF0C\u7A7A\u6C14\u611F\u901A\u900F\uFF0C\u5E7F\u89D2\u4E2D\u666F\u6784\u56FE\uFF0C\u9759\u8C27\u514B\u5236\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u5EFA\u7B51\u6750\u8D28", label: "\u5EFA\u7B51\u6750\u8D28", placeholder: "\u6E05\u6C34\u6DF7\u51DD\u571F\u4E0E\u6E29\u6DA6\u767D\u6A61\u6728", defaultValue: "\u6E05\u6C34\u6DF7\u51DD\u571F\u4E0E\u6D45\u7C73\u8272\u6D1E\u77F3" }),
+      Object.freeze({ key: "\u65E5\u5149\u89D2\u5EA6", label: "\u65E5\u5149\u89D2\u5EA6", placeholder: "\u5348\u540E\u659C\u5C04\u767E\u53F6\u5149\u675F", defaultValue: "\u6E05\u6668 35\xB0 \u659C\u5C04\u81EA\u7136\u5929\u5149" })
+    ]),
+    ratio: "4:3",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-swiss-grid", "sk-three-layer-depth"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-botanical-ceramic",
+    name: "\u4F98\u5BC2\u9676\u5668\u4E0E\u690D\u7269\u9759\u7269",
+    category: "\u9759\u7269\u6444\u5F71",
+    summary: "\u6696\u8C03\u9676\u571F\u5668\u76BF\u4E0E\u67AF\u679D\u7EFF\u53F6\u7684\u81EA\u7136\u67D4\u5149\u9759\u7269\u753B\u3002",
+    prompt: "\u4F98\u5BC2\u7F8E\u5B66\u9759\u7269\u6444\u5F71\uFF0C\u624B\u5DE5\u7C97\u9676 {{\u5668\u76BF\u9020\u578B}} \u4E2D\u63D2\u6709\u4E00\u679D {{\u690D\u7269\u5143\u7D20}}\uFF0C\u7F6E\u4E8E\u6D45\u4E9A\u9EBB\u7EB9\u7406\u53F0\u9762\uFF0C\u7A97\u8FB9\u6563\u5C04\u67D4\u5149\uFF0C\u7EC6\u817B\u9897\u7C92\u8D28\u611F\u4E0E\u514B\u5236\u4F4E\u9971\u548C\u6696\u7070\u5F71\u8C03\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u5668\u76BF\u9020\u578B", label: "\u5668\u76BF\u9020\u578B", placeholder: "\u54D1\u5149\u7C73\u767D\u5BBD\u53E3\u9676\u74F6", defaultValue: "\u54D1\u5149\u7C73\u7070\u624B\u5DE5\u9676\u74F6" }),
+      Object.freeze({ key: "\u690D\u7269\u5143\u7D20", label: "\u690D\u7269\u5143\u7D20", placeholder: "\u4E00\u679D\u94F6\u53F6\u5C24\u52A0\u5229", defaultValue: "\u4E00\u679D\u758F\u6717\u9752\u7EFF\u9A6C\u9189\u6728" })
+    ]),
+    ratio: "3:4",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-macro-softbox"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-isometric-glass",
+    name: "\u7B49\u8DDD\u534A\u900F\u660E\u73BB\u7483\u6A21\u5757",
+    category: "3D \u6E32\u67D3",
+    summary: "\u9002\u7528\u4E8E SaaS \u529F\u80FD\u4ECB\u7ECD\u4E0E\u67B6\u6784\u793A\u610F\u7684\u78E8\u7802\u73BB\u7483\u7B49\u8DDD 3D \u6E32\u67D3\u3002",
+    prompt: "\u73B0\u4EE3\u79D1\u6280\u4EA7\u54C1 3D \u7B49\u8DDD\u89C6\u56FE\u6E32\u67D3\uFF0C\u60AC\u6D6E\u6392\u5217\u7684\u534A\u900F\u660E\u78E8\u7802\u73BB\u7483\u4E0E\u62C9\u4E1D\u94DD\u6750\u8D28 {{\u529F\u80FD\u6A21\u5757}}\uFF0C\u67D4\u548C\u6F2B\u53CD\u5C04\u5168\u5C40\u5149\u7167\uFF0C\u7EAF\u51C0\u6D45\u767D\u80CC\u666F\uFF0C\u7CBE\u5BC6\u5DE5\u4E1A\u6E32\u67D3\u8D28\u611F\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u529F\u80FD\u6A21\u5757", label: "\u529F\u80FD\u6A21\u5757", placeholder: "\u591A\u5C42\u6570\u636E\u8282\u70B9\u4E0E\u5149\u5B66\u68F1\u955C", defaultValue: "\u591A\u5C42\u6A21\u5757\u5361\u7247\u4E0E\u5149\u5B66\u73BB\u7483\u68F1\u955C" })
+    ]),
+    ratio: "16:9",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-swiss-grid", "sk-macro-softbox"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-packaging-minimal",
+    name: "\u9AD8\u7AEF\u6781\u7B80\u54C1\u724C\u5305\u88C5",
+    category: "\u5305\u88C5\u8BBE\u8BA1",
+    summary: "\u9999\u6C1B\u3001\u5496\u5561\u4E0E\u62A4\u80A4\u54C1\u7C7B\u7684\u6781\u7B80\u538B\u7EB9\u7EB8\u76D2\u4E0E\u74F6\u8EAB\u9648\u5217\u3002",
+    prompt: "\u9AD8\u7AEF\u6781\u7B80\u54C1\u724C\u5305\u88C5\u68DA\u62CD\uFF0C{{\u5305\u88C5\u4E3B\u4F53}} \u91C7\u7528\u7EC6\u817B\u538B\u7EB9\u7279\u79CD\u7EB8\u4E0E\u54D1\u5149\u73BB\u7483\u74F6\u8EAB\uFF0C\u9648\u5217\u4E8E\u6D45\u7070\u77F3\u818F\u51E0\u4F55\u5C55\u53F0\uFF0C\u67D4\u548C\u9876\u4FA7\u67D4\u5149\u7BB1\u5E03\u5149\uFF0C\u9AD8\u7EA7\u7559\u767D\u4E0E\u5E72\u51C0\u6295\u5F71\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u5305\u88C5\u4E3B\u4F53", label: "\u5305\u88C5\u4E3B\u4F53", placeholder: "\u51B7\u8403\u7CBE\u54C1\u5496\u5561\u793C\u76D2\u4E0E\u7425\u73C0\u73BB\u7483\u74F6", defaultValue: "\u6781\u7B80\u9999\u6C1B\u793C\u76D2\u4E0E\u78E8\u7802\u73BB\u7483\u74F6" })
+    ]),
+    ratio: "4:3",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-macro-softbox", "sk-industrial-grey"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-cyber-reflection",
+    name: "\u96E8\u591C\u9713\u8679\u7535\u5F71\u6C1B\u56F4",
+    category: "\u7535\u5F71\u5267\u7167",
+    summary: "\u96E8\u540E\u6E7F\u6DA6\u8857\u9053\u5012\u5F71\u4E0E\u9752\u6A59\u7535\u5F71\u611F\u6697\u8C03\u5149\u5F71\u3002",
+    prompt: "\u7535\u5F71\u5BBD\u94F6\u5E55\u5267\u7167\uFF0C\u96E8\u591C\u90FD\u5E02\u8857\u89D2\uFF0C{{\u753B\u9762\u4E3B\u4F53}} \u7AD9\u5728\u6E7F\u6DA6\u53CD\u5149\u8DEF\u9762\u65C1\uFF0C\u8FDC\u5904\u67D4\u548C\u9752\u84DD\u8272\u4E0E\u6696\u7425\u73C0\u706F\u5149\u5728\u5730\u9762\u5F62\u6210\u7EC6\u817B\u5012\u5F71\uFF0C35mm \u53D8\u5F62\u5BBD\u94F6\u5E55\u955C\u5934\u666F\u6DF1\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u753B\u9762\u4E3B\u4F53", label: "\u753B\u9762\u4E3B\u4F53", placeholder: "\u6491\u7740\u900F\u660E\u96E8\u4F1E\u7684\u80CC\u5F71", defaultValue: "\u590D\u53E4\u672A\u6765\u611F\u6D41\u7EBF\u8F7F\u8DD1" })
+    ]),
+    ratio: "21:9",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-three-layer-depth"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-ink-landscape",
+    name: "\u65B0\u4E2D\u5F0F\u7559\u767D\u6C34\u58A8\u5C71\u5C9A",
+    category: "\u4E1C\u65B9\u7F8E\u5B66",
+    summary: "\u6DE1\u58A8\u8FDC\u5C71\u3001\u4E91\u96FE\u7559\u767D\u4E0E\u7EC6\u817B\u5BA3\u7EB8\u808C\u7406\u7684\u73B0\u4EE3\u4E1C\u65B9\u610F\u5883\u3002",
+    prompt: "\u73B0\u4EE3\u6781\u7B80\u65B0\u4E2D\u5F0F\u6C34\u58A8\u610F\u5883\u753B\uFF0C{{\u5C71\u6C34\u610F\u8C61}} \u9690\u73B0\u4E8E\u5C42\u53E0\u6DE1\u58A8\u4E91\u96FE\u4E4B\u95F4\uFF0C\u5927\u9762\u79EF\u67D4\u548C\u5BA3\u7EB8\u7559\u767D\uFF0C\u58A8\u97F5\u7531\u6D45\u7070\u81F3\u7126\u58A8\u81EA\u7136\u6655\u67D3\uFF0C\u70B9\u7F00\u4E00\u62B9\u514B\u5236\u6731\u7802\u5370\u97F5\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u5C71\u6C34\u610F\u8C61", label: "\u5C71\u6C34\u610F\u8C61", placeholder: "\u8FDC\u5C71\u53E0\u5D82\u4E0E\u4E00\u53F6\u5B64\u821F", defaultValue: "\u6668\u96FE\u91CD\u5CE6\u4E0E\u5B64\u677E\u98DE\u6A90" })
+    ]),
+    ratio: "16:9",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-three-layer-depth"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-fashion-studio",
+    name: "\u6781\u7B80\u65F6\u88C5\u6742\u5FD7\u5927\u7247",
+    category: "\u65F6\u5C1A\u5927\u7247",
+    summary: "\u7EAF\u8272\u65E0\u7F1D\u80CC\u666F\u7EB8\u4E0E\u96D5\u5851\u611F\u4FA7\u5149\u7684\u6742\u5FD7\u7EA7\u4EBA\u50CF\u68DA\u62CD\u3002",
+    prompt: "\u73B0\u4EE3\u9AD8\u7AEF\u65F6\u88C5\u6742\u5FD7\u5F71\u68DA\u5927\u7247\uFF0C\u6A21\u7279\u8EAB\u7740 {{\u670D\u88C5\u5ED3\u5F62}}\uFF0C\u7F6E\u8EAB\u6D45\u6696\u7070\u65E0\u7F1D\u80CC\u666F\u7EB8\u524D\uFF0C\u5E72\u51C0\u5229\u843D\u7684\u96D5\u5851\u611F\u4FA7\u5149\u52FE\u52D2\u9762\u6599\u5782\u5760\u7EB9\u7406\uFF0C\u4E2D\u753B\u5E45\u80F6\u7247\u67D4\u548C\u8D28\u611F\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u670D\u88C5\u5ED3\u5F62", label: "\u670D\u88C5\u5ED3\u5F62", placeholder: "\u70AD\u7070\u8272\u5ED3\u5F62\u7F8A\u6BDB\u5927\u8863", defaultValue: "\u8C61\u7259\u767D\u6781\u7B80\u526A\u88C1\u98CE\u8863" })
+    ]),
+    ratio: "3:4",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-industrial-grey"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-food-overhead",
+    name: "\u6742\u5FD7\u4FEF\u62CD\u6599\u7406\u7F8E\u5B66",
+    category: "\u7F8E\u98DF\u6444\u5F71",
+    summary: "\u81EA\u7136\u6668\u5149\u4E0B\u7684\u6781\u7B80\u9910\u684C\u4FEF\u62CD\u4E0E\u514B\u5236\u6446\u76D8\u6784\u56FE\u3002",
+    prompt: "\u9AD8\u7EA7\u751F\u6D3B\u6742\u5FD7\u7F8E\u98DF\u4FEF\u62CD\uFF0C\u624B\u5DE5\u54D1\u5149\u91C9\u9762\u9910\u76D8\u4E2D\u7CBE\u81F4\u76DB\u653E {{\u6599\u7406\u540D\u79F0}}\uFF0C\u642D\u914D\u4E9A\u9EBB\u9910\u5DFE\u4E0E\u94F6\u8D28\u9910\u5177\uFF0C\u6D45\u77F3\u6750\u684C\u9762\uFF0C\u6E05\u900F\u81EA\u7136\u7A97\u5149\u4E0E\u67D4\u548C\u9634\u5F71\uFF0C\u8272\u5F69\u771F\u5B9E\u8BF1\u4EBA\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u6599\u7406\u540D\u79F0", label: "\u6599\u7406\u540D\u79F0", placeholder: "\u65E0\u82B1\u679C\u9178\u9762\u5305\u4E0E\u624B\u51B2\u5496\u5561", defaultValue: "\u62B9\u8336\u5DF4\u65AF\u514B\u86CB\u7CD5\u4E0E\u624B\u51B2\u62FF\u94C1" })
+    ]),
+    ratio: "1:1",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-swiss-grid"]),
+    builtin: true
+  }),
+  Object.freeze({
+    id: "tpl-abstract-wave",
+    name: "\u4E1D\u7EF8\u6D41\u4F53\u6781\u7B80\u58C1\u7EB8",
+    category: "\u62BD\u8C61\u58C1\u7EB8",
+    summary: "\u4E1D\u6ED1\u591A\u5C42\u78E8\u7802\u4E1D\u7EF8\u6CE2\u6D6A\uFF0C\u9002\u5408\u684C\u9762\u58C1\u7EB8\u4E0E Keynote \u80CC\u666F\u3002",
+    prompt: "\u6781\u7B80\u62BD\u8C61 3D \u4E1D\u7EF8\u6D41\u4F53\u58C1\u7EB8\uFF0C{{\u4E3B\u8272\u7CFB}} \u5C42\u6B21\u67D4\u548C\u8FC7\u6E21\u7684\u534A\u900F\u660E\u78E8\u7802\u66F2\u9762\u6CE2\u6D6A\uFF0C\u7EC6\u817B\u5149\u7EBF\u6298\u5C04\u4E0E\u4E1D\u7ED2\u822C\u5149\u6ED1\u808C\u7406\uFF0C\u5927\u9762\u79EF\u7EAF\u51C0\u7559\u767D\uFF0C4K \u684C\u9762\u7EA7\u7CBE\u81F4\u89C2\u611F\u3002",
+    variables: Object.freeze([
+      Object.freeze({ key: "\u4E3B\u8272\u7CFB", label: "\u4E3B\u8272\u7CFB", placeholder: "\u96FE\u7070\u4E0E\u51B0\u5DDD\u6D45\u84DD", defaultValue: "\u73CD\u73E0\u767D\u3001\u6D45\u94F6\u7070\u4E0E\u67D4\u548C\u94B4\u84DD" })
+    ]),
+    ratio: "16:9",
+    resolution: "2K",
+    count: 2,
+    transparentBg: false,
+    skillIds: Object.freeze(["sk-industrial-grey"]),
     builtin: true
   })
 ]);
@@ -460,14 +606,226 @@ function useDrawI18n() {
 
 // plugins/draw/src/components/GalleryView.tsx
 import { useMemo, useRef, useState as useState2 } from "react";
-import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+
+// plugins/draw/src/components/Icons.tsx
+import { jsx, jsxs } from "react/jsx-runtime";
+function SvgIcon({
+  size = 14,
+  strokeWidth = 1.75,
+  className,
+  title,
+  children
+}) {
+  return /* @__PURE__ */ jsxs(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      className: className ? `dimo-draw-ic ${className}` : "dimo-draw-ic",
+      "aria-hidden": title ? void 0 : true,
+      children: [
+        title ? /* @__PURE__ */ jsx("title", { children: title }) : null,
+        children
+      ]
+    }
+  );
+}
+function SparklesIcon(props) {
+  return /* @__PURE__ */ jsx(SvgIcon, { ...props, children: /* @__PURE__ */ jsx("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" }) });
+}
+function SlidersIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
+    /* @__PURE__ */ jsx("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
+    /* @__PURE__ */ jsx("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
+    /* @__PURE__ */ jsx("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
+    /* @__PURE__ */ jsx("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
+    /* @__PURE__ */ jsx("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
+    /* @__PURE__ */ jsx("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
+    /* @__PURE__ */ jsx("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
+    /* @__PURE__ */ jsx("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
+  ] });
+}
+function PlusIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M12 5v14" }),
+    /* @__PURE__ */ jsx("path", { d: "M5 12h14" })
+  ] });
+}
+function SendIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M5 12h14" }),
+    /* @__PURE__ */ jsx("path", { d: "m13 6 6 6-6 6" })
+  ] });
+}
+function GridIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1.5" })
+  ] });
+}
+function ZoomInIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("line", { x1: "12", y1: "5", x2: "12", y2: "19" }),
+    /* @__PURE__ */ jsx("line", { x1: "5", y1: "12", x2: "19", y2: "12" })
+  ] });
+}
+function ZoomOutIcon(props) {
+  return /* @__PURE__ */ jsx(SvgIcon, { ...props, children: /* @__PURE__ */ jsx("line", { x1: "5", y1: "12", x2: "19", y2: "12" }) });
+}
+function FitIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M15 3h6v6" }),
+    /* @__PURE__ */ jsx("path", { d: "M9 21H3v-6" }),
+    /* @__PURE__ */ jsx("path", { d: "M21 3l-7 7" }),
+    /* @__PURE__ */ jsx("path", { d: "M3 21l7-7" })
+  ] });
+}
+function CompareIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M12 3v18" }),
+    /* @__PURE__ */ jsx("path", { d: "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3" }),
+    /* @__PURE__ */ jsx("path", { d: "M16 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" })
+  ] });
+}
+function BatchCheckIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("polyline", { points: "9 11 12 14 22 4" }),
+    /* @__PURE__ */ jsx("path", { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" })
+  ] });
+}
+function AnnotateIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M12 20h9" }),
+    /* @__PURE__ */ jsx("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" })
+  ] });
+}
+function StarIcon({ filled, ...props }) {
+  return /* @__PURE__ */ jsx(SvgIcon, { ...props, children: /* @__PURE__ */ jsx(
+    "polygon",
+    {
+      points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2",
+      fill: filled ? "currentColor" : "none"
+    }
+  ) });
+}
+function ExternalIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }),
+    /* @__PURE__ */ jsx("polyline", { points: "15 3 21 3 21 9" }),
+    /* @__PURE__ */ jsx("line", { x1: "10", y1: "14", x2: "21", y2: "3" })
+  ] });
+}
+function UploadIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
+    /* @__PURE__ */ jsx("polyline", { points: "17 8 12 3 7 8" }),
+    /* @__PURE__ */ jsx("line", { x1: "12", y1: "3", x2: "12", y2: "15" })
+  ] });
+}
+function CopyIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("rect", { x: "9", y: "9", width: "13", height: "13", rx: "2" }),
+    /* @__PURE__ */ jsx("path", { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" })
+  ] });
+}
+function DownloadIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
+    /* @__PURE__ */ jsx("polyline", { points: "7 10 12 15 17 10" }),
+    /* @__PURE__ */ jsx("line", { x1: "12", y1: "15", x2: "12", y2: "3" })
+  ] });
+}
+function SettingsIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("circle", { cx: "12", cy: "12", r: "3" }),
+    /* @__PURE__ */ jsx("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" })
+  ] });
+}
+function TrashIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("polyline", { points: "3 6 5 6 21 6" }),
+    /* @__PURE__ */ jsx("path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" })
+  ] });
+}
+function CheckIcon(props) {
+  return /* @__PURE__ */ jsx(SvgIcon, { ...props, children: /* @__PURE__ */ jsx("polyline", { points: "20 6 9 17 4 12" }) });
+}
+function XIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("line", { x1: "18", y1: "6", x2: "6", y2: "18" }),
+    /* @__PURE__ */ jsx("line", { x1: "6", y1: "6", x2: "18", y2: "18" })
+  ] });
+}
+function RefreshIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
+    /* @__PURE__ */ jsx("path", { d: "M3 3v5h5" }),
+    /* @__PURE__ */ jsx("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
+    /* @__PURE__ */ jsx("path", { d: "M16 16h5v5" })
+  ] });
+}
+function StudioIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+    /* @__PURE__ */ jsx("path", { d: "M9 3v18" }),
+    /* @__PURE__ */ jsx("path", { d: "m14 14 2-2 3 3" }),
+    /* @__PURE__ */ jsx("circle", { cx: "14.5", cy: "9.5", r: "1.2" })
+  ] });
+}
+function HistoryIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("circle", { cx: "12", cy: "12", r: "9" }),
+    /* @__PURE__ */ jsx("polyline", { points: "12 7 12 12 15.5 14" })
+  ] });
+}
+function GalleryIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+    /* @__PURE__ */ jsx("circle", { cx: "9", cy: "9", r: "1.8" }),
+    /* @__PURE__ */ jsx("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
+  ] });
+}
+function TemplatesIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("rect", { x: "3", y: "3", width: "18", height: "7", rx: "2" }),
+    /* @__PURE__ */ jsx("rect", { x: "3", y: "13", width: "8", height: "8", rx: "2" }),
+    /* @__PURE__ */ jsx("rect", { x: "14", y: "13", width: "7", height: "8", rx: "2" })
+  ] });
+}
+function ChevronRightIcon(props) {
+  return /* @__PURE__ */ jsx(SvgIcon, { ...props, children: /* @__PURE__ */ jsx("path", { d: "m9 18 6-6-6-6" }) });
+}
+function ChevronDownIcon(props) {
+  return /* @__PURE__ */ jsx(SvgIcon, { ...props, children: /* @__PURE__ */ jsx("path", { d: "m6 9 6 6 6-6" }) });
+}
+function GripVerticalIcon(props) {
+  return /* @__PURE__ */ jsxs(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx("circle", { cx: "9", cy: "6", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx("circle", { cx: "15", cy: "6", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx("circle", { cx: "9", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx("circle", { cx: "15", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx("circle", { cx: "9", cy: "18", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx("circle", { cx: "15", cy: "18", r: "1.2", fill: "currentColor", stroke: "none" })
+  ] });
+}
+
+// plugins/draw/src/components/GalleryView.tsx
+import { Fragment, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
 function getItemSrc(item) {
   const candidate = item;
   return candidate.thumbDataUrl || candidate.dataUrl || candidate.thumbUrl || candidate.imageUrl || candidate.url || null;
 }
 function GalleryView({
   items,
-  records,
   initialTab = "outputs",
   onUploadAsset,
   onToggleStar,
@@ -482,13 +840,6 @@ function GalleryView({
   const [selectedTag, setSelectedTag] = useState2(null);
   const [uploading, setUploading] = useState2(false);
   const fileInputRef = useRef(null);
-  const recordTitleById = useMemo(() => {
-    const map = {};
-    for (const rec of records) {
-      map[rec.id] = rec.title || "\u672A\u547D\u540D\u753B\u5BA4";
-    }
-    return map;
-  }, [records]);
   const { outputs, assets } = useMemo(() => {
     const out = [];
     const ast = [];
@@ -539,917 +890,592 @@ function GalleryView({
       setUploading(false);
     }
   };
-  return /* @__PURE__ */ jsxs(
-    "div",
-    {
-      className: "dimo-draw-page-scroll",
-      style: {
-        flex: 1,
-        overflowY: "auto",
-        padding: "20px 24px",
-        background: "var(--surface-page, var(--background))",
-        color: "var(--text-strong, var(--foreground))"
-      },
-      children: [
-        /* @__PURE__ */ jsx(
+  return /* @__PURE__ */ jsxs2("div", { className: "dimo-draw-page-scroll", children: [
+    /* @__PURE__ */ jsx2(
+      "input",
+      {
+        ref: fileInputRef,
+        type: "file",
+        accept: "image/*",
+        multiple: true,
+        onChange: (e) => void handleFileChange(e),
+        style: { display: "none" }
+      }
+    ),
+    /* @__PURE__ */ jsxs2("div", { className: "dimo-draw-page-header", children: [
+      /* @__PURE__ */ jsxs2("div", { children: [
+        /* @__PURE__ */ jsx2("div", { className: "dimo-draw-page-title", children: "\u56FE\u7247\u5E93" }),
+        /* @__PURE__ */ jsx2("div", { className: "dimo-draw-page-sub", children: "\u53F3\u952E\u56FE\u7247\u53EF\u590D\u5236\u3001\u53E6\u5B58\u4E3A\u6216\u6253\u5F00\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55" })
+      ] }),
+      /* @__PURE__ */ jsxs2("div", { className: "dimo-draw-toolbar-group", style: { flexWrap: "wrap" }, children: [
+        /* @__PURE__ */ jsxs2("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u56FE\u7247\u5E93\u5206\u533A", children: [
+          /* @__PURE__ */ jsxs2(
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": tab === "outputs",
+              onClick: () => setTab("outputs"),
+              className: `dimo-draw-seg-item dimo-draw-tnum ${tab === "outputs" ? "active" : ""}`,
+              children: [
+                "\u4EA7\u7269 (",
+                outputs.length,
+                ")"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsxs2(
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": tab === "assets",
+              onClick: () => setTab("assets"),
+              className: `dimo-draw-seg-item dimo-draw-tnum ${tab === "assets" ? "active" : ""}`,
+              children: [
+                "\u7D20\u6750 (",
+                assets.length,
+                ")"
+              ]
+            }
+          )
+        ] }),
+        /* @__PURE__ */ jsx2(
           "input",
           {
-            ref: fileInputRef,
-            type: "file",
-            accept: "image/*",
-            multiple: true,
-            onChange: (e) => void handleFileChange(e),
-            style: { display: "none" }
+            type: "search",
+            value: query,
+            onChange: (e) => setQuery(e.target.value),
+            placeholder: tab === "outputs" ? "\u641C\u7D22\u4EA7\u7269\u2026" : "\u641C\u7D22\u7D20\u6750\u2026",
+            "aria-label": "\u641C\u7D22\u56FE\u7247\u5E93",
+            className: "dimo-draw-input",
+            style: { width: 176 }
           }
         ),
-        /* @__PURE__ */ jsxs(
-          "div",
+        tab === "outputs" ? /* @__PURE__ */ jsxs2(
+          "button",
           {
-            style: {
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "12px",
-              flexWrap: "wrap",
-              marginBottom: "14px"
-            },
+            type: "button",
+            onClick: () => setStarredOnly((v) => !v),
+            className: `dimo-draw-btn dimo-draw-btn-sm ${starredOnly ? "dimo-draw-btn-primary" : "dimo-draw-btn-secondary"}`,
+            title: "\u4EC5\u663E\u793A\u5DF2\u6536\u85CF",
             children: [
-              /* @__PURE__ */ jsxs("div", { children: [
-                /* @__PURE__ */ jsx("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u56FE\u7247\u5E93" }),
-                /* @__PURE__ */ jsx(
-                  "div",
-                  {
-                    style: {
-                      fontSize: "12px",
-                      color: "var(--text-muted, var(--muted-foreground))",
-                      marginTop: "2px"
-                    },
-                    children: "\u4E25\u683C\u533A\u5206\u300C\u4EA7\u7269\u300D\u4E0E\u300C\u7D20\u6750\u300D\uFF1B\u4EA7\u7269\u53F3\u952E\u6216\u70B9 \u22EF \u53EF\u76F4\u63A5\u6EAF\u6E90\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55"
-                  }
-                )
-              ] }),
-              /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
-                /* @__PURE__ */ jsxs(
-                  "div",
-                  {
-                    role: "tablist",
-                    "aria-label": "\u56FE\u7247\u5E93\u5206\u533A",
-                    style: {
-                      display: "inline-flex",
-                      padding: "2px",
-                      borderRadius: "8px",
-                      background: "var(--surface-control, rgba(128,128,128,0.1))",
-                      gap: "2px"
-                    },
-                    children: [
-                      /* @__PURE__ */ jsxs(
-                        "button",
-                        {
-                          type: "button",
-                          role: "tab",
-                          "aria-selected": tab === "outputs",
-                          onClick: () => setTab("outputs"),
-                          style: {
-                            height: "26px",
-                            padding: "0 11px",
-                            border: "none",
-                            borderRadius: "6px",
-                            fontSize: "12px",
-                            fontWeight: 500,
-                            fontVariantNumeric: "tabular-nums",
-                            cursor: "pointer",
-                            background: tab === "outputs" ? "var(--surface-raised, var(--card))" : "transparent",
-                            color: tab === "outputs" ? "var(--text-strong, var(--foreground))" : "var(--text-muted, var(--muted-foreground))",
-                            boxShadow: tab === "outputs" ? "0 1px 2px rgba(0,0,0,0.08)" : "none"
-                          },
-                          children: [
-                            "\u4EA7\u7269 (",
-                            outputs.length,
-                            ")"
-                          ]
-                        }
-                      ),
-                      /* @__PURE__ */ jsxs(
-                        "button",
-                        {
-                          type: "button",
-                          role: "tab",
-                          "aria-selected": tab === "assets",
-                          onClick: () => setTab("assets"),
-                          style: {
-                            height: "26px",
-                            padding: "0 11px",
-                            border: "none",
-                            borderRadius: "6px",
-                            fontSize: "12px",
-                            fontWeight: 500,
-                            fontVariantNumeric: "tabular-nums",
-                            cursor: "pointer",
-                            background: tab === "assets" ? "var(--surface-raised, var(--card))" : "transparent",
-                            color: tab === "assets" ? "var(--text-strong, var(--foreground))" : "var(--text-muted, var(--muted-foreground))",
-                            boxShadow: tab === "assets" ? "0 1px 2px rgba(0,0,0,0.08)" : "none"
-                          },
-                          children: [
-                            "\u7D20\u6750 (",
-                            assets.length,
-                            ")"
-                          ]
-                        }
-                      )
-                    ]
-                  }
-                ),
-                /* @__PURE__ */ jsx(
-                  "input",
-                  {
-                    type: "search",
-                    value: query,
-                    onChange: (e) => setQuery(e.target.value),
-                    placeholder: tab === "outputs" ? "\u641C\u7D22\u4EA7\u7269\u3001\u6A21\u578B\u6216\u63D0\u793A\u8BCD\u2026" : "\u641C\u7D22\u7D20\u6750\u540D\u79F0\u6216\u6807\u7B7E\u2026",
-                    "aria-label": "\u641C\u7D22\u56FE\u7247\u5E93",
-                    style: {
-                      height: "30px",
-                      width: "190px",
-                      padding: "0 10px",
-                      borderRadius: "10px",
-                      border: "1px solid var(--border-subtle, var(--border))",
-                      background: "var(--surface-raised, var(--card))",
-                      color: "var(--text-strong, var(--foreground))",
-                      fontSize: "12px",
-                      outline: "none"
-                    }
-                  }
-                ),
-                tab === "outputs" ? /* @__PURE__ */ jsx(
-                  "button",
-                  {
-                    type: "button",
-                    onClick: () => setStarredOnly((v) => !v),
-                    style: {
-                      height: "30px",
-                      padding: "0 10px",
-                      borderRadius: "10px",
-                      border: starredOnly ? "1px solid var(--ink-primary, var(--primary))" : "1px solid var(--border-subtle, var(--border))",
-                      background: starredOnly ? "var(--ink-primary, var(--primary))" : "var(--surface-raised, var(--card))",
-                      color: starredOnly ? "var(--ink-primary-fg, var(--primary-foreground))" : "var(--text-strong, var(--foreground))",
-                      fontSize: "12px",
-                      fontWeight: 500,
-                      cursor: "pointer"
-                    },
-                    children: starredOnly ? "\u2605 \u4EC5\u6536\u85CF" : "\u2606 \u4EC5\u6536\u85CF"
-                  }
-                ) : null,
-                /* @__PURE__ */ jsx(
-                  "button",
-                  {
-                    type: "button",
-                    disabled: uploading,
-                    onClick: () => fileInputRef.current?.click(),
-                    style: {
-                      height: "30px",
-                      padding: "0 12px",
-                      borderRadius: "10px",
-                      border: "1px solid var(--border-subtle, var(--border))",
-                      background: "var(--surface-raised, var(--card))",
-                      color: "var(--text-strong, var(--foreground))",
-                      fontSize: "12px",
-                      fontWeight: 500,
-                      cursor: uploading ? "wait" : "pointer"
-                    },
-                    children: uploading ? "\u5BFC\u5165\u4E2D\u2026" : "+ \u5BFC\u5165\u672C\u5730\u7D20\u6750"
-                  }
-                )
-              ] })
-            ]
-          }
-        ),
-        /* @__PURE__ */ jsxs(
-          "div",
-          {
-            style: {
-              padding: "8px 12px",
-              borderRadius: "10px",
-              background: "var(--surface-frame, var(--muted, #f4f4f4))",
-              fontSize: "12px",
-              color: "var(--text-muted, var(--muted-foreground))",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "10px",
-              marginBottom: "14px"
-            },
-            children: [
-              /* @__PURE__ */ jsx("span", { children: tab === "outputs" ? "\u5728\u4EFB\u610F\u4EA7\u7269\u5361\u7247\u4E0A\u53F3\u952E\uFF08\u6216\u70B9\u51FB\u53F3\u4E0A\u89D2 \u22EF\uFF09\uFF0C\u53EF\u6253\u5F00\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55\u3001\u8FDB\u5165\u6807\u6CE8\u4FEE\u6539\u3001\u8F6C\u5B58\u4E3A\u7D20\u6750\u53C2\u8003\u3001\u590D\u7528\u63D0\u793A\u8BCD\u53C2\u6570\u6216\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55\u3002" : "\u70B9\u51FB\u7D20\u6750\u5361\u7247\u6216\u300C+ \u5F15\u7528\u300D\uFF0C\u7ACB\u5373\u88C5\u5165\u5DE6\u4FA7 Composer \u72EC\u7ACB\u9644\u4EF6 Drawer \u5E76\u5207\u56DE\u753B\u5BA4\u3002" }),
-              /* @__PURE__ */ jsxs("span", { style: { fontVariantNumeric: "tabular-nums", flexShrink: 0 }, children: [
-                "\u5171 ",
-                visibleItems.length,
-                " \u9879"
-              ] })
-            ]
-          }
-        ),
-        tab === "assets" && assetTags.length > 0 ? /* @__PURE__ */ jsxs(
-          "div",
-          {
-            style: {
-              display: "flex",
-              flexWrap: "wrap",
-              gap: "6px",
-              marginBottom: "14px"
-            },
-            children: [
-              /* @__PURE__ */ jsx(
-                "button",
-                {
-                  type: "button",
-                  onClick: () => setSelectedTag(null),
-                  style: {
-                    height: "24px",
-                    padding: "0 10px",
-                    borderRadius: "9999px",
-                    border: "1px solid var(--border-subtle, var(--border))",
-                    background: selectedTag === null ? "var(--ink-primary, var(--primary))" : "var(--surface-raised, var(--card))",
-                    color: selectedTag === null ? "var(--ink-primary-fg, var(--primary-foreground))" : "var(--text-muted, var(--muted-foreground))",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    cursor: "pointer"
-                  },
-                  children: "\u5168\u90E8\u6807\u7B7E"
-                }
-              ),
-              assetTags.map(([tag, count]) => {
-                const active = selectedTag === tag;
-                return /* @__PURE__ */ jsxs(
-                  "button",
-                  {
-                    type: "button",
-                    onClick: () => setSelectedTag(active ? null : tag),
-                    style: {
-                      height: "24px",
-                      padding: "0 10px",
-                      borderRadius: "9999px",
-                      border: "1px solid var(--border-subtle, var(--border))",
-                      background: active ? "var(--ink-primary, var(--primary))" : "var(--surface-raised, var(--card))",
-                      color: active ? "var(--ink-primary-fg, var(--primary-foreground))" : "var(--text-muted, var(--muted-foreground))",
-                      fontSize: "11px",
-                      fontWeight: 500,
-                      fontVariantNumeric: "tabular-nums",
-                      cursor: "pointer"
-                    },
-                    children: [
-                      "#",
-                      tag,
-                      " (",
-                      count,
-                      ")"
-                    ]
-                  },
-                  tag
-                );
-              })
+              /* @__PURE__ */ jsx2(StarIcon, { size: 12, filled: starredOnly }),
+              "\u6536\u85CF"
             ]
           }
         ) : null,
-        visibleItems.length === 0 ? /* @__PURE__ */ jsxs(
-          "div",
+        /* @__PURE__ */ jsxs2(
+          "button",
           {
-            style: {
-              padding: "44px 20px",
-              borderRadius: "12px",
-              border: "1px solid var(--border-subtle, var(--border))",
-              background: "var(--surface-card, var(--card))",
-              textAlign: "center",
-              color: "var(--text-muted, var(--muted-foreground))",
-              fontSize: "13px"
-            },
+            type: "button",
+            disabled: uploading,
+            onClick: () => fileInputRef.current?.click(),
+            className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
             children: [
-              /* @__PURE__ */ jsx("div", { children: tab === "outputs" ? "\u6682\u65E0\u751F\u6210\u4EA7\u7269\uFF0C\u56DE\u5230\u753B\u5BA4\u751F\u6210\u56FE\u7247\u6216\u901A\u8FC7 dimo x draw \u521B\u5EFA" : "\u6682\u65E0\u53C2\u8003\u7D20\u6750\uFF0C\u70B9\u51FB\u4E0A\u65B9\u300C+ \u5BFC\u5165\u672C\u5730\u7D20\u6750\u300D\u6216\u4ECE\u4EA7\u7269\u8F6C\u5B58" }),
-              tab === "assets" ? /* @__PURE__ */ jsx(
-                "button",
-                {
-                  type: "button",
-                  onClick: () => fileInputRef.current?.click(),
-                  style: {
-                    marginTop: "12px",
-                    height: "30px",
-                    padding: "0 12px",
-                    borderRadius: "10px",
-                    border: "1px solid var(--border-subtle, var(--border))",
-                    background: "var(--surface-raised, var(--card))",
-                    color: "var(--text-strong, var(--foreground))",
-                    fontSize: "12px",
-                    fontWeight: 500,
-                    cursor: "pointer"
-                  },
-                  children: "\u9009\u62E9\u672C\u5730\u56FE\u7247\u5BFC\u5165"
-                }
-              ) : null
+              /* @__PURE__ */ jsx2(UploadIcon, { size: 12 }),
+              uploading ? "\u5BFC\u5165\u4E2D\u2026" : "\u5BFC\u5165\u7D20\u6750"
             ]
           }
-        ) : /* @__PURE__ */ jsx(
-          "div",
-          {
-            className: "dimo-draw-grid-4",
-            style: {
-              display: "grid",
-              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-              gap: "12px"
-            },
-            children: visibleItems.map((item) => {
-              const src = getItemSrc(item);
-              const sourceRecordTitle = item.provenance?.recordId ? recordTitleById[item.provenance.recordId] : void 0;
-              return /* @__PURE__ */ jsxs(
-                "div",
-                {
-                  onContextMenu: item.kind === "output" ? (e) => {
-                    e.preventDefault();
-                    onOpenContextMenu(e, item.id);
-                  } : void 0,
-                  onClick: () => {
-                    if (item.kind === "asset") {
-                      onReferenceAsset(item);
-                    }
-                  },
-                  onDoubleClick: () => {
-                    if (item.kind === "output" && onOpenRecordForImage) {
-                      onOpenRecordForImage(item.id);
-                    }
-                  },
-                  className: "dimo-draw-surface-card",
-                  style: {
-                    background: "var(--surface-card, var(--card))",
-                    border: "1px solid var(--border-subtle, var(--border))",
-                    borderRadius: "12px",
-                    overflow: "hidden",
-                    display: "flex",
-                    flexDirection: "column",
-                    cursor: item.kind === "asset" ? "pointer" : "default",
-                    transition: "border-color 140ms ease-out"
-                  },
-                  children: [
-                    /* @__PURE__ */ jsxs(
-                      "div",
-                      {
-                        style: {
-                          position: "relative",
-                          aspectRatio: "16 / 10",
-                          background: "var(--surface-frame, var(--muted, #f4f4f4))",
-                          overflow: "hidden"
-                        },
-                        children: [
-                          src ? /* @__PURE__ */ jsx(
-                            "img",
-                            {
-                              src,
-                              alt: item.title,
-                              loading: "lazy",
-                              style: {
-                                width: "100%",
-                                height: "100%",
-                                objectFit: "cover",
-                                display: "block"
-                              }
-                            }
-                          ) : /* @__PURE__ */ jsx(
-                            "div",
-                            {
-                              style: {
-                                width: "100%",
-                                height: "100%",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                fontSize: "11px",
-                                color: "var(--text-subtle, var(--muted-foreground))"
-                              },
-                              children: item.ratio || "1:1"
-                            }
-                          ),
-                          /* @__PURE__ */ jsx(
-                            "div",
-                            {
-                              style: {
-                                position: "absolute",
-                                top: "7px",
-                                right: "7px",
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "4px"
-                              },
-                              onClick: (e) => e.stopPropagation(),
-                              children: item.kind === "output" ? /* @__PURE__ */ jsxs(Fragment, { children: [
-                                /* @__PURE__ */ jsx(
-                                  "button",
-                                  {
-                                    type: "button",
-                                    onClick: () => void onToggleStar(item.id),
-                                    title: item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF\u4EA7\u7269",
-                                    "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF\u4EA7\u7269",
-                                    style: {
-                                      width: "26px",
-                                      height: "26px",
-                                      borderRadius: "7px",
-                                      border: "1px solid rgba(255,255,255,0.2)",
-                                      background: "rgba(18,18,18,0.72)",
-                                      color: item.starred ? "#f2ae49" : "#ffffff",
-                                      fontSize: "12px",
-                                      cursor: "pointer",
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "center"
-                                    },
-                                    children: item.starred ? "\u2605" : "\u2606"
-                                  }
-                                ),
-                                /* @__PURE__ */ jsx(
-                                  "button",
-                                  {
-                                    type: "button",
-                                    onClick: (e) => {
-                                      e.stopPropagation();
-                                      onOpenContextMenu(e, item.id);
-                                    },
-                                    title: "\u66F4\u591A\u64CD\u4F5C\uFF08\u6EAF\u6E90\u8BB0\u5F55 / \u6807\u6CE8 / \u5BFC\u51FA\uFF09",
-                                    "aria-label": "\u66F4\u591A\u64CD\u4F5C",
-                                    style: {
-                                      width: "26px",
-                                      height: "26px",
-                                      borderRadius: "7px",
-                                      border: "1px solid rgba(255,255,255,0.2)",
-                                      background: "rgba(18,18,18,0.72)",
-                                      color: "#ffffff",
-                                      fontSize: "14px",
-                                      lineHeight: 1,
-                                      cursor: "pointer",
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "center"
-                                    },
-                                    children: "\u22EF"
-                                  }
-                                )
-                              ] }) : /* @__PURE__ */ jsxs(Fragment, { children: [
-                                /* @__PURE__ */ jsx(
-                                  "button",
-                                  {
-                                    type: "button",
-                                    onClick: () => onReferenceAsset(item),
-                                    style: {
-                                      height: "26px",
-                                      padding: "0 9px",
-                                      borderRadius: "7px",
-                                      border: "1px solid rgba(255,255,255,0.2)",
-                                      background: "rgba(18,18,18,0.78)",
-                                      color: "#ffffff",
-                                      fontSize: "11px",
-                                      fontWeight: 500,
-                                      cursor: "pointer"
-                                    },
-                                    children: "+ \u5F15\u7528"
-                                  }
-                                ),
-                                onDeleteItem ? /* @__PURE__ */ jsx(
-                                  "button",
-                                  {
-                                    type: "button",
-                                    onClick: () => void onDeleteItem(item.id),
-                                    title: "\u5220\u9664\u7D20\u6750",
-                                    "aria-label": "\u5220\u9664\u7D20\u6750",
-                                    style: {
-                                      width: "26px",
-                                      height: "26px",
-                                      borderRadius: "7px",
-                                      border: "1px solid rgba(255,255,255,0.2)",
-                                      background: "rgba(18,18,18,0.72)",
-                                      color: "#ffffff",
-                                      fontSize: "12px",
-                                      cursor: "pointer",
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "center"
-                                    },
-                                    children: "\xD7"
-                                  }
-                                ) : null
-                              ] })
-                            }
-                          )
-                        ]
-                      }
-                    ),
-                    /* @__PURE__ */ jsxs(
-                      "div",
-                      {
-                        style: {
-                          padding: "10px 11px",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "6px",
-                          flex: 1
-                        },
-                        children: [
-                          /* @__PURE__ */ jsxs(
-                            "div",
-                            {
-                              style: {
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: "6px"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsx(
-                                  "div",
-                                  {
-                                    style: {
-                                      fontSize: "12px",
-                                      fontWeight: 600,
-                                      whiteSpace: "nowrap",
-                                      overflow: "hidden",
-                                      textOverflow: "ellipsis"
-                                    },
-                                    title: item.title,
-                                    children: item.title
-                                  }
-                                ),
-                                /* @__PURE__ */ jsxs(
-                                  "span",
-                                  {
-                                    style: {
-                                      fontSize: "10px",
-                                      color: "var(--text-subtle, var(--muted-foreground))",
-                                      fontVariantNumeric: "tabular-nums",
-                                      flexShrink: 0
-                                    },
-                                    children: [
-                                      item.ratio,
-                                      item.provenance?.resolution ? ` \xB7 ${item.provenance.resolution}` : ""
-                                    ]
-                                  }
-                                )
-                              ]
-                            }
-                          ),
-                          item.kind === "output" ? /* @__PURE__ */ jsxs(
-                            "div",
-                            {
-                              style: {
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: "6px",
-                                fontSize: "11px",
-                                color: "var(--text-muted, var(--muted-foreground))"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsx(
-                                  "span",
-                                  {
-                                    style: {
-                                      whiteSpace: "nowrap",
-                                      overflow: "hidden",
-                                      textOverflow: "ellipsis"
-                                    },
-                                    title: sourceRecordTitle || item.provenance?.modelId || "",
-                                    children: sourceRecordTitle ? `\u8BB0\u5F55\uFF1A${sourceRecordTitle}` : item.provenance?.modelId || "\u751F\u6210\u4EA7\u7269"
-                                  }
-                                ),
-                                item.width > 0 && item.height > 0 ? /* @__PURE__ */ jsxs(
-                                  "span",
-                                  {
-                                    style: {
-                                      fontSize: "10px",
-                                      fontVariantNumeric: "tabular-nums",
-                                      flexShrink: 0,
-                                      opacity: 0.78
-                                    },
-                                    children: [
-                                      item.width,
-                                      "\xD7",
-                                      item.height
-                                    ]
-                                  }
-                                ) : null
-                              ]
-                            }
-                          ) : /* @__PURE__ */ jsx("div", { style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "auto" }, children: (item.tags ?? []).length > 0 ? item.tags.map((tag) => /* @__PURE__ */ jsxs(
-                            "span",
-                            {
-                              style: {
-                                height: "18px",
-                                padding: "0 6px",
-                                borderRadius: "9999px",
-                                background: "var(--surface-control, rgba(128,128,128,0.1))",
-                                color: "var(--text-muted, var(--muted-foreground))",
-                                fontSize: "10px",
-                                display: "inline-flex",
-                                alignItems: "center"
-                              },
-                              children: [
-                                "#",
-                                tag
-                              ]
-                            },
-                            tag
-                          )) : /* @__PURE__ */ jsx(
-                            "span",
-                            {
-                              style: {
-                                fontSize: "11px",
-                                color: "var(--text-subtle, var(--muted-foreground))"
-                              },
-                              children: "\u70B9\u51FB\u88C5\u5165\u9644\u4EF6 Drawer"
-                            }
-                          ) })
-                        ]
-                      }
-                    )
-                  ]
-                },
-                item.id
-              );
-            })
-          }
         )
-      ]
-    }
-  );
-}
-
-// plugins/draw/src/components/Icons.tsx
-import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
-function SvgIcon({
-  size = 14,
-  strokeWidth = 1.75,
-  className,
-  title,
-  children
-}) {
-  return /* @__PURE__ */ jsxs2(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 24 24",
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      className: className ? `dimo-draw-ic ${className}` : "dimo-draw-ic",
-      "aria-hidden": title ? void 0 : true,
-      children: [
-        title ? /* @__PURE__ */ jsx2("title", { children: title }) : null,
-        children
-      ]
-    }
-  );
-}
-function SparklesIcon(props) {
-  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" }) });
-}
-function SlidersIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
-    /* @__PURE__ */ jsx2("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
-    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
-    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
-    /* @__PURE__ */ jsx2("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
-    /* @__PURE__ */ jsx2("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
-    /* @__PURE__ */ jsx2("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
-    /* @__PURE__ */ jsx2("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
-    /* @__PURE__ */ jsx2("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
-  ] });
-}
-function PlusIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M12 5v14" }),
-    /* @__PURE__ */ jsx2("path", { d: "M5 12h14" })
-  ] });
-}
-function SendIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M5 12h14" }),
-    /* @__PURE__ */ jsx2("path", { d: "m13 6 6 6-6 6" })
-  ] });
-}
-function GridIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }),
-    /* @__PURE__ */ jsx2("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }),
-    /* @__PURE__ */ jsx2("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }),
-    /* @__PURE__ */ jsx2("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1.5" })
-  ] });
-}
-function ZoomInIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "5", x2: "12", y2: "19" }),
-    /* @__PURE__ */ jsx2("line", { x1: "5", y1: "12", x2: "19", y2: "12" })
-  ] });
-}
-function ZoomOutIcon(props) {
-  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("line", { x1: "5", y1: "12", x2: "19", y2: "12" }) });
-}
-function FitIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M15 3h6v6" }),
-    /* @__PURE__ */ jsx2("path", { d: "M9 21H3v-6" }),
-    /* @__PURE__ */ jsx2("path", { d: "M21 3l-7 7" }),
-    /* @__PURE__ */ jsx2("path", { d: "M3 21l7-7" })
-  ] });
-}
-function CompareIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M12 3v18" }),
-    /* @__PURE__ */ jsx2("path", { d: "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3" }),
-    /* @__PURE__ */ jsx2("path", { d: "M16 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" })
-  ] });
-}
-function BatchCheckIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("polyline", { points: "9 11 12 14 22 4" }),
-    /* @__PURE__ */ jsx2("path", { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" })
-  ] });
-}
-function AnnotateIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M12 20h9" }),
-    /* @__PURE__ */ jsx2("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" })
-  ] });
-}
-function StarIcon({ filled, ...props }) {
-  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2(
-    "polygon",
-    {
-      points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2",
-      fill: filled ? "currentColor" : "none"
-    }
-  ) });
-}
-function UploadIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
-    /* @__PURE__ */ jsx2("polyline", { points: "17 8 12 3 7 8" }),
-    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "3", x2: "12", y2: "15" })
-  ] });
-}
-function SettingsIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("circle", { cx: "12", cy: "12", r: "3" }),
-    /* @__PURE__ */ jsx2("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" })
-  ] });
-}
-function TrashIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("polyline", { points: "3 6 5 6 21 6" }),
-    /* @__PURE__ */ jsx2("path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" })
-  ] });
-}
-function CheckIcon(props) {
-  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("polyline", { points: "20 6 9 17 4 12" }) });
-}
-function XIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("line", { x1: "18", y1: "6", x2: "6", y2: "18" }),
-    /* @__PURE__ */ jsx2("line", { x1: "6", y1: "6", x2: "18", y2: "18" })
-  ] });
-}
-function RefreshIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
-    /* @__PURE__ */ jsx2("path", { d: "M3 3v5h5" }),
-    /* @__PURE__ */ jsx2("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
-    /* @__PURE__ */ jsx2("path", { d: "M16 16h5v5" })
-  ] });
-}
-function StudioIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
-    /* @__PURE__ */ jsx2("path", { d: "M9 3v18" }),
-    /* @__PURE__ */ jsx2("path", { d: "m14 14 2-2 3 3" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "14.5", cy: "9.5", r: "1.2" })
-  ] });
-}
-function HistoryIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("circle", { cx: "12", cy: "12", r: "9" }),
-    /* @__PURE__ */ jsx2("polyline", { points: "12 7 12 12 15.5 14" })
-  ] });
-}
-function GalleryIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "9", r: "1.8" }),
-    /* @__PURE__ */ jsx2("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
-  ] });
-}
-function TemplatesIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "7", rx: "2" }),
-    /* @__PURE__ */ jsx2("rect", { x: "3", y: "13", width: "8", height: "8", rx: "2" }),
-    /* @__PURE__ */ jsx2("rect", { x: "14", y: "13", width: "7", height: "8", rx: "2" })
-  ] });
-}
-function ChevronRightIcon(props) {
-  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("path", { d: "m9 18 6-6-6-6" }) });
-}
-function ChevronDownIcon(props) {
-  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("path", { d: "m6 9 6 6 6-6" }) });
-}
-function GripVerticalIcon(props) {
-  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "6", r: "1.2", fill: "currentColor", stroke: "none" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "15", cy: "6", r: "1.2", fill: "currentColor", stroke: "none" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "15", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "18", r: "1.2", fill: "currentColor", stroke: "none" }),
-    /* @__PURE__ */ jsx2("circle", { cx: "15", cy: "18", r: "1.2", fill: "currentColor", stroke: "none" })
+      ] })
+    ] }),
+    tab === "assets" && assetTags.length > 0 ? /* @__PURE__ */ jsxs2("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }, children: [
+      /* @__PURE__ */ jsx2(
+        "button",
+        {
+          type: "button",
+          onClick: () => setSelectedTag(null),
+          className: `dimo-draw-btn dimo-draw-btn-xs ${selectedTag === null ? "dimo-draw-btn-primary" : "dimo-draw-btn-secondary"}`,
+          children: "\u5168\u90E8"
+        }
+      ),
+      assetTags.map(([tag, count]) => {
+        const active = selectedTag === tag;
+        return /* @__PURE__ */ jsxs2(
+          "button",
+          {
+            type: "button",
+            onClick: () => setSelectedTag(active ? null : tag),
+            className: `dimo-draw-btn dimo-draw-btn-xs dimo-draw-tnum ${active ? "dimo-draw-btn-primary" : "dimo-draw-btn-secondary"}`,
+            children: [
+              "#",
+              tag,
+              " (",
+              count,
+              ")"
+            ]
+          },
+          tag
+        );
+      })
+    ] }) : null,
+    visibleItems.length === 0 ? /* @__PURE__ */ jsxs2("div", { className: "dimo-draw-gallery-empty", children: [
+      /* @__PURE__ */ jsx2("div", { children: tab === "outputs" ? "\u6682\u65E0\u751F\u6210\u4EA7\u7269\uFF0C\u56DE\u5230\u753B\u5BA4\u751F\u6210\u56FE\u7247\u6216\u901A\u8FC7 dimo x draw \u521B\u5EFA" : "\u6682\u65E0\u53C2\u8003\u7D20\u6750\uFF0C\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u5BFC\u5165\u7D20\u6750\u300D\u6216\u4ECE\u4EA7\u7269\u53F3\u952E\u8F6C\u5B58" }),
+      tab === "assets" ? /* @__PURE__ */ jsxs2(
+        "button",
+        {
+          type: "button",
+          onClick: () => fileInputRef.current?.click(),
+          className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+          style: { marginTop: 12 },
+          children: [
+            /* @__PURE__ */ jsx2(UploadIcon, { size: 12 }),
+            "\u9009\u62E9\u672C\u5730\u56FE\u7247\u5BFC\u5165"
+          ]
+        }
+      ) : null
+    ] }) : /* @__PURE__ */ jsx2("div", { className: "dimo-draw-masonry-grid", children: visibleItems.map((item) => {
+      const src = getItemSrc(item);
+      return /* @__PURE__ */ jsxs2(
+        "div",
+        {
+          className: `dimo-draw-media-tile ${item.starred ? "is-starred" : ""}`,
+          onContextMenu: (e) => {
+            e.preventDefault();
+            onOpenContextMenu(e, item.id);
+          },
+          onClick: () => {
+            if (item.kind === "asset") onReferenceAsset(item);
+          },
+          onDoubleClick: () => {
+            if (item.kind === "output" && onOpenRecordForImage) {
+              onOpenRecordForImage(item.id);
+            }
+          },
+          children: [
+            src ? /* @__PURE__ */ jsx2("img", { src, alt: "", loading: "lazy", draggable: false }) : /* @__PURE__ */ jsx2("div", { className: "dimo-draw-media-tile-placeholder" }),
+            /* @__PURE__ */ jsx2(
+              "div",
+              {
+                className: "dimo-draw-media-tile-icons",
+                onClick: (e) => e.stopPropagation(),
+                children: item.kind === "output" ? /* @__PURE__ */ jsx2(
+                  "button",
+                  {
+                    type: "button",
+                    className: `dimo-draw-media-icon-btn ${item.starred ? "is-pinned" : ""}`,
+                    onClick: () => void onToggleStar(item.id),
+                    title: item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
+                    "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
+                    children: /* @__PURE__ */ jsx2(StarIcon, { size: 12, filled: item.starred })
+                  }
+                ) : /* @__PURE__ */ jsxs2(Fragment, { children: [
+                  /* @__PURE__ */ jsx2(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-media-icon-btn",
+                      onClick: () => onReferenceAsset(item),
+                      title: "\u5F15\u7528\u5230\u5F53\u524D\u753B\u5BA4",
+                      "aria-label": "\u5F15\u7528\u5230\u5F53\u524D\u753B\u5BA4",
+                      children: /* @__PURE__ */ jsx2(PlusIcon, { size: 12 })
+                    }
+                  ),
+                  onDeleteItem ? /* @__PURE__ */ jsx2(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-media-icon-btn",
+                      onClick: () => void onDeleteItem(item.id),
+                      title: "\u5220\u9664\u7D20\u6750",
+                      "aria-label": "\u5220\u9664\u7D20\u6750",
+                      children: /* @__PURE__ */ jsx2(TrashIcon, { size: 12 })
+                    }
+                  ) : null
+                ] })
+              }
+            )
+          ]
+        },
+        item.id
+      );
+    }) })
   ] });
 }
 
 // plugins/draw/src/components/RecordsView.tsx
 import { useMemo as useMemo2, useState as useState3 } from "react";
+
+// plugins/draw/src/data/templateCovers.ts
+function toSvgDataUri(svg) {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
+}
+var BUILTIN_TEMPLATE_COVERS = {
+  // 1. Product Hero (16:9 -> 640x360)
+  "tpl-product-hero": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f2f2f0"/>
+          <stop offset="100%" stop-color="#dcdcd8"/>
+        </linearGradient>
+        <linearGradient id="body" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#3a3d42"/>
+          <stop offset="35%" stop-color="#686d75"/>
+          <stop offset="68%" stop-color="#282b30"/>
+          <stop offset="100%" stop-color="#191b1f"/>
+        </linearGradient>
+        <radialGradient id="glow" cx="35%" cy="20%" r="62%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.85"/>
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="plinth" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#e9e8e4"/>
+          <stop offset="100%" stop-color="#cfcec8"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="360" fill="url(#bg)"/>
+      <rect width="640" height="360" fill="url(#glow)"/>
+      <ellipse cx="326" cy="276" rx="166" ry="22" fill="#000" opacity="0.11"/>
+      <rect x="116" y="260" width="408" height="100" rx="16" fill="url(#plinth)"/>
+      <rect x="226" y="70" width="188" height="196" rx="32" fill="url(#body)"/>
+      <rect x="238" y="82" width="164" height="172" rx="24" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+      <circle cx="320" cy="146" r="42" fill="#17191d" stroke="#8a9099" stroke-opacity="0.45" stroke-width="2.5"/>
+      <circle cx="320" cy="146" r="22" fill="#2c3037"/>
+      <circle cx="310" cy="136" r="6" fill="#ffffff" opacity="0.28"/>
+      <rect x="276" y="214" width="88" height="7" rx="3.5" fill="#a8afb8" opacity="0.45"/>
+      <circle cx="378" cy="218" r="3.5" fill="#86b300"/>
+    </svg>
+  `),
+  // 2. UI App Icon (1:1 -> 480x480)
+  "tpl-ui-icon-pack": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f7f7f8"/>
+          <stop offset="100%" stop-color="#e5e7eb"/>
+        </linearGradient>
+        <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#2c2f36"/>
+          <stop offset="100%" stop-color="#14161a"/>
+        </linearGradient>
+        <linearGradient id="prism" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ffffff"/>
+          <stop offset="55%" stop-color="#cbd5e1"/>
+          <stop offset="100%" stop-color="#64748b"/>
+        </linearGradient>
+      </defs>
+      <rect width="480" height="480" fill="url(#bg)"/>
+      <rect x="108" y="108" width="264" height="264" rx="64" fill="#000" opacity="0.12" transform="translate(0,14)"/>
+      <rect x="108" y="108" width="264" height="264" rx="64" fill="url(#tile)"/>
+      <rect x="114" y="114" width="252" height="252" rx="58" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+      <polygon points="240,160 318,298 162,298" fill="url(#prism)" opacity="0.95"/>
+      <polygon points="240,160 318,298 240,264" fill="#94a3b8" opacity="0.55"/>
+      <circle cx="240" cy="256" r="24" fill="#3b82f6" opacity="0.82"/>
+      <circle cx="233" cy="249" r="7.5" fill="#ffffff" opacity="0.65"/>
+    </svg>
+  `),
+  // 3. Editorial Poster (3:4 -> 480x640)
+  "tpl-editorial-poster": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1e2229"/>
+          <stop offset="100%" stop-color="#111318"/>
+        </linearGradient>
+        <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#64748b" stop-opacity="0.12"/>
+        </linearGradient>
+      </defs>
+      <rect width="480" height="640" fill="url(#bg)"/>
+      <rect x="56" y="64" width="152" height="14" rx="7" fill="#e2e8f0" opacity="0.86"/>
+      <rect x="56" y="92" width="88" height="7" rx="3.5" fill="#94a3b8" opacity="0.55"/>
+      <circle cx="240" cy="340" r="158" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+      <circle cx="240" cy="340" r="106" fill="url(#beam)"/>
+      <rect x="134" y="234" width="212" height="212" rx="106" fill="none" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+      <rect x="276" y="458" width="148" height="98" rx="16" fill="#d97757" opacity="0.9"/>
+      <line x1="56" y1="556" x2="246" y2="556" stroke="#ffffff" stroke-opacity="0.2" stroke-width="1.5"/>
+    </svg>
+  `),
+  // 4. Minimalist Architecture Daylight (4:3 -> 640x480)
+  "tpl-architecture-daylight": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480">
+      <defs>
+        <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ede8df"/>
+          <stop offset="100%" stop-color="#cfc7ba"/>
+        </linearGradient>
+        <linearGradient id="sun" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#fffdf8" stop-opacity="0.92"/>
+          <stop offset="100%" stop-color="#e8dcc8" stop-opacity="0.25"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="480" fill="url(#wall)"/>
+      <rect x="0" y="362" width="640" height="118" fill="#bfb6a8"/>
+      <path d="M112,362 L112,172 A94,94 0 0,1 300,172 L300,362 Z" fill="#9e9587"/>
+      <path d="M144,362 L144,184 A72,72 0 0,1 288,184 L288,362 Z" fill="#e8e2d7"/>
+      <polygon points="288,64 552,196 456,418 158,362" fill="url(#sun)"/>
+      <rect x="434" y="0" width="206" height="362" fill="#c7bfb1" opacity="0.5"/>
+      <polygon points="434,362 640,362 640,480 364,480" fill="#a89f90" opacity="0.55"/>
+    </svg>
+  `),
+  // 5. Wabi-Sabi Botanical Ceramic (3:4 -> 480x640)
+  "tpl-botanical-ceramic": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f5f1e8"/>
+          <stop offset="100%" stop-color="#e3dacb"/>
+        </linearGradient>
+        <linearGradient id="vase" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#d9cfc0"/>
+          <stop offset="42%" stop-color="#f2ece2"/>
+          <stop offset="100%" stop-color="#b8ac99"/>
+        </linearGradient>
+      </defs>
+      <rect width="480" height="640" fill="url(#bg)"/>
+      <rect x="0" y="492" width="480" height="148" fill="#d8cebe"/>
+      <ellipse cx="246" cy="516" rx="92" ry="17" fill="#7a6f5e" opacity="0.22"/>
+      <path d="M240,316 C236,240 274,186 336,120" fill="none" stroke="#5c6b53" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M240,316 C222,250 188,208 156,174" fill="none" stroke="#6d7c63" stroke-width="3.6" stroke-linecap="round"/>
+      <ellipse cx="326" cy="144" rx="22" ry="9.5" transform="rotate(-32 326 144)" fill="#708462"/>
+      <ellipse cx="290" cy="192" rx="19" ry="8.5" transform="rotate(18 290 192)" fill="#849876"/>
+      <ellipse cx="182" cy="190" rx="19" ry="8.5" transform="rotate(-24 182 190)" fill="#7d906f"/>
+      <ellipse cx="212" cy="238" rx="17" ry="7.5" transform="rotate(28 212 238)" fill="#667859"/>
+      <path d="M198,308 C198,308 154,378 164,452 C172,498 202,516 240,516 C278,516 308,498 316,452 C326,378 282,308 282,308 Z" fill="url(#vase)"/>
+      <ellipse cx="240" cy="308" rx="42" ry="8.5" fill="#c7bba8"/>
+    </svg>
+  `),
+  // 6. Isometric Frosted Glass Modules (16:9 -> 640x360)
+  "tpl-isometric-glass": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f8fafc"/>
+          <stop offset="100%" stop-color="#e2e8f0"/>
+        </linearGradient>
+        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+          <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0.65"/>
+        </linearGradient>
+        <linearGradient id="g2" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.68"/>
+          <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.32"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="360" fill="url(#bg)"/>
+      <polygon points="320,308 486,226 320,144 154,226" fill="#94a3b8" opacity="0.22"/>
+      <polygon points="320,280 476,204 320,128 164,204" fill="url(#g1)" stroke="#ffffff" stroke-width="2"/>
+      <polygon points="320,224 462,154 320,84 178,154" fill="url(#g2)" stroke="#ffffff" stroke-opacity="0.8" stroke-width="2"/>
+      <polygon points="320,168 428,114 320,60 212,114" fill="url(#g1)" stroke="#ffffff" stroke-width="2"/>
+      <circle cx="320" cy="114" r="16" fill="#1e293b" opacity="0.85"/>
+    </svg>
+  `),
+  // 7. Minimalist Luxury Packaging (4:3 -> 640x480)
+  "tpl-packaging-minimal": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#eceae5"/>
+          <stop offset="100%" stop-color="#d8d4cb"/>
+        </linearGradient>
+        <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#6b3e1e"/>
+          <stop offset="45%" stop-color="#a66432"/>
+          <stop offset="100%" stop-color="#472610"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="480" fill="url(#bg)"/>
+      <rect x="0" y="356" width="640" height="124" fill="#cfcabf"/>
+      <ellipse cx="264" cy="374" rx="88" ry="15" fill="#000" opacity="0.12"/>
+      <ellipse cx="412" cy="374" rx="66" ry="13" fill="#000" opacity="0.14"/>
+      <rect x="180" y="140" width="154" height="230" rx="10" fill="#f7f5f0" stroke="#d5d0c5" stroke-width="1.5"/>
+      <rect x="204" y="198" width="106" height="98" rx="4" fill="#ebe7de"/>
+      <rect x="364" y="196" width="96" height="174" rx="18" fill="url(#amber)"/>
+      <rect x="388" y="150" width="48" height="46" rx="6" fill="#232323"/>
+      <rect x="380" y="244" width="64" height="72" rx="4" fill="#f5f2eb" opacity="0.92"/>
+    </svg>
+  `),
+  // 8. Rainy Cyberpunk Neon Reflections (21:9 -> 640x274)
+  "tpl-cyber-reflection": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 274">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0b1120"/>
+          <stop offset="60%" stop-color="#17253a"/>
+          <stop offset="100%" stop-color="#0a0f1c"/>
+        </linearGradient>
+        <radialGradient id="cyan" cx="30%" cy="46%" r="36%">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.72"/>
+          <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="amber" cx="72%" cy="42%" r="32%">
+          <stop offset="0%" stop-color="#fb923c" stop-opacity="0.68"/>
+          <stop offset="100%" stop-color="#fb923c" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="640" height="274" fill="url(#sky)"/>
+      <rect width="640" height="274" fill="url(#cyan)"/>
+      <rect width="640" height="274" fill="url(#amber)"/>
+      <rect x="52" y="24" width="110" height="162" fill="#0f172a"/>
+      <rect x="478" y="14" width="124" height="172" fill="#0f172a"/>
+      <rect x="178" y="84" width="52" height="8" rx="4" fill="#38bdf8"/>
+      <rect x="412" y="76" width="64" height="8" rx="4" fill="#fb923c"/>
+      <rect x="0" y="176" width="640" height="98" fill="#090e1a" opacity="0.82"/>
+      <ellipse cx="220" cy="218" rx="115" ry="13" fill="#38bdf8" opacity="0.28"/>
+      <ellipse cx="442" cy="216" rx="108" ry="12" fill="#fb923c" opacity="0.26"/>
+      <rect x="220" y="152" width="200" height="34" rx="17" fill="#1e293b"/>
+      <rect x="236" y="167" width="28" height="5" rx="2.5" fill="#e0f2fe"/>
+      <rect x="376" y="167" width="28" height="5" rx="2.5" fill="#fb923c"/>
+    </svg>
+  `),
+  // 9. Modern Ink Wash Mountain Landscape (16:9 -> 640x360)
+  "tpl-ink-landscape": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+      <defs>
+        <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f7f5f0"/>
+          <stop offset="100%" stop-color="#e8e4da"/>
+        </linearGradient>
+        <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#4a5058" stop-opacity="0.42"/>
+          <stop offset="100%" stop-color="#f7f5f0" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1f242b" stop-opacity="0.72"/>
+          <stop offset="100%" stop-color="#2b313a" stop-opacity="0.06"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="360" fill="url(#paper)"/>
+      <circle cx="486" cy="92" r="22" fill="#c94a38" opacity="0.86"/>
+      <path d="M0,210 Q140,118 290,184 T640,152 L640,360 L0,360 Z" fill="url(#m1)"/>
+      <path d="M0,276 Q180,172 356,238 T640,214 L640,360 L0,360 Z" fill="url(#m2)"/>
+      <path d="M0,320 Q240,286 450,312 T640,302 L640,360 L0,360 Z" fill="#181b20" opacity="0.82"/>
+    </svg>
+  `),
+  // 10. Editorial Fashion Studio (3:4 -> 480x640)
+  "tpl-fashion-studio": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#efede9"/>
+          <stop offset="100%" stop-color="#d7d2ca"/>
+        </linearGradient>
+        <linearGradient id="coat" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#faf8f5"/>
+          <stop offset="100%" stop-color="#c9c2b6"/>
+        </linearGradient>
+      </defs>
+      <rect width="480" height="640" fill="url(#bg)"/>
+      <ellipse cx="340" cy="280" rx="170" ry="260" fill="#ffffff" opacity="0.35"/>
+      <circle cx="240" cy="176" r="42" fill="#2c2a29"/>
+      <path d="M148,248 C148,226 188,216 240,216 C292,216 332,226 332,248 L374,640 L106,640 Z" fill="url(#coat)"/>
+      <path d="M240,216 L278,350 L240,326 L202,350 Z" fill="#2c2a29" opacity="0.86"/>
+      <line x1="240" y1="326" x2="240" y2="640" stroke="#9e9689" stroke-width="2" opacity="0.5"/>
+    </svg>
+  `),
+  // 11. Overhead Food Editorial (1:1 -> 480x480)
+  "tpl-food-overhead": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480">
+      <defs>
+        <linearGradient id="table" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f2efe9"/>
+          <stop offset="100%" stop-color="#ddd8ce"/>
+        </linearGradient>
+      </defs>
+      <rect width="480" height="480" fill="url(#table)"/>
+      <rect x="28" y="28" width="136" height="424" rx="8" fill="#e6e0d4"/>
+      <circle cx="238" cy="252" r="132" fill="#000" opacity="0.08" transform="translate(8,10)"/>
+      <circle cx="238" cy="252" r="132" fill="#faf9f5" stroke="#d5cfc4" stroke-width="2"/>
+      <circle cx="238" cy="252" r="94" fill="#f0ede6"/>
+      <circle cx="238" cy="252" r="62" fill="#829b6d"/>
+      <circle cx="238" cy="252" r="52" fill="#6b8257"/>
+      <ellipse cx="238" cy="244" rx="34" ry="18" fill="#ebe5d5" opacity="0.72"/>
+      <circle cx="394" cy="110" r="50" fill="#faf9f5" stroke="#d5cfc4" stroke-width="2"/>
+      <circle cx="394" cy="110" r="35" fill="#7c5032"/>
+      <ellipse cx="388" cy="104" rx="16" ry="11" fill="#e6d6c3" opacity="0.65"/>
+    </svg>
+  `),
+  // 12. Abstract Silk Fluid Wallpaper (16:9 -> 640x360)
+  "tpl-abstract-wave": toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f8fafc"/>
+          <stop offset="100%" stop-color="#dbeafe"/>
+        </linearGradient>
+        <linearGradient id="w1" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+          <stop offset="50%" stop-color="#93c5fd" stop-opacity="0.65"/>
+          <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.45"/>
+        </linearGradient>
+        <linearGradient id="w2" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.35"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="360" fill="url(#bg)"/>
+      <path d="M-20,256 C120,130 280,312 440,174 C530,96 610,132 660,100 L660,380 L-20,380 Z" fill="url(#w1)"/>
+      <path d="M-20,304 C150,196 310,336 490,214 C560,164 620,196 660,172 L660,380 L-20,380 Z" fill="url(#w2)"/>
+    </svg>
+  `)
+};
+function makeFallbackCover(seedText) {
+  let hash = 0;
+  for (let i = 0; i < seedText.length; i += 1) {
+    hash = hash * 31 + seedText.charCodeAt(i) >>> 0;
+  }
+  const palettes = [
+    ["#f4f4f5", "#d4d4d8", "#3f3f46", "#71717a"],
+    ["#f5f3ef", "#ddd6ca", "#57534e", "#a8a29e"],
+    ["#f1f5f9", "#cbd5e1", "#334155", "#64748b"],
+    ["#f0f5f3", "#cbd9d3", "#365347", "#739485"]
+  ];
+  const [c1, c2, c3, c4] = palettes[hash % palettes.length];
+  const cx = 220 + hash % 200;
+  const cy = 120 + (hash >> 4) % 120;
+  return toSvgDataUri(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${c1}"/>
+          <stop offset="100%" stop-color="${c2}"/>
+        </linearGradient>
+      </defs>
+      <rect width="640" height="360" fill="url(#bg)"/>
+      <circle cx="${cx}" cy="${cy}" r="110" fill="${c3}" opacity="0.22"/>
+      <rect x="${640 - cx - 76}" y="${300 - cy}" width="160" height="160" rx="26" fill="${c4}" opacity="0.26"/>
+    </svg>
+  `);
+}
+var EMPTY_RECORD_PLACEHOLDER_16_9 = toSvgDataUri(`
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#f5f5f4"/>
+        <stop offset="100%" stop-color="#e7e5e4"/>
+      </linearGradient>
+      <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+        <circle cx="12" cy="12" r="1.1" fill="#a8a29e" opacity="0.45"/>
+      </pattern>
+    </defs>
+    <rect width="640" height="360" fill="url(#bg)"/>
+    <rect width="640" height="360" fill="url(#dots)"/>
+    <rect x="282" y="138" width="76" height="60" rx="12" fill="none" stroke="#78716c" stroke-width="2.2" opacity="0.5"/>
+    <circle cx="305" cy="158" r="5.5" fill="#78716c" opacity="0.5"/>
+    <path d="M292,186 L312,168 L325,180 L336,170 L348,186" fill="none" stroke="#78716c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+  </svg>
+`);
+function resolveTemplateCoverUrl(tpl) {
+  if (typeof tpl.previewImageUrl === "string" && tpl.previewImageUrl.trim()) {
+    return tpl.previewImageUrl.trim();
+  }
+  return BUILTIN_TEMPLATE_COVERS[tpl.id] ?? makeFallbackCover(tpl.id || tpl.name || "template");
+}
+
+// plugins/draw/src/components/RecordsView.tsx
 import { Fragment as Fragment2, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
 function resolveImageSrc(item) {
   if (!item) return null;
   const candidate = item;
-  return candidate.thumbDataUrl || candidate.dataUrl || candidate.thumbUrl || candidate.imageUrl || candidate.url || null;
+  return candidate.dataUrl || candidate.thumbDataUrl || candidate.imageUrl || candidate.thumbUrl || candidate.url || null;
 }
-function formatUpdatedAt(iso) {
-  if (!iso) return "\u521A\u521A";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const diffMs = Date.now() - date.getTime();
-  if (diffMs < 6e4) return "\u521A\u521A";
-  if (diffMs < 36e5) return `${Math.max(1, Math.floor(diffMs / 6e4))} \u5206\u949F\u524D`;
-  if (diffMs < 864e5) return `${Math.floor(diffMs / 36e5)} \u5C0F\u65F6\u524D`;
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hour = String(date.getHours()).padStart(2, "0");
-  const min = String(date.getMinutes()).padStart(2, "0");
-  return `${month}-${day} ${hour}:${min}`;
-}
-function MosaicSlot({ src, label }) {
-  if (src) {
-    return /* @__PURE__ */ jsx3(
-      "div",
-      {
-        className: "dimo-draw-mosaic-cell",
-        style: {
-          position: "relative",
-          overflow: "hidden",
-          background: "var(--surface-frame, var(--muted, #f4f4f4))"
-        },
-        children: /* @__PURE__ */ jsx3(
-          "img",
-          {
-            src,
-            alt: label,
-            loading: "lazy",
-            style: {
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              display: "block"
-            }
-          }
-        )
-      }
-    );
-  }
-  return /* @__PURE__ */ jsx3(
-    "div",
-    {
-      className: "dimo-draw-mosaic-cell",
-      style: {
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "var(--surface-frame, var(--muted, #f4f4f4))",
-        color: "var(--text-faint, var(--muted-foreground, #a3a3a3))"
-      },
-      "aria-hidden": "true",
-      children: /* @__PURE__ */ jsxs3(
-        "svg",
-        {
-          width: "18",
-          height: "18",
-          viewBox: "0 0 24 24",
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: "1.5",
-          strokeLinecap: "round",
-          strokeLinejoin: "round",
-          style: { opacity: 0.45 },
-          children: [
-            /* @__PURE__ */ jsx3("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
-            /* @__PURE__ */ jsx3("circle", { cx: "9", cy: "9", r: "1.8" }),
-            /* @__PURE__ */ jsx3("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
-          ]
-        }
-      )
-    }
-  );
+function getRecordPromptCaption(rec) {
+  const firstUser = (rec.messages ?? []).find((m) => m.role === "user" && m.text?.trim());
+  if (firstUser?.text?.trim()) return firstUser.text.trim();
+  return rec.title || "\u672A\u547D\u540D\u753B\u5BA4";
 }
 function RecordsView({
   records,
@@ -1481,8 +1507,9 @@ function RecordsView({
       if (originFilter !== "all" && rec.origin !== originFilter) return false;
       if (!q) return true;
       const titleMatch = (rec.title || "").toLowerCase().includes(q);
+      const promptMatch = getRecordPromptCaption(rec).toLowerCase().includes(q);
       const modelMatch = (rec.params?.modelId || "").toLowerCase().includes(q);
-      return titleMatch || modelMatch;
+      return titleMatch || promptMatch || modelMatch;
     });
   }, [records, originFilter, query]);
   const startRename = (rec, e) => {
@@ -1512,555 +1539,201 @@ function RecordsView({
       setPendingActionId(null);
     }
   };
-  return /* @__PURE__ */ jsxs3(
-    "div",
-    {
-      className: "dimo-draw-page-scroll",
-      style: {
-        flex: 1,
-        overflowY: "auto",
-        padding: "20px 24px",
-        background: "var(--surface-page, var(--background))",
-        color: "var(--text-strong, var(--foreground))"
-      },
-      children: [
-        /* @__PURE__ */ jsxs3(
-          "div",
-          {
-            className: "dimo-draw-page-header",
-            style: {
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "12px",
-              flexWrap: "wrap",
-              marginBottom: "16px"
+  return /* @__PURE__ */ jsxs3("div", { className: "dimo-draw-page-scroll", children: [
+    /* @__PURE__ */ jsxs3("div", { className: "dimo-draw-page-header", children: [
+      /* @__PURE__ */ jsxs3("div", { children: [
+        /* @__PURE__ */ jsx3("div", { className: "dimo-draw-page-title", children: "\u7ED8\u753B\u8BB0\u5F55" }),
+        /* @__PURE__ */ jsx3("div", { className: "dimo-draw-page-sub", children: "\u5B8C\u6574\u4FDD\u5B58\u5BF9\u8BDD\u3001\u53C2\u6570\u4E0E\u65E0\u9650\u753B\u5E03\u72B6\u6001\uFF1BCLI \u5B50\u4EE3\u7406\u751F\u56FE\u81EA\u52A8\u5F52\u6863\u4E8E\u6B64" })
+      ] }),
+      /* @__PURE__ */ jsxs3("div", { className: "dimo-draw-toolbar-group", style: { flexWrap: "wrap" }, children: [
+        /* @__PURE__ */ jsx3("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u6765\u6E90\u7B5B\u9009", children: [
+          ["all", `\u5168\u90E8 (${counts.all})`],
+          ["studio", `\u753B\u5BA4 (${counts.studio})`],
+          ["cli", `CLI (${counts.cli})`]
+        ].map(([key, label]) => {
+          const active = originFilter === key;
+          return /* @__PURE__ */ jsx3(
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": active,
+              onClick: () => setOriginFilter(key),
+              className: `dimo-draw-seg-item dimo-draw-tnum ${active ? "active" : ""}`,
+              children: label
             },
-            children: [
-              /* @__PURE__ */ jsxs3("div", { children: [
-                /* @__PURE__ */ jsx3("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u753B\u8BB0\u5F55" }),
-                /* @__PURE__ */ jsx3(
-                  "div",
-                  {
-                    style: {
-                      fontSize: "12px",
-                      color: "var(--text-muted, var(--muted-foreground))",
-                      marginTop: "2px"
-                    },
-                    children: "\u5B8C\u6574\u4FDD\u5B58\u5DE6\u4FA7\u5BF9\u8BDD\u3001\u53C2\u6570\u3001\u753B\u5E03\u8282\u70B9\u6392\u5E03\u4E0E\u89C6\u53E3\u7F29\u653E\uFF1BCLI \u5B50\u4EE3\u7406\u751F\u56FE\u81EA\u52A8\u5F52\u6863\u4E8E\u6B64"
-                  }
-                )
-              ] }),
-              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
-                /* @__PURE__ */ jsx3(
-                  "div",
-                  {
-                    role: "tablist",
-                    "aria-label": "\u6765\u6E90\u7B5B\u9009",
-                    style: {
-                      display: "inline-flex",
-                      padding: "2px",
-                      borderRadius: "8px",
-                      background: "var(--surface-control, rgba(128,128,128,0.1))",
-                      gap: "2px"
-                    },
-                    children: [
-                      ["all", `\u5168\u90E8 (${counts.all})`],
-                      ["studio", `\u753B\u5BA4 (${counts.studio})`],
-                      ["cli", `CLI \u5B50\u4EE3\u7406 (${counts.cli})`]
-                    ].map(([key, label]) => {
-                      const active = originFilter === key;
-                      return /* @__PURE__ */ jsx3(
-                        "button",
-                        {
-                          type: "button",
-                          role: "tab",
-                          "aria-selected": active,
-                          onClick: () => setOriginFilter(key),
-                          style: {
-                            height: "26px",
-                            padding: "0 9px",
-                            border: "none",
-                            borderRadius: "6px",
-                            fontSize: "11px",
-                            fontWeight: 500,
-                            fontVariantNumeric: "tabular-nums",
-                            cursor: "pointer",
-                            background: active ? "var(--surface-raised, var(--card))" : "transparent",
-                            color: active ? "var(--text-strong, var(--foreground))" : "var(--text-muted, var(--muted-foreground))",
-                            boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none"
-                          },
-                          children: label
-                        },
-                        key
-                      );
-                    })
-                  }
-                ),
-                /* @__PURE__ */ jsx3(
-                  "input",
-                  {
-                    type: "search",
-                    value: query,
-                    onChange: (e) => setQuery(e.target.value),
-                    placeholder: "\u641C\u7D22\u8BB0\u5F55\u6807\u9898\u6216\u6A21\u578B\u2026",
-                    "aria-label": "\u641C\u7D22\u7ED8\u753B\u8BB0\u5F55",
-                    style: {
-                      height: "30px",
-                      width: "188px",
-                      padding: "0 10px",
-                      borderRadius: "10px",
-                      border: "1px solid var(--border-subtle, var(--border))",
-                      background: "var(--surface-raised, var(--card))",
-                      color: "var(--text-strong, var(--foreground))",
-                      fontSize: "12px",
-                      outline: "none"
-                    }
-                  }
-                ),
-                /* @__PURE__ */ jsx3(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dimo-draw-btn dimo-draw-btn-primary",
-                    onClick: onCreateRecord,
-                    style: {
-                      height: "30px",
-                      padding: "0 12px",
-                      borderRadius: "10px",
-                      border: "1px solid transparent",
-                      background: "var(--ink-primary, var(--primary, #1B1B1B))",
-                      color: "var(--ink-primary-fg, var(--primary-foreground, #ffffff))",
-                      fontSize: "12px",
-                      fontWeight: 500,
-                      cursor: "pointer"
-                    },
-                    children: "+ \u65B0\u5EFA\u7ED8\u753B\u8BB0\u5F55"
-                  }
-                )
-              ] })
-            ]
+            key
+          );
+        }) }),
+        /* @__PURE__ */ jsx3(
+          "input",
+          {
+            type: "search",
+            value: query,
+            onChange: (e) => setQuery(e.target.value),
+            placeholder: "\u641C\u7D22\u63D0\u793A\u8BCD\u6216\u8BB0\u5F55\u2026",
+            "aria-label": "\u641C\u7D22\u7ED8\u753B\u8BB0\u5F55",
+            className: "dimo-draw-input",
+            style: { width: 184 }
           }
         ),
-        filteredRecords.length === 0 ? /* @__PURE__ */ jsxs3(
-          "div",
+        /* @__PURE__ */ jsxs3(
+          "button",
           {
-            style: {
-              padding: "44px 20px",
-              borderRadius: "12px",
-              border: "1px solid var(--border-subtle, var(--border))",
-              background: "var(--surface-card, var(--card))",
-              textAlign: "center",
-              color: "var(--text-muted, var(--muted-foreground))",
-              fontSize: "13px"
-            },
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+            onClick: onCreateRecord,
             children: [
-              /* @__PURE__ */ jsx3("div", { children: query.trim() ? "\u6CA1\u6709\u5339\u914D\u7684\u7ED8\u753B\u8BB0\u5F55" : "\u6682\u65E0\u7ED8\u753B\u8BB0\u5F55" }),
-              /* @__PURE__ */ jsx3(
-                "button",
-                {
-                  type: "button",
-                  onClick: onCreateRecord,
-                  style: {
-                    marginTop: "12px",
-                    height: "30px",
-                    padding: "0 12px",
-                    borderRadius: "10px",
-                    border: "1px solid var(--border-subtle, var(--border))",
-                    background: "var(--surface-raised, var(--card))",
-                    color: "var(--text-strong, var(--foreground))",
-                    fontSize: "12px",
-                    fontWeight: 500,
-                    cursor: "pointer"
-                  },
-                  children: "+ \u521B\u5EFA\u9996\u6761\u753B\u5BA4\u8BB0\u5F55"
-                }
-              )
+              /* @__PURE__ */ jsx3(PlusIcon, { size: 12 }),
+              "\u65B0\u5EFA\u7ED8\u753B\u8BB0\u5F55"
             ]
           }
-        ) : /* @__PURE__ */ jsx3(
-          "div",
-          {
-            className: "dimo-draw-grid-3",
-            style: {
-              display: "grid",
-              gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-              gap: "14px"
-            },
-            children: filteredRecords.map((rec) => {
-              const isActive = rec.id === activeRecordId;
-              const isEditing = editingId === rec.id;
-              const isConfirmingDelete = confirmDeleteId === rec.id;
-              const isBusy = pendingActionId === rec.id;
-              const nodes = Array.isArray(rec.nodes) ? rec.nodes : [];
-              const messages = Array.isArray(rec.messages) ? rec.messages : [];
-              const zoomPct = Math.round((rec.viewport?.zoom ?? 1) * 100);
-              const previewItems = nodes.slice(-3).reverse().map((node) => imageMap[node.imageId]);
-              const slot0 = resolveImageSrc(previewItems[0]);
-              const slot1 = resolveImageSrc(previewItems[1]);
-              const slot2 = resolveImageSrc(previewItems[2]);
-              return /* @__PURE__ */ jsxs3(
-                "div",
-                {
-                  role: "button",
-                  tabIndex: 0,
-                  onClick: () => {
-                    if (!isEditing && !isConfirmingDelete) {
-                      onOpenRecord(rec.id);
-                    }
-                  },
-                  onKeyDown: (e) => {
-                    if ((e.key === "Enter" || e.key === " ") && !isEditing && !isConfirmingDelete) {
-                      e.preventDefault();
-                      onOpenRecord(rec.id);
-                    }
-                  },
-                  className: "dimo-draw-surface-card",
-                  style: {
-                    background: "var(--surface-card, var(--card))",
-                    border: isActive ? "1.5px solid var(--ink-primary, var(--primary, #1B1B1B))" : "1px solid var(--border-subtle, var(--border))",
-                    borderRadius: "12px",
-                    overflow: "hidden",
-                    display: "flex",
-                    flexDirection: "column",
-                    cursor: "pointer",
-                    opacity: isBusy ? 0.65 : 1,
-                    transition: "border-color 140ms ease-out"
-                  },
-                  children: [
-                    /* @__PURE__ */ jsxs3(
-                      "div",
-                      {
-                        style: {
-                          height: "126px",
-                          display: "grid",
-                          gridTemplateColumns: "1.45fr 1fr",
-                          gap: "2px",
-                          background: "var(--border-subtle, rgba(128,128,128,0.12))"
-                        },
-                        children: [
-                          /* @__PURE__ */ jsx3(MosaicSlot, { src: slot0, label: `${rec.title} \u9884\u89C8 1` }),
-                          /* @__PURE__ */ jsxs3(
-                            "div",
-                            {
-                              style: {
-                                display: "grid",
-                                gridTemplateRows: "1fr 1fr",
-                                gap: "2px"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsx3(MosaicSlot, { src: slot1, label: `${rec.title} \u9884\u89C8 2` }),
-                                /* @__PURE__ */ jsx3(MosaicSlot, { src: slot2, label: `${rec.title} \u9884\u89C8 3` })
-                              ]
-                            }
-                          )
-                        ]
-                      }
-                    ),
-                    /* @__PURE__ */ jsxs3(
-                      "div",
-                      {
-                        style: {
-                          padding: "12px",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "8px",
-                          flex: 1
-                        },
-                        children: [
-                          /* @__PURE__ */ jsxs3(
-                            "div",
-                            {
-                              style: {
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: "8px"
-                              },
-                              children: [
-                                isEditing ? /* @__PURE__ */ jsx3(
-                                  "input",
-                                  {
-                                    type: "text",
-                                    value: editingTitle,
-                                    autoFocus: true,
-                                    onClick: (e) => e.stopPropagation(),
-                                    onChange: (e) => setEditingTitle(e.target.value),
-                                    onBlur: () => void commitRename(rec.id),
-                                    onKeyDown: (e) => {
-                                      e.stopPropagation();
-                                      if (e.key === "Enter") {
-                                        void commitRename(rec.id);
-                                      } else if (e.key === "Escape") {
-                                        setEditingId(null);
-                                      }
-                                    },
-                                    style: {
-                                      flex: 1,
-                                      minWidth: 0,
-                                      height: "26px",
-                                      padding: "0 7px",
-                                      borderRadius: "6px",
-                                      border: "1px solid var(--ink-primary, var(--primary))",
-                                      background: "var(--surface-raised, var(--card))",
-                                      color: "var(--text-strong, var(--foreground))",
-                                      fontSize: "12px",
-                                      fontWeight: 600,
-                                      outline: "none"
-                                    }
-                                  }
-                                ) : /* @__PURE__ */ jsx3(
-                                  "div",
-                                  {
-                                    style: {
-                                      fontSize: "13px",
-                                      fontWeight: 600,
-                                      whiteSpace: "nowrap",
-                                      overflow: "hidden",
-                                      textOverflow: "ellipsis",
-                                      minWidth: 0
-                                    },
-                                    title: rec.title,
-                                    children: rec.title || "\u672A\u547D\u540D\u753B\u5BA4"
-                                  }
-                                ),
-                                /* @__PURE__ */ jsx3(
-                                  "span",
-                                  {
-                                    style: {
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      height: "20px",
-                                      padding: "0 7px",
-                                      borderRadius: "9999px",
-                                      fontSize: "10px",
-                                      fontWeight: 500,
-                                      flexShrink: 0,
-                                      background: rec.origin === "cli" ? "var(--status-info-bg, rgba(59,130,246,0.12))" : "var(--surface-control, rgba(128,128,128,0.1))",
-                                      color: rec.origin === "cli" ? "var(--status-info-text, #2563eb)" : "var(--text-muted, var(--muted-foreground))"
-                                    },
-                                    children: rec.origin === "cli" ? "CLI \u5B50\u4EE3\u7406" : "\u753B\u5BA4"
-                                  }
-                                )
-                              ]
-                            }
-                          ),
-                          /* @__PURE__ */ jsxs3(
-                            "div",
-                            {
-                              style: {
-                                fontSize: "11px",
-                                color: "var(--text-muted, var(--muted-foreground))",
-                                fontVariantNumeric: "tabular-nums"
-                              },
-                              children: [
-                                "\u5BF9\u8BDD ",
-                                messages.length,
-                                " \u6761 \xB7 \u753B\u5E03 ",
-                                nodes.length,
-                                " \u5F20 \xB7 \u89C6\u53E3 ",
-                                zoomPct,
-                                "%"
-                              ]
-                            }
-                          ),
-                          /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
-                            rec.params?.modelId ? /* @__PURE__ */ jsx3(
-                              "span",
-                              {
-                                style: {
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  height: "20px",
-                                  padding: "0 7px",
-                                  borderRadius: "6px",
-                                  fontSize: "10px",
-                                  fontWeight: 500,
-                                  background: "var(--surface-control, rgba(128,128,128,0.08))",
-                                  color: "var(--text-muted, var(--muted-foreground))",
-                                  maxWidth: "170px",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap"
-                                },
-                                title: rec.params.modelId,
-                                children: rec.params.modelId
-                              }
-                            ) : null,
-                            /* @__PURE__ */ jsxs3(
-                              "span",
-                              {
-                                style: {
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  height: "20px",
-                                  padding: "0 7px",
-                                  borderRadius: "6px",
-                                  fontSize: "10px",
-                                  fontWeight: 500,
-                                  fontVariantNumeric: "tabular-nums",
-                                  background: "var(--surface-control, rgba(128,128,128,0.08))",
-                                  color: "var(--text-muted, var(--muted-foreground))"
-                                },
-                                children: [
-                                  rec.params?.ratio || "16:9",
-                                  " \xB7 ",
-                                  rec.params?.resolution || "2K"
-                                ]
-                              }
-                            ),
-                            isActive ? /* @__PURE__ */ jsx3(
-                              "span",
-                              {
-                                style: {
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  height: "20px",
-                                  padding: "0 7px",
-                                  borderRadius: "6px",
-                                  fontSize: "10px",
-                                  fontWeight: 500,
-                                  background: "var(--status-success-bg, rgba(134,179,0,0.14))",
-                                  color: "var(--status-success-text, #445c00)"
-                                },
-                                children: "\u5F53\u524D\u753B\u5BA4"
-                              }
-                            ) : null
-                          ] }),
-                          /* @__PURE__ */ jsxs3(
-                            "div",
-                            {
-                              style: {
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: "8px",
-                                marginTop: "auto",
-                                paddingTop: "4px"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsxs3(
-                                  "span",
-                                  {
-                                    style: {
-                                      fontSize: "11px",
-                                      color: "var(--text-subtle, var(--muted-foreground))",
-                                      fontVariantNumeric: "tabular-nums"
-                                    },
-                                    children: [
-                                      "\u66F4\u65B0\u4E8E ",
-                                      formatUpdatedAt(rec.updatedAt)
-                                    ]
-                                  }
-                                ),
-                                /* @__PURE__ */ jsx3(
-                                  "div",
-                                  {
-                                    style: { display: "flex", alignItems: "center", gap: "4px" },
-                                    onClick: (e) => e.stopPropagation(),
-                                    children: isConfirmingDelete ? /* @__PURE__ */ jsxs3(Fragment2, { children: [
-                                      /* @__PURE__ */ jsx3(
-                                        "button",
-                                        {
-                                          type: "button",
-                                          onClick: (e) => void commitDelete(rec.id, e),
-                                          style: {
-                                            height: "24px",
-                                            padding: "0 8px",
-                                            borderRadius: "6px",
-                                            border: "none",
-                                            background: "rgba(245, 24, 24, 0.14)",
-                                            color: "var(--status-danger, #dc2626)",
-                                            fontSize: "11px",
-                                            fontWeight: 500,
-                                            cursor: "pointer"
-                                          },
-                                          children: "\u786E\u8BA4\u5220\u9664"
-                                        }
-                                      ),
-                                      /* @__PURE__ */ jsx3(
-                                        "button",
-                                        {
-                                          type: "button",
-                                          onClick: (e) => {
-                                            e.stopPropagation();
-                                            setConfirmDeleteId(null);
-                                          },
-                                          style: {
-                                            height: "24px",
-                                            padding: "0 7px",
-                                            borderRadius: "6px",
-                                            border: "none",
-                                            background: "transparent",
-                                            color: "var(--text-muted, var(--muted-foreground))",
-                                            fontSize: "11px",
-                                            cursor: "pointer"
-                                          },
-                                          children: "\u53D6\u6D88"
-                                        }
-                                      )
-                                    ] }) : /* @__PURE__ */ jsxs3(Fragment2, { children: [
-                                      /* @__PURE__ */ jsx3(
-                                        "button",
-                                        {
-                                          type: "button",
-                                          onClick: (e) => startRename(rec, e),
-                                          title: "\u91CD\u547D\u540D\u8BB0\u5F55",
-                                          style: {
-                                            height: "24px",
-                                            padding: "0 7px",
-                                            borderRadius: "6px",
-                                            border: "none",
-                                            background: "transparent",
-                                            color: "var(--text-muted, var(--muted-foreground))",
-                                            fontSize: "11px",
-                                            cursor: "pointer"
-                                          },
-                                          children: "\u91CD\u547D\u540D"
-                                        }
-                                      ),
-                                      /* @__PURE__ */ jsx3(
-                                        "button",
-                                        {
-                                          type: "button",
-                                          onClick: (e) => {
-                                            e.stopPropagation();
-                                            setEditingId(null);
-                                            setConfirmDeleteId(rec.id);
-                                          },
-                                          title: "\u5220\u9664\u8BB0\u5F55",
-                                          style: {
-                                            height: "24px",
-                                            padding: "0 7px",
-                                            borderRadius: "6px",
-                                            border: "none",
-                                            background: "transparent",
-                                            color: "var(--text-muted, var(--muted-foreground))",
-                                            fontSize: "11px",
-                                            cursor: "pointer"
-                                          },
-                                          children: "\u5220\u9664"
-                                        }
-                                      )
-                                    ] })
-                                  }
-                                )
-                              ]
-                            }
-                          )
-                        ]
-                      }
-                    )
-                  ]
-                },
-                rec.id
-              );
-            })
-          }
         )
-      ]
-    }
-  );
+      ] })
+    ] }),
+    filteredRecords.length === 0 ? /* @__PURE__ */ jsxs3("div", { className: "dimo-draw-gallery-empty", children: [
+      /* @__PURE__ */ jsx3("div", { children: query.trim() ? "\u6CA1\u6709\u5339\u914D\u7684\u7ED8\u753B\u8BB0\u5F55" : "\u6682\u65E0\u7ED8\u753B\u8BB0\u5F55" }),
+      /* @__PURE__ */ jsxs3(
+        "button",
+        {
+          type: "button",
+          onClick: onCreateRecord,
+          className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+          style: { marginTop: 12 },
+          children: [
+            /* @__PURE__ */ jsx3(PlusIcon, { size: 12 }),
+            "\u521B\u5EFA\u9996\u6761\u753B\u5BA4\u8BB0\u5F55"
+          ]
+        }
+      )
+    ] }) : /* @__PURE__ */ jsx3("div", { className: "dimo-draw-masonry-grid cols-3", children: filteredRecords.map((rec) => {
+      const isActive = rec.id === activeRecordId;
+      const isEditing = editingId === rec.id;
+      const isConfirmingDelete = confirmDeleteId === rec.id;
+      const isBusy = pendingActionId === rec.id;
+      const nodes = Array.isArray(rec.nodes) ? rec.nodes : [];
+      let coverSrc = null;
+      for (const node of nodes) {
+        const resolved = resolveImageSrc(imageMap[node.imageId]);
+        if (resolved) {
+          coverSrc = resolved;
+          break;
+        }
+      }
+      const promptCaption = getRecordPromptCaption(rec);
+      return /* @__PURE__ */ jsxs3(
+        "div",
+        {
+          role: "button",
+          tabIndex: 0,
+          onClick: () => {
+            if (!isEditing && !isConfirmingDelete) {
+              onOpenRecord(rec.id);
+            }
+          },
+          onKeyDown: (e) => {
+            if ((e.key === "Enter" || e.key === " ") && !isEditing && !isConfirmingDelete) {
+              e.preventDefault();
+              onOpenRecord(rec.id);
+            }
+          },
+          className: `dimo-draw-record-tile ${isActive ? "is-active" : ""}`,
+          style: { opacity: isBusy ? 0.65 : 1 },
+          children: [
+            /* @__PURE__ */ jsx3(
+              "img",
+              {
+                src: coverSrc || EMPTY_RECORD_PLACEHOLDER_16_9,
+                alt: rec.title || "\u7ED8\u753B\u8BB0\u5F55",
+                loading: "lazy",
+                draggable: false,
+                className: "dimo-draw-record-img"
+              }
+            ),
+            rec.origin === "cli" || isActive ? /* @__PURE__ */ jsxs3("div", { className: "dimo-draw-record-top-badges", children: [
+              isActive ? /* @__PURE__ */ jsx3("span", { className: "dimo-draw-record-pill is-active", children: "\u5F53\u524D" }) : null,
+              rec.origin === "cli" ? /* @__PURE__ */ jsx3("span", { className: "dimo-draw-record-pill", children: "CLI" }) : null
+            ] }) : null,
+            /* @__PURE__ */ jsx3(
+              "div",
+              {
+                className: "dimo-draw-media-tile-icons",
+                onClick: (e) => e.stopPropagation(),
+                children: isConfirmingDelete ? /* @__PURE__ */ jsxs3(Fragment2, { children: [
+                  /* @__PURE__ */ jsx3(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-record-confirm-btn is-danger",
+                      onClick: (e) => void commitDelete(rec.id, e),
+                      children: "\u5220\u9664"
+                    }
+                  ),
+                  /* @__PURE__ */ jsx3(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-record-confirm-btn",
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteId(null);
+                      },
+                      children: "\u53D6\u6D88"
+                    }
+                  )
+                ] }) : /* @__PURE__ */ jsxs3(Fragment2, { children: [
+                  /* @__PURE__ */ jsx3(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-media-icon-btn",
+                      title: "\u91CD\u547D\u540D\u8BB0\u5F55",
+                      "aria-label": "\u91CD\u547D\u540D\u8BB0\u5F55",
+                      onClick: (e) => startRename(rec, e),
+                      children: /* @__PURE__ */ jsx3(AnnotateIcon, { size: 11 })
+                    }
+                  ),
+                  /* @__PURE__ */ jsx3(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-media-icon-btn",
+                      title: "\u5220\u9664\u8BB0\u5F55",
+                      "aria-label": "\u5220\u9664\u8BB0\u5F55",
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        setEditingId(null);
+                        setConfirmDeleteId(rec.id);
+                      },
+                      children: /* @__PURE__ */ jsx3(TrashIcon, { size: 11 })
+                    }
+                  )
+                ] })
+              }
+            ),
+            /* @__PURE__ */ jsx3("div", { className: "dimo-draw-record-gradient", children: isEditing ? /* @__PURE__ */ jsx3(
+              "input",
+              {
+                type: "text",
+                value: editingTitle,
+                autoFocus: true,
+                className: "dimo-draw-record-inline-input",
+                onClick: (e) => e.stopPropagation(),
+                onChange: (e) => setEditingTitle(e.target.value),
+                onBlur: () => void commitRename(rec.id),
+                onKeyDown: (e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") void commitRename(rec.id);
+                  else if (e.key === "Escape") setEditingId(null);
+                }
+              }
+            ) : /* @__PURE__ */ jsx3("div", { className: "dimo-draw-record-prompt", title: promptCaption, children: promptCaption }) })
+          ]
+        },
+        rec.id
+      );
+    }) })
+  ] });
 }
 
 // plugins/draw/src/components/SettingsPage.tsx
@@ -3896,8 +3569,349 @@ function SettingsPage({ invoke, embedded = false, onSaved }) {
 }
 
 // plugins/draw/src/components/SkillsView.tsx
-import { useMemo as useMemo4, useState as useState6 } from "react";
-import { Fragment as Fragment4, jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
+import { useMemo as useMemo4, useState as useState7 } from "react";
+
+// plugins/draw/src/components/SkillPackagePage.tsx
+import { useCallback as useCallback2, useEffect as useEffect4, useState as useState6 } from "react";
+import { jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+function SkillPackagePage({
+  skill,
+  invoke,
+  onBack,
+  onInsertSkillToSession,
+  onSkillUpdated,
+  onNotify
+}) {
+  const [currentSkill, setCurrentSkill] = useState6(skill);
+  const [rootPath, setRootPath] = useState6(`plugin-private://dimo.draw/skills/${skill.id}/`);
+  const [files, setFiles] = useState6([]);
+  const [selectedPath, setSelectedPath] = useState6("SKILL.md");
+  const [fileContent, setFileContent] = useState6("");
+  const [savedContent, setSavedContent] = useState6("");
+  const [fileIsBinary, setFileIsBinary] = useState6(false);
+  const [fileDataUrl, setFileDataUrl] = useState6(null);
+  const [loadingList, setLoadingList] = useState6(true);
+  const [loadingFile, setLoadingFile] = useState6(false);
+  const [saving, setSaving] = useState6(false);
+  const [creatingFile, setCreatingFile] = useState6(false);
+  const [newFilePath, setNewFilePath] = useState6("");
+  const [confirmDeletePath, setConfirmDeletePath] = useState6(null);
+  const isDirty = !fileIsBinary && fileContent !== savedContent;
+  const openFile = useCallback2(
+    async (relPath) => {
+      setLoadingFile(true);
+      setSelectedPath(relPath);
+      setConfirmDeletePath(null);
+      try {
+        const res = await invoke("draw.skills.package.readFile", { id: skill.id, path: relPath });
+        const binary = Boolean(res?.isBinary);
+        setFileIsBinary(binary);
+        setFileDataUrl(res?.dataUrl ?? null);
+        const text = binary ? "" : String(res?.content ?? "");
+        setFileContent(text);
+        setSavedContent(text);
+      } catch (err) {
+        onNotify?.(
+          `\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      } finally {
+        setLoadingFile(false);
+      }
+    },
+    [invoke, onNotify, skill.id]
+  );
+  const loadPackage = useCallback2(async () => {
+    setLoadingList(true);
+    try {
+      const res = await invoke("draw.skills.package.list", { id: skill.id });
+      if (res?.skill) setCurrentSkill(res.skill);
+      if (res?.rootPath) setRootPath(res.rootPath);
+      const list = Array.isArray(res?.files) ? res.files : [];
+      setFiles(list);
+      const initial = list.find((f) => f.path === "SKILL.md")?.path ?? list[0]?.path;
+      if (initial) {
+        await openFile(initial);
+      }
+    } catch (err) {
+      onNotify?.(
+        `\u52A0\u8F7D\u6280\u80FD\u5185\u5BB9\u5305\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    } finally {
+      setLoadingList(false);
+    }
+  }, [invoke, onNotify, openFile, skill.id]);
+  useEffect4(() => {
+    void loadPackage();
+  }, [loadPackage]);
+  const handleSaveFile = useCallback2(async () => {
+    if (!selectedPath || fileIsBinary || saving) return;
+    setSaving(true);
+    try {
+      const res = await invoke("draw.skills.package.writeFile", {
+        id: skill.id,
+        path: selectedPath,
+        content: fileContent
+      });
+      setSavedContent(fileContent);
+      if (Array.isArray(res?.files)) setFiles(res.files);
+      if (res?.skill) {
+        setCurrentSkill(res.skill);
+        onSkillUpdated(res.skill);
+      }
+      onNotify?.(`\u5DF2\u4FDD\u5B58 ${selectedPath}`);
+    } catch (err) {
+      onNotify?.(
+        `\u4FDD\u5B58\u6587\u4EF6\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    } finally {
+      setSaving(false);
+    }
+  }, [fileContent, fileIsBinary, invoke, onNotify, onSkillUpdated, saving, selectedPath, skill.id]);
+  useEffect4(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleSaveFile();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleSaveFile]);
+  const handleCreateFile = async () => {
+    const clean = newFilePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!clean) return;
+    setSaving(true);
+    try {
+      const starter = clean.endsWith(".json") ? "{\n  \n}\n" : `# ${clean.split("/").pop()?.replace(/\.[^.]+$/, "") || "\u65B0\u89C4\u5219"}
+
+`;
+      const res = await invoke("draw.skills.package.writeFile", {
+        id: skill.id,
+        path: clean,
+        content: starter
+      });
+      if (Array.isArray(res?.files)) setFiles(res.files);
+      setCreatingFile(false);
+      setNewFilePath("");
+      await openFile(clean);
+      onNotify?.(`\u5DF2\u521B\u5EFA\u6587\u4EF6 ${clean}`);
+    } catch (err) {
+      onNotify?.(
+        `\u521B\u5EFA\u6587\u4EF6\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+  const handleDeleteFile = async (relPath) => {
+    if (relPath === "SKILL.md") return;
+    try {
+      const res = await invoke(
+        "draw.skills.package.deleteFile",
+        { id: skill.id, path: relPath }
+      );
+      const nextFiles = Array.isArray(res?.files) ? res.files : files.filter((f) => f.path !== relPath);
+      setFiles(nextFiles);
+      setConfirmDeletePath(null);
+      if (selectedPath === relPath) {
+        const fallback = nextFiles.find((f) => f.path === "SKILL.md")?.path ?? nextFiles[0]?.path;
+        if (fallback) await openFile(fallback);
+      }
+      onNotify?.(`\u5DF2\u5220\u9664 ${relPath}`);
+    } catch (err) {
+      onNotify?.(
+        `\u5220\u9664\u6587\u4EF6\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    }
+  };
+  return /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-page", children: [
+    /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-header", children: [
+      /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-head-left", children: [
+        /* @__PURE__ */ jsx6(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+            onClick: onBack,
+            children: "\u2190 \u8FD4\u56DE\u6280\u80FD\u5E93"
+          }
+        ),
+        /* @__PURE__ */ jsxs6("span", { className: "dimo-draw-skill-token", children: [
+          /* @__PURE__ */ jsx6(SparklesIcon, { size: 11 }),
+          /* @__PURE__ */ jsxs6("span", { children: [
+            "$",
+            currentSkill.name
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx6("span", { className: "dimo-draw-badge", children: currentSkill.category }),
+        /* @__PURE__ */ jsx6("span", { className: "dimo-draw-mono dimo-draw-skill-pkg-root", title: rootPath, children: rootPath })
+      ] }),
+      /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", children: [
+        /* @__PURE__ */ jsx6(
+          "button",
+          {
+            type: "button",
+            className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+            onClick: () => onInsertSkillToSession(currentSkill),
+            children: "+ \u63D2\u5165\u5230\u5F53\u524D\u4F1A\u8BDD"
+          }
+        ),
+        /* @__PURE__ */ jsx6(
+          "button",
+          {
+            type: "button",
+            disabled: saving || fileIsBinary || !isDirty,
+            className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+            onClick: () => void handleSaveFile(),
+            children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : isDirty ? "\u4FDD\u5B58\u4FEE\u6539" : "\u5DF2\u4FDD\u5B58"
+          }
+        )
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-body", children: [
+      /* @__PURE__ */ jsxs6("aside", { className: "dimo-draw-skill-pkg-tree", "aria-label": "\u6280\u80FD\u5185\u5BB9\u5305\u6587\u4EF6\u5217\u8868", children: [
+        /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-tree-head", children: [
+          /* @__PURE__ */ jsxs6("span", { className: "dimo-draw-tnum", children: [
+            "\u5185\u5BB9\u5305\u6587\u4EF6 (",
+            files.length,
+            ")"
+          ] }),
+          /* @__PURE__ */ jsxs6(
+            "button",
+            {
+              type: "button",
+              className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+              onClick: () => setCreatingFile((v) => !v),
+              title: "\u65B0\u5EFA\u6587\u4EF6",
+              children: [
+                /* @__PURE__ */ jsx6(PlusIcon, { size: 12 }),
+                "\u65B0\u5EFA"
+              ]
+            }
+          )
+        ] }),
+        creatingFile ? /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-newfile", children: [
+          /* @__PURE__ */ jsx6(
+            "input",
+            {
+              type: "text",
+              autoFocus: true,
+              className: "dimo-draw-input dimo-draw-mono",
+              placeholder: "references/palette.md",
+              value: newFilePath,
+              onChange: (e) => setNewFilePath(e.target.value),
+              onKeyDown: (e) => {
+                if (e.key === "Enter") void handleCreateFile();
+                if (e.key === "Escape") {
+                  setCreatingFile(false);
+                  setNewFilePath("");
+                }
+              }
+            }
+          ),
+          /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "flex-end", gap: 4 }, children: [
+            /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                onClick: () => {
+                  setCreatingFile(false);
+                  setNewFilePath("");
+                },
+                children: /* @__PURE__ */ jsx6(XIcon, { size: 11 })
+              }
+            ),
+            /* @__PURE__ */ jsx6(
+              "button",
+              {
+                type: "button",
+                disabled: !newFilePath.trim() || saving,
+                className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-xs",
+                onClick: () => void handleCreateFile(),
+                children: "\u521B\u5EFA"
+              }
+            )
+          ] })
+        ] }) : null,
+        loadingList ? /* @__PURE__ */ jsx6("div", { className: "dimo-draw-skill-pkg-empty", children: "\u6B63\u5728\u8BFB\u53D6\u6280\u80FD\u5305\u2026" }) : /* @__PURE__ */ jsx6("div", { className: "dimo-draw-skill-pkg-file-list", children: files.map((entry) => {
+          const active = entry.path === selectedPath;
+          const isPrimary = entry.path === "SKILL.md";
+          const confirming = confirmDeletePath === entry.path;
+          return /* @__PURE__ */ jsxs6(
+            "div",
+            {
+              className: `dimo-draw-skill-pkg-file-row ${active ? "active" : ""}`,
+              onClick: () => {
+                if (entry.path !== selectedPath) void openFile(entry.path);
+              },
+              children: [
+                /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-file-meta", children: [
+                  /* @__PURE__ */ jsx6("span", { className: "dimo-draw-mono dimo-draw-skill-pkg-file-path", title: entry.path, children: entry.path }),
+                  /* @__PURE__ */ jsx6("span", { className: "dimo-draw-skill-pkg-file-size dimo-draw-tnum", children: formatFileSize(entry.size) })
+                ] }),
+                !isPrimary ? /* @__PURE__ */ jsx6(
+                  "div",
+                  {
+                    className: "dimo-draw-skill-pkg-file-actions",
+                    onClick: (e) => e.stopPropagation(),
+                    children: confirming ? /* @__PURE__ */ jsx6(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-btn dimo-draw-btn-danger dimo-draw-btn-xs",
+                        onClick: () => void handleDeleteFile(entry.path),
+                        children: "\u786E\u8BA4"
+                      }
+                    ) : /* @__PURE__ */ jsx6(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                        "aria-label": `\u5220\u9664 ${entry.path}`,
+                        onClick: () => setConfirmDeletePath(entry.path),
+                        children: /* @__PURE__ */ jsx6(TrashIcon, { size: 11 })
+                      }
+                    )
+                  }
+                ) : null
+              ]
+            },
+            entry.path
+          );
+        }) })
+      ] }),
+      /* @__PURE__ */ jsxs6("section", { className: "dimo-draw-skill-pkg-editor-pane", children: [
+        /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-skill-pkg-editor-bar", children: [
+          /* @__PURE__ */ jsx6("span", { className: "dimo-draw-mono", style: { fontSize: 12, fontWeight: 500 }, children: selectedPath }),
+          isDirty ? /* @__PURE__ */ jsx6("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: "\u672A\u4FDD\u5B58 \xB7 Ctrl+S" }) : null
+        ] }),
+        loadingFile ? /* @__PURE__ */ jsx6("div", { className: "dimo-draw-skill-pkg-empty", children: "\u6B63\u5728\u52A0\u8F7D\u6587\u4EF6\u5185\u5BB9\u2026" }) : fileIsBinary ? /* @__PURE__ */ jsx6("div", { className: "dimo-draw-skill-pkg-binary", children: fileDataUrl ? /* @__PURE__ */ jsx6("img", { src: fileDataUrl, alt: selectedPath }) : /* @__PURE__ */ jsx6("span", { children: "\u4E8C\u8FDB\u5236\u6587\u4EF6\u6682\u4E0D\u652F\u6301\u6587\u672C\u7F16\u8F91" }) }) : /* @__PURE__ */ jsx6(
+          "textarea",
+          {
+            className: "dimo-draw-skill-pkg-textarea dimo-draw-mono",
+            value: fileContent,
+            spellCheck: false,
+            "aria-label": `\u7F16\u8F91 ${selectedPath}`,
+            onChange: (e) => setFileContent(e.target.value)
+          }
+        )
+      ] })
+    ] })
+  ] });
+}
+
+// plugins/draw/src/components/SkillsView.tsx
+import { Fragment as Fragment4, jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
 var SKILL_CATEGORIES = [
   "\u6784\u56FE\u89C4\u5219",
   "\u8272\u8C03\u89C4\u8303",
@@ -3919,18 +3933,22 @@ function normalizeCategoryBucket(rawCategory) {
 function SkillsView({
   skills,
   activeDraftSkillIds = [],
+  invoke,
   onSaveSkill,
+  onSkillUpdated,
   onDeleteSkill,
-  onInsertSkillToSession
+  onInsertSkillToSession,
+  onNotify
 }) {
-  const [categoryFilter, setCategoryFilter] = useState6("\u5168\u90E8");
-  const [editorMode, setEditorMode] = useState6("closed");
-  const [editingId, setEditingId] = useState6(void 0);
-  const [nameInput, setNameInput] = useState6("");
-  const [categoryInput, setCategoryInput] = useState6("\u6784\u56FE\u89C4\u5219");
-  const [ruleInput, setRuleInput] = useState6("");
-  const [saving, setSaving] = useState6(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState6(null);
+  const [inspectSkillId, setInspectSkillId] = useState7(null);
+  const [categoryFilter, setCategoryFilter] = useState7("\u5168\u90E8");
+  const [editorMode, setEditorMode] = useState7("closed");
+  const [editingId, setEditingId] = useState7(void 0);
+  const [nameInput, setNameInput] = useState7("");
+  const [categoryInput, setCategoryInput] = useState7("\u6784\u56FE\u89C4\u5219");
+  const [ruleInput, setRuleInput] = useState7("");
+  const [saving, setSaving] = useState7(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState7(null);
   const visibleSkills = useMemo4(() => {
     if (categoryFilter === "\u5168\u90E8") return skills;
     return skills.filter(
@@ -3970,7 +3988,24 @@ function SkillsView({
       setSaving(false);
     }
   };
-  return /* @__PURE__ */ jsxs6(
+  const inspectSkill = useMemo4(
+    () => inspectSkillId ? skills.find((s) => s.id === inspectSkillId) ?? null : null,
+    [inspectSkillId, skills]
+  );
+  if (inspectSkill) {
+    return /* @__PURE__ */ jsx7(
+      SkillPackagePage,
+      {
+        skill: inspectSkill,
+        invoke,
+        onBack: () => setInspectSkillId(null),
+        onInsertSkillToSession,
+        onSkillUpdated: (updated) => onSkillUpdated?.(updated),
+        onNotify
+      }
+    );
+  }
+  return /* @__PURE__ */ jsxs7(
     "div",
     {
       className: "dimo-draw-page-scroll",
@@ -3982,7 +4017,7 @@ function SkillsView({
         color: "var(--text-strong, var(--foreground))"
       },
       children: [
-        /* @__PURE__ */ jsxs6(
+        /* @__PURE__ */ jsxs7(
           "div",
           {
             style: {
@@ -3994,9 +4029,9 @@ function SkillsView({
               marginBottom: "14px"
             },
             children: [
-              /* @__PURE__ */ jsxs6("div", { children: [
-                /* @__PURE__ */ jsx6("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u56FE\u6280\u80FD\u5E93" }),
-                /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsxs7("div", { children: [
+                /* @__PURE__ */ jsx7("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u56FE\u6280\u80FD\u5E93" }),
+                /* @__PURE__ */ jsx7(
                   "div",
                   {
                     style: {
@@ -4008,7 +4043,7 @@ function SkillsView({
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsx7(
                 "button",
                 {
                   type: "button",
@@ -4030,7 +4065,7 @@ function SkillsView({
             ]
           }
         ),
-        /* @__PURE__ */ jsxs6(
+        /* @__PURE__ */ jsxs7(
           "div",
           {
             style: {
@@ -4047,9 +4082,9 @@ function SkillsView({
               marginBottom: "14px"
             },
             children: [
-              /* @__PURE__ */ jsxs6("span", { children: [
+              /* @__PURE__ */ jsxs7("span", { children: [
                 "\u9694\u79BB\u4F5C\u7528\u57DF\uFF1A",
-                /* @__PURE__ */ jsx6(
+                /* @__PURE__ */ jsx7(
                   "code",
                   {
                     style: {
@@ -4061,9 +4096,9 @@ function SkillsView({
                     children: "plugin-private://dimo.draw/skills/"
                   }
                 ),
-                /* @__PURE__ */ jsx6("span", { style: { marginLeft: "6px" }, children: "\xB7 \u4EC5\u5BF9\u7ED8\u56FE\u63D2\u4EF6\u4F1A\u8BDD\u53EF\u89C1\uFF0C\u4E0D\u5199\u5165\u5168\u5C40 Skill \u76EE\u5F55" })
+                /* @__PURE__ */ jsx7("span", { style: { marginLeft: "6px" }, children: "\xB7 \u4EC5\u5BF9\u7ED8\u56FE\u63D2\u4EF6\u4F1A\u8BDD\u53EF\u89C1\uFF0C\u4E0D\u5199\u5165\u5168\u5C40 Skill \u76EE\u5F55" })
               ] }),
-              /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsx7(
                 "span",
                 {
                   style: {
@@ -4083,9 +4118,9 @@ function SkillsView({
             ]
           }
         ),
-        /* @__PURE__ */ jsx6("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "14px" }, children: ["\u5168\u90E8", ...SKILL_CATEGORIES].map((cat) => {
+        /* @__PURE__ */ jsx7("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "14px" }, children: ["\u5168\u90E8", ...SKILL_CATEGORIES].map((cat) => {
           const active = categoryFilter === cat;
-          return /* @__PURE__ */ jsx6(
+          return /* @__PURE__ */ jsx7(
             "button",
             {
               type: "button",
@@ -4106,7 +4141,7 @@ function SkillsView({
             cat
           );
         }) }),
-        editorMode !== "closed" ? /* @__PURE__ */ jsxs6(
+        editorMode !== "closed" ? /* @__PURE__ */ jsxs7(
           "div",
           {
             style: {
@@ -4120,9 +4155,9 @@ function SkillsView({
               gap: "11px"
             },
             children: [
-              /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-                /* @__PURE__ */ jsx6("span", { style: { fontSize: "13px", fontWeight: 600 }, children: editorMode === "create" ? "\u65B0\u5EFA\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" : "\u7F16\u8F91\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" }),
-                nameInput.trim() ? /* @__PURE__ */ jsxs6(
+              /* @__PURE__ */ jsxs7("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+                /* @__PURE__ */ jsx7("span", { style: { fontSize: "13px", fontWeight: 600 }, children: editorMode === "create" ? "\u65B0\u5EFA\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" : "\u7F16\u8F91\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" }),
+                nameInput.trim() ? /* @__PURE__ */ jsxs7(
                   "span",
                   {
                     style: {
@@ -4144,10 +4179,10 @@ function SkillsView({
                   }
                 ) : null
               ] }),
-              /* @__PURE__ */ jsxs6("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }, children: [
-                /* @__PURE__ */ jsxs6("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+              /* @__PURE__ */ jsxs7("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }, children: [
+                /* @__PURE__ */ jsxs7("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
                   "\u6280\u80FD\u540D\u79F0\uFF08\u7528\u4F5C $Token \u6807\u8BC6\uFF09",
-                  /* @__PURE__ */ jsx6(
+                  /* @__PURE__ */ jsx7(
                     "input",
                     {
                       type: "text",
@@ -4166,9 +4201,9 @@ function SkillsView({
                     }
                   )
                 ] }),
-                /* @__PURE__ */ jsxs6("div", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
-                  /* @__PURE__ */ jsx6("span", { children: "\u89C4\u5219\u5206\u7C7B" }),
-                  /* @__PURE__ */ jsx6(
+                /* @__PURE__ */ jsxs7("div", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+                  /* @__PURE__ */ jsx7("span", { children: "\u89C4\u5219\u5206\u7C7B" }),
+                  /* @__PURE__ */ jsx7(
                     TahoeSelect,
                     {
                       value: categoryInput,
@@ -4179,9 +4214,9 @@ function SkillsView({
                   )
                 ] })
               ] }),
-              /* @__PURE__ */ jsxs6("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+              /* @__PURE__ */ jsxs7("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
                 "Markdown \u7ED8\u56FE\u89C4\u5219\u6B63\u6587\uFF08\u751F\u56FE\u65F6\u81EA\u52A8\u7F16\u8BD1\u6CE8\u5165\u63D0\u793A\u8BCD\uFF09",
-                /* @__PURE__ */ jsx6(
+                /* @__PURE__ */ jsx7(
                   "textarea",
                   {
                     value: ruleInput,
@@ -4202,8 +4237,8 @@ function SkillsView({
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-                /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsxs7("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx7(
                   "button",
                   {
                     type: "button",
@@ -4221,7 +4256,7 @@ function SkillsView({
                     children: "\u53D6\u6D88"
                   }
                 ),
-                /* @__PURE__ */ jsx6(
+                /* @__PURE__ */ jsx7(
                   "button",
                   {
                     type: "button",
@@ -4246,7 +4281,7 @@ function SkillsView({
             ]
           }
         ) : null,
-        /* @__PURE__ */ jsx6(
+        /* @__PURE__ */ jsx7(
           "div",
           {
             className: "dimo-draw-inset-group",
@@ -4256,7 +4291,7 @@ function SkillsView({
               borderRadius: "12px",
               overflow: "hidden"
             },
-            children: visibleSkills.length === 0 ? /* @__PURE__ */ jsx6(
+            children: visibleSkills.length === 0 ? /* @__PURE__ */ jsx7(
               "div",
               {
                 style: {
@@ -4272,10 +4307,19 @@ function SkillsView({
               const ruleBody = getSkillRuleBody(sk);
               const isInDraft = activeDraftSkillIds.includes(sk.id);
               const isConfirmDelete = confirmDeleteId === sk.id;
-              return /* @__PURE__ */ jsxs6(
+              return /* @__PURE__ */ jsxs7(
                 "div",
                 {
-                  className: "dimo-draw-inset-row",
+                  role: "button",
+                  tabIndex: 0,
+                  className: "dimo-draw-inset-row dimo-draw-skill-list-row",
+                  onClick: () => setInspectSkillId(sk.id),
+                  onKeyDown: (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setInspectSkillId(sk.id);
+                    }
+                  },
                   style: {
                     padding: "14px 16px",
                     display: "flex",
@@ -4283,12 +4327,13 @@ function SkillsView({
                     justifyContent: "space-between",
                     gap: "16px",
                     position: "relative",
+                    cursor: "pointer",
                     borderTop: index > 0 ? "1px solid var(--border-subtle, rgba(128,128,128,0.12))" : "none"
                   },
                   children: [
-                    /* @__PURE__ */ jsxs6("div", { style: { flex: 1, minWidth: 0 }, children: [
-                      /* @__PURE__ */ jsxs6("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
-                        /* @__PURE__ */ jsxs6(
+                    /* @__PURE__ */ jsxs7("div", { style: { flex: 1, minWidth: 0 }, children: [
+                      /* @__PURE__ */ jsxs7("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
+                        /* @__PURE__ */ jsxs7(
                           "span",
                           {
                             style: {
@@ -4305,7 +4350,7 @@ function SkillsView({
                               fontWeight: 500
                             },
                             children: [
-                              /* @__PURE__ */ jsx6(
+                              /* @__PURE__ */ jsx7(
                                 "svg",
                                 {
                                   width: "11",
@@ -4316,7 +4361,7 @@ function SkillsView({
                                   strokeWidth: "2",
                                   strokeLinecap: "round",
                                   strokeLinejoin: "round",
-                                  children: /* @__PURE__ */ jsx6("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" })
+                                  children: /* @__PURE__ */ jsx7("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" })
                                 }
                               ),
                               "$",
@@ -4324,7 +4369,7 @@ function SkillsView({
                             ]
                           }
                         ),
-                        /* @__PURE__ */ jsx6(
+                        /* @__PURE__ */ jsx7(
                           "span",
                           {
                             style: {
@@ -4341,7 +4386,7 @@ function SkillsView({
                             children: sk.category
                           }
                         ),
-                        /* @__PURE__ */ jsx6(
+                        /* @__PURE__ */ jsx7(
                           "code",
                           {
                             style: {
@@ -4353,7 +4398,7 @@ function SkillsView({
                           }
                         )
                       ] }),
-                      /* @__PURE__ */ jsx6(
+                      /* @__PURE__ */ jsx7(
                         "div",
                         {
                           className: "dimo-draw-skill-rule-box",
@@ -4374,9 +4419,10 @@ function SkillsView({
                         }
                       )
                     ] }),
-                    /* @__PURE__ */ jsxs6(
+                    /* @__PURE__ */ jsxs7(
                       "div",
                       {
+                        onClick: (e) => e.stopPropagation(),
                         style: {
                           display: "flex",
                           alignItems: "center",
@@ -4384,7 +4430,25 @@ function SkillsView({
                           flexShrink: 0
                         },
                         children: [
-                          /* @__PURE__ */ jsx6(
+                          /* @__PURE__ */ jsx7(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: () => setInspectSkillId(sk.id),
+                              style: {
+                                height: "28px",
+                                padding: "0 9px",
+                                borderRadius: "8px",
+                                border: "none",
+                                background: "transparent",
+                                color: "var(--draw-text-muted, var(--muted-foreground))",
+                                fontSize: "11px",
+                                cursor: "pointer"
+                              },
+                              children: "\u67E5\u770B\u5185\u5BB9\u5305"
+                            }
+                          ),
+                          /* @__PURE__ */ jsx7(
                             "button",
                             {
                               type: "button",
@@ -4403,7 +4467,7 @@ function SkillsView({
                               children: isInDraft ? "\u2713 \u5DF2\u63D2\u5165\u4F1A\u8BDD" : "+ \u63D2\u5165\u5230\u5F53\u524D\u4F1A\u8BDD"
                             }
                           ),
-                          /* @__PURE__ */ jsx6(
+                          /* @__PURE__ */ jsx7(
                             "button",
                             {
                               type: "button",
@@ -4421,8 +4485,8 @@ function SkillsView({
                               children: "\u7F16\u8F91"
                             }
                           ),
-                          isConfirmDelete ? /* @__PURE__ */ jsxs6(Fragment4, { children: [
-                            /* @__PURE__ */ jsx6(
+                          isConfirmDelete ? /* @__PURE__ */ jsxs7(Fragment4, { children: [
+                            /* @__PURE__ */ jsx7(
                               "button",
                               {
                                 type: "button",
@@ -4444,7 +4508,7 @@ function SkillsView({
                                 children: "\u786E\u8BA4"
                               }
                             ),
-                            /* @__PURE__ */ jsx6(
+                            /* @__PURE__ */ jsx7(
                               "button",
                               {
                                 type: "button",
@@ -4462,7 +4526,7 @@ function SkillsView({
                                 children: "\u53D6\u6D88"
                               }
                             )
-                          ] }) : /* @__PURE__ */ jsx6(
+                          ] }) : /* @__PURE__ */ jsx7(
                             "button",
                             {
                               type: "button",
@@ -4496,11 +4560,11 @@ function SkillsView({
 }
 
 // plugins/draw/src/components/StudioView.tsx
-import React9, { useEffect as useEffect7, useMemo as useMemo7, useRef as useRef6, useState as useState10 } from "react";
+import React10, { useEffect as useEffect8, useMemo as useMemo7, useRef as useRef6, useState as useState11 } from "react";
 
 // plugins/draw/src/components/AnnotationOverlay.tsx
-import { useCallback as useCallback2, useEffect as useEffect4, useRef as useRef3, useState as useState7 } from "react";
-import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
+import { useCallback as useCallback3, useEffect as useEffect5, useRef as useRef3, useState as useState8 } from "react";
+import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
 var BRUSH_RATIO_BY_SIZE = {
   S: 0.018,
   M: 0.032,
@@ -4591,10 +4655,10 @@ function AnnotationOverlay({
   onClose,
   onSendAnnotations
 }) {
-  const [tool, setTool] = useState7("rect");
-  const [brushSize, setBrushSize] = useState7("M");
-  const [items, setItems] = useState7(() => hydrateInitial(initialAnnotations));
-  const [canvasDims, setCanvasDims] = useState7({
+  const [tool, setTool] = useState8("rect");
+  const [brushSize, setBrushSize] = useState8("M");
+  const [items, setItems] = useState8(() => hydrateInitial(initialAnnotations));
+  const [canvasDims, setCanvasDims] = useState8({
     w: image.width > 0 ? image.width : 960,
     h: image.height > 0 ? image.height : 600
   });
@@ -4606,7 +4670,7 @@ function AnnotationOverlay({
     brushPts: [],
     preview: null
   });
-  const redraw = useCallback2(
+  const redraw = useCallback3(
     (preview = null) => {
       const cv = canvasRef.current;
       if (!cv) return;
@@ -4623,7 +4687,7 @@ function AnnotationOverlay({
     },
     [items]
   );
-  useEffect4(() => {
+  useEffect5(() => {
     redraw(drawingRef.current.preview);
   }, [redraw, canvasDims]);
   const toNormalized = (e) => {
@@ -4841,7 +4905,7 @@ function AnnotationOverlay({
       annotations: normalized
     });
   };
-  return /* @__PURE__ */ jsxs7(
+  return /* @__PURE__ */ jsxs8(
     "div",
     {
       className: "dimo-draw-anno-overlay",
@@ -4850,9 +4914,9 @@ function AnnotationOverlay({
       onPointerDown: (e) => e.stopPropagation(),
       onWheel: (e) => e.stopPropagation(),
       children: [
-        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-topbar", children: [
-          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-toolbar-group", style: { minWidth: 0 }, children: [
-            /* @__PURE__ */ jsx7(
+        /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-anno-topbar", children: [
+          /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-toolbar-group", style: { minWidth: 0 }, children: [
+            /* @__PURE__ */ jsx8(
               "button",
               {
                 type: "button",
@@ -4861,7 +4925,7 @@ function AnnotationOverlay({
                 children: "\u2190 \u8FD4\u56DE\u753B\u5E03"
               }
             ),
-            /* @__PURE__ */ jsxs7(
+            /* @__PURE__ */ jsxs8(
               "span",
               {
                 style: {
@@ -4878,9 +4942,9 @@ function AnnotationOverlay({
               }
             )
           ] }),
-          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-toolbar-group", children: [
-            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u6807\u6CE8\u5DE5\u5177", children: [
-              /* @__PURE__ */ jsx7(
+          /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-toolbar-group", children: [
+            /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u6807\u6CE8\u5DE5\u5177", children: [
+              /* @__PURE__ */ jsx8(
                 "button",
                 {
                   type: "button",
@@ -4889,7 +4953,7 @@ function AnnotationOverlay({
                   children: "\u753B\u6846"
                 }
               ),
-              /* @__PURE__ */ jsx7(
+              /* @__PURE__ */ jsx8(
                 "button",
                 {
                   type: "button",
@@ -4898,7 +4962,7 @@ function AnnotationOverlay({
                   children: "\u6D82\u62B9\u8499\u7248"
                 }
               ),
-              /* @__PURE__ */ jsx7(
+              /* @__PURE__ */ jsx8(
                 "button",
                 {
                   type: "button",
@@ -4908,7 +4972,7 @@ function AnnotationOverlay({
                 }
               )
             ] }),
-            tool === "brush" ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-control", "aria-label": "\u7B14\u5237\u7C97\u7EC6", children: ["S", "M", "L"].map((sz) => /* @__PURE__ */ jsx7(
+            tool === "brush" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-seg-control", "aria-label": "\u7B14\u5237\u7C97\u7EC6", children: ["S", "M", "L"].map((sz) => /* @__PURE__ */ jsx8(
               "button",
               {
                 type: "button",
@@ -4919,8 +4983,8 @@ function AnnotationOverlay({
               sz
             )) }) : null
           ] }),
-          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-toolbar-group", children: [
-            /* @__PURE__ */ jsx7(
+          /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-toolbar-group", children: [
+            /* @__PURE__ */ jsx8(
               "button",
               {
                 type: "button",
@@ -4930,7 +4994,7 @@ function AnnotationOverlay({
                 children: "\u64A4\u9500"
               }
             ),
-            /* @__PURE__ */ jsx7(
+            /* @__PURE__ */ jsx8(
               "button",
               {
                 type: "button",
@@ -4940,7 +5004,7 @@ function AnnotationOverlay({
                 children: "\u6E05\u7A7A"
               }
             ),
-            /* @__PURE__ */ jsxs7(
+            /* @__PURE__ */ jsxs8(
               "button",
               {
                 type: "button",
@@ -4949,15 +5013,15 @@ function AnnotationOverlay({
                 onClick: handleSend,
                 children: [
                   "\u4E00\u952E\u53D1\u9001\u5230\u4F1A\u8BDD",
-                  /* @__PURE__ */ jsx7(SendIcon, { size: 12 })
+                  /* @__PURE__ */ jsx8(SendIcon, { size: 12 })
                 ]
               }
             )
           ] })
         ] }),
-        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-workspace", children: [
-          /* @__PURE__ */ jsx7("div", { className: "dimo-draw-anno-stage-wrap", children: /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-stage", children: [
-            /* @__PURE__ */ jsx7(
+        /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-anno-workspace", children: [
+          /* @__PURE__ */ jsx8("div", { className: "dimo-draw-anno-stage-wrap", children: /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-anno-stage", children: [
+            /* @__PURE__ */ jsx8(
               "img",
               {
                 ref: imgRef,
@@ -4972,7 +5036,7 @@ function AnnotationOverlay({
                 }
               }
             ),
-            /* @__PURE__ */ jsx7(
+            /* @__PURE__ */ jsx8(
               "canvas",
               {
                 ref: canvasRef,
@@ -4986,33 +5050,33 @@ function AnnotationOverlay({
               }
             )
           ] }) }),
-          /* @__PURE__ */ jsxs7("aside", { className: "dimo-draw-anno-side", children: [
-            /* @__PURE__ */ jsxs7("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-              /* @__PURE__ */ jsx7("span", { style: { fontSize: 12, fontWeight: 600 }, children: "\u6587\u5B57\u6279\u6CE8\u5217\u8868" }),
-              /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-badge dimo-draw-tnum", children: [
+          /* @__PURE__ */ jsxs8("aside", { className: "dimo-draw-anno-side", children: [
+            /* @__PURE__ */ jsxs8("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+              /* @__PURE__ */ jsx8("span", { style: { fontSize: 12, fontWeight: 600 }, children: "\u6587\u5B57\u6279\u6CE8\u5217\u8868" }),
+              /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-badge dimo-draw-tnum", children: [
                 items.length,
                 " \u5904"
               ] })
             ] }),
-            /* @__PURE__ */ jsx7("div", { style: { fontSize: 11, color: "var(--draw-text-muted)" }, children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u6216\u70B9\u9009\uFF0C\u6BCF\u5904\u81EA\u52A8\u7F16\u53F7\u5E76\u586B\u5199\u4FEE\u6539\u610F\u89C1\u3002" }),
-            /* @__PURE__ */ jsx7("div", { className: "dimo-draw-anno-list", children: items.length > 0 ? items.map((item, idx) => /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-card", children: [
-              /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-card-head", children: [
-                /* @__PURE__ */ jsxs7("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 }, children: [
-                  /* @__PURE__ */ jsx7("span", { className: "dimo-draw-anno-num", children: idx + 1 }),
-                  /* @__PURE__ */ jsx7("span", { children: item.kind === "rect" ? "\u753B\u6846\u533A\u57DF" : item.kind === "brush" ? "\u6D82\u62B9\u8499\u7248" : "\u70B9\u9009\u4F4D\u7F6E" })
+            /* @__PURE__ */ jsx8("div", { style: { fontSize: 11, color: "var(--draw-text-muted)" }, children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u6216\u70B9\u9009\uFF0C\u6BCF\u5904\u81EA\u52A8\u7F16\u53F7\u5E76\u586B\u5199\u4FEE\u6539\u610F\u89C1\u3002" }),
+            /* @__PURE__ */ jsx8("div", { className: "dimo-draw-anno-list", children: items.length > 0 ? items.map((item, idx) => /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-anno-card", children: [
+              /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-anno-card-head", children: [
+                /* @__PURE__ */ jsxs8("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 }, children: [
+                  /* @__PURE__ */ jsx8("span", { className: "dimo-draw-anno-num", children: idx + 1 }),
+                  /* @__PURE__ */ jsx8("span", { children: item.kind === "rect" ? "\u753B\u6846\u533A\u57DF" : item.kind === "brush" ? "\u6D82\u62B9\u8499\u7248" : "\u70B9\u9009\u4F4D\u7F6E" })
                 ] }),
-                /* @__PURE__ */ jsx7(
+                /* @__PURE__ */ jsx8(
                   "button",
                   {
                     type: "button",
                     className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
                     "aria-label": `\u5220\u9664\u6807\u6CE8 #${idx + 1}`,
                     onClick: () => handleRemoveItem(item.id),
-                    children: /* @__PURE__ */ jsx7(TrashIcon, { size: 12 })
+                    children: /* @__PURE__ */ jsx8(TrashIcon, { size: 12 })
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsx7(
+              /* @__PURE__ */ jsx8(
                 "input",
                 {
                   type: "text",
@@ -5022,7 +5086,7 @@ function AnnotationOverlay({
                   onChange: (e) => handleNoteChange(item.id, e.target.value)
                 }
               )
-            ] }, item.id)) : /* @__PURE__ */ jsx7(
+            ] }, item.id)) : /* @__PURE__ */ jsx8(
               "div",
               {
                 style: {
@@ -5034,7 +5098,7 @@ function AnnotationOverlay({
                 children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u8499\u7248\u6216\u70B9\u9009\u6807\u8BB0\u6DFB\u52A0\u6279\u6CE8"
               }
             ) }),
-            /* @__PURE__ */ jsx7(
+            /* @__PURE__ */ jsx8(
               "button",
               {
                 type: "button",
@@ -5053,8 +5117,8 @@ function AnnotationOverlay({
 }
 
 // plugins/draw/src/components/ComposerPanel.tsx
-import { useCallback as useCallback3, useEffect as useEffect5, useMemo as useMemo5, useRef as useRef4, useState as useState8 } from "react";
-import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
+import { useCallback as useCallback4, useEffect as useEffect6, useMemo as useMemo5, useRef as useRef4, useState as useState9 } from "react";
+import { jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
 var RATIO_OPTIONS = ["1:1", "16:9", "4:3", "3:4", "9:16", "3:2", "2:3", "21:9"];
 var RESOLUTION_OPTIONS = ["1K", "2K", "4K"];
 var COUNT_OPTIONS = [1, 2, 4, 8];
@@ -5192,14 +5256,15 @@ function ComposerPanel({
   onNavigateSkills,
   onOpenSettings
 }) {
-  const [openPopover, setOpenPopover] = useState8(null);
-  const [activeParamSection, setActiveParamSection] = useState8(null);
-  const [skillQuery, setSkillQuery] = useState8("");
-  const [skillTriggerMode, setSkillTriggerMode] = useState8("button");
-  const [activeSkillIdx, setActiveSkillIdx] = useState8(0);
-  const [batchOpen, setBatchOpen] = useState8(false);
-  const [batchText, setBatchText] = useState8("");
-  const [dragOver, setDragOver] = useState8(false);
+  const [openPopover, setOpenPopover] = useState9(null);
+  const [activeParamSection, setActiveParamSection] = useState9(null);
+  const [skillQuery, setSkillQuery] = useState9("");
+  const [skillTriggerMode, setSkillTriggerMode] = useState9("button");
+  const [activeSkillIdx, setActiveSkillIdx] = useState9(0);
+  const [batchOpen, setBatchOpen] = useState9(false);
+  const [batchText, setBatchText] = useState9("");
+  const [dragOver, setDragOver] = useState9(false);
+  const [drawerCollapsed, setDrawerCollapsed] = useState9(false);
   const stackRef = useRef4(null);
   const editorRef = useRef4(null);
   const fileInputRef = useRef4(null);
@@ -5228,10 +5293,15 @@ function ComposerPanel({
       (sk) => sk.name.toLowerCase().includes(q) || sk.category.toLowerCase().includes(q) || (sk.summary || "").toLowerCase().includes(q)
     );
   }, [skills, skillQuery]);
-  useEffect5(() => {
+  useEffect6(() => {
+    if (pendingAttachments.length === 0 && drawerCollapsed) {
+      setDrawerCollapsed(false);
+    }
+  }, [pendingAttachments.length, drawerCollapsed]);
+  useEffect6(() => {
     setActiveSkillIdx((idx) => filteredSkills.length === 0 ? 0 : Math.min(idx, filteredSkills.length - 1));
   }, [filteredSkills.length]);
-  useEffect5(() => {
+  useEffect6(() => {
     const editor = editorRef.current;
     if (!editor) return;
     if (text === lastEmittedTextRef.current) return;
@@ -5243,14 +5313,14 @@ function ComposerPanel({
       savedRangeRef.current = null;
     }
   }, [text]);
-  useEffect5(() => {
+  useEffect6(() => {
     const editor = editorRef.current;
     if (!editor) return;
     if (text) {
       renderTextToEditorDom(editor, text);
     }
   }, []);
-  useEffect5(() => {
+  useEffect6(() => {
     if (!openPopover) return;
     const handlePointerDown = (e) => {
       if (stackRef.current && !stackRef.current.contains(e.target)) {
@@ -5271,7 +5341,7 @@ function ComposerPanel({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [openPopover]);
-  const captureCaretRange = useCallback3(() => {
+  const captureCaretRange = useCallback4(() => {
     const editor = editorRef.current;
     const sel = window.getSelection();
     if (!editor || !sel || sel.rangeCount === 0) return;
@@ -5280,7 +5350,7 @@ function ComposerPanel({
       savedRangeRef.current = range.cloneRange();
     }
   }, []);
-  const detectDollarTrigger = useCallback3(() => {
+  const detectDollarTrigger = useCallback4(() => {
     const editor = editorRef.current;
     const sel = window.getSelection();
     if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
@@ -5302,14 +5372,14 @@ function ComposerPanel({
       setSkillQuery("");
     }
   }, [openPopover, skillTriggerMode]);
-  const emitEditorText = useCallback3(() => {
+  const emitEditorText = useCallback4(() => {
     const editor = editorRef.current;
     if (!editor) return;
     const serialized = serializeEditorRoot(editor);
     lastEmittedTextRef.current = serialized;
     onTextChange(serialized);
   }, [onTextChange]);
-  const insertSkillAtCaret = useCallback3(
+  const insertSkillAtCaret = useCallback4(
     (skill) => {
       const editor = editorRef.current;
       if (!editor) return;
@@ -5503,8 +5573,8 @@ function ComposerPanel({
   const transparentSupported = capabilities ? capabilities.transparentBg : true;
   const editSupported = capabilities ? capabilities.imageEdit || capabilities.maskInpaint : true;
   const refUnsupported = pendingAttachments.length > 0 && capabilities !== null && capabilities.maxReferenceImages === 0;
-  return /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-composer-stack", ref: stackRef, children: [
-    /* @__PURE__ */ jsx8(
+  return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-composer-stack", ref: stackRef, children: [
+    /* @__PURE__ */ jsx9(
       "input",
       {
         ref: fileInputRef,
@@ -5521,7 +5591,7 @@ function ComposerPanel({
         }
       }
     ),
-    openPopover === "skills" ? /* @__PURE__ */ jsx8(
+    openPopover === "skills" ? /* @__PURE__ */ jsx9(
       "div",
       {
         className: "dimo-draw-command-menu",
@@ -5532,10 +5602,10 @@ function ComposerPanel({
             e.preventDefault();
           }
         },
-        children: filteredSkills.length > 0 ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-command-list", children: filteredSkills.map((sk, idx) => {
+        children: filteredSkills.length > 0 ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-command-list", children: filteredSkills.map((sk, idx) => {
           const isActive = idx === activeSkillIdx;
           const desc = sk.summary || sk.category;
-          return /* @__PURE__ */ jsxs8(
+          return /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
@@ -5545,16 +5615,16 @@ function ComposerPanel({
               onMouseEnter: () => setActiveSkillIdx(idx),
               onClick: () => insertSkillAtCaret(sk),
               children: [
-                /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-command-name", children: [
+                /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-command-name", children: [
                   "$",
                   sk.name
                 ] }),
-                desc ? /* @__PURE__ */ jsx8("span", { className: "dimo-draw-command-desc", title: desc, children: desc }) : null
+                desc ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-command-desc", title: desc, children: desc }) : null
               ]
             },
             sk.id
           );
-        }) }) : /* @__PURE__ */ jsx8("div", { className: "dimo-draw-command-empty", children: skills.length === 0 ? /* @__PURE__ */ jsx8(
+        }) }) : /* @__PURE__ */ jsx9("div", { className: "dimo-draw-command-empty", children: skills.length === 0 ? /* @__PURE__ */ jsx9(
           "button",
           {
             type: "button",
@@ -5568,25 +5638,25 @@ function ComposerPanel({
         ) : `\u672A\u627E\u5230\u5339\u914D\u300C${skillQuery}\u300D\u7684\u6280\u80FD` })
       }
     ) : null,
-    openPopover === "assets" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u9009\u62E9\u53C2\u8003\u7D20\u6750", children: [
-      /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-popover-title", children: [
-        /* @__PURE__ */ jsx8("span", { children: "\u53C2\u8003\u7D20\u6750" }),
-        /* @__PURE__ */ jsxs8(
+    openPopover === "assets" ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u9009\u62E9\u53C2\u8003\u7D20\u6750", children: [
+      /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-popover-title", children: [
+        /* @__PURE__ */ jsx9("span", { children: "\u53C2\u8003\u7D20\u6750" }),
+        /* @__PURE__ */ jsxs9(
           "button",
           {
             type: "button",
             className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
             onClick: () => fileInputRef.current?.click(),
             children: [
-              /* @__PURE__ */ jsx8(UploadIcon, { size: 12 }),
+              /* @__PURE__ */ jsx9(UploadIcon, { size: 12 }),
               "\u4E0A\u4F20\u672C\u5730\u56FE\u7247"
             ]
           }
         )
       ] }),
-      assets.length > 0 ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-asset-grid", children: assets.slice(0, 9).map((asset) => {
+      assets.length > 0 ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-asset-grid", children: assets.slice(0, 9).map((asset) => {
         const src = resolveImageUrl?.(asset) || asset.thumbUrl || asset.imageUrl || "";
-        return /* @__PURE__ */ jsxs8(
+        return /* @__PURE__ */ jsxs9(
           "button",
           {
             type: "button",
@@ -5604,49 +5674,58 @@ function ComposerPanel({
               setOpenPopover(null);
             },
             children: [
-              src ? /* @__PURE__ */ jsx8("img", { src, alt: asset.title }) : /* @__PURE__ */ jsx8("div", { style: { aspectRatio: "16/10" } }),
-              /* @__PURE__ */ jsx8("span", { children: asset.title })
+              src ? /* @__PURE__ */ jsx9("img", { src, alt: asset.title }) : /* @__PURE__ */ jsx9("div", { style: { aspectRatio: "16/10" } }),
+              /* @__PURE__ */ jsx9("span", { children: asset.title })
             ]
           },
           asset.id
         );
-      }) }) : /* @__PURE__ */ jsx8("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "6px 2px" }, children: "\u7D20\u6750\u5E93\u6682\u65E0\u56FE\u7247\uFF0C\u53EF\u76F4\u63A5\u4E0A\u4F20\u672C\u5730\u56FE\u7247\u6216\u5728\u8F93\u5165\u6846\u4E2D Ctrl/Cmd+V \u7C98\u8D34\u622A\u56FE\u3002" })
+      }) }) : /* @__PURE__ */ jsx9("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "6px 2px" }, children: "\u7D20\u6750\u5E93\u6682\u65E0\u56FE\u7247\uFF0C\u53EF\u76F4\u63A5\u4E0A\u4F20\u672C\u5730\u56FE\u7247\u6216\u5728\u8F93\u5165\u6846\u4E2D Ctrl/Cmd+V \u7C98\u8D34\u622A\u56FE\u3002" })
     ] }) : null,
-    pendingAttachments.length > 0 ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-attachment-drawer", "aria-label": "\u5DF2\u5F15\u7528\u56FE\u7247\u9644\u4EF6", children: [
-      /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-drawer-head", children: [
-        /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
-          "\u53C2\u8003\u9644\u4EF6 \xB7 ",
-          pendingAttachments.length
-        ] }),
-        /* @__PURE__ */ jsx8(
-          "button",
-          {
-            type: "button",
-            className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
-            onClick: onClearAttachments,
-            children: "\u6E05\u7A7A"
-          }
-        )
-      ] }),
-      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-drawer-row", children: pendingAttachments.map((att) => {
-        const thumb = att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || "";
-        return /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-drawer-card", title: att.label, children: [
-          thumb ? /* @__PURE__ */ jsx8("img", { src: thumb, alt: att.label }) : null,
-          /* @__PURE__ */ jsx8(
+    pendingAttachments.length > 0 ? /* @__PURE__ */ jsxs9(
+      "div",
+      {
+        className: `dimo-draw-attachment-drawer ${drawerCollapsed ? "is-collapsed" : ""}`,
+        "aria-label": "\u5DF2\u5F15\u7528\u56FE\u7247\u9644\u4EF6",
+        children: [
+          /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
-              className: "dimo-draw-drawer-remove",
-              "aria-label": `\u79FB\u9664\u9644\u4EF6 ${att.label}`,
-              onClick: () => onRemoveAttachment(att.id),
-              children: /* @__PURE__ */ jsx8(XIcon, { size: 10 })
+              className: "dimo-draw-drawer-handle-btn",
+              "aria-expanded": !drawerCollapsed,
+              "aria-label": drawerCollapsed ? "\u5C55\u5F00\u9644\u4EF6\u62BD\u5C49" : "\u6536\u8D77\u9644\u4EF6\u62BD\u5C49",
+              title: drawerCollapsed ? "\u5C55\u5F00\u9644\u4EF6" : "\u6536\u8D77\u9644\u4EF6",
+              onClick: () => setDrawerCollapsed((v) => !v),
+              children: [
+                /* @__PURE__ */ jsx9("span", { className: "dimo-draw-drawer-handle-bar", "aria-hidden": "true" }),
+                drawerCollapsed ? /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-drawer-collapsed-meta dimo-draw-tnum", children: [
+                  "\u9644\u4EF6 \xB7 ",
+                  pendingAttachments.length
+                ] }) : null
+              ]
             }
           ),
-          /* @__PURE__ */ jsx8("span", { className: "dimo-draw-drawer-badge", children: att.label })
-        ] }, att.id);
-      }) })
-    ] }) : null,
-    /* @__PURE__ */ jsxs8(
+          !drawerCollapsed ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-drawer-row", children: pendingAttachments.map((att) => {
+            const thumb = att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || "";
+            return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-drawer-card", title: att.label, children: [
+              thumb ? /* @__PURE__ */ jsx9("img", { src: thumb, alt: att.label }) : null,
+              /* @__PURE__ */ jsx9(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-drawer-remove",
+                  "aria-label": `\u79FB\u9664\u9644\u4EF6 ${att.label}`,
+                  onClick: () => onRemoveAttachment(att.id),
+                  children: /* @__PURE__ */ jsx9(XIcon, { size: 11 })
+                }
+              )
+            ] }, att.id);
+          }) }) : null
+        ]
+      }
+    ) : null,
+    /* @__PURE__ */ jsxs9(
       "div",
       {
         className: `dimo-draw-composer-box ${dragOver ? "drag-over" : ""}`,
@@ -5657,15 +5736,15 @@ function ComposerPanel({
         onDragLeave: () => setDragOver(false),
         onDrop: handleDrop,
         children: [
-          batchOpen ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-batch-drawer", children: [
-            /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-batch-head", children: [
-              /* @__PURE__ */ jsx8("span", { children: "\u6279\u91CF\u7ED8\u56FE\u6E05\u5355\uFF08\u6BCF\u884C\u4E00\u7EC4\u63D0\u793A\u8BCD\uFF09" }),
-              /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
+          batchOpen ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-batch-drawer", children: [
+            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-batch-head", children: [
+              /* @__PURE__ */ jsx9("span", { children: "\u6279\u91CF\u7ED8\u56FE\u6E05\u5355\uFF08\u6BCF\u884C\u4E00\u7EC4\u63D0\u793A\u8BCD\uFF09" }),
+              /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-tnum", children: [
                 batchLines.length,
                 " \u7EC4\u5F85\u751F\u6210"
               ] })
             ] }),
-            /* @__PURE__ */ jsx8(
+            /* @__PURE__ */ jsx9(
               "textarea",
               {
                 className: "dimo-draw-batch-lines",
@@ -5675,7 +5754,7 @@ function ComposerPanel({
               }
             )
           ] }) : null,
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "div",
             {
               ref: editorRef,
@@ -5702,9 +5781,9 @@ function ComposerPanel({
               onPaste: handlePaste
             }
           ),
-          /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-composer-bar", children: [
-            /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-composer-tools", children: [
-              /* @__PURE__ */ jsxs8(
+          /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-composer-bar", children: [
+            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-composer-tools", children: [
+              /* @__PURE__ */ jsxs9(
                 "button",
                 {
                   type: "button",
@@ -5712,16 +5791,16 @@ function ComposerPanel({
                   onClick: () => togglePopover("assets"),
                   title: "\u4ECE\u7D20\u6750\u5E93\u9009\u62E9\u6216\u4E0A\u4F20\u672C\u5730\u53C2\u8003\u56FE",
                   children: [
-                    /* @__PURE__ */ jsx8(PlusIcon, { size: 13 }),
+                    /* @__PURE__ */ jsx9(PlusIcon, { size: 13 }),
                     "\u7D20\u6750"
                   ]
                 }
               ),
-              /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-tool-anchor", children: [
-                openPopover === "params" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu", role: "menu", "aria-label": "\u7ED8\u753B\u914D\u7F6E", children: [
-                  /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-menu-title", children: "\u7ED8\u753B\u914D\u7F6E" }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+              /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-tool-anchor", children: [
+                openPopover === "params" ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu", role: "menu", "aria-label": "\u7ED8\u753B\u914D\u7F6E", children: [
+                  /* @__PURE__ */ jsx9("div", { className: "dimo-draw-param-menu-title", children: "\u7ED8\u753B\u914D\u7F6E" }),
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -5729,19 +5808,19 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "model" ? "active" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "model" ? null : "model"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u6A21\u578B" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val", children: [
-                            /* @__PURE__ */ jsx8("span", { children: activeModel?.label ?? "\u672A\u914D\u7F6E" }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          /* @__PURE__ */ jsx9("span", { children: "\u6A21\u578B" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val", children: [
+                            /* @__PURE__ */ jsx9("span", { children: activeModel?.label ?? "\u672A\u914D\u7F6E" }),
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "model" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u751F\u56FE\u6A21\u578B", children: enabledGroups.length > 0 ? enabledGroups.map(({ profile, models }) => /* @__PURE__ */ jsxs8("div", { children: [
-                      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-submenu-group-label", children: profile.name }),
+                    activeParamSection === "model" ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u751F\u56FE\u6A21\u578B", children: enabledGroups.length > 0 ? enabledGroups.map(({ profile, models }) => /* @__PURE__ */ jsxs9("div", { children: [
+                      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-submenu-group-label", children: profile.name }),
                       models.map((m) => {
                         const selected = activeProfile?.id === profile.id && activeModel?.id === m.id;
-                        return /* @__PURE__ */ jsxs8(
+                        return /* @__PURE__ */ jsxs9(
                           "button",
                           {
                             type: "button",
@@ -5753,16 +5832,16 @@ function ComposerPanel({
                               setActiveParamSection(null);
                             },
                             children: [
-                              /* @__PURE__ */ jsx8("span", { children: m.label }),
-                              selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                              /* @__PURE__ */ jsx9("span", { children: m.label }),
+                              selected ? /* @__PURE__ */ jsx9(CheckIcon, { size: 12 }) : null
                             ]
                           },
                           `${profile.id}::${m.id}`
                         );
                       })
-                    ] }, profile.id)) : /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-cta-box", children: [
-                      /* @__PURE__ */ jsx8("span", { children: "\u5C1A\u672A\u914D\u7F6E\u53EF\u7528\u7684\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\u3002" }),
-                      /* @__PURE__ */ jsxs8(
+                    ] }, profile.id)) : /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-cta-box", children: [
+                      /* @__PURE__ */ jsx9("span", { children: "\u5C1A\u672A\u914D\u7F6E\u53EF\u7528\u7684\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\u3002" }),
+                      /* @__PURE__ */ jsxs9(
                         "button",
                         {
                           type: "button",
@@ -5773,15 +5852,15 @@ function ComposerPanel({
                             onOpenSettings();
                           },
                           children: [
-                            /* @__PURE__ */ jsx8(SettingsIcon, { size: 13 }),
+                            /* @__PURE__ */ jsx9(SettingsIcon, { size: 13 }),
                             "\u524D\u5F80\u914D\u7F6E\u6A21\u578B API"
                           ]
                         }
                       )
                     ] }) }) : null
                   ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -5789,17 +5868,17 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "ratio" ? "active" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "ratio" ? null : "ratio"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
-                            /* @__PURE__ */ jsx8("span", { children: params.ratio }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          /* @__PURE__ */ jsx9("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx9("span", { children: params.ratio }),
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "ratio" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u753B\u5E45\u6BD4\u4F8B", children: /* @__PURE__ */ jsx8("div", { className: "dimo-draw-seg-grid", children: RATIO_OPTIONS.map((r) => {
+                    activeParamSection === "ratio" ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u753B\u5E45\u6BD4\u4F8B", children: /* @__PURE__ */ jsx9("div", { className: "dimo-draw-seg-grid", children: RATIO_OPTIONS.map((r) => {
                       const supported = !capabilities || capabilities.supportedRatios.includes(r);
-                      return /* @__PURE__ */ jsx8(
+                      return /* @__PURE__ */ jsx9(
                         "button",
                         {
                           type: "button",
@@ -5816,8 +5895,8 @@ function ComposerPanel({
                       );
                     }) }) }) : null
                   ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -5825,18 +5904,18 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "resolution" ? "active" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "resolution" ? null : "resolution"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u8F93\u51FA\u5206\u8FA8\u7387" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
-                            /* @__PURE__ */ jsx8("span", { children: params.resolution }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          /* @__PURE__ */ jsx9("span", { children: "\u8F93\u51FA\u5206\u8FA8\u7387" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx9("span", { children: params.resolution }),
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "resolution" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u8F93\u51FA\u5206\u8FA8\u7387", children: RESOLUTION_OPTIONS.map((res) => {
+                    activeParamSection === "resolution" ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u8F93\u51FA\u5206\u8FA8\u7387", children: RESOLUTION_OPTIONS.map((res) => {
                       const supported = !capabilities || capabilities.supportedResolutions.includes(res);
                       const selected = params.resolution === res;
-                      return /* @__PURE__ */ jsxs8(
+                      return /* @__PURE__ */ jsxs9(
                         "button",
                         {
                           type: "button",
@@ -5848,16 +5927,16 @@ function ComposerPanel({
                             setActiveParamSection(null);
                           },
                           children: [
-                            /* @__PURE__ */ jsx8("span", { children: res }),
-                            selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                            /* @__PURE__ */ jsx9("span", { children: res }),
+                            selected ? /* @__PURE__ */ jsx9(CheckIcon, { size: 12 }) : null
                           ]
                         },
                         res
                       );
                     }) }) : null
                   ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -5865,21 +5944,21 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "count" ? "active" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "count" ? null : "count"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u751F\u6210\u5F20\u6570" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
-                            /* @__PURE__ */ jsxs8("span", { children: [
+                          /* @__PURE__ */ jsx9("span", { children: "\u751F\u6210\u5F20\u6570" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsxs9("span", { children: [
                               params.count,
                               " \u5F20"
                             ] }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "count" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u751F\u6210\u5F20\u6570", children: COUNT_OPTIONS.map((c) => {
+                    activeParamSection === "count" ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u751F\u6210\u5F20\u6570", children: COUNT_OPTIONS.map((c) => {
                       const exceeds = capabilities ? c > capabilities.maxBatchCount : false;
                       const selected = params.count === c;
-                      return /* @__PURE__ */ jsxs8(
+                      return /* @__PURE__ */ jsxs9(
                         "button",
                         {
                           type: "button",
@@ -5889,20 +5968,20 @@ function ComposerPanel({
                             setActiveParamSection(null);
                           },
                           children: [
-                            /* @__PURE__ */ jsxs8("span", { children: [
+                            /* @__PURE__ */ jsxs9("span", { children: [
                               c,
                               " \u5F20",
                               exceeds ? `\uFF08\u81EA\u52A8\u62C6\u6279\uFF09` : ""
                             ] }),
-                            selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                            selected ? /* @__PURE__ */ jsx9(CheckIcon, { size: 12 }) : null
                           ]
                         },
                         c
                       );
                     }) }) : null
                   ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -5910,18 +5989,18 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "transparent" ? "active" : ""} ${!transparentSupported ? "disabled" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "transparent" ? null : "transparent"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u900F\u660E\u80CC\u666F" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val", children: [
-                            /* @__PURE__ */ jsx8("span", { children: !transparentSupported ? "\u4E0D\u652F\u6301" : params.transparentBg ? "\u5F00\u542F" : "\u5173\u95ED" }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          /* @__PURE__ */ jsx9("span", { children: "\u900F\u660E\u80CC\u666F" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val", children: [
+                            /* @__PURE__ */ jsx9("span", { children: !transparentSupported ? "\u4E0D\u652F\u6301" : params.transparentBg ? "\u5F00\u542F" : "\u5173\u95ED" }),
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "transparent" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u900F\u660E\u80CC\u666F\u914D\u7F6E", children: [
-                      /* @__PURE__ */ jsxs8("div", { className: `dimo-draw-param-inline ${!transparentSupported ? "disabled" : ""}`, children: [
-                        /* @__PURE__ */ jsx8("span", { children: "PNG Alpha \u900F\u660E\u901A\u9053" }),
-                        /* @__PURE__ */ jsx8(
+                    activeParamSection === "transparent" ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u900F\u660E\u80CC\u666F\u914D\u7F6E", children: [
+                      /* @__PURE__ */ jsxs9("div", { className: `dimo-draw-param-inline ${!transparentSupported ? "disabled" : ""}`, children: [
+                        /* @__PURE__ */ jsx9("span", { children: "PNG Alpha \u900F\u660E\u901A\u9053" }),
+                        /* @__PURE__ */ jsx9(
                           "button",
                           {
                             type: "button",
@@ -5934,11 +6013,11 @@ function ComposerPanel({
                           }
                         )
                       ] }),
-                      !transparentSupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u539F\u751F\u900F\u660E\u80CC\u666F\u3002" }) : null
+                      !transparentSupported ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u539F\u751F\u900F\u660E\u80CC\u666F\u3002" }) : null
                     ] }) : null
                   ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -5946,18 +6025,18 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "seed" ? "active" : ""} ${!seedSupported ? "disabled" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "seed" ? null : "seed"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u968F\u673A\u79CD\u5B50" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
-                            /* @__PURE__ */ jsx8("span", { children: !seedSupported ? "\u4E0D\u652F\u6301" : lockSeedOn && params.seed != null ? `#${params.seed}` : "\u968F\u673A" }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          /* @__PURE__ */ jsx9("span", { children: "\u968F\u673A\u79CD\u5B50" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx9("span", { children: !seedSupported ? "\u4E0D\u652F\u6301" : lockSeedOn && params.seed != null ? `#${params.seed}` : "\u968F\u673A" }),
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "seed" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u968F\u673A\u79CD\u5B50\u914D\u7F6E", children: [
-                      /* @__PURE__ */ jsxs8("div", { className: `dimo-draw-param-inline ${!seedSupported ? "disabled" : ""}`, children: [
-                        /* @__PURE__ */ jsx8("span", { children: "\u9501\u5B9A\u968F\u673A\u79CD\u5B50" }),
-                        /* @__PURE__ */ jsx8(
+                    activeParamSection === "seed" ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u968F\u673A\u79CD\u5B50\u914D\u7F6E", children: [
+                      /* @__PURE__ */ jsxs9("div", { className: `dimo-draw-param-inline ${!seedSupported ? "disabled" : ""}`, children: [
+                        /* @__PURE__ */ jsx9("span", { children: "\u9501\u5B9A\u968F\u673A\u79CD\u5B50" }),
+                        /* @__PURE__ */ jsx9(
                           "button",
                           {
                             type: "button",
@@ -5977,7 +6056,7 @@ function ComposerPanel({
                           }
                         )
                       ] }),
-                      lockSeedOn && seedSupported ? /* @__PURE__ */ jsx8(
+                      lockSeedOn && seedSupported ? /* @__PURE__ */ jsx9(
                         "input",
                         {
                           type: "number",
@@ -5995,11 +6074,11 @@ function ComposerPanel({
                           }
                         }
                       ) : null,
-                      !seedSupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FA\u5B9A\u968F\u673A\u79CD\u5B50\u3002" }) : null
+                      !seedSupported ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FA\u5B9A\u968F\u673A\u79CD\u5B50\u3002" }) : null
                     ] }) : null
                   ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
-                    /* @__PURE__ */ jsxs8(
+                  /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs9(
                       "button",
                       {
                         type: "button",
@@ -6007,23 +6086,23 @@ function ComposerPanel({
                         className: `dimo-draw-param-menu-row ${activeParamSection === "editStrength" ? "active" : ""} ${!editSupported ? "disabled" : ""}`,
                         onClick: () => setActiveParamSection((s) => s === "editStrength" ? null : "editStrength"),
                         children: [
-                          /* @__PURE__ */ jsx8("span", { children: "\u91CD\u7ED8\u5F3A\u5EA6" }),
-                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
-                            /* @__PURE__ */ jsx8("span", { children: !editSupported ? "\u4E0D\u652F\u6301" : `${Math.round((params.editStrength ?? 0.7) * 100)}%` }),
-                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          /* @__PURE__ */ jsx9("span", { children: "\u91CD\u7ED8\u5F3A\u5EA6" }),
+                          /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx9("span", { children: !editSupported ? "\u4E0D\u652F\u6301" : `${Math.round((params.editStrength ?? 0.7) * 100)}%` }),
+                            /* @__PURE__ */ jsx9(ChevronRightIcon, { size: 12 })
                           ] })
                         ]
                       }
                     ),
-                    activeParamSection === "editStrength" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6", children: [
-                      /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-label", children: [
-                        /* @__PURE__ */ jsx8("span", { children: "Edit Strength" }),
-                        /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
+                    activeParamSection === "editStrength" ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6", children: [
+                      /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-param-label", children: [
+                        /* @__PURE__ */ jsx9("span", { children: "Edit Strength" }),
+                        /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-tnum", children: [
                           Math.round((params.editStrength ?? 0.7) * 100),
                           "%"
                         ] })
                       ] }),
-                      /* @__PURE__ */ jsx8(
+                      /* @__PURE__ */ jsx9(
                         TahoeSlider,
                         {
                           min: 0.1,
@@ -6035,12 +6114,12 @@ function ComposerPanel({
                           ariaLabel: "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6"
                         }
                       ),
-                      !editSupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u751F\u56FE\u6216\u5C40\u90E8\u91CD\u7ED8\u3002" }) : null
+                      !editSupported ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u751F\u56FE\u6216\u5C40\u90E8\u91CD\u7ED8\u3002" }) : null
                     ] }) : null
                   ] }),
-                  refUnsupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", style: { margin: "4px 4px 2px" }, children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u57AB\u56FE\u53C2\u8003\uFF0C\u5EFA\u8BAE\u5207\u6362\u652F\u6301\u56FE\u751F\u56FE\u7684\u6A21\u578B\u3002" }) : null
+                  refUnsupported ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-cap-note", style: { margin: "4px 4px 2px" }, children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u57AB\u56FE\u53C2\u8003\uFF0C\u5EFA\u8BAE\u5207\u6362\u652F\u6301\u56FE\u751F\u56FE\u7684\u6A21\u578B\u3002" }) : null
                 ] }) : null,
-                /* @__PURE__ */ jsxs8(
+                /* @__PURE__ */ jsxs9(
                   "button",
                   {
                     type: "button",
@@ -6048,8 +6127,8 @@ function ComposerPanel({
                     onClick: () => togglePopover("params"),
                     title: "\u7ED8\u753B\u914D\u7F6E\uFF1A\u6A21\u578B\u3001\u753B\u5E45\u3001\u5206\u8FA8\u7387\u3001\u79CD\u5B50\u7B49\u53C2\u6570",
                     children: [
-                      /* @__PURE__ */ jsx8(SlidersIcon, { size: 13 }),
-                      /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
+                      /* @__PURE__ */ jsx9(SlidersIcon, { size: 13 }),
+                      /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-tnum", children: [
                         params.ratio,
                         " \xB7 ",
                         params.resolution
@@ -6058,7 +6137,7 @@ function ComposerPanel({
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsxs8(
+              /* @__PURE__ */ jsxs9(
                 "button",
                 {
                   type: "button",
@@ -6067,12 +6146,12 @@ function ComposerPanel({
                   onClick: () => togglePopover("skills"),
                   title: "\u9009\u62E9\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\u5E76\u63D2\u5165\u5230\u5149\u6807\u4F4D\u7F6E\uFF08\u4E5F\u53EF\u76F4\u63A5\u8F93\u5165 $\uFF09",
                   children: [
-                    /* @__PURE__ */ jsx8(SparklesIcon, { size: 13 }),
+                    /* @__PURE__ */ jsx9(SparklesIcon, { size: 13 }),
                     "\u6280\u80FD"
                   ]
                 }
               ),
-              /* @__PURE__ */ jsxs8(
+              /* @__PURE__ */ jsxs9(
                 "button",
                 {
                   type: "button",
@@ -6080,13 +6159,13 @@ function ComposerPanel({
                   onClick: () => setBatchOpen((v) => !v),
                   title: "\u5C55\u5F00\u6279\u91CF\u751F\u56FE\u6E05\u5355",
                   children: [
-                    /* @__PURE__ */ jsx8(GridIcon, { size: 13 }),
+                    /* @__PURE__ */ jsx9(GridIcon, { size: 13 }),
                     "\u6279\u91CF"
                   ]
                 }
               )
             ] }),
-            /* @__PURE__ */ jsxs8(
+            /* @__PURE__ */ jsxs9(
               "button",
               {
                 type: "button",
@@ -6094,8 +6173,8 @@ function ComposerPanel({
                 disabled: !canSend,
                 onClick: handleSubmit,
                 children: [
-                  isGenerating ? "\u751F\u6210\u4E2D\u2026" : "\u751F\u6210",
-                  /* @__PURE__ */ jsx8(SendIcon, { size: 13 })
+                  "\u751F\u6210",
+                  /* @__PURE__ */ jsx9(SendIcon, { size: 13 })
                 ]
               }
             )
@@ -6107,14 +6186,20 @@ function ComposerPanel({
 }
 
 // plugins/draw/src/components/InfiniteCanvas.tsx
-import { useCallback as useCallback4, useEffect as useEffect6, useMemo as useMemo6, useRef as useRef5, useState as useState9 } from "react";
-import { Fragment as Fragment5, jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
-var MIN_ZOOM = 0.4;
+import { useCallback as useCallback5, useEffect as useEffect7, useMemo as useMemo6, useRef as useRef5, useState as useState10 } from "react";
+import { Fragment as Fragment5, jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
+var MIN_ZOOM = 0.1;
 var MAX_ZOOM = 2;
 var NODE_WIDTH = 316;
 var NODE_HEIGHT = 236;
 var GRID_COL_STEP = 356;
 var GRID_ROW_STEP = 266;
+var RIGHT_PAN_SLOP_PX = 3;
+var MARQUEE_SLOP_PX = 3;
+function isMacPlatform() {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+}
 function clampZoom(z) {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 1e3) / 1e3));
 }
@@ -6131,35 +6216,59 @@ function InfiniteCanvas({
   onBatchAction,
   children
 }) {
-  const [viewport, setViewport] = useState9(record.viewport);
-  const [nodes, setNodes] = useState9(record.nodes);
-  const [filter, setFilter] = useState9(record.canvasFilter ?? "all");
-  const [batchSelectMode, setBatchSelectMode] = useState9(false);
-  const [selectedIds, setSelectedIds] = useState9(() => /* @__PURE__ */ new Set());
-  const [compareOpen, setCompareOpen] = useState9(false);
-  const [compareSplit, setCompareSplit] = useState9(50);
-  const [highlightId, setHighlightId] = useState9(null);
-  const [isPanning, setIsPanning] = useState9(false);
-  const [draggingNodeId, setDraggingNodeId] = useState9(null);
+  const [viewport, setViewport] = useState10(record.viewport);
+  const [nodes, setNodes] = useState10(record.nodes);
+  const [filter, setFilter] = useState10(record.canvasFilter ?? "all");
+  const [batchSelectMode, setBatchSelectMode] = useState10(false);
+  const [selectedIds, setSelectedIds] = useState10(() => /* @__PURE__ */ new Set());
+  const [compareOpen, setCompareOpen] = useState10(false);
+  const [compareSplit, setCompareSplit] = useState10(50);
+  const [highlightId, setHighlightId] = useState10(null);
+  const [isPanning, setIsPanning] = useState10(false);
+  const [spacePressed, setSpacePressed] = useState10(false);
+  const [draggingNodeId, setDraggingNodeId] = useState10(null);
+  const [marqueeRect, setMarqueeRect] = useState10(null);
   const canvasRef = useRef5(null);
   const viewportRef = useRef5(viewport);
   const nodesRef = useRef5(nodes);
+  const selectedIdsRef = useRef5(selectedIds);
+  const spacePressedRef = useRef5(false);
+  const suppressContextMenuRef = useRef5(false);
   const persistTimerRef = useRef5(null);
   const pulseTimerRef = useRef5(null);
-  const panStateRef = useRef5({ active: false, startX: 0, startY: 0, origVx: 0, origVy: 0 });
+  const panStateRef = useRef5({
+    active: false,
+    button: 2,
+    pointerId: null,
+    captured: false,
+    startX: 0,
+    startY: 0,
+    origVx: 0,
+    origVy: 0,
+    moved: false
+  });
   const dragNodeRef = useRef5({
     active: false,
     nodeId: "",
     imageId: "",
     startX: 0,
     startY: 0,
-    origX: 0,
-    origY: 0,
+    origPositions: /* @__PURE__ */ new Map(),
+    moved: false
+  });
+  const marqueeStateRef = useRef5({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    additive: false,
+    baseSelected: /* @__PURE__ */ new Set(),
     moved: false
   });
   viewportRef.current = viewport;
   nodesRef.current = nodes;
-  useEffect6(() => {
+  selectedIdsRef.current = selectedIds;
+  useEffect7(() => {
     setViewport(record.viewport);
     setNodes(record.nodes);
     setFilter(record.canvasFilter ?? "all");
@@ -6167,21 +6276,21 @@ function InfiniteCanvas({
     setBatchSelectMode(false);
     setCompareOpen(false);
   }, [record.id]);
-  useEffect6(() => {
+  useEffect7(() => {
     if (!dragNodeRef.current.active) {
       setNodes(record.nodes);
     }
   }, [record.nodes]);
-  useEffect6(() => {
+  useEffect7(() => {
     setFilter(record.canvasFilter ?? "all");
   }, [record.canvasFilter]);
-  useEffect6(() => {
+  useEffect7(() => {
     return () => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
     };
   }, []);
-  const schedulePersist = useCallback4(
+  const schedulePersist = useCallback5(
     (patch, immediate = false) => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
       if (immediate) {
@@ -6214,7 +6323,7 @@ function InfiniteCanvas({
     }
     return null;
   }, [selectedIds, visibleNodes, galleryById]);
-  const panToNode = useCallback4(
+  const panToNode = useCallback5(
     (imageId) => {
       const target = nodesRef.current.find((n) => n.imageId === imageId);
       const container = canvasRef.current;
@@ -6236,30 +6345,76 @@ function InfiniteCanvas({
     },
     [schedulePersist]
   );
-  useEffect6(() => {
+  useEffect7(() => {
     if (!focusImageId) return;
     panToNode(focusImageId);
   }, [focusImageId, focusTrigger, panToNode]);
-  useEffect6(() => {
+  useEffect7(() => {
+    const isEditable = (target) => target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+    const onKeyDown = (e) => {
+      if (isEditable(e.target)) return;
+      if (e.code === "Space" && !e.repeat) {
+        spacePressedRef.current = true;
+        setSpacePressed(true);
+      } else if (e.key === "Escape") {
+        setSelectedIds(/* @__PURE__ */ new Set());
+        setBatchSelectMode(false);
+      }
+    };
+    const onKeyUp = (e) => {
+      if (e.code === "Space") {
+        spacePressedRef.current = false;
+        setSpacePressed(false);
+      }
+    };
+    const onBlur = () => {
+      spacePressedRef.current = false;
+      setSpacePressed(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+  useEffect7(() => {
     const el = canvasRef.current;
     if (!el) return;
+    const mac = isMacPlatform();
     const onWheel = (e) => {
       const target = e.target;
       if (target?.closest(".dimo-draw-anno-overlay, .dimo-draw-compare-float")) return;
       e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
       const current = viewportRef.current;
-      const factor = e.deltaY < 0 ? 1.09 : 0.92;
-      const nextZoom = clampZoom(current.zoom * factor);
-      const nextVp = {
-        x: Math.round(mx - (mx - current.x) / current.zoom * nextZoom),
-        y: Math.round(my - (my - current.y) / current.zoom * nextZoom),
-        zoom: nextZoom
-      };
-      setViewport(nextVp);
-      schedulePersist({ viewport: nextVp });
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const modeScale = e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 2e-3;
+        const pinchBoost = e.ctrlKey && mac ? 10 : 1;
+        const wheelDelta = -e.deltaY * modeScale * pinchBoost;
+        const nextZoom = clampZoom(current.zoom * Math.pow(2, wheelDelta));
+        const nextVp = {
+          x: Math.round(mx - (mx - current.x) / current.zoom * nextZoom),
+          y: Math.round(my - (my - current.y) / current.zoom * nextZoom),
+          zoom: nextZoom
+        };
+        setViewport(nextVp);
+        schedulePersist({ viewport: nextVp });
+      } else {
+        const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
+        const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
+        const nextVp = {
+          ...current,
+          x: Math.round(current.x - dx),
+          y: Math.round(current.y - dy)
+        };
+        setViewport(nextVp);
+        schedulePersist({ viewport: nextVp });
+      }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -6272,44 +6427,138 @@ function InfiniteCanvas({
       return next;
     });
   };
+  useEffect7(() => {
+    const finishRightPan = (e) => {
+      const p = panStateRef.current;
+      if (!p.active || p.button !== 2) return;
+      if (p.pointerId !== null && e.pointerId !== p.pointerId) return;
+      const moved = p.moved;
+      p.active = false;
+      p.captured = false;
+      p.pointerId = null;
+      if (moved) {
+        suppressContextMenuRef.current = true;
+        window.setTimeout(() => {
+          suppressContextMenuRef.current = false;
+        }, 120);
+        setIsPanning(false);
+        schedulePersist({ viewport: viewportRef.current });
+      }
+    };
+    window.addEventListener("pointerup", finishRightPan, true);
+    window.addEventListener("pointercancel", finishRightPan, true);
+    return () => {
+      window.removeEventListener("pointerup", finishRightPan, true);
+      window.removeEventListener("pointercancel", finishRightPan, true);
+    };
+  }, [schedulePersist]);
   const handlePointerDown = (e) => {
-    if (e.button !== 0) return;
     const target = e.target;
     if (target?.closest(
-      ".dimo-draw-dock, .dimo-draw-hud-tl, .dimo-draw-compare-float, .dimo-draw-anno-overlay, button"
+      '.dimo-draw-dock, .dimo-draw-hud-tl, .dimo-draw-compare-float, .dimo-draw-anno-overlay, button, input, textarea, [role="menu"]'
     )) {
       return;
     }
+    if (e.button === 2 || e.button === 0 && spacePressedRef.current) {
+      if (e.button === 0) e.preventDefault();
+      panStateRef.current = {
+        active: true,
+        button: e.button,
+        pointerId: e.pointerId,
+        captured: false,
+        startX: e.clientX,
+        startY: e.clientY,
+        origVx: viewportRef.current.x,
+        origVy: viewportRef.current.y,
+        moved: false
+      };
+      if (e.button === 0) {
+        setIsPanning(true);
+        panStateRef.current.captured = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+        }
+      }
+      return;
+    }
+    if (e.button !== 0) return;
     const nodeEl = target?.closest("[data-draw-node-id]");
     if (nodeEl) {
       const nodeId = nodeEl.dataset.drawNodeId || "";
       const found = nodesRef.current.find((n) => n.nodeId === nodeId);
       if (!found) return;
+      const origPositions = /* @__PURE__ */ new Map();
+      const inSelection = selectedIdsRef.current.has(found.imageId);
+      if (inSelection && selectedIdsRef.current.size > 1) {
+        for (const n of nodesRef.current) {
+          if (selectedIdsRef.current.has(n.imageId)) {
+            origPositions.set(n.nodeId, { x: n.x, y: n.y });
+          }
+        }
+      } else {
+        origPositions.set(found.nodeId, { x: found.x, y: found.y });
+      }
       dragNodeRef.current = {
         active: true,
         nodeId: found.nodeId,
         imageId: found.imageId,
         startX: e.clientX,
         startY: e.clientY,
-        origX: found.x,
-        origY: found.y,
+        origPositions,
         moved: false
       };
       setDraggingNodeId(found.nodeId);
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
-    panStateRef.current = {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    marqueeStateRef.current = {
       active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      origVx: viewportRef.current.x,
-      origVy: viewportRef.current.y
+      pointerId: e.pointerId,
+      startX: sx,
+      startY: sy,
+      additive: e.ctrlKey || e.metaKey || e.shiftKey,
+      baseSelected: new Set(selectedIdsRef.current),
+      moved: false
     };
-    setIsPanning(true);
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const handlePointerMove = (e) => {
+    if (panStateRef.current.active) {
+      const p = panStateRef.current;
+      if (p.button === 2 && (e.buttons & 2) === 0) {
+        p.active = false;
+        if (p.moved) {
+          setIsPanning(false);
+          schedulePersist({ viewport: viewportRef.current });
+        }
+        return;
+      }
+      const dx = e.clientX - p.startX;
+      const dy = e.clientY - p.startY;
+      if (!p.moved) {
+        if (Math.hypot(dx, dy) <= RIGHT_PAN_SLOP_PX) return;
+        p.moved = true;
+        setIsPanning(true);
+        if (!p.captured) {
+          p.captured = true;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+          }
+        }
+      }
+      e.preventDefault();
+      setViewport((prev) => ({
+        ...prev,
+        x: Math.round(p.origVx + dx),
+        y: Math.round(p.origVy + dy)
+      }));
+      return;
+    }
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       const z = viewportRef.current.zoom;
@@ -6318,39 +6567,91 @@ function InfiniteCanvas({
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
         d.moved = true;
       }
-      const nextX = Math.round(d.origX + dx);
-      const nextY = Math.round(d.origY + dy);
       setNodes(
-        (prev) => prev.map((n) => n.nodeId === d.nodeId ? { ...n, x: nextX, y: nextY } : n)
+        (prev) => prev.map((n) => {
+          const orig = d.origPositions.get(n.nodeId);
+          if (!orig) return n;
+          return { ...n, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
+        })
       );
       return;
     }
-    if (panStateRef.current.active) {
-      const p = panStateRef.current;
-      setViewport((prev) => ({
-        ...prev,
-        x: Math.round(p.origVx + (e.clientX - p.startX)),
-        y: Math.round(p.origVy + (e.clientY - p.startY))
-      }));
+    if (marqueeStateRef.current.active) {
+      const m = marqueeStateRef.current;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      if (!m.moved && Math.hypot(cx - m.startX, cy - m.startY) <= MARQUEE_SLOP_PX) {
+        return;
+      }
+      m.moved = true;
+      const left = Math.min(m.startX, cx);
+      const top = Math.min(m.startY, cy);
+      const width = Math.abs(cx - m.startX);
+      const height = Math.abs(cy - m.startY);
+      setMarqueeRect({ left, top, width, height });
+      const vp = viewportRef.current;
+      const wx1 = (left - vp.x) / vp.zoom;
+      const wy1 = (top - vp.y) / vp.zoom;
+      const wx2 = (left + width - vp.x) / vp.zoom;
+      const wy2 = (top + height - vp.y) / vp.zoom;
+      const nextSelected = m.additive ? new Set(m.baseSelected) : /* @__PURE__ */ new Set();
+      for (const n of nodesRef.current) {
+        if (n.hidden) continue;
+        const item = galleryById[n.imageId];
+        if (!item) continue;
+        if (filter === "starred" && !item.starred) continue;
+        const nw = n.width || NODE_WIDTH;
+        const nh = item.width > 0 && item.height > 0 ? Math.round(nw * (item.height / item.width)) : n.height || NODE_HEIGHT;
+        const overlaps = n.x < wx2 && n.x + nw > wx1 && n.y < wy2 && n.y + nh > wy1;
+        if (overlaps) nextSelected.add(n.imageId);
+      }
+      setSelectedIds(nextSelected);
     }
   };
-  const handlePointerUp = () => {
+  const handlePointerUp = (e) => {
+    if (panStateRef.current.active) {
+      const p = panStateRef.current;
+      const moved = p.moved;
+      p.active = false;
+      p.captured = false;
+      p.pointerId = null;
+      if (moved) {
+        if (p.button === 2) {
+          suppressContextMenuRef.current = true;
+          window.setTimeout(() => {
+            suppressContextMenuRef.current = false;
+          }, 120);
+        }
+        setIsPanning(false);
+        schedulePersist({ viewport: viewportRef.current });
+      }
+    }
     if (dragNodeRef.current.active) {
       const d = dragNodeRef.current;
       dragNodeRef.current.active = false;
       setDraggingNodeId(null);
       if (d.moved) {
         schedulePersist({ nodes: nodesRef.current }, true);
-      } else if (batchSelectMode) {
+      } else if (e.ctrlKey || e.metaKey || e.shiftKey || batchSelectMode) {
         toggleSelect(d.imageId);
       } else {
-        onOpenAnnotator(d.imageId);
+        setSelectedIds(/* @__PURE__ */ new Set([d.imageId]));
       }
     }
-    if (panStateRef.current.active) {
-      panStateRef.current.active = false;
-      setIsPanning(false);
-      schedulePersist({ viewport: viewportRef.current });
+    if (marqueeStateRef.current.active) {
+      const m = marqueeStateRef.current;
+      marqueeStateRef.current.active = false;
+      setMarqueeRect(null);
+      if (!m.moved && !m.additive) {
+        setSelectedIds(/* @__PURE__ */ new Set());
+      }
+    }
+  };
+  const handleCanvasContextMenu = (e) => {
+    e.preventDefault();
+    if (suppressContextMenuRef.current) {
+      e.stopPropagation();
     }
   };
   const zoomBy = (delta) => {
@@ -6379,7 +6680,7 @@ function InfiniteCanvas({
     setViewport(nextVp);
     schedulePersist({ viewport: nextVp });
   };
-  const fitView = useCallback4(
+  const fitView = useCallback5(
     (targetNodes = visibleNodes) => {
       const el = canvasRef.current;
       if (!el || targetNodes.length === 0) return;
@@ -6427,19 +6728,20 @@ function InfiniteCanvas({
   const dotOffsetY = (viewport.y % dotGap + dotGap) % dotGap;
   const selectedList = Array.from(selectedIds);
   const showBatchDock = selectedList.length > 0;
-  return /* @__PURE__ */ jsxs9(
+  return /* @__PURE__ */ jsxs10(
     "section",
     {
       ref: canvasRef,
-      className: `dimo-draw-canvas ${isPanning ? "panning" : ""} ${batchSelectMode ? "batch-mode" : ""}`,
+      className: `dimo-draw-canvas ${isPanning ? "panning" : ""} ${spacePressed ? "space-pan" : ""} ${batchSelectMode ? "batch-mode" : ""}`,
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
       onPointerCancel: handlePointerUp,
+      onContextMenu: handleCanvasContextMenu,
       "aria-label": "\u65E0\u9650\u753B\u5E03",
       children: [
-        /* @__PURE__ */ jsxs9("svg", { className: "dimo-draw-canvas-dots", "aria-hidden": "true", children: [
-          /* @__PURE__ */ jsx9("defs", { children: /* @__PURE__ */ jsx9(
+        /* @__PURE__ */ jsxs10("svg", { className: "dimo-draw-canvas-dots", "aria-hidden": "true", children: [
+          /* @__PURE__ */ jsx10("defs", { children: /* @__PURE__ */ jsx10(
             "pattern",
             {
               id: "dimo-draw-dot-pattern",
@@ -6448,13 +6750,13 @@ function InfiniteCanvas({
               width: dotGap,
               height: dotGap,
               patternUnits: "userSpaceOnUse",
-              children: /* @__PURE__ */ jsx9("circle", { cx: dotGap / 2, cy: dotGap / 2, r: dotRadius })
+              children: /* @__PURE__ */ jsx10("circle", { cx: dotGap / 2, cy: dotGap / 2, r: dotRadius })
             }
           ) }),
-          /* @__PURE__ */ jsx9("rect", { width: "100%", height: "100%", fill: "url(#dimo-draw-dot-pattern)" })
+          /* @__PURE__ */ jsx10("rect", { width: "100%", height: "100%", fill: "url(#dimo-draw-dot-pattern)" })
         ] }),
-        /* @__PURE__ */ jsx9("div", { className: "dimo-draw-hud-tl", children: /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-hud-pill", children: [
-          /* @__PURE__ */ jsxs9(
+        /* @__PURE__ */ jsx10("div", { className: "dimo-draw-hud-tl", children: /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-hud-pill", children: [
+          /* @__PURE__ */ jsxs10(
             "span",
             {
               className: "dimo-draw-tnum",
@@ -6465,7 +6767,7 @@ function InfiniteCanvas({
               ]
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6474,7 +6776,7 @@ function InfiniteCanvas({
               children: "\u5168\u90E8"
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6484,11 +6786,11 @@ function InfiniteCanvas({
             }
           )
         ] }) }),
-        visibleNodes.length === 0 ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-canvas-empty", children: [
-          /* @__PURE__ */ jsx9("div", { style: { fontWeight: 500, color: "var(--draw-text-strong)" }, children: filter === "starred" ? "\u6682\u65E0\u5DF2\u6536\u85CF\u56FE\u7247" : "\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA" }),
-          /* @__PURE__ */ jsx9("div", { children: filter === "starred" ? "\u53EF\u5207\u6362\u56DE\u300C\u5168\u90E8\u300D\u67E5\u770B\u672C\u8BB0\u5F55\u6240\u6709\u751F\u6210\u4EA7\u7269" : "\u5728\u53F3\u4FA7\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u751F\u6210\u7684\u56FE\u7247\u5C06\u5E73\u94FA\u4E8E\u6B64\uFF0C\u652F\u6301\u81EA\u7531\u62D6\u62FD\u3001\u7F29\u653E\u4E0E\u5C40\u90E8\u6807\u6CE8" })
+        visibleNodes.length === 0 ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-canvas-empty", children: [
+          /* @__PURE__ */ jsx10("div", { style: { fontWeight: 500, color: "var(--draw-text-strong)" }, children: filter === "starred" ? "\u6682\u65E0\u5DF2\u6536\u85CF\u56FE\u7247" : "\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA" }),
+          /* @__PURE__ */ jsx10("div", { children: filter === "starred" ? "\u53EF\u5207\u6362\u56DE\u300C\u5168\u90E8\u300D\u67E5\u770B\u672C\u8BB0\u5F55\u6240\u6709\u751F\u6210\u4EA7\u7269" : "\u5728\u53F3\u4FA7\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u751F\u6210\u7684\u56FE\u7247\u5C06\u5E73\u94FA\u4E8E\u6B64\uFF1B\u53F3\u952E\u62D6\u52A8\u753B\u5E03\u3001\u5DE6\u952E\u6846\u9009\u3001Ctrl+\u6EDA\u8F6E\u7F29\u653E" })
         ] }) : null,
-        /* @__PURE__ */ jsx9(
+        /* @__PURE__ */ jsx10(
           "div",
           {
             className: "dimo-draw-canvas-world",
@@ -6502,7 +6804,7 @@ function InfiniteCanvas({
               const isHighlight = highlightId === item.id;
               const isDragging = draggingNodeId === node.nodeId;
               const imgUrl = resolveImageUrl(item);
-              return /* @__PURE__ */ jsxs9(
+              return /* @__PURE__ */ jsx10(
                 "article",
                 {
                   "data-draw-node-id": node.nodeId,
@@ -6513,74 +6815,83 @@ function InfiniteCanvas({
                     top: `${node.y}px`,
                     width: `${node.width || NODE_WIDTH}px`
                   },
+                  onDoubleClick: (e) => {
+                    e.stopPropagation();
+                    onOpenAnnotator(item.id);
+                  },
                   onContextMenu: (e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (suppressContextMenuRef.current) return;
                     onOpenContextMenu(e, item.id);
                   },
-                  children: [
-                    /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-node-media", children: [
-                      imgUrl ? /* @__PURE__ */ jsx9("img", { src: imgUrl, alt: item.title, draggable: false }) : null,
-                      /* @__PURE__ */ jsx9(
-                        "button",
-                        {
-                          type: "button",
-                          className: "dimo-draw-node-check",
-                          "aria-label": selected ? `\u53D6\u6D88\u9009\u4E2D ${item.title}` : `\u9009\u4E2D ${item.title}`,
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            toggleSelect(item.id);
-                          },
-                          children: selected ? /* @__PURE__ */ jsx9(CheckIcon, { size: 12 }) : null
-                        }
-                      ),
-                      /* @__PURE__ */ jsxs9(
-                        "div",
-                        {
-                          className: "dimo-draw-node-actions",
-                          onClick: (e) => e.stopPropagation(),
-                          children: [
-                            /* @__PURE__ */ jsxs9(
-                              "button",
-                              {
-                                type: "button",
-                                className: "dimo-draw-overlay-pill",
-                                onClick: () => onOpenAnnotator(item.id),
-                                children: [
-                                  /* @__PURE__ */ jsx9(AnnotateIcon, { size: 12 }),
-                                  "\u6807\u6CE8\u4FEE\u6539"
-                                ]
-                              }
-                            ),
-                            /* @__PURE__ */ jsx9(
-                              "button",
-                              {
-                                type: "button",
-                                className: "dimo-draw-overlay-pill",
-                                "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
-                                onClick: () => onToggleStar(item.id),
-                                children: /* @__PURE__ */ jsx9(StarIcon, { size: 12, filled: item.starred })
-                              }
-                            )
-                          ]
-                        }
-                      )
-                    ] }),
-                    /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-node-foot", children: [
-                      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-tile-title", children: item.title }),
-                      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-tile-meta dimo-draw-tnum", children: /* @__PURE__ */ jsxs9("span", { children: [
-                        item.ratio,
-                        item.provenance?.resolution ? ` \xB7 ${item.provenance.resolution}` : ""
-                      ] }) })
-                    ] })
-                  ]
+                  children: /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-node-media", children: [
+                    imgUrl ? /* @__PURE__ */ jsx10("img", { src: imgUrl, alt: item.title, draggable: false }) : null,
+                    /* @__PURE__ */ jsx10(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-node-check",
+                        "aria-label": selected ? `\u53D6\u6D88\u9009\u4E2D ${item.title}` : `\u9009\u4E2D ${item.title}`,
+                        onClick: (e) => {
+                          e.stopPropagation();
+                          toggleSelect(item.id);
+                        },
+                        children: selected ? /* @__PURE__ */ jsx10(CheckIcon, { size: 12 }) : null
+                      }
+                    ),
+                    /* @__PURE__ */ jsxs10(
+                      "div",
+                      {
+                        className: "dimo-draw-node-actions",
+                        onClick: (e) => e.stopPropagation(),
+                        children: [
+                          /* @__PURE__ */ jsxs10(
+                            "button",
+                            {
+                              type: "button",
+                              className: "dimo-draw-overlay-pill",
+                              onClick: () => onOpenAnnotator(item.id),
+                              children: [
+                                /* @__PURE__ */ jsx10(AnnotateIcon, { size: 10 }),
+                                "\u6807\u6CE8\u4FEE\u6539"
+                              ]
+                            }
+                          ),
+                          /* @__PURE__ */ jsx10(
+                            "button",
+                            {
+                              type: "button",
+                              className: "dimo-draw-overlay-pill dimo-draw-overlay-pill-icon",
+                              "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
+                              onClick: () => onToggleStar(item.id),
+                              children: /* @__PURE__ */ jsx10(StarIcon, { size: 10, filled: item.starred })
+                            }
+                          )
+                        ]
+                      }
+                    )
+                  ] })
                 },
                 node.nodeId
               );
             })
           }
         ),
-        compareOpen ? /* @__PURE__ */ jsxs9(
+        marqueeRect ? /* @__PURE__ */ jsx10(
+          "div",
+          {
+            className: "dimo-draw-marquee",
+            "aria-hidden": "true",
+            style: {
+              left: `${marqueeRect.left}px`,
+              top: `${marqueeRect.top}px`,
+              width: `${marqueeRect.width}px`,
+              height: `${marqueeRect.height}px`
+            }
+          }
+        ) : null,
+        compareOpen ? /* @__PURE__ */ jsxs10(
           "div",
           {
             className: "dimo-draw-compare-float",
@@ -6588,13 +6899,13 @@ function InfiniteCanvas({
             "aria-label": "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4",
             onPointerDown: (e) => e.stopPropagation(),
             children: [
-              /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-compare-head", children: [
-                /* @__PURE__ */ jsxs9("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: [
-                  /* @__PURE__ */ jsx9("strong", { children: "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4" }),
+              /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-compare-head", children: [
+                /* @__PURE__ */ jsxs10("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: [
+                  /* @__PURE__ */ jsx10("strong", { children: "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4" }),
                   " ",
-                  /* @__PURE__ */ jsx9("span", { style: { color: "var(--draw-text-muted)" }, children: comparePair ? `${comparePair[0].title} \u2194 ${comparePair[1].title}` : "\u753B\u5E03\u81F3\u5C11\u9700\u8981 2 \u5F20\u56FE\u7247\uFF08\u6216\u52FE\u9009 2 \u5F20\uFF09" })
+                  /* @__PURE__ */ jsx10("span", { style: { color: "var(--draw-text-muted)" }, children: comparePair ? `${comparePair[0].title} \u2194 ${comparePair[1].title}` : "\u753B\u5E03\u81F3\u5C11\u9700\u8981 2 \u5F20\u56FE\u7247\uFF08\u6216\u52FE\u9009 2 \u5F20\uFF09" })
                 ] }),
-                /* @__PURE__ */ jsx9(
+                /* @__PURE__ */ jsx10(
                   "button",
                   {
                     type: "button",
@@ -6604,8 +6915,8 @@ function InfiniteCanvas({
                   }
                 )
               ] }),
-              comparePair ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-compare-box", children: [
-                /* @__PURE__ */ jsx9(
+              comparePair ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-compare-box", children: [
+                /* @__PURE__ */ jsx10(
                   "img",
                   {
                     src: resolveImageUrl(comparePair[0]),
@@ -6613,12 +6924,12 @@ function InfiniteCanvas({
                     className: "dimo-draw-compare-img"
                   }
                 ),
-                /* @__PURE__ */ jsx9(
+                /* @__PURE__ */ jsx10(
                   "div",
                   {
                     className: "dimo-draw-compare-after",
                     style: { clipPath: `inset(0 0 0 ${compareSplit}%)` },
-                    children: /* @__PURE__ */ jsx9(
+                    children: /* @__PURE__ */ jsx10(
                       "img",
                       {
                         src: resolveImageUrl(comparePair[1]),
@@ -6628,8 +6939,8 @@ function InfiniteCanvas({
                     )
                   }
                 ),
-                /* @__PURE__ */ jsx9("div", { className: "dimo-draw-compare-line", style: { left: `${compareSplit}%` } }),
-                /* @__PURE__ */ jsx9(
+                /* @__PURE__ */ jsx10("div", { className: "dimo-draw-compare-line", style: { left: `${compareSplit}%` } }),
+                /* @__PURE__ */ jsx10(
                   "input",
                   {
                     type: "range",
@@ -6645,8 +6956,8 @@ function InfiniteCanvas({
             ]
           }
         ) : null,
-        /* @__PURE__ */ jsx9("div", { className: "dimo-draw-dock", onPointerDown: (e) => e.stopPropagation(), children: !showBatchDock ? /* @__PURE__ */ jsxs9(Fragment5, { children: [
-          /* @__PURE__ */ jsx9(
+        /* @__PURE__ */ jsx10("div", { className: "dimo-draw-dock", onPointerDown: (e) => e.stopPropagation(), children: !showBatchDock ? /* @__PURE__ */ jsxs10(Fragment5, { children: [
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6654,10 +6965,10 @@ function InfiniteCanvas({
               title: "\u7F29\u5C0F",
               "aria-label": "\u7F29\u5C0F",
               onClick: () => zoomBy(-0.15),
-              children: /* @__PURE__ */ jsx9(ZoomOutIcon, { size: 14 })
+              children: /* @__PURE__ */ jsx10(ZoomOutIcon, { size: 14 })
             }
           ),
-          /* @__PURE__ */ jsxs9(
+          /* @__PURE__ */ jsxs10(
             "button",
             {
               type: "button",
@@ -6670,7 +6981,7 @@ function InfiniteCanvas({
               ]
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6678,11 +6989,11 @@ function InfiniteCanvas({
               title: "\u653E\u5927",
               "aria-label": "\u653E\u5927",
               onClick: () => zoomBy(0.15),
-              children: /* @__PURE__ */ jsx9(ZoomInIcon, { size: 14 })
+              children: /* @__PURE__ */ jsx10(ZoomInIcon, { size: 14 })
             }
           ),
-          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-dock-sep" }),
-          /* @__PURE__ */ jsxs9(
+          /* @__PURE__ */ jsx10("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs10(
             "button",
             {
               type: "button",
@@ -6690,12 +7001,12 @@ function InfiniteCanvas({
               title: "\u9002\u5E94\u5168\u90E8\u56FE\u7247",
               onClick: () => fitView(),
               children: [
-                /* @__PURE__ */ jsx9(FitIcon, { size: 13 }),
+                /* @__PURE__ */ jsx10(FitIcon, { size: 13 }),
                 "\u9002\u5E94\u89C6\u56FE"
               ]
             }
           ),
-          /* @__PURE__ */ jsxs9(
+          /* @__PURE__ */ jsxs10(
             "button",
             {
               type: "button",
@@ -6703,13 +7014,13 @@ function InfiniteCanvas({
               title: "\u81EA\u52A8\u7F51\u683C\u6574\u7406\u753B\u5E03",
               onClick: autoArrange,
               children: [
-                /* @__PURE__ */ jsx9(GridIcon, { size: 13 }),
+                /* @__PURE__ */ jsx10(GridIcon, { size: 13 }),
                 "\u81EA\u52A8\u6574\u7406"
               ]
             }
           ),
-          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-dock-sep" }),
-          /* @__PURE__ */ jsxs9(
+          /* @__PURE__ */ jsx10("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs10(
             "button",
             {
               type: "button",
@@ -6717,12 +7028,12 @@ function InfiniteCanvas({
               title: "\u5BF9\u6BD4\u4E24\u5F20\u56FE\u7247",
               onClick: () => setCompareOpen((v) => !v),
               children: [
-                /* @__PURE__ */ jsx9(CompareIcon, { size: 13 }),
+                /* @__PURE__ */ jsx10(CompareIcon, { size: 13 }),
                 "\u5BF9\u6BD4"
               ]
             }
           ),
-          /* @__PURE__ */ jsxs9(
+          /* @__PURE__ */ jsxs10(
             "button",
             {
               type: "button",
@@ -6735,13 +7046,13 @@ function InfiniteCanvas({
                 });
               },
               children: [
-                /* @__PURE__ */ jsx9(BatchCheckIcon, { size: 13 }),
+                /* @__PURE__ */ jsx10(BatchCheckIcon, { size: 13 }),
                 "\u6279\u91CF\u6539\u56FE"
               ]
             }
           )
-        ] }) : /* @__PURE__ */ jsxs9(Fragment5, { children: [
-          /* @__PURE__ */ jsxs9(
+        ] }) : /* @__PURE__ */ jsxs10(Fragment5, { children: [
+          /* @__PURE__ */ jsxs10(
             "span",
             {
               className: "dimo-draw-tnum",
@@ -6753,7 +7064,7 @@ function InfiniteCanvas({
               ]
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6766,7 +7077,7 @@ function InfiniteCanvas({
               children: "\u88C5\u5165\u9644\u4EF6 Drawer \u6539\u56FE"
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6778,7 +7089,7 @@ function InfiniteCanvas({
               children: "4K \u653E\u5927"
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6790,7 +7101,7 @@ function InfiniteCanvas({
               children: "\u5BFC\u51FA\u5230\u5DE5\u4F5C\u533A"
             }
           ),
-          /* @__PURE__ */ jsx9(
+          /* @__PURE__ */ jsx10(
             "button",
             {
               type: "button",
@@ -6807,19 +7118,19 @@ function InfiniteCanvas({
 }
 
 // plugins/draw/src/components/StudioView.tsx
-import { jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
+import { jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
 var INLINE_SKILL_TOKEN_REGEX2 = /(\$[\p{L}_][\p{L}\p{N}_-]*)/gu;
 function renderMessageTextWithTokens(text) {
   if (!text) return null;
   const parts = text.split(INLINE_SKILL_TOKEN_REGEX2);
   return parts.map((part, idx) => {
     if (part.startsWith("$") && part.length > 1) {
-      return /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-skill-token", children: [
-        /* @__PURE__ */ jsx10(SparklesIcon, { size: 11 }),
-        /* @__PURE__ */ jsx10("span", { children: part })
+      return /* @__PURE__ */ jsxs11("span", { className: "dimo-draw-skill-token", children: [
+        /* @__PURE__ */ jsx11(SparklesIcon, { size: 11 }),
+        /* @__PURE__ */ jsx11("span", { children: part })
       ] }, idx);
     }
-    return /* @__PURE__ */ jsx10(React9.Fragment, { children: part }, idx);
+    return /* @__PURE__ */ jsx11(React10.Fragment, { children: part }, idx);
   });
 }
 function formatMessageTime(iso) {
@@ -6839,6 +7150,39 @@ function collectMessageAnnotations(msg) {
     }
   }
   return all;
+}
+var CHEVRON_DELAYS_MS = Array.from({ length: 9 }, (_, index) => {
+  const row = Math.floor(index / 3);
+  const col = index % 3;
+  return (col + Math.abs(row - 1)) * 90;
+});
+function formatElapsed(elapsedMs) {
+  const totalSeconds = Math.max(0, elapsedMs) / 1e3;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${seconds.toFixed(1).padStart(4, "0")}s`;
+}
+function StreamGeneratingStatus({ label, startedAt }) {
+  const [elapsedMs, setElapsedMs] = useState11(() => Math.max(0, Date.now() - startedAt));
+  useEffect8(() => {
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - startedAt));
+    tick();
+    const id = window.setInterval(tick, 100);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+  return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-stream-generating", role: "status", "aria-live": "polite", "aria-label": label, children: [
+    /* @__PURE__ */ jsx11("span", { className: "dimo-draw-pixel-grid", "aria-hidden": "true", children: CHEVRON_DELAYS_MS.map((delay, idx) => /* @__PURE__ */ jsx11(
+      "span",
+      {
+        className: "dimo-draw-pixel-cell",
+        style: { animationDelay: `${delay}ms` }
+      },
+      idx
+    )) }),
+    /* @__PURE__ */ jsx11("span", { className: "dimo-draw-shimmer-text", children: label }),
+    /* @__PURE__ */ jsx11("span", { className: "dimo-draw-stream-elapsed dimo-draw-mono dimo-draw-tnum", children: formatElapsed(elapsedMs) })
+  ] });
 }
 var CHAT_WIDTH_STORAGE_KEY = "dimo.draw.chatWidth";
 var DEFAULT_CHAT_WIDTH = 400;
@@ -6864,6 +7208,7 @@ function StudioView({
   draftSkillIds,
   composerText,
   isGenerating = false,
+  generatingInfo = null,
   focusImageId,
   focusTrigger = 0,
   annotatingImageId,
@@ -6891,15 +7236,15 @@ function StudioView({
   onBatchCanvasAction
 }) {
   const { t } = useDrawI18n();
-  const [editingTitle, setEditingTitle] = useState10(false);
-  const [titleDraft, setTitleDraft] = useState10(record.title);
-  const [pendingProviderId, setPendingProviderId] = useState10(null);
-  const [localFocus, setLocalFocus] = useState10({
+  const [editingTitle, setEditingTitle] = useState11(false);
+  const [titleDraft, setTitleDraft] = useState11(record.title);
+  const [pendingProviderId, setPendingProviderId] = useState11(null);
+  const [localFocus, setLocalFocus] = useState11({
     id: null,
     trigger: 0
   });
-  const [chatWidth, setChatWidth] = useState10(() => loadStoredChatWidth());
-  const [isResizing, setIsResizing] = useState10(false);
+  const [chatWidth, setChatWidth] = useState11(() => loadStoredChatWidth());
+  const [isResizing, setIsResizing] = useState11(false);
   const studioRef = useRef6(null);
   const streamRef = useRef6(null);
   const resizeStateRef = useRef6(null);
@@ -6932,21 +7277,21 @@ function StudioView({
     } catch {
     }
   };
-  useEffect7(() => {
+  useEffect8(() => {
     setTitleDraft(record.title);
     setEditingTitle(false);
   }, [record.id, record.title]);
-  useEffect7(() => {
+  useEffect8(() => {
     if (focusImageId) {
       setLocalFocus({ id: focusImageId, trigger: focusTrigger + 1 });
     }
   }, [focusImageId, focusTrigger]);
-  useEffect7(() => {
+  useEffect8(() => {
     const el = streamRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [record.id, record.messages.length]);
+  }, [record.id, record.messages.length, Boolean(generatingInfo)]);
   const galleryById = useMemo7(() => {
     const map = {};
     for (const item of gallery) map[item.id] = item;
@@ -6979,13 +7324,13 @@ function StudioView({
     if (!imageId) return;
     setLocalFocus((prev) => ({ id: imageId, trigger: prev.trigger + 1 }));
   };
-  return /* @__PURE__ */ jsxs10(
+  return /* @__PURE__ */ jsxs11(
     "div",
     {
       ref: studioRef,
       className: `dimo-draw-studio ${isResizing ? "is-resizing" : ""}`,
       children: [
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           InfiniteCanvas,
           {
             record,
@@ -6998,7 +7343,7 @@ function StudioView({
             onToggleStar,
             onOpenContextMenu,
             onBatchAction: onBatchCanvasAction,
-            children: annotatingItem ? /* @__PURE__ */ jsx10(
+            children: annotatingItem ? /* @__PURE__ */ jsx11(
               AnnotationOverlay,
               {
                 image: annotatingItem,
@@ -7010,7 +7355,7 @@ function StudioView({
             ) : null
           }
         ),
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           "div",
           {
             role: "separator",
@@ -7029,14 +7374,14 @@ function StudioView({
               } catch {
               }
             },
-            children: /* @__PURE__ */ jsx10("span", { className: "dimo-draw-resizer-grip", "aria-hidden": "true" })
+            children: /* @__PURE__ */ jsx11("span", { className: "dimo-draw-resizer-grip", "aria-hidden": "true" })
           }
         ),
-        /* @__PURE__ */ jsxs10("aside", { className: "dimo-draw-chat", style: { width: `${chatWidth}px` }, children: [
-          /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-chat-header", children: [
-            /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-record-title-wrap", children: [
-              /* @__PURE__ */ jsx10("span", { className: "dimo-draw-save-dot", title: "\u4F1A\u8BDD\u4E0E\u65E0\u9650\u753B\u5E03\u72B6\u6001\u5DF2\u81EA\u52A8\u4FDD\u5B58" }),
-              editingTitle ? /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsxs11("aside", { className: "dimo-draw-chat", style: { width: `${chatWidth}px` }, children: [
+          /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-chat-header", children: [
+            /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-record-title-wrap", children: [
+              /* @__PURE__ */ jsx11("span", { className: "dimo-draw-save-dot", title: "\u4F1A\u8BDD\u4E0E\u65E0\u9650\u753B\u5E03\u72B6\u6001\u5DF2\u81EA\u52A8\u4FDD\u5B58" }),
+              editingTitle ? /* @__PURE__ */ jsx11(
                 "input",
                 {
                   type: "text",
@@ -7054,7 +7399,7 @@ function StudioView({
                     }
                   }
                 }
-              ) : /* @__PURE__ */ jsx10(
+              ) : /* @__PURE__ */ jsx11(
                 "button",
                 {
                   type: "button",
@@ -7064,10 +7409,42 @@ function StudioView({
                   children: record.title
                 }
               ),
-              record.origin === "cli" ? /* @__PURE__ */ jsx10("span", { className: "dimo-draw-badge dimo-draw-badge-cli", children: "CLI \u5B50\u4EE3\u7406" }) : null
+              record.origin === "cli" ? /* @__PURE__ */ jsx11("span", { className: "dimo-draw-badge dimo-draw-badge-cli", children: "CLI \u5B50\u4EE3\u7406" }) : null
             ] }),
-            /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-toolbar-group", children: [
-              /* @__PURE__ */ jsx10(
+            /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-toolbar-group", children: [
+              enabledProviders.length > 0 ? /* @__PURE__ */ jsx11(
+                TahoeSelect,
+                {
+                  size: "sm",
+                  align: "right",
+                  className: "dimo-draw-header-provider-select",
+                  ariaLabel: "\u9009\u62E9\u5F53\u524D\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546",
+                  value: activeProvider?.id ?? "",
+                  placeholder: t("noProviderConfigured"),
+                  options: enabledProviders.map((p, idx) => ({
+                    value: p.id,
+                    label: p.name,
+                    badge: idx === 0 ? t("defaultProviderBadge") : void 0
+                  })),
+                  onChange: (nextId) => {
+                    if (nextId && nextId !== activeProvider?.id) {
+                      setPendingProviderId(nextId);
+                    }
+                  }
+                }
+              ) : /* @__PURE__ */ jsxs11(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                  onClick: onOpenSettings,
+                  children: [
+                    /* @__PURE__ */ jsx11(SettingsIcon, { size: 12 }),
+                    "\u914D\u7F6E\u670D\u52A1\u5546"
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsx11(
                 "button",
                 {
                   type: "button",
@@ -7076,205 +7453,151 @@ function StudioView({
                   children: "\u8BB0\u5F55"
                 }
               ),
-              /* @__PURE__ */ jsxs10(
+              /* @__PURE__ */ jsxs11(
                 "button",
                 {
                   type: "button",
                   className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
                   onClick: onCreateRecord,
                   children: [
-                    /* @__PURE__ */ jsx10(PlusIcon, { size: 12 }),
+                    /* @__PURE__ */ jsx11(PlusIcon, { size: 12 }),
                     "\u65B0\u5EFA"
                   ]
                 }
               )
             ] })
           ] }),
-          /* @__PURE__ */ jsx10("div", { className: "dimo-draw-chat-provider-bar", children: enabledProviders.length > 0 ? /* @__PURE__ */ jsx10(
-            TahoeSelect,
-            {
-              size: "sm",
-              ariaLabel: "\u9009\u62E9\u5F53\u524D\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546",
-              value: activeProvider?.id ?? "",
-              placeholder: t("noProviderConfigured"),
-              options: enabledProviders.map((p, idx) => ({
-                value: p.id,
-                label: p.name,
-                badge: idx === 0 ? t("defaultProviderBadge") : void 0
-              })),
-              onChange: (nextId) => {
-                if (nextId && nextId !== activeProvider?.id) {
-                  setPendingProviderId(nextId);
-                }
-              }
-            }
-          ) : /* @__PURE__ */ jsxs10(
-            "button",
-            {
-              type: "button",
-              className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
-              onClick: onOpenSettings,
-              children: [
-                /* @__PURE__ */ jsx10(SettingsIcon, { size: 12 }),
-                "\u914D\u7F6E\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546"
-              ]
-            }
-          ) }),
-          /* @__PURE__ */ jsx10("div", { className: "dimo-draw-chat-stream", ref: streamRef, children: record.messages.length === 0 ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-chat-empty", children: [
-            "\u65B0\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA\u3002\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u6216\u5728\u4E0B\u65B9\u914D\u7F6E\u53C2\u6570\u4E0E\u63D2\u5165",
-            " ",
-            /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-skill-token", children: [
-              /* @__PURE__ */ jsx10(SparklesIcon, { size: 11 }),
-              /* @__PURE__ */ jsx10("span", { children: "$\u6280\u80FD" })
-            ] }),
-            " ",
-            "Token \u540E\u5F00\u59CB\u7ED8\u5236\u3002"
-          ] }) : record.messages.map((msg) => {
-            if (msg.role === "system") {
-              return /* @__PURE__ */ jsx10("div", { className: "dimo-draw-system-notice", role: "status", children: /* @__PURE__ */ jsx10("span", { className: "dimo-draw-system-notice-pill", children: msg.text }) }, msg.id);
-            }
-            if (msg.role === "user") {
-              const annos = collectMessageAnnotations(msg);
-              return /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-user-turn", children: [
-                msg.attachments && msg.attachments.length > 0 ? /* @__PURE__ */ jsx10("div", { className: "dimo-draw-sent-attachments", children: msg.attachments.map((att, idx) => {
-                  const src = att.previewUrl || (att.annotatedPreviewBlobId ? resolveImageUrl(att.annotatedPreviewBlobId) : "") || (att.imageId && galleryById[att.imageId] ? resolveImageUrl(galleryById[att.imageId]) : "") || resolveImageUrl(att.blobId);
-                  return /* @__PURE__ */ jsxs10(
-                    "button",
-                    {
-                      type: "button",
-                      className: "dimo-draw-sent-thumb",
-                      title: att.label,
-                      onClick: () => panToImage(att.imageId),
-                      children: [
-                        src ? /* @__PURE__ */ jsx10("img", { src, alt: att.label }) : null,
-                        /* @__PURE__ */ jsx10("span", { className: "dimo-draw-sent-label", children: att.label })
-                      ]
-                    },
-                    `${msg.id}_att_${idx}`
-                  );
-                }) }) : null,
-                /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-msg-bubble", children: [
-                  /* @__PURE__ */ jsx10("div", { children: renderMessageTextWithTokens(msg.text) }),
-                  annos.length > 0 ? /* @__PURE__ */ jsx10("div", { className: "dimo-draw-anno-summary-list", children: annos.map((ann) => /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-anno-summary-item", children: [
-                    /* @__PURE__ */ jsx10("span", { className: "dimo-draw-anno-num", children: ann.index }),
-                    /* @__PURE__ */ jsx10("span", { children: ann.note })
-                  ] }, ann.index)) }) : null
-                ] })
-              ] }, msg.id);
-            }
-            const oc = msg.outputContainer;
-            const firstDoneImageId = oc?.items.find(
-              (it) => it.status === "done" && it.imageId
-            )?.imageId;
-            return /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-assistant", children: [
-              /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-assistant-head", children: [
-                /* @__PURE__ */ jsx10("span", { children: "\u7ED8\u56FE\u52A9\u624B" }),
-                /* @__PURE__ */ jsx10("span", { className: "dimo-draw-tnum", children: formatMessageTime(msg.createdAt) })
+          /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-chat-stream", ref: streamRef, children: [
+            record.messages.length === 0 ? /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-chat-empty", children: [
+              "\u65B0\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA\u3002\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u6216\u5728\u4E0B\u65B9\u914D\u7F6E\u53C2\u6570\u4E0E\u63D2\u5165",
+              " ",
+              /* @__PURE__ */ jsxs11("span", { className: "dimo-draw-skill-token", children: [
+                /* @__PURE__ */ jsx11(SparklesIcon, { size: 11 }),
+                /* @__PURE__ */ jsx11("span", { children: "$\u6280\u80FD" })
               ] }),
-              msg.text ? /* @__PURE__ */ jsx10("div", { className: "dimo-draw-msg-text", children: msg.text }) : null,
-              oc ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-result-card", children: [
-                /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-result-head", children: [
-                  /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-tnum", children: [
-                    oc.paramsSnapshot.modelId || "\u9ED8\u8BA4\u6A21\u578B",
-                    " \xB7 ",
-                    oc.paramsSnapshot.ratio,
-                    " \xB7",
-                    " ",
-                    oc.paramsSnapshot.resolution,
-                    " \xB7 ",
-                    oc.completed,
-                    "/",
-                    oc.total
-                  ] }),
-                  oc.status === "running" ? /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum", children: [
-                    "\u751F\u6210\u4E2D ",
-                    oc.completed,
-                    "/",
-                    oc.total
-                  ] }) : oc.status === "partial_failed" ? /* @__PURE__ */ jsx10("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: "\u90E8\u5206\u5931\u8D25" }) : oc.status === "failed" ? /* @__PURE__ */ jsx10("span", { className: "dimo-draw-badge dimo-draw-badge-danger", children: "\u5931\u8D25" }) : /* @__PURE__ */ jsx10("span", { children: "\u70B9\u51FB\u5B9A\u4F4D\u81F3\u753B\u5E03" })
-                ] }),
-                /* @__PURE__ */ jsx10(
+              " ",
+              "Token \u540E\u5F00\u59CB\u7ED8\u5236\u3002"
+            ] }) : record.messages.map((msg) => {
+              if (msg.role === "system") {
+                return /* @__PURE__ */ jsx11("div", { className: "dimo-draw-system-notice", role: "status", children: /* @__PURE__ */ jsx11("span", { className: "dimo-draw-system-notice-pill", children: msg.text }) }, msg.id);
+              }
+              if (msg.role === "user") {
+                const annos = collectMessageAnnotations(msg);
+                return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-user-turn", children: [
+                  msg.attachments && msg.attachments.length > 0 ? /* @__PURE__ */ jsx11("div", { className: "dimo-draw-sent-attachments", children: msg.attachments.map((att, idx) => {
+                    const src = att.previewUrl || (att.annotatedPreviewBlobId ? resolveImageUrl(att.annotatedPreviewBlobId) : "") || (att.imageId && galleryById[att.imageId] ? resolveImageUrl(galleryById[att.imageId]) : "") || resolveImageUrl(att.blobId);
+                    return /* @__PURE__ */ jsxs11(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-sent-thumb",
+                        title: att.label,
+                        onClick: () => panToImage(att.imageId),
+                        children: [
+                          src ? /* @__PURE__ */ jsx11("img", { src, alt: att.label }) : null,
+                          /* @__PURE__ */ jsx11("span", { className: "dimo-draw-sent-label", children: att.label })
+                        ]
+                      },
+                      `${msg.id}_att_${idx}`
+                    );
+                  }) }) : null,
+                  /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-msg-bubble", children: [
+                    /* @__PURE__ */ jsx11("div", { children: renderMessageTextWithTokens(msg.text) }),
+                    annos.length > 0 ? /* @__PURE__ */ jsx11("div", { className: "dimo-draw-anno-summary-list", children: annos.map((ann) => /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-anno-summary-item", children: [
+                      /* @__PURE__ */ jsx11("span", { className: "dimo-draw-anno-num", children: ann.index }),
+                      /* @__PURE__ */ jsx11("span", { children: ann.note })
+                    ] }, ann.index)) }) : null
+                  ] })
+                ] }, msg.id);
+              }
+              const oc = msg.outputContainer;
+              const showStatusBadge = oc && (oc.status === "running" || oc.status === "partial_failed" || oc.status === "failed");
+              return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-assistant", children: [
+                !oc && msg.text ? /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-assistant-row", children: [
+                  /* @__PURE__ */ jsx11("div", { className: "dimo-draw-msg-text", children: msg.text }),
+                  /* @__PURE__ */ jsx11("span", { className: "dimo-draw-assistant-time dimo-draw-tnum", children: formatMessageTime(msg.createdAt) })
+                ] }) : null,
+                oc ? /* @__PURE__ */ jsxs11(
                   "div",
                   {
-                    className: `dimo-draw-thumb-grid ${oc.items.length === 1 ? "single" : ""}`,
-                    children: oc.items.map((item, idx) => {
-                      if (item.status === "done" && item.imageId) {
-                        const gal = galleryById[item.imageId];
-                        const src = gal ? resolveImageUrl(gal) : "";
-                        return /* @__PURE__ */ jsxs10(
-                          "button",
-                          {
-                            type: "button",
-                            className: "dimo-draw-chat-thumb",
-                            title: "\u70B9\u51FB\u5E73\u79FB\u65E0\u9650\u753B\u5E03\u5B9A\u4F4D\u6B64\u56FE",
-                            onClick: () => panToImage(item.imageId),
-                            children: [
-                              src ? /* @__PURE__ */ jsx10("img", { src, alt: gal?.title ?? "\u751F\u6210\u56FE\u7247" }) : null,
-                              /* @__PURE__ */ jsx10("span", { className: "dimo-draw-chat-thumb-tag", children: gal?.title ?? `#${idx + 1}` })
-                            ]
-                          },
-                          `${oc.batchId}_${idx}`
-                        );
-                      }
-                      if (item.status === "error") {
-                        return /* @__PURE__ */ jsxs10(
-                          "div",
-                          {
-                            className: "dimo-draw-chat-thumb-state",
-                            children: [
-                              /* @__PURE__ */ jsx10("span", { style: { color: "var(--draw-status-danger)" }, children: item.errorMessage || "\u751F\u6210\u5931\u8D25" }),
-                              onRetryBatchItem ? /* @__PURE__ */ jsxs10(
+                    className: `dimo-draw-result-card ${oc.items.length === 1 ? "single" : ""}`,
+                    children: [
+                      showStatusBadge ? /* @__PURE__ */ jsx11("div", { className: "dimo-draw-result-status", children: oc.status === "running" ? /* @__PURE__ */ jsxs11("span", { className: "dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum", children: [
+                        "\u751F\u6210\u4E2D ",
+                        oc.completed,
+                        "/",
+                        oc.total
+                      ] }) : oc.status === "partial_failed" ? /* @__PURE__ */ jsx11("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: "\u90E8\u5206\u5931\u8D25" }) : /* @__PURE__ */ jsx11("span", { className: "dimo-draw-badge dimo-draw-badge-danger", children: "\u751F\u6210\u5931\u8D25" }) }) : null,
+                      /* @__PURE__ */ jsx11(
+                        "div",
+                        {
+                          className: `dimo-draw-thumb-grid ${oc.items.length === 1 ? "single" : ""}`,
+                          children: oc.items.map((item, idx) => {
+                            if (item.status === "done" && item.imageId) {
+                              const gal = galleryById[item.imageId];
+                              const src = gal ? resolveImageUrl(gal) : "";
+                              return /* @__PURE__ */ jsx11(
                                 "button",
                                 {
                                   type: "button",
-                                  className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
-                                  onClick: () => onRetryBatchItem(msg.id, idx),
+                                  className: "dimo-draw-chat-thumb",
+                                  title: "\u70B9\u51FB\u5728\u753B\u5E03\u4E2D\u5B9A\u4F4D \xB7 \u53F3\u952E\u66F4\u591A\u64CD\u4F5C",
+                                  onClick: () => panToImage(item.imageId),
+                                  onContextMenu: (e) => onOpenContextMenu(e, item.imageId),
+                                  children: src ? /* @__PURE__ */ jsx11("img", { src, alt: gal?.title ?? "\u751F\u6210\u56FE\u7247" }) : null
+                                },
+                                `${oc.batchId}_${idx}`
+                              );
+                            }
+                            if (item.status === "error") {
+                              return /* @__PURE__ */ jsxs11(
+                                "div",
+                                {
+                                  className: "dimo-draw-chat-thumb-state",
                                   children: [
-                                    /* @__PURE__ */ jsx10(RefreshIcon, { size: 11 }),
-                                    "\u91CD\u8BD5"
+                                    /* @__PURE__ */ jsx11("span", { style: { color: "var(--draw-status-danger)" }, children: item.errorMessage || "\u751F\u6210\u5931\u8D25" }),
+                                    onRetryBatchItem ? /* @__PURE__ */ jsxs11(
+                                      "button",
+                                      {
+                                        type: "button",
+                                        className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
+                                        onClick: () => onRetryBatchItem(msg.id, idx),
+                                        children: [
+                                          /* @__PURE__ */ jsx11(RefreshIcon, { size: 11 }),
+                                          "\u91CD\u8BD5"
+                                        ]
+                                      }
+                                    ) : null
                                   ]
-                                }
-                              ) : null
-                            ]
-                          },
-                          `${oc.batchId}_${idx}`
-                        );
-                      }
-                      return /* @__PURE__ */ jsx10(
-                        "div",
-                        {
-                          className: "dimo-draw-chat-thumb-state dimo-draw-tnum",
-                          children: /* @__PURE__ */ jsx10("span", { children: item.status === "running" ? "\u7ED8\u5236\u4E2D\u2026" : "\u6392\u961F\u4E2D\u2026" })
-                        },
-                        `${oc.batchId}_${idx}`
-                      );
-                    })
+                                },
+                                `${oc.batchId}_${idx}`
+                              );
+                            }
+                            return /* @__PURE__ */ jsx11(
+                              "div",
+                              {
+                                className: "dimo-draw-chat-thumb-state dimo-draw-tnum",
+                                children: /* @__PURE__ */ jsx11("span", { children: item.status === "running" ? "\u7ED8\u5236\u4E2D\u2026" : "\u6392\u961F\u4E2D\u2026" })
+                              },
+                              `${oc.batchId}_${idx}`
+                            );
+                          })
+                        }
+                      )
+                    ]
                   }
-                ),
-                /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-result-foot", children: [
-                  firstDoneImageId ? /* @__PURE__ */ jsx10(
-                    "button",
-                    {
-                      type: "button",
-                      className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
-                      onClick: () => onOpenAnnotator(firstDoneImageId),
-                      children: "\u6807\u6CE8\u9996\u56FE"
-                    }
-                  ) : /* @__PURE__ */ jsx10("span", {}),
-                  /* @__PURE__ */ jsx10(
-                    "button",
-                    {
-                      type: "button",
-                      className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
-                      onClick: () => onReuseMessageParams(oc.paramsSnapshot),
-                      children: "\u590D\u7528\u53C2\u6570"
-                    }
-                  )
-                ] })
-              ] }) : null
-            ] }, msg.id);
-          }) }),
-          /* @__PURE__ */ jsx10(
+                ) : null
+              ] }, msg.id);
+            }),
+            generatingInfo ? /* @__PURE__ */ jsx11(
+              StreamGeneratingStatus,
+              {
+                label: generatingInfo.label,
+                startedAt: generatingInfo.startedAt
+              }
+            ) : null
+          ] }),
+          /* @__PURE__ */ jsx11(
             ComposerPanel,
             {
               text: composerText,
@@ -7298,7 +7621,7 @@ function StudioView({
             }
           )
         ] }),
-        pendingSwitchProvider ? /* @__PURE__ */ jsx10(
+        pendingSwitchProvider ? /* @__PURE__ */ jsx11(
           "div",
           {
             className: "dimo-draw-modal-backdrop",
@@ -7306,11 +7629,11 @@ function StudioView({
             "aria-modal": "true",
             "aria-label": t("switchProviderTitle"),
             onClick: () => setPendingProviderId(null),
-            children: /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-modal", onClick: (e) => e.stopPropagation(), children: [
-              /* @__PURE__ */ jsx10("div", { className: "dimo-draw-modal-title", children: t("switchProviderTitle") }),
-              /* @__PURE__ */ jsx10("div", { className: "dimo-draw-modal-body", children: t("switchProviderConfirmMsg") }),
-              /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-modal-actions", children: [
-                /* @__PURE__ */ jsx10(
+            children: /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-modal", onClick: (e) => e.stopPropagation(), children: [
+              /* @__PURE__ */ jsx11("div", { className: "dimo-draw-modal-title", children: t("switchProviderTitle") }),
+              /* @__PURE__ */ jsx11("div", { className: "dimo-draw-modal-body", children: t("switchProviderConfirmMsg") }),
+              /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-modal-actions", children: [
+                /* @__PURE__ */ jsx11(
                   "button",
                   {
                     type: "button",
@@ -7319,7 +7642,7 @@ function StudioView({
                     children: t("cancel")
                   }
                 ),
-                /* @__PURE__ */ jsx10(
+                /* @__PURE__ */ jsx11(
                   "button",
                   {
                     type: "button",
@@ -7342,84 +7665,10 @@ function StudioView({
 }
 
 // plugins/draw/src/components/TemplatesView.tsx
-import { useMemo as useMemo8, useState as useState11 } from "react";
-import { Fragment as Fragment6, jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
-var S = {
-  page: {
-    flex: 1,
-    overflowY: "auto",
-    padding: "20px 24px",
-    background: "var(--draw-surface-page, var(--surface-page, var(--background)))",
-    color: "var(--draw-text-strong, var(--text-strong, var(--foreground)))",
-    position: "relative"
-  },
-  input: {
-    height: "32px",
-    padding: "0 10px",
-    borderRadius: "8px",
-    border: "1px solid var(--draw-border-subtle, var(--border))",
-    background: "var(--draw-surface-raised, var(--card))",
-    color: "var(--draw-text-strong, var(--foreground))",
-    fontSize: "12px",
-    outline: "none"
-  },
-  fieldLabel: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "4px",
-    fontSize: "11px",
-    color: "var(--draw-text-muted, var(--muted-foreground))"
-  },
-  btnPrimary: {
-    height: "30px",
-    padding: "0 13px",
-    borderRadius: "9px",
-    border: "none",
-    background: "var(--draw-ink-primary, var(--primary, #1B1B1B))",
-    color: "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))",
-    fontSize: "12px",
-    fontWeight: 500,
-    cursor: "pointer"
-  },
-  btnSecondary: {
-    height: "30px",
-    padding: "0 12px",
-    borderRadius: "9px",
-    border: "1px solid var(--draw-border-subtle, var(--border))",
-    background: "var(--draw-surface-raised, var(--card))",
-    color: "var(--draw-text-strong, var(--foreground))",
-    fontSize: "12px",
-    fontWeight: 500,
-    cursor: "pointer"
-  },
-  btnGhost: {
-    height: "26px",
-    padding: "0 8px",
-    borderRadius: "7px",
-    border: "none",
-    background: "transparent",
-    color: "var(--draw-text-muted, var(--muted-foreground))",
-    fontSize: "11px",
-    cursor: "pointer"
-  },
-  skillChip: {
-    height: "20px",
-    padding: "0 6px",
-    borderRadius: "6px",
-    background: "var(--draw-skill-bg, rgba(22,163,74,0.11))",
-    border: "1px solid var(--draw-skill-border, rgba(22,163,74,0.24))",
-    color: "var(--draw-skill-fg, #15803d)",
-    fontSize: "10px",
-    fontWeight: 500,
-    display: "inline-flex",
-    alignItems: "center"
-  }
-};
+import { useEffect as useEffect9, useMemo as useMemo8, useState as useState12 } from "react";
+import { jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
 function getTemplatePrompt(tpl) {
   return String(tpl.promptTemplate ?? tpl.prompt ?? "").trim();
-}
-function getTemplateDescription(tpl) {
-  return String(tpl.description ?? tpl.summary ?? "").trim();
 }
 function getTemplateRatio(tpl) {
   return String(tpl.defaultParams?.ratio ?? tpl.ratio ?? "16:9");
@@ -7461,45 +7710,70 @@ function extractVariables(tpl) {
   }
   return result;
 }
+function resolveItemUrl(item) {
+  if (!item) return void 0;
+  const ext = item;
+  return ext.dataUrl || ext.thumbDataUrl || ext.thumbUrl || ext.imageUrl || void 0;
+}
 function TemplatesView({
   templates,
   skills,
   activeRecord,
+  imageMap,
   onUseTemplate,
   onSaveTemplate,
-  onDeleteTemplate
+  onDeleteTemplate,
+  onNotify
 }) {
-  const [fillTarget, setFillTarget] = useState11(null);
-  const [fillValues, setFillValues] = useState11({});
-  const [editorOpen, setEditorOpen] = useState11(false);
-  const [editName, setEditName] = useState11("");
-  const [editCategory, setEditCategory] = useState11("\u4EA7\u54C1\u89C6\u89C9");
-  const [editDesc, setEditDesc] = useState11("");
-  const [editPrompt, setEditPrompt] = useState11("");
-  const [editRatio, setEditRatio] = useState11("16:9");
-  const [editRes, setEditRes] = useState11("2K");
-  const [editSkillIds, setEditSkillIds] = useState11([]);
-  const [confirmDeleteId, setConfirmDeleteId] = useState11(null);
-  const [saving, setSaving] = useState11(false);
+  const [fillTarget, setFillTarget] = useState12(null);
+  const [fillValues, setFillValues] = useState12({});
+  const [promptInspectTarget, setPromptInspectTarget] = useState12(null);
+  const [ctxMenu, setCtxMenu] = useState12(null);
+  const [editorOpen, setEditorOpen] = useState12(false);
+  const [editName, setEditName] = useState12("");
+  const [editCategory, setEditCategory] = useState12("\u4EA7\u54C1\u89C6\u89C9");
+  const [editDesc, setEditDesc] = useState12("");
+  const [editPrompt, setEditPrompt] = useState12("");
+  const [editRatio, setEditRatio] = useState12("16:9");
+  const [editRes, setEditRes] = useState12("2K");
+  const [editSkillIds, setEditSkillIds] = useState12([]);
+  const [editPreviewUrl, setEditPreviewUrl] = useState12(void 0);
+  const [saving, setSaving] = useState12(false);
   const skillById = useMemo8(() => {
     const map = {};
     for (const sk of skills) map[sk.id] = sk;
     return map;
   }, [skills]);
+  useEffect9(() => {
+    if (!ctxMenu) return;
+    const onClose = () => setCtxMenu(null);
+    const onKey = (e) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    window.addEventListener("click", onClose);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", onClose);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
   const openFromStudio = () => {
     const latestUserMsg = activeRecord?.messages ? [...activeRecord.messages].reverse().find((m) => m.role === "user") : void 0;
+    const latestNode = activeRecord?.nodes?.length ? activeRecord.nodes[activeRecord.nodes.length - 1] : void 0;
+    const coverItem = latestNode && imageMap ? imageMap[latestNode.imageId] : void 0;
     setEditName(activeRecord?.title ? `${activeRecord.title} \u6A21\u677F` : "\u65B0\u7ED8\u56FE\u6A21\u677F");
     setEditCategory("\u81EA\u5B9A\u4E49\u6A21\u677F");
-    setEditDesc("\u7531\u5F53\u524D\u753B\u5BA4\u53C2\u6570\u4E0E\u7ED8\u56FE\u6280\u80FD\u4FDD\u5B58");
+    setEditDesc("");
     setEditPrompt(
       latestUserMsg?.text || "\u4E3A {{\u4E3B\u4F53\u540D\u79F0}} \u751F\u6210\u4E00\u5F20\u5177\u5907 {{\u6750\u8D28\u98CE\u683C}} \u8D28\u611F\u7684\u73B0\u4EE3\u4EA7\u54C1\u89C6\u89C9\u56FE\uFF0C\u6784\u56FE\u514B\u5236\u5229\u843D\u3002"
     );
     setEditRatio(activeRecord?.params?.ratio || "16:9");
     setEditRes(activeRecord?.params?.resolution || "2K");
     setEditSkillIds(Array.isArray(latestUserMsg?.skillIds) ? [...latestUserMsg.skillIds] : []);
+    setEditPreviewUrl(resolveItemUrl(coverItem));
     setEditorOpen(true);
   };
-  const handleTriggerUse = (tpl) => {
+  const handleStartWithTemplate = (tpl) => {
     const vars = extractVariables(tpl);
     if (vars.length === 0) {
       void onUseTemplate({ template: tpl, prompt: getTemplatePrompt(tpl), values: {} });
@@ -7530,6 +7804,7 @@ function TemplatesView({
         description: editDesc.trim(),
         category: editCategory.trim() || "\u901A\u7528",
         promptTemplate: editPrompt.trim(),
+        previewImageUrl: editPreviewUrl,
         defaultParams: {
           ratio: editRatio,
           resolution: editRes,
@@ -7543,50 +7818,89 @@ function TemplatesView({
       setSaving(false);
     }
   };
+  const handleCopyPrompt = async (tpl) => {
+    const promptText = getTemplatePrompt(tpl);
+    try {
+      await navigator.clipboard.writeText(promptText);
+      onNotify?.("\u5DF2\u590D\u5236\u6A21\u677F\u63D0\u793A\u8BCD");
+    } catch {
+      onNotify?.("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u590D\u5236");
+    }
+  };
+  const handleOpenTemplateMenu = (e, tpl) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 150));
+    setCtxMenu({ x, y, template: tpl });
+  };
   const fillTargetVars = fillTarget ? extractVariables(fillTarget) : [];
   const liveFillPreview = fillTarget ? interpolateTemplatePrompt(getTemplatePrompt(fillTarget), fillValues) : "";
-  return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-page-scroll", style: S.page, children: [
-    /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }, children: [
-      /* @__PURE__ */ jsxs11("div", { children: [
-        /* @__PURE__ */ jsx11("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u6A21\u677F\u5E93" }),
-        /* @__PURE__ */ jsxs11("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: [
-          "\u56FA\u5316\u63D0\u793A\u8BCD\u9AA8\u67B6\u3001",
-          "{{\u53D8\u91CF}}",
-          " \u69FD\u4F4D\u3001\u6BD4\u4F8B\u5206\u8FA8\u7387\u4E0E\u79C1\u6709 $\u6280\u80FD Token\uFF0C\u4E00\u952E\u65B0\u5EFA\u753B\u5BA4"
-        ] })
+  return /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-page-scroll", children: [
+    /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-page-header", children: [
+      /* @__PURE__ */ jsxs12("div", { children: [
+        /* @__PURE__ */ jsx12("div", { className: "dimo-draw-page-title", children: "\u6A21\u677F\u5E93" }),
+        /* @__PURE__ */ jsx12("div", { className: "dimo-draw-page-sub", children: "\u53F3\u952E\u4EFB\u610F\u6A21\u677F\u56FE\u7247\u53EF\u67E5\u770B\u63D0\u793A\u8BCD\u6216\u4EE5\u8BE5\u6A21\u677F\u5F00\u59CB\u7ED8\u753B" })
       ] }),
-      /* @__PURE__ */ jsx11("button", { type: "button", onClick: openFromStudio, style: S.btnSecondary, children: "\u4ECE\u5F53\u524D\u753B\u5BA4\u4FDD\u5B58" })
+      /* @__PURE__ */ jsxs12(
+        "button",
+        {
+          type: "button",
+          onClick: openFromStudio,
+          className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+          children: [
+            /* @__PURE__ */ jsx12(PlusIcon, { size: 12 }),
+            "\u4ECE\u5F53\u524D\u753B\u5BA4\u4FDD\u5B58"
+          ]
+        }
+      )
     ] }),
-    editorOpen ? /* @__PURE__ */ jsxs11(
+    editorOpen ? /* @__PURE__ */ jsxs12(
       "div",
       {
-        style: {
-          marginBottom: "16px",
-          padding: "16px",
-          borderRadius: "12px",
-          border: "1px solid var(--draw-border-strong, var(--border))",
-          background: "var(--draw-surface-card, var(--card))",
-          display: "flex",
-          flexDirection: "column",
-          gap: "11px"
-        },
+        className: "dimo-draw-settings-card",
+        style: { padding: 16, marginBottom: 16, display: "flex", flexDirection: "column", gap: 11 },
         children: [
-          /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-            /* @__PURE__ */ jsx11("span", { style: { fontSize: "13px", fontWeight: 600 }, children: "\u4FDD\u5B58\u4E3A\u53EF\u590D\u7528\u6A21\u677F" }),
-            /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setEditorOpen(false), style: S.btnGhost, children: "\u53D6\u6D88" })
+          /* @__PURE__ */ jsxs12("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+            /* @__PURE__ */ jsx12("span", { style: { fontSize: 13, fontWeight: 600 }, children: "\u4FDD\u5B58\u4E3A\u53EF\u590D\u7528\u6A21\u677F" }),
+            /* @__PURE__ */ jsx12(
+              "button",
+              {
+                type: "button",
+                onClick: () => setEditorOpen(false),
+                className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                children: "\u53D6\u6D88"
+              }
+            )
           ] }),
-          /* @__PURE__ */ jsxs11("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: "10px" }, children: [
-            /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
-              "\u6A21\u677F\u540D\u79F0",
-              /* @__PURE__ */ jsx11("input", { type: "text", value: editName, onChange: (e) => setEditName(e.target.value), style: S.input })
+          /* @__PURE__ */ jsxs12("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: 10 }, children: [
+            /* @__PURE__ */ jsxs12("label", { className: "dimo-draw-form-field", children: [
+              /* @__PURE__ */ jsx12("span", { children: "\u6A21\u677F\u540D\u79F0" }),
+              /* @__PURE__ */ jsx12(
+                "input",
+                {
+                  type: "text",
+                  value: editName,
+                  onChange: (e) => setEditName(e.target.value),
+                  className: "dimo-draw-settings-input"
+                }
+              )
             ] }),
-            /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
-              "\u5206\u7C7B",
-              /* @__PURE__ */ jsx11("input", { type: "text", value: editCategory, onChange: (e) => setEditCategory(e.target.value), style: S.input })
+            /* @__PURE__ */ jsxs12("label", { className: "dimo-draw-form-field", children: [
+              /* @__PURE__ */ jsx12("span", { children: "\u5206\u7C7B" }),
+              /* @__PURE__ */ jsx12(
+                "input",
+                {
+                  type: "text",
+                  value: editCategory,
+                  onChange: (e) => setEditCategory(e.target.value),
+                  className: "dimo-draw-settings-input"
+                }
+              )
             ] }),
-            /* @__PURE__ */ jsxs11("div", { style: S.fieldLabel, children: [
-              /* @__PURE__ */ jsx11("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
-              /* @__PURE__ */ jsx11(
+            /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-form-field", children: [
+              /* @__PURE__ */ jsx12("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
+              /* @__PURE__ */ jsx12(
                 TahoeSelect,
                 {
                   value: editRatio,
@@ -7596,9 +7910,9 @@ function TemplatesView({
                 }
               )
             ] }),
-            /* @__PURE__ */ jsxs11("div", { style: S.fieldLabel, children: [
-              /* @__PURE__ */ jsx11("span", { children: "\u5206\u8FA8\u7387" }),
-              /* @__PURE__ */ jsx11(
+            /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-form-field", children: [
+              /* @__PURE__ */ jsx12("span", { children: "\u5206\u8FA8\u7387" }),
+              /* @__PURE__ */ jsx12(
                 TahoeSelect,
                 {
                   value: editRes,
@@ -7609,49 +7923,35 @@ function TemplatesView({
               )
             ] })
           ] }),
-          /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
-            "\u7B80\u4ECB",
-            /* @__PURE__ */ jsx11("input", { type: "text", value: editDesc, onChange: (e) => setEditDesc(e.target.value), placeholder: "\u7B80\u8FF0\u8BE5\u6A21\u677F\u9002\u7528\u7684\u753B\u9762\u573A\u666F\u2026", style: S.input })
-          ] }),
-          /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
-            "\u63D0\u793A\u8BCD\u9AA8\u67B6\uFF08\u4F7F\u7528 ",
-            "{{\u53D8\u91CF\u540D}}",
-            " \u5B9A\u4E49\u5FEB\u901F\u586B\u5145\u69FD\u4F4D\uFF09",
-            /* @__PURE__ */ jsx11(
+          /* @__PURE__ */ jsxs12("label", { className: "dimo-draw-form-field", children: [
+            /* @__PURE__ */ jsxs12("span", { children: [
+              "\u63D0\u793A\u8BCD\u9AA8\u67B6\uFF08\u4F7F\u7528 ",
+              "{{\u53D8\u91CF\u540D}}",
+              " \u5B9A\u4E49\u5FEB\u901F\u586B\u5145\u69FD\u4F4D\uFF09"
+            ] }),
+            /* @__PURE__ */ jsx12(
               "textarea",
               {
                 value: editPrompt,
                 onChange: (e) => setEditPrompt(e.target.value),
                 rows: 3,
-                style: { ...S.input, height: "auto", padding: "8px 10px", lineHeight: 1.5, resize: "vertical" }
+                className: "dimo-draw-settings-textarea"
               }
             )
           ] }),
-          skills.length > 0 ? /* @__PURE__ */ jsxs11("div", { style: { display: "flex", flexDirection: "column", gap: "6px" }, children: [
-            /* @__PURE__ */ jsx11("span", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u7ED1\u5B9A\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF08$Token\uFF09" }),
-            /* @__PURE__ */ jsx11("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" }, children: skills.map((sk) => {
+          skills.length > 0 ? /* @__PURE__ */ jsxs12("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
+            /* @__PURE__ */ jsx12("span", { style: { fontSize: 11, color: "var(--draw-text-muted)" }, children: "\u7ED1\u5B9A\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF08$Token\uFF09" }),
+            /* @__PURE__ */ jsx12("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 }, children: skills.map((sk) => {
               const selected = editSkillIds.includes(sk.id);
-              return /* @__PURE__ */ jsxs11(
+              return /* @__PURE__ */ jsxs12(
                 "button",
                 {
                   type: "button",
                   onClick: () => setEditSkillIds(
                     (prev) => prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id]
                   ),
-                  style: {
-                    ...selected ? S.skillChip : {
-                      height: "24px",
-                      padding: "0 9px",
-                      borderRadius: "6px",
-                      border: "1px solid var(--draw-border-subtle, var(--border))",
-                      background: "var(--draw-surface-raised, var(--card))",
-                      color: "var(--draw-text-muted, var(--muted-foreground))",
-                      fontSize: "11px"
-                    },
-                    height: "24px",
-                    padding: "0 9px",
-                    cursor: "pointer"
-                  },
+                  className: selected ? "dimo-draw-skill-token" : "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
+                  style: { cursor: "pointer", height: 24, padding: "0 8px" },
                   children: [
                     "$",
                     sk.name
@@ -7661,15 +7961,23 @@ function TemplatesView({
               );
             }) })
           ] }) : null,
-          /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-            /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setEditorOpen(false), style: S.btnSecondary, children: "\u53D6\u6D88" }),
-            /* @__PURE__ */ jsx11(
+          /* @__PURE__ */ jsxs12("div", { style: { display: "flex", justifyContent: "flex-end", gap: 8 }, children: [
+            /* @__PURE__ */ jsx12(
+              "button",
+              {
+                type: "button",
+                onClick: () => setEditorOpen(false),
+                className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                children: "\u53D6\u6D88"
+              }
+            ),
+            /* @__PURE__ */ jsx12(
               "button",
               {
                 type: "button",
                 disabled: saving || !editName.trim() || !editPrompt.trim(),
                 onClick: () => void handleSaveNewTemplate(),
-                style: { ...S.btnPrimary, opacity: saving || !editName.trim() || !editPrompt.trim() ? 0.55 : 1 },
+                className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
                 children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6A21\u677F"
               }
             )
@@ -7677,178 +7985,242 @@ function TemplatesView({
         ]
       }
     ) : null,
-    fillTarget ? /* @__PURE__ */ jsx11(
+    /* @__PURE__ */ jsx12("div", { className: "dimo-draw-masonry-grid", children: templates.map((rawTpl) => {
+      const tpl = rawTpl;
+      const coverSrc = resolveTemplateCoverUrl(tpl);
+      return /* @__PURE__ */ jsx12(
+        "div",
+        {
+          className: "dimo-draw-media-tile dimo-draw-template-tile",
+          onContextMenu: (e) => handleOpenTemplateMenu(e, tpl),
+          onDoubleClick: () => handleStartWithTemplate(tpl),
+          children: /* @__PURE__ */ jsx12("img", { src: coverSrc, alt: "", loading: "lazy", draggable: false })
+        },
+        tpl.id
+      );
+    }) }),
+    ctxMenu ? /* @__PURE__ */ jsxs12(
       "div",
       {
+        role: "menu",
+        className: "dimo-draw-ctx-menu",
+        style: { top: `${ctxMenu.y}px`, left: `${ctxMenu.x}px` },
+        onClick: (e) => e.stopPropagation(),
+        children: [
+          /* @__PURE__ */ jsxs12(
+            "button",
+            {
+              type: "button",
+              role: "menuitem",
+              className: "dimo-draw-ctx-item",
+              onClick: () => {
+                const target = ctxMenu.template;
+                setCtxMenu(null);
+                setPromptInspectTarget(target);
+              },
+              children: [
+                /* @__PURE__ */ jsx12(CopyIcon, { size: 13 }),
+                "\u67E5\u770B\u63D0\u793A\u8BCD"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsxs12(
+            "button",
+            {
+              type: "button",
+              role: "menuitem",
+              className: "dimo-draw-ctx-item",
+              onClick: () => {
+                const target = ctxMenu.template;
+                setCtxMenu(null);
+                handleStartWithTemplate(target);
+              },
+              children: [
+                /* @__PURE__ */ jsx12(SparklesIcon, { size: 13 }),
+                "\u4EE5\u8BE5\u6A21\u677F\u5F00\u59CB\u7ED8\u753B"
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx12("div", { className: "dimo-draw-ctx-sep" }),
+          /* @__PURE__ */ jsxs12(
+            "button",
+            {
+              type: "button",
+              role: "menuitem",
+              className: "dimo-draw-ctx-item",
+              style: { color: "var(--draw-status-danger)" },
+              onClick: () => {
+                const id = ctxMenu.template.id;
+                setCtxMenu(null);
+                void onDeleteTemplate(id);
+              },
+              children: [
+                /* @__PURE__ */ jsx12(TrashIcon, { size: 13 }),
+                "\u5220\u9664\u6A21\u677F"
+              ]
+            }
+          )
+        ]
+      }
+    ) : null,
+    promptInspectTarget ? /* @__PURE__ */ jsx12(
+      "div",
+      {
+        className: "dimo-draw-modal-backdrop",
         role: "dialog",
         "aria-modal": "true",
-        "aria-label": `\u586B\u5145\u6A21\u677F\u53D8\u91CF\uFF1A${fillTarget.name}`,
-        onClick: () => setFillTarget(null),
-        style: {
-          position: "fixed",
-          inset: 0,
-          zIndex: 80,
-          background: "rgba(0, 0, 0, 0.36)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: "20px"
-        },
-        children: /* @__PURE__ */ jsxs11(
+        "aria-label": "\u67E5\u770B\u6A21\u677F\u63D0\u793A\u8BCD",
+        onClick: () => setPromptInspectTarget(null),
+        children: /* @__PURE__ */ jsxs12(
           "div",
           {
+            className: "dimo-draw-modal",
+            style: { width: "min(480px, 100%)" },
             onClick: (e) => e.stopPropagation(),
-            style: {
-              width: "min(520px, 100%)",
-              background: "var(--draw-surface-popover, var(--card))",
-              border: "1px solid var(--draw-border-strong, var(--border))",
-              borderRadius: "14px",
-              boxShadow: "var(--draw-shadow-popover, 0 18px 42px rgba(0,0,0,0.22))",
-              padding: "18px",
-              display: "flex",
-              flexDirection: "column",
-              gap: "12px"
-            },
             children: [
-              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-                /* @__PURE__ */ jsxs11("div", { children: [
-                  /* @__PURE__ */ jsx11("div", { style: { fontSize: "14px", fontWeight: 600 }, children: fillTarget.name }),
-                  /* @__PURE__ */ jsxs11("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px", fontVariantNumeric: "tabular-nums" }, children: [
-                    getTemplateRatio(fillTarget),
-                    " \xB7 ",
-                    getTemplateResolution(fillTarget),
-                    " \xB7 ",
-                    (fillTarget.skillIds ?? []).length,
-                    " \u9879 $\u6280\u80FD"
-                  ] })
-                ] }),
-                /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setFillTarget(null), style: { ...S.btnGhost, fontSize: "16px" }, "aria-label": "\u5173\u95ED", children: "\xD7" })
-              ] }),
-              /* @__PURE__ */ jsx11("div", { style: { display: "flex", flexDirection: "column", gap: "9px" }, children: fillTargetVars.map((v) => /* @__PURE__ */ jsxs11("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 500 }, children: [
-                /* @__PURE__ */ jsxs11("span", { children: [
-                  v.label,
-                  " ",
-                  /* @__PURE__ */ jsx11("code", { style: { fontSize: "10px", color: "var(--draw-text-subtle, var(--muted-foreground))", fontWeight: 400 }, children: `{{${v.key}}}` })
-                ] }),
-                /* @__PURE__ */ jsx11(
-                  "input",
+              /* @__PURE__ */ jsxs12("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }, children: [
+                /* @__PURE__ */ jsx12("div", { className: "dimo-draw-modal-title", children: promptInspectTarget.name }),
+                /* @__PURE__ */ jsx12(
+                  "button",
                   {
-                    type: "text",
-                    value: fillValues[v.key] ?? "",
-                    placeholder: v.placeholder,
-                    onChange: (e) => setFillValues((prev) => ({ ...prev, [v.key]: e.target.value })),
-                    style: S.input
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                    "aria-label": "\u5173\u95ED",
+                    onClick: () => setPromptInspectTarget(null),
+                    children: /* @__PURE__ */ jsx12(XIcon, { size: 14 })
                   }
                 )
-              ] }, v.key)) }),
-              /* @__PURE__ */ jsxs11("div", { style: { padding: "10px 11px", borderRadius: "9px", background: "var(--draw-surface-frame, var(--muted))", fontSize: "12px", lineHeight: 1.5 }, children: [
-                /* @__PURE__ */ jsx11("div", { style: { fontSize: "10px", fontWeight: 600, color: "var(--draw-text-muted, var(--muted-foreground))", marginBottom: "4px" }, children: "\u6700\u7EC8\u63D0\u793A\u8BCD\u9884\u89C8" }),
-                /* @__PURE__ */ jsx11("div", { children: liveFillPreview })
               ] }),
-              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-                /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setFillTarget(null), style: S.btnSecondary, children: "\u53D6\u6D88" }),
-                /* @__PURE__ */ jsx11("button", { type: "button", disabled: saving, onClick: () => void handleConfirmFill(), style: S.btnPrimary, children: saving ? "\u521B\u5EFA\u4E2D\u2026" : "\u521B\u5EFA\u753B\u5BA4\u5E76\u586B\u5165" })
+              /* @__PURE__ */ jsxs12("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }, children: [
+                /* @__PURE__ */ jsxs12("span", { className: "dimo-draw-badge dimo-draw-tnum", children: [
+                  getTemplateRatio(promptInspectTarget),
+                  " \xB7 ",
+                  getTemplateResolution(promptInspectTarget)
+                ] }),
+                (promptInspectTarget.skillIds ?? []).map((sid) => /* @__PURE__ */ jsxs12("span", { className: "dimo-draw-skill-token", children: [
+                  /* @__PURE__ */ jsx12(SparklesIcon, { size: 11 }),
+                  /* @__PURE__ */ jsxs12("span", { children: [
+                    "$",
+                    skillById[sid]?.name ?? sid
+                  ] })
+                ] }, sid))
+              ] }),
+              /* @__PURE__ */ jsx12("div", { className: "dimo-draw-prompt-preview-box", children: getTemplatePrompt(promptInspectTarget) }),
+              /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-modal-actions", children: [
+                /* @__PURE__ */ jsxs12(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                    onClick: () => void handleCopyPrompt(promptInspectTarget),
+                    children: [
+                      /* @__PURE__ */ jsx12(CopyIcon, { size: 12 }),
+                      "\u590D\u5236\u63D0\u793A\u8BCD"
+                    ]
+                  }
+                ),
+                /* @__PURE__ */ jsxs12(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                    onClick: () => {
+                      const target = promptInspectTarget;
+                      setPromptInspectTarget(null);
+                      handleStartWithTemplate(target);
+                    },
+                    children: [
+                      /* @__PURE__ */ jsx12(SparklesIcon, { size: 12 }),
+                      "\u4EE5\u8BE5\u6A21\u677F\u5F00\u59CB\u7ED8\u753B"
+                    ]
+                  }
+                )
               ] })
             ]
           }
         )
       }
     ) : null,
-    /* @__PURE__ */ jsx11("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "14px" }, children: templates.map((rawTpl) => {
-      const tpl = rawTpl;
-      const prompt = getTemplatePrompt(tpl);
-      const desc = getTemplateDescription(tpl);
-      const ratio = getTemplateRatio(tpl);
-      const resolution = getTemplateResolution(tpl);
-      const vars = extractVariables(tpl);
-      const skillIds = Array.isArray(tpl.skillIds) ? tpl.skillIds : [];
-      const isConfirmDelete = confirmDeleteId === tpl.id;
-      return /* @__PURE__ */ jsxs11(
-        "div",
-        {
-          style: {
-            background: "var(--draw-surface-card, var(--card))",
-            border: "1px solid var(--draw-border-subtle, var(--border))",
-            borderRadius: "12px",
-            overflow: "hidden",
-            display: "flex",
-            flexDirection: "column"
-          },
-          children: [
-            /* @__PURE__ */ jsx11(
-              "div",
-              {
-                style: {
-                  height: "104px",
-                  background: "var(--draw-surface-frame, var(--muted))",
-                  padding: "12px",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "space-between",
-                  position: "relative",
-                  overflow: "hidden"
-                },
-                children: tpl.previewImageUrl ? /* @__PURE__ */ jsx11("img", { src: tpl.previewImageUrl, alt: tpl.name, style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" } }) : /* @__PURE__ */ jsxs11(Fragment6, { children: [
-                  /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }, children: [
-                    /* @__PURE__ */ jsx11("span", { style: { height: "20px", padding: "0 7px", borderRadius: "9999px", background: "var(--draw-surface-raised, var(--card))", border: "1px solid var(--draw-border-subtle, var(--border))", fontSize: "10px", fontWeight: 500, display: "inline-flex", alignItems: "center" }, children: tpl.category || "\u901A\u7528" }),
-                    /* @__PURE__ */ jsxs11("span", { style: { fontSize: "11px", fontVariantNumeric: "tabular-nums", color: "var(--draw-text-muted, var(--muted-foreground))", fontWeight: 500 }, children: [
-                      ratio,
-                      " \xB7 ",
-                      resolution
-                    ] })
-                  ] }),
-                  /* @__PURE__ */ jsx11("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }, children: prompt })
-                ] })
-              }
-            ),
-            /* @__PURE__ */ jsxs11("div", { style: { padding: "12px", display: "flex", flexDirection: "column", gap: "8px", flex: 1 }, children: [
-              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }, children: [
-                /* @__PURE__ */ jsx11("div", { style: { fontSize: "13px", fontWeight: 600 }, children: tpl.name }),
-                /* @__PURE__ */ jsxs11("span", { style: { ...S.skillChip, borderRadius: "9999px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }, children: [
-                  "$\u6280\u80FD ",
-                  skillIds.length
-                ] })
+    fillTarget ? /* @__PURE__ */ jsx12(
+      "div",
+      {
+        className: "dimo-draw-modal-backdrop",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": `\u586B\u5145\u6A21\u677F\u53D8\u91CF\uFF1A${fillTarget.name}`,
+        onClick: () => setFillTarget(null),
+        children: /* @__PURE__ */ jsxs12(
+          "div",
+          {
+            className: "dimo-draw-modal",
+            style: { width: "min(500px, 100%)" },
+            onClick: (e) => e.stopPropagation(),
+            children: [
+              /* @__PURE__ */ jsxs12("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+                /* @__PURE__ */ jsxs12("div", { children: [
+                  /* @__PURE__ */ jsx12("div", { className: "dimo-draw-modal-title", children: fillTarget.name }),
+                  /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-settings-desc dimo-draw-tnum", children: [
+                    getTemplateRatio(fillTarget),
+                    " \xB7 ",
+                    getTemplateResolution(fillTarget)
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsx12(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => setFillTarget(null),
+                    className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
+                    "aria-label": "\u5173\u95ED",
+                    children: /* @__PURE__ */ jsx12(XIcon, { size: 14 })
+                  }
+                )
               ] }),
-              desc ? /* @__PURE__ */ jsx11("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45 }, children: desc }) : null,
-              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
-                skillIds.map((sid) => /* @__PURE__ */ jsxs11("span", { style: S.skillChip, children: [
-                  "$",
-                  skillById[sid]?.name ?? sid
-                ] }, sid)),
-                vars.length > 0 ? /* @__PURE__ */ jsxs11("span", { style: { height: "20px", padding: "0 6px", borderRadius: "6px", background: "var(--draw-surface-control, rgba(128,128,128,0.1))", color: "var(--draw-text-muted, var(--muted-foreground))", fontSize: "10px", fontVariantNumeric: "tabular-nums", display: "inline-flex", alignItems: "center" }, children: [
-                  vars.length,
-                  " \u4E2A\u53D8\u91CF\u69FD"
-                ] }) : null
-              ] }),
-              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "auto", paddingTop: "6px" }, children: [
-                /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => handleTriggerUse(tpl), style: { ...S.btnPrimary, height: "28px", padding: "0 12px", borderRadius: "8px" }, children: "\u4F7F\u7528\u6A21\u677F" }),
-                isConfirmDelete ? /* @__PURE__ */ jsxs11("div", { style: { display: "flex", gap: "4px" }, children: [
-                  /* @__PURE__ */ jsx11(
-                    "button",
-                    {
-                      type: "button",
-                      onClick: () => {
-                        setConfirmDeleteId(null);
-                        void onDeleteTemplate(tpl.id);
-                      },
-                      style: { ...S.btnGhost, background: "rgba(245, 24, 24, 0.14)", color: "var(--draw-status-danger, #dc2626)", fontWeight: 500 },
-                      children: "\u786E\u8BA4\u5220\u9664"
-                    }
-                  ),
-                  /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: S.btnGhost, children: "\u53D6\u6D88" })
-                ] }) : /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setConfirmDeleteId(tpl.id), style: S.btnGhost, children: "\u5220\u9664" })
+              /* @__PURE__ */ jsx12("div", { style: { display: "flex", flexDirection: "column", gap: 9 }, children: fillTargetVars.map((v) => /* @__PURE__ */ jsxs12("label", { className: "dimo-draw-form-field", children: [
+                /* @__PURE__ */ jsx12("span", { children: v.label }),
+                /* @__PURE__ */ jsx12(
+                  "input",
+                  {
+                    type: "text",
+                    value: fillValues[v.key] ?? "",
+                    placeholder: v.placeholder,
+                    onChange: (e) => setFillValues((prev) => ({ ...prev, [v.key]: e.target.value })),
+                    className: "dimo-draw-settings-input"
+                  }
+                )
+              ] }, v.key)) }),
+              /* @__PURE__ */ jsx12("div", { className: "dimo-draw-prompt-preview-box", children: liveFillPreview }),
+              /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-modal-actions", children: [
+                /* @__PURE__ */ jsx12(
+                  "button",
+                  {
+                    type: "button",
+                    onClick: () => setFillTarget(null),
+                    className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                    children: "\u53D6\u6D88"
+                  }
+                ),
+                /* @__PURE__ */ jsx12(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: saving,
+                    onClick: () => void handleConfirmFill(),
+                    className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                    children: saving ? "\u521B\u5EFA\u4E2D\u2026" : "\u4EE5\u8BE5\u6A21\u677F\u5F00\u59CB\u7ED8\u753B"
+                  }
+                )
               ] })
-            ] })
-          ]
-        },
-        tpl.id
-      );
-    }) })
+            ]
+          }
+        )
+      }
+    ) : null
   ] });
 }
 
 // plugins/draw/src/components/DrawRoot.tsx
-import { jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
+import { Fragment as Fragment6, jsx as jsx13, jsxs as jsxs13 } from "react/jsx-runtime";
 var readFileAsDataUrl2 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result ?? ""));
@@ -7857,6 +8229,54 @@ var readFileAsDataUrl2 = (file) => new Promise((resolve, reject) => {
 });
 var sanitizeFilename = (raw) => (raw || "artwork").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\s+/g, "-").slice(0, 64);
 var extensionForMime = (mime) => mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : mime === "image/svg+xml" ? "svg" : "png";
+async function imageUrlToPngBlob(src) {
+  const res = await fetch(src);
+  const blob = await res.blob();
+  if (blob.type === "image/png") return blob;
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth || 1024;
+      canvas.height = img.naturalHeight || 1024;
+      const ctx2d = canvas.getContext("2d");
+      if (!ctx2d) {
+        reject(new Error("Canvas context unavailable"));
+        return;
+      }
+      ctx2d.drawImage(img, 0, 0);
+      canvas.toBlob((out) => out ? resolve(out) : reject(new Error("PNG conversion failed")), "image/png");
+    };
+    img.onerror = () => reject(new Error("Failed to decode image"));
+    img.src = src;
+  });
+}
+async function saveImageUrlAs(src, filename, mimeType) {
+  const res = await fetch(src);
+  const blob = await res.blob();
+  const ext = extensionForMime(mimeType || blob.type);
+  const finalName = filename.endsWith(`.${ext}`) ? filename : `${filename}.${ext}`;
+  const picker = window.showSaveFilePicker;
+  if (typeof picker === "function") {
+    const handle = await picker({
+      suggestedName: finalName,
+      types: [{ description: "Image", accept: { [blob.type || "image/png"]: [`.${ext}`] } }]
+    });
+    const writable = await handle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+    return;
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = finalName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+}
 var makeFallbackRecord = () => {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   return {
@@ -7874,58 +8294,33 @@ var makeFallbackRecord = () => {
     annotationDraft: null
   };
 };
-var CTX_MENU_STYLE = {
-  position: "fixed",
-  width: "214px",
-  background: "var(--draw-surface-popover, var(--popover, #ffffff))",
-  border: "1px solid var(--draw-border-subtle, var(--border))",
-  borderRadius: "12px",
-  boxShadow: "var(--draw-shadow-popover, 0 14px 36px rgba(13,18,28,0.18))",
-  padding: "5px",
-  zIndex: 120,
-  display: "flex",
-  flexDirection: "column",
-  gap: "2px"
-};
-var CTX_ITEM_STYLE = {
-  height: "30px",
-  padding: "0 9px",
-  border: "none",
-  borderRadius: "7px",
-  background: "transparent",
-  color: "var(--draw-text-strong, var(--foreground))",
-  fontSize: "12px",
-  textAlign: "left",
-  cursor: "pointer",
-  display: "flex",
-  alignItems: "center"
-};
 function DrawRoot({ ctx, initialTab = "studio" }) {
   const { t } = useDrawI18n();
-  const [activeTab, setActiveTab] = useState12(initialTab);
-  const [loading, setLoading] = useState12(true);
-  const [busy, setBusy] = useState12(false);
-  const [config, setConfig] = useState12(
+  const [activeTab, setActiveTab] = useState13(initialTab);
+  const [loading, setLoading] = useState13(true);
+  const [busy, setBusy] = useState13(false);
+  const [config, setConfig] = useState13(
     () => normalizeDrawConfig(DEFAULT_DRAW_CONFIG)
   );
-  const [records, setRecords] = useState12([]);
-  const [activeRecordId, setActiveRecordId] = useState12(null);
-  const [gallery, setGallery] = useState12([]);
-  const [templates, setTemplates] = useState12([]);
-  const [skills, setSkills] = useState12([]);
-  const [blobUrls, setBlobUrls] = useState12({});
-  const [pendingAttachments, setPendingAttachments] = useState12([]);
-  const [draftSkillIds, setDraftSkillIds] = useState12([]);
-  const [composerText, setComposerText] = useState12("");
-  const [focusImageId, setFocusImageId] = useState12(null);
-  const [focusTrigger, setFocusTrigger] = useState12(0);
-  const [annotatingImageId, setAnnotatingImageId] = useState12(null);
-  const [contextMenu, setContextMenu] = useState12(null);
-  const [toast, setToast] = useState12(null);
+  const [records, setRecords] = useState13([]);
+  const [activeRecordId, setActiveRecordId] = useState13(null);
+  const [gallery, setGallery] = useState13([]);
+  const [templates, setTemplates] = useState13([]);
+  const [skills, setSkills] = useState13([]);
+  const [blobUrls, setBlobUrls] = useState13({});
+  const [pendingAttachments, setPendingAttachments] = useState13([]);
+  const [draftSkillIds, setDraftSkillIds] = useState13([]);
+  const [composerText, setComposerText] = useState13("");
+  const [generatingInfo, setGeneratingInfo] = useState13(null);
+  const [focusImageId, setFocusImageId] = useState13(null);
+  const [focusTrigger, setFocusTrigger] = useState13(0);
+  const [annotatingImageId, setAnnotatingImageId] = useState13(null);
+  const [contextMenu, setContextMenu] = useState13(null);
+  const [toast, setToast] = useState13(null);
   const toastTimerRef = useRef7(null);
   const saveTimerRef = useRef7(null);
   const pendingSnapshotRef = useRef7(null);
-  const showToast = useCallback5((text, kind = "info") => {
+  const showToast = useCallback6((text, kind = "info") => {
     setToast({ text, kind });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
@@ -7933,11 +8328,11 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       toastTimerRef.current = null;
     }, 3200);
   }, []);
-  const invokeWorker = useCallback5(
+  const invokeWorker = useCallback6(
     async (handler, input) => ctx.worker.invoke(handler, input ?? {}),
     [ctx]
   );
-  const mergeGalleryItems = useCallback5((incoming) => {
+  const mergeGalleryItems = useCallback6((incoming) => {
     if (!Array.isArray(incoming) || incoming.length === 0) return;
     setGallery((prev) => {
       const byId = /* @__PURE__ */ new Map();
@@ -7958,7 +8353,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       return changed ? next : prev;
     });
   }, []);
-  const loadBootstrap = useCallback5(async () => {
+  const loadBootstrap = useCallback6(async () => {
     setLoading(true);
     try {
       const data = await invokeWorker("draw.bootstrap", {}) ?? {};
@@ -7986,14 +8381,14 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       setLoading(false);
     }
   }, [invokeWorker, showToast]);
-  useEffect8(() => {
+  useEffect10(() => {
     void loadBootstrap();
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, [loadBootstrap]);
-  useEffect8(() => {
+  useEffect10(() => {
     if (!contextMenu) return;
     const onDown = () => setContextMenu(null);
     const onKey = (e) => {
@@ -8006,7 +8401,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       window.removeEventListener("keydown", onKey);
     };
   }, [contextMenu]);
-  useEffect8(() => {
+  useEffect10(() => {
     if (activeTab === "records") {
       void invokeWorker("draw.records.list", {}).then((res) => {
         if (Array.isArray(res?.records)) setRecords(res.records);
@@ -8019,7 +8414,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       });
     }
   }, [activeTab, invokeWorker, mergeGalleryItems]);
-  const flushPendingSnapshot = useCallback5(async () => {
+  const flushPendingSnapshot = useCallback6(async () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -8032,7 +8427,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     } catch {
     }
   }, [invokeWorker]);
-  const scheduleSnapshotSave = useCallback5(
+  const scheduleSnapshotSave = useCallback6(
     (recordId, patch) => {
       if (pendingSnapshotRef.current && pendingSnapshotRef.current.recordId !== recordId) {
         void flushPendingSnapshot();
@@ -8055,7 +8450,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     () => (activeRecordId ? records.find((r) => r.id === activeRecordId) : null) ?? records[0] ?? makeFallbackRecord(),
     [records, activeRecordId]
   );
-  const resolveImageUrl = useCallback5(
+  const resolveImageUrl = useCallback6(
     (itemOrBlobId) => {
       if (typeof itemOrBlobId === "string") {
         const byImg = imageMap[itemOrBlobId];
@@ -8066,11 +8461,11 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [imageMap, blobUrls]
   );
-  const upsertRecord = useCallback5((rec) => {
+  const upsertRecord = useCallback6((rec) => {
     setRecords((prev) => prev.some((r) => r.id === rec.id) ? prev.map((r) => r.id === rec.id ? rec : r) : [rec, ...prev]);
     setActiveRecordId(rec.id);
   }, []);
-  const handleCreateRecord = useCallback5(
+  const handleCreateRecord = useCallback6(
     async (overrides) => {
       await flushPendingSnapshot();
       try {
@@ -8099,7 +8494,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [config.defaultGenerateModelId, config.defaultGenerateProfileId, flushPendingSnapshot, invokeWorker, records.length, showToast]
   );
-  useEffect8(() => {
+  useEffect10(() => {
     if (typeof window === "undefined") return;
     const onCommand = (ev) => {
       const detail = ev.detail;
@@ -8125,7 +8520,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       window.removeEventListener("focus", onFocus);
     };
   }, [handleCreateRecord, invokeWorker]);
-  const handleOpenRecord = useCallback5(
+  const handleOpenRecord = useCallback6(
     async (recordId, focusId) => {
       await flushPendingSnapshot();
       setActiveRecordId(recordId);
@@ -8144,7 +8539,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [flushPendingSnapshot, invokeWorker, mergeGalleryItems]
   );
-  const handleRenameRecord = useCallback5(
+  const handleRenameRecord = useCallback6(
     async (recordId, title) => {
       const clean = title.trim();
       if (!clean) return;
@@ -8158,7 +8553,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [invokeWorker, showToast]
   );
-  const handleDeleteRecord = useCallback5(
+  const handleDeleteRecord = useCallback6(
     async (recordId) => {
       try {
         await invokeWorker("draw.records.delete", { recordId });
@@ -8174,7 +8569,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecordId, invokeWorker, showToast]
   );
-  const handleSnapshotChange = useCallback5(
+  const handleSnapshotChange = useCallback6(
     (patch) => {
       const targetId = activeRecord.id;
       if (!targetId || targetId === "rec_local_empty") return;
@@ -8189,11 +8584,11 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecord.id, scheduleSnapshotSave]
   );
-  const handleUpdateParams = useCallback5(
+  const handleUpdateParams = useCallback6(
     (patch) => handleSnapshotChange({ params: { ...activeRecord.params, ...patch } }),
     [activeRecord.params, handleSnapshotChange]
   );
-  const handleSwitchProvider = useCallback5(
+  const handleSwitchProvider = useCallback6(
     async (nextProfileId) => {
       const targetProfile = config.providerProfiles.find((p) => p.id === nextProfileId && p.enabled !== false);
       if (!targetProfile) return;
@@ -8249,7 +8644,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecord.id, activeRecord.messages, activeRecord.params, config.providerProfiles, flushPendingSnapshot, invokeWorker, t]
   );
-  const handleUploadAsset = useCallback5(async (file) => {
+  const handleUploadAsset = useCallback6(async (file) => {
     const dataUrl = await readFileAsDataUrl2(file);
     const title = file.name.replace(/\.[^.]+$/, "") || "\u5BFC\u5165\u7D20\u6750";
     const res = await invokeWorker("draw.gallery.addAsset", {
@@ -8263,7 +8658,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       showToast(`\u5DF2\u5BFC\u5165\u7D20\u6750\u300C${res.item.title}\u300D`);
     }
   }, [invokeWorker, mergeGalleryItems, showToast]);
-  const handleToggleStar = useCallback5(async (imageId) => {
+  const handleToggleStar = useCallback6(async (imageId) => {
     try {
       const res = await invokeWorker("draw.gallery.toggleStar", { imageId });
       if (res?.item) mergeGalleryItems([res.item]);
@@ -8271,7 +8666,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       showToast(`\u6536\u85CF\u64CD\u4F5C\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }, [invokeWorker, mergeGalleryItems, showToast]);
-  const handleDeleteGalleryItem = useCallback5(async (imageId) => {
+  const handleDeleteGalleryItem = useCallback6(async (imageId) => {
     try {
       await invokeWorker("draw.gallery.delete", { id: imageId });
       setGallery((prev) => prev.filter((g) => g.id !== imageId));
@@ -8280,7 +8675,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       showToast(`\u5220\u9664\u56FE\u7247\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }, [invokeWorker, showToast]);
-  const handleExportImages = useCallback5(async (imageIds) => {
+  const handleExportImages = useCallback6(async (imageIds) => {
     if (imageIds.length === 0) return;
     const baseDir = (config.defaultExportDir || "assets/images").replace(/[\\/]+$/, "");
     const exported = [];
@@ -8298,32 +8693,68 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     if (exported.length === 1) showToast(`\u5DF2\u5BFC\u51FA\u81F3 ${exported[0]}`);
     else if (exported.length > 1) showToast(`\u5DF2\u5BFC\u51FA ${exported.length} \u5F20\u56FE\u50CF\u81F3 ${baseDir}/`);
   }, [config.defaultExportDir, imageMap, invokeWorker, showToast]);
-  const handleSend = useCallback5(
+  const handleSend = useCallback6(
     async ({ text, batchLines }) => {
       const trimmed = text.trim();
       const validBatch = (batchLines ?? []).map((l) => l.trim()).filter(Boolean);
       if (!trimmed && validBatch.length === 0) return;
       await flushPendingSnapshot();
+      const targetRecordId = activeRecord.id;
+      const recordId = targetRecordId !== "rec_local_empty" ? targetRecordId : void 0;
+      const snapshotAttachments = [...pendingAttachments];
+      const snapshotDraftSkillIds = [...draftSkillIds];
+      const wireAttachments = snapshotAttachments.map(({ kind, imageId, blobId, dataUrl, mimeType, label }) => ({
+        kind,
+        imageId,
+        blobId,
+        dataUrl,
+        mimeType,
+        label
+      }));
+      const inlineTokenNames = extractSkillTokens(trimmed);
+      const resolvedInlineIds = inlineTokenNames.map((name) => skills.find((s) => s.name === name || s.id === name)?.id).filter((id) => Boolean(id));
+      const effectiveSkillIds = Array.from(/* @__PURE__ */ new Set([...snapshotDraftSkillIds, ...resolvedInlineIds]));
+      const annoAtt = snapshotAttachments.find((a) => a.kind === "annotation" || a.annotations && a.annotations.length > 0);
+      const mode = annoAtt ? "inpaint" : snapshotAttachments.length > 0 ? "edit" : "generate";
+      const optimisticUserMsgId = `opt_user_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const optimisticText = validBatch.length > 0 ? `\u6279\u91CF\u4EFB\u52A1\uFF08${validBatch.length} \u9879\uFF09
+${validBatch.slice(0, 6).map((l, i) => `${i + 1}. ${l.slice(0, 48)}`).join("\n")}${validBatch.length > 6 ? `
+\u2026 \u5171 ${validBatch.length} \u9879` : ""}` : trimmed;
+      const optimisticUserMsg = {
+        id: optimisticUserMsgId,
+        role: "user",
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        text: optimisticText,
+        ...effectiveSkillIds.length > 0 ? { skillIds: effectiveSkillIds } : {},
+        ...snapshotAttachments.length > 0 ? {
+          attachments: snapshotAttachments.map((att) => ({
+            kind: att.kind,
+            imageId: att.imageId,
+            blobId: att.blobId || "",
+            label: att.label,
+            previewUrl: att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || "",
+            annotations: att.annotations
+          }))
+        } : {}
+      };
+      const statusLabel = validBatch.length > 0 ? `\u6279\u91CF\u751F\u6210\u4E2D\uFF08${validBatch.length} \u9879\uFF09\u2026` : mode === "inpaint" ? "\u5C40\u90E8\u91CD\u7ED8\u4E2D\u2026" : mode === "edit" ? "\u6539\u56FE\u751F\u6210\u4E2D\u2026" : "\u6B63\u5728\u751F\u6210\u56FE\u50CF\u2026";
+      setComposerText("");
+      setDraftSkillIds([]);
+      setPendingAttachments([]);
+      setRecords(
+        (prev) => prev.map(
+          (r) => r.id !== targetRecordId ? r : { ...r, messages: [...r.messages, optimisticUserMsg] }
+        )
+      );
       setBusy(true);
+      setGeneratingInfo({ recordId: targetRecordId, startedAt: Date.now(), label: statusLabel });
       try {
-        const recordId = activeRecord.id !== "rec_local_empty" ? activeRecord.id : void 0;
-        const wireAttachments = pendingAttachments.map(({ kind, imageId, blobId, dataUrl, mimeType, label }) => ({
-          kind,
-          imageId,
-          blobId,
-          dataUrl,
-          mimeType,
-          label
-        }));
-        const inlineTokenNames = extractSkillTokens(trimmed);
-        const resolvedInlineIds = inlineTokenNames.map((name) => skills.find((s) => s.name === name || s.id === name)?.id).filter((id) => Boolean(id));
-        const effectiveSkillIds = Array.from(/* @__PURE__ */ new Set([...draftSkillIds, ...resolvedInlineIds]));
         if (validBatch.length > 0) {
           const res2 = await invokeWorker("draw.batch", {
             recordId,
             items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: effectiveSkillIds })),
             params: activeRecord.params,
-            mode: pendingAttachments.length > 0 ? "edit" : "generate"
+            mode: snapshotAttachments.length > 0 ? "edit" : "generate"
           });
           if (res2?.record) upsertRecord(res2.record);
           if (res2?.imageMap) mergeGalleryItems(Object.values(res2.imageMap));
@@ -8332,14 +8763,9 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             setFocusImageId(res2.newImages[0].id);
             setFocusTrigger((n) => n + 1);
           }
-          setComposerText("");
-          setDraftSkillIds([]);
-          setPendingAttachments([]);
           showToast(`\u6279\u91CF\u4EFB\u52A1\u5B8C\u6210\uFF1A${res2?.completed ?? 0}/${res2?.total ?? validBatch.length} \u6210\u529F`);
           return;
         }
-        const annoAtt = pendingAttachments.find((a) => a.kind === "annotation" || a.annotations && a.annotations.length > 0);
-        const mode = annoAtt ? "inpaint" : pendingAttachments.length > 0 ? "edit" : "generate";
         const res = await invokeWorker("draw.generate", {
           recordId,
           prompt: trimmed,
@@ -8350,7 +8776,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           annotations: annoAtt?.annotations ?? [],
           maskDataUrl: annoAtt?.maskDataUrl,
           annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl,
-          parentImageId: annoAtt?.imageId ?? pendingAttachments[0]?.imageId
+          parentImageId: annoAtt?.imageId ?? snapshotAttachments[0]?.imageId
         });
         if (res?.record) upsertRecord(res.record);
         if (res?.imageMap) mergeGalleryItems(Object.values(res.imageMap));
@@ -8359,20 +8785,26 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           setFocusImageId(res.newImages[0].id);
           setFocusTrigger((n) => n + 1);
         }
-        setComposerText("");
-        setDraftSkillIds([]);
-        setPendingAttachments([]);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        setRecords(
+          (prev) => prev.map(
+            (r) => r.id !== targetRecordId ? r : { ...r, messages: r.messages.filter((m) => m.id !== optimisticUserMsgId) }
+          )
+        );
+        setComposerText((curr) => curr ? curr : trimmed);
+        setPendingAttachments((curr) => curr.length > 0 ? curr : snapshotAttachments);
+        setDraftSkillIds((curr) => curr.length > 0 ? curr : snapshotDraftSkillIds);
         showToast(msg, "error");
         if (msg.includes("\u7ED8\u56FE\u5DE5\u574A") || msg.includes("\u6A21\u578B API") || msg.includes("\u670D\u52A1\u5546")) setActiveTab("settings");
       } finally {
         setBusy(false);
+        setGeneratingInfo(null);
       }
     },
     [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
   );
-  const handleSendAnnotations = useCallback5(
+  const handleSendAnnotations = useCallback6(
     (payload) => {
       const att = {
         id: `anno_${Date.now().toString(36)}`,
@@ -8394,7 +8826,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [composerText, showToast]
   );
-  const handleBatchCanvasAction = useCallback5(
+  const handleBatchCanvasAction = useCallback6(
     async (action, imageIds) => {
       if (imageIds.length === 0) return;
       if (action === "export") {
@@ -8442,7 +8874,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecord.id, activeRecord.params, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, handleExportImages, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
   );
-  const handleReferenceAsset = useCallback5(
+  const handleReferenceAsset = useCallback6(
     (item) => {
       const att = {
         id: `asset_${item.id}`,
@@ -8458,11 +8890,11 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [resolveImageUrl, showToast]
   );
-  const handleOpenContextMenu = useCallback5((e, imageId) => {
+  const handleOpenContextMenu = useCallback6((e, imageId) => {
     e.preventDefault();
     e.stopPropagation();
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 212));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 280));
     setContextMenu({ x, y, imageId });
   }, []);
   const handleCtxAction = async (kind) => {
@@ -8471,13 +8903,42 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     const item = imageMap[imageId];
     setContextMenu(null);
     if (!item) return;
-    if (kind === "record") {
+    if (kind === "copy") {
+      const src = resolveImageUrl(item);
+      if (!src) {
+        showToast("\u56FE\u7247\u5C1A\u672A\u52A0\u8F7D\uFF0C\u65E0\u6CD5\u590D\u5236", "error");
+        return;
+      }
+      try {
+        const pngBlob = await imageUrlToPngBlob(src);
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+        showToast("\u5DF2\u590D\u5236\u56FE\u7247\u5230\u526A\u8D34\u677F");
+      } catch (err) {
+        showToast(`\u590D\u5236\u56FE\u7247\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    } else if (kind === "save-as") {
+      const src = resolveImageUrl(item);
+      if (!src) {
+        showToast("\u56FE\u7247\u5C1A\u672A\u52A0\u8F7D\uFF0C\u65E0\u6CD5\u53E6\u5B58\u4E3A", "error");
+        return;
+      }
+      try {
+        const baseName = `${sanitizeFilename(item.title)}-${item.id.slice(-6)}`;
+        await saveImageUrlAs(src, baseName, item.mimeType);
+        showToast("\u56FE\u7247\u5DF2\u53E6\u5B58\u4E3A");
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        showToast(`\u53E6\u5B58\u4E3A\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    } else if (kind === "record") {
       void handleOpenRecord(item.provenance?.recordId || activeRecord.id, item.id);
       showToast("\u5DF2\u8FD8\u539F\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55\u5E76\u5B9A\u4F4D\u753B\u5E03\u56FE\u50CF");
     } else if (kind === "annotate") {
       setActiveRecordId(item.provenance?.recordId || activeRecord.id);
       setActiveTab("studio");
       setAnnotatingImageId(item.id);
+    } else if (kind === "reference") {
+      handleReferenceAsset(item);
     } else if (kind === "promote") {
       try {
         const res = await invokeWorker("draw.gallery.promote", { outputId: imageId });
@@ -8511,17 +8972,17 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     }
   };
   const navItems = [
-    { id: "studio", label: t("navStudio"), icon: /* @__PURE__ */ jsx12(StudioIcon, { size: 17, strokeWidth: 1.7 }) },
-    { id: "records", label: `${t("navRecords")} (${records.length})`, icon: /* @__PURE__ */ jsx12(HistoryIcon, { size: 17, strokeWidth: 1.7 }) },
-    { id: "gallery", label: `${t("navGallery")} (${gallery.length})`, icon: /* @__PURE__ */ jsx12(GalleryIcon, { size: 17, strokeWidth: 1.7 }) },
-    { id: "templates", label: `${t("navTemplates")} (${templates.length})`, icon: /* @__PURE__ */ jsx12(TemplatesIcon, { size: 17, strokeWidth: 1.7 }) },
-    { id: "skills", label: `${t("navSkills")} (${skills.length})`, icon: /* @__PURE__ */ jsx12(SparklesIcon, { size: 17, strokeWidth: 1.7 }) }
+    { id: "studio", label: t("navStudio"), icon: /* @__PURE__ */ jsx13(StudioIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "records", label: `${t("navRecords")} (${records.length})`, icon: /* @__PURE__ */ jsx13(HistoryIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "gallery", label: `${t("navGallery")} (${gallery.length})`, icon: /* @__PURE__ */ jsx13(GalleryIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "templates", label: `${t("navTemplates")} (${templates.length})`, icon: /* @__PURE__ */ jsx13(TemplatesIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "skills", label: `${t("navSkills")} (${skills.length})`, icon: /* @__PURE__ */ jsx13(SparklesIcon, { size: 17, strokeWidth: 1.7 }) }
   ];
-  return /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-root", style: { width: "100%", height: "100%", minHeight: 0, display: "flex", flexDirection: "row", position: "relative", overflow: "hidden" }, children: [
-    /* @__PURE__ */ jsx12("aside", { className: "dimo-draw-rail dimo-draw-rail-floating", "aria-label": t("appName"), children: /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-rail-pill", children: [
+  return /* @__PURE__ */ jsxs13("div", { className: "dimo-draw-root", style: { width: "100%", height: "100%", minHeight: 0, display: "flex", flexDirection: "row", position: "relative", overflow: "hidden" }, children: [
+    /* @__PURE__ */ jsx13("aside", { className: "dimo-draw-rail dimo-draw-rail-floating", "aria-label": t("appName"), children: /* @__PURE__ */ jsxs13("div", { className: "dimo-draw-rail-pill", children: [
       navItems.map((item) => {
         const active = activeTab === item.id;
-        return /* @__PURE__ */ jsx12(
+        return /* @__PURE__ */ jsx13(
           "button",
           {
             type: "button",
@@ -8535,7 +8996,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           item.id
         );
       }),
-      /* @__PURE__ */ jsx12(
+      /* @__PURE__ */ jsx13(
         "button",
         {
           type: "button",
@@ -8544,20 +9005,20 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           "aria-label": t("navSettings"),
           "aria-current": activeTab === "settings" ? "page" : void 0,
           onClick: () => setActiveTab((prev) => prev === "settings" ? "studio" : "settings"),
-          children: /* @__PURE__ */ jsx12(SettingsIcon, { size: 17, strokeWidth: 1.7 })
+          children: /* @__PURE__ */ jsx13(SettingsIcon, { size: 17, strokeWidth: 1.7 })
         }
       )
     ] }) }),
-    /* @__PURE__ */ jsx12(
+    /* @__PURE__ */ jsx13(
       "div",
       {
         className: `dimo-draw-main ${activeTab !== "studio" ? "dimo-draw-main--with-rail-offset" : ""}`,
         style: { flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden", position: "relative" },
-        children: loading ? /* @__PURE__ */ jsxs12("div", { style: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
+        children: loading ? /* @__PURE__ */ jsxs13("div", { style: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
           "\u6B63\u5728\u52A0\u8F7D",
           t("appName"),
           "\u2026"
-        ] }) : activeTab === "studio" ? /* @__PURE__ */ jsx12(
+        ] }) : activeTab === "studio" ? /* @__PURE__ */ jsx13(
           StudioView,
           {
             record: activeRecord,
@@ -8568,6 +9029,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             draftSkillIds,
             composerText,
             isGenerating: busy,
+            generatingInfo: generatingInfo && generatingInfo.recordId === activeRecord.id ? generatingInfo : null,
             focusImageId,
             focusTrigger,
             annotatingImageId,
@@ -8596,7 +9058,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             },
             onBatchCanvasAction: (action, imageIds) => void handleBatchCanvasAction(action, imageIds)
           }
-        ) : activeTab === "records" ? /* @__PURE__ */ jsx12(
+        ) : activeTab === "records" ? /* @__PURE__ */ jsx13(
           RecordsView,
           {
             records,
@@ -8607,7 +9069,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             onRenameRecord: handleRenameRecord,
             onDeleteRecord: handleDeleteRecord
           }
-        ) : activeTab === "gallery" ? /* @__PURE__ */ jsx12(
+        ) : activeTab === "gallery" ? /* @__PURE__ */ jsx13(
           GalleryView,
           {
             items: gallery,
@@ -8622,12 +9084,14 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             },
             onDeleteItem: handleDeleteGalleryItem
           }
-        ) : activeTab === "templates" ? /* @__PURE__ */ jsx12(
+        ) : activeTab === "templates" ? /* @__PURE__ */ jsx13(
           TemplatesView,
           {
             templates,
             skills,
             activeRecord,
+            imageMap,
+            onNotify: (msg) => showToast(msg),
             onUseTemplate: async ({ template, prompt }) => {
               const tplParams = {
                 ...DEFAULT_COMPOSER_PARAMS,
@@ -8659,11 +9123,16 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
               showToast("\u5DF2\u5220\u9664\u6A21\u677F");
             }
           }
-        ) : activeTab === "skills" ? /* @__PURE__ */ jsx12(
+        ) : activeTab === "skills" ? /* @__PURE__ */ jsx13(
           SkillsView,
           {
             skills,
             activeDraftSkillIds: draftSkillIds,
+            invoke: invokeWorker,
+            onSkillUpdated: (updated) => {
+              setSkills((prev) => [updated, ...prev.filter((s) => s.id !== updated.id)]);
+            },
+            onNotify: showToast,
             onSaveSkill: async (skill) => {
               const res = await invokeWorker("draw.skills.save", { skill });
               if (res?.skill) {
@@ -8684,7 +9153,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
               showToast(`\u5DF2\u63D2\u5165 $${skill.name} \u5230\u5F53\u524D\u4F1A\u8BDD`);
             }
           }
-        ) : /* @__PURE__ */ jsx12(
+        ) : /* @__PURE__ */ jsx13(
           SettingsPage,
           {
             invoke: invokeWorker,
@@ -8697,25 +9166,52 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
         )
       }
     ),
-    contextMenu ? /* @__PURE__ */ jsxs12(
-      "div",
-      {
-        role: "menu",
-        onClick: (e) => e.stopPropagation(),
-        style: { ...CTX_MENU_STYLE, top: `${contextMenu.y}px`, left: `${contextMenu.x}px` },
-        children: [
-          [
-            ["record", "\u6253\u5F00\u6240\u5C5E\u7ED8\u753B\u8BB0\u5F55"],
-            ["annotate", "\u8FDB\u5165\u6807\u6CE8\u4FEE\u6539"],
-            ["promote", "\u8F6C\u5B58\u4E3A\u7D20\u6750\u53C2\u8003"],
-            ["reuse", "\u590D\u7528\u63D0\u793A\u8BCD\u4E0E\u53C2\u6570"]
-          ].map(([kind, label]) => /* @__PURE__ */ jsx12("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction(kind), style: CTX_ITEM_STYLE, children: label }, kind)),
-          /* @__PURE__ */ jsx12("div", { style: { height: "1px", background: "var(--draw-border-subtle, var(--border))", margin: "3px 6px" } }),
-          /* @__PURE__ */ jsx12("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("export"), style: CTX_ITEM_STYLE, children: "\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55" })
-        ]
-      }
-    ) : null,
-    toast ? /* @__PURE__ */ jsx12(
+    contextMenu && imageMap[contextMenu.imageId] ? (() => {
+      const ctxItem = imageMap[contextMenu.imageId];
+      const isOutput = ctxItem.kind === "output";
+      return /* @__PURE__ */ jsxs13(
+        "div",
+        {
+          role: "menu",
+          className: "dimo-draw-ctx-menu",
+          onClick: (e) => e.stopPropagation(),
+          style: { top: `${contextMenu.y}px`, left: `${contextMenu.x}px` },
+          children: [
+            /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("copy"), className: "dimo-draw-ctx-item", children: [
+              /* @__PURE__ */ jsx13(CopyIcon, { size: 13 }),
+              "\u590D\u5236\u56FE\u7247"
+            ] }),
+            /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("save-as"), className: "dimo-draw-ctx-item", children: [
+              /* @__PURE__ */ jsx13(DownloadIcon, { size: 13 }),
+              "\u53E6\u5B58\u4E3A\u2026"
+            ] }),
+            isOutput ? /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("record"), className: "dimo-draw-ctx-item", children: [
+              /* @__PURE__ */ jsx13(HistoryIcon, { size: 13 }),
+              "\u6253\u5F00\u7ED8\u753B\u8BB0\u5F55"
+            ] }) : null,
+            /* @__PURE__ */ jsx13("div", { className: "dimo-draw-ctx-sep" }),
+            isOutput ? /* @__PURE__ */ jsxs13(Fragment6, { children: [
+              /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("annotate"), className: "dimo-draw-ctx-item", children: [
+                /* @__PURE__ */ jsx13(AnnotateIcon, { size: 13 }),
+                "\u8FDB\u5165\u6807\u6CE8\u4FEE\u6539"
+              ] }),
+              /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("promote"), className: "dimo-draw-ctx-item", children: [
+                /* @__PURE__ */ jsx13(PlusIcon, { size: 13 }),
+                "\u8F6C\u5B58\u4E3A\u7D20\u6750\u53C2\u8003"
+              ] })
+            ] }) : /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("reference"), className: "dimo-draw-ctx-item", children: [
+              /* @__PURE__ */ jsx13(PlusIcon, { size: 13 }),
+              "\u5F15\u7528\u5230\u5F53\u524D\u753B\u5BA4"
+            ] }),
+            /* @__PURE__ */ jsxs13("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("export"), className: "dimo-draw-ctx-item", children: [
+              /* @__PURE__ */ jsx13(ExternalIcon, { size: 13 }),
+              "\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55"
+            ] })
+          ]
+        }
+      );
+    })() : null,
+    toast ? /* @__PURE__ */ jsx13(
       "div",
       {
         role: "status",
@@ -9334,15 +9830,25 @@ var DRAW_PLUGIN_CSS = `
   height: 44px; padding: 4px 14px 0; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.dimo-draw-root .dimo-draw-chat-provider-bar {
-  padding: 4px 14px 6px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.dimo-draw-root .dimo-draw-header-provider-select {
+  width: auto;
+  max-width: 152px;
 }
-.dimo-draw-root .dimo-draw-chat-provider-bar .dimo-draw-tahoe-select {
-  width: 100%;
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-tahoe-select-trigger {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+  gap: 5px;
+  border-radius: 8px;
+}
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-badge {
+  display: none;
+}
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-tahoe-select-menu {
+  min-width: 210px;
+}
+.dimo-draw-root .dimo-draw-header-provider-select .dimo-draw-tahoe-select-menu .dimo-draw-badge {
+  display: inline-flex;
 }
 .dimo-draw-root .dimo-draw-system-notice {
   display: flex;
@@ -9418,9 +9924,11 @@ var DRAW_PLUGIN_CSS = `
 }
 
 .dimo-draw-root .dimo-draw-assistant { display: flex; flex-direction: column; gap: 7px; max-width: 100%; }
-.dimo-draw-root .dimo-draw-assistant-head {
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 11px; color: var(--draw-text-subtle);
+.dimo-draw-root .dimo-draw-assistant-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+}
+.dimo-draw-root .dimo-draw-assistant-time {
+  font-size: 11px; color: var(--draw-text-subtle); flex-shrink: 0;
 }
 .dimo-draw-root .dimo-draw-msg-text {
   font-size: 13px; color: var(--draw-text-strong); line-height: 1.55;
@@ -9428,63 +9936,205 @@ var DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-result-card {
   background: var(--draw-surface-frame); border: 1px solid var(--draw-border-subtle);
-  border-radius: var(--draw-r-container); padding: 9px;
-  display: flex; flex-direction: column; gap: 8px;
+  border-radius: 14px; padding: 6px;
+  display: flex; flex-direction: column; gap: 6px;
+  max-width: 100%;
 }
-.dimo-draw-root .dimo-draw-result-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  font-size: 11px; color: var(--draw-text-muted);
+.dimo-draw-root .dimo-draw-result-card.single {
+  width: fit-content;
+  align-self: flex-start;
 }
-.dimo-draw-root .dimo-draw-thumb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.dimo-draw-root .dimo-draw-thumb-grid.single { grid-template-columns: 1fr; }
+.dimo-draw-root .dimo-draw-result-status {
+  display: flex; align-items: center; padding: 0 2px;
+}
+.dimo-draw-root .dimo-draw-thumb-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start; gap: 6px;
+}
+.dimo-draw-root .dimo-draw-thumb-grid.single {
+  display: flex;
+}
 .dimo-draw-root .dimo-draw-chat-thumb {
-  position: relative; border-radius: 8px; overflow: hidden; cursor: pointer;
-  aspect-ratio: 16 / 10; background: var(--draw-surface-page);
-  border: 1px solid var(--draw-border-subtle); padding: 0; width: 100%; display: block;
+  position: relative; border-radius: 9px; overflow: hidden; cursor: pointer;
+  background: var(--draw-surface-page);
+  border: 1px solid var(--draw-border-subtle); padding: 0;
+  display: block; line-height: 0; width: 100%;
+  transition: border-color 140ms ease-out, opacity 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-chat-thumb:hover { border-color: var(--draw-border-strong); }
-.dimo-draw-root .dimo-draw-chat-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.dimo-draw-root .dimo-draw-chat-thumb-tag {
-  position: absolute; bottom: 5px; left: 5px; max-width: calc(100% - 10px);
-  background: rgba(18, 18, 18, 0.74); color: #ffffff; font-size: 10px;
-  padding: 1px 6px; border-radius: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.dimo-draw-root .dimo-draw-thumb-grid.single .dimo-draw-chat-thumb {
+  width: auto;
+  max-width: 100%;
+}
+.dimo-draw-root .dimo-draw-chat-thumb:hover { border-color: var(--draw-border-strong); opacity: 0.96; }
+.dimo-draw-root .dimo-draw-chat-thumb img {
+  display: block; width: 100%; height: auto; max-height: 220px; object-fit: contain;
+}
+.dimo-draw-root .dimo-draw-thumb-grid.single .dimo-draw-chat-thumb img {
+  width: auto; max-width: 100%; max-height: 280px; height: auto;
 }
 .dimo-draw-root .dimo-draw-chat-thumb-state {
-  aspect-ratio: 16 / 10; border-radius: 8px; border: 1px solid var(--draw-border-subtle);
-  background: var(--draw-surface-page); padding: 8px; text-align: center;
+  min-height: 88px; border-radius: 9px; border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-page); padding: 10px; text-align: center;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   font-size: 11px; color: var(--draw-text-muted);
 }
-.dimo-draw-root .dimo-draw-result-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 
-/* ==================== COMPOSER STACK (ZERO TOP DIVIDER) ==================== */
+/* In-Stream Generating Indicator (Aligned with Dimo PixelGridLoader + Shimmer + Elapsed) */
+@keyframes dimo-draw-pixel-wave {
+  0%, 100% { opacity: 0.2; }
+  40% { opacity: 0.95; }
+}
+@keyframes dimo-draw-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+.dimo-draw-root .dimo-draw-stream-generating {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-pixel-grid {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 3.5px);
+  grid-template-rows: repeat(3, 3.5px);
+  gap: 1.5px;
+  flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-pixel-cell {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 1px;
+  background: var(--draw-text-strong);
+  opacity: 0.2;
+  animation: dimo-draw-pixel-wave 650ms ease-in-out infinite;
+}
+.dimo-draw-root .dimo-draw-shimmer-text {
+  font-weight: 500;
+  color: var(--draw-text-muted);
+  background: linear-gradient(
+    90deg,
+    var(--draw-text-subtle) 0%,
+    var(--draw-text-strong) 48%,
+    var(--draw-text-subtle) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: dimo-draw-shimmer 2.1s linear infinite;
+}
+.dimo-draw-root .dimo-draw-stream-elapsed {
+  font-size: 12px;
+  color: var(--draw-text-subtle);
+}
+
+/* ==================== COMPOSER STACK & DIMO COMPOSER DRAWER ==================== */
 .dimo-draw-root .dimo-draw-composer-stack {
   padding: 6px 12px 12px; background: var(--draw-surface-page); position: relative; flex-shrink: 0;
 }
 .dimo-draw-root .dimo-draw-attachment-drawer {
-  margin: 0 12px; padding: 7px 10px 9px; background: var(--draw-surface-drawer);
-  border: 1px solid var(--draw-border-subtle); border-bottom: none;
-  border-radius: 13px 13px 0 0; display: flex; flex-direction: column; gap: 6px;
+  position: relative;
+  z-index: 1;
+  margin: 0 0 calc(var(--draw-r-composer) * -1) 0;
+  padding: 8px 14px calc(var(--draw-r-composer) + 12px);
+  background: var(--draw-surface-drawer);
+  border: 1px solid var(--draw-border-subtle);
+  border-bottom: none;
+  border-radius: var(--draw-r-composer) var(--draw-r-composer) 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.dimo-draw-root .dimo-draw-drawer-head {
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 11px; color: var(--draw-text-muted); font-weight: 500;
+.dimo-draw-root .dimo-draw-attachment-drawer.is-collapsed {
+  padding: 7px 14px calc(var(--draw-r-composer) + 8px);
+  gap: 0;
 }
-.dimo-draw-root .dimo-draw-drawer-row { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 2px; }
+.dimo-draw-root .dimo-draw-drawer-handle-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.dimo-draw-root .dimo-draw-drawer-handle-bar {
+  width: 28px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--draw-text-subtle);
+  opacity: 0.55;
+  transition: opacity 130ms ease-out, width 130ms ease-out;
+}
+.dimo-draw-root .dimo-draw-drawer-handle-btn:hover .dimo-draw-drawer-handle-bar {
+  opacity: 0.9;
+  width: 34px;
+}
+.dimo-draw-root .dimo-draw-drawer-collapsed-meta {
+  font-size: 11px;
+  color: var(--draw-text-muted);
+  line-height: 1.3;
+}
+.dimo-draw-root .dimo-draw-drawer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
 .dimo-draw-root .dimo-draw-drawer-card {
-  position: relative; width: 68px; height: 48px; border-radius: 8px; overflow: hidden;
-  border: 1px solid var(--draw-border-subtle); flex-shrink: 0; background: var(--draw-surface-card);
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--draw-border-subtle);
+  flex-shrink: 0;
+  background: var(--draw-surface-raised);
 }
-.dimo-draw-root .dimo-draw-drawer-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dimo-draw-root .dimo-draw-drawer-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .dimo-draw-root .dimo-draw-drawer-remove {
-  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%;
-  border: none; background: rgba(18, 18, 18, 0.78); color: #ffffff; cursor: pointer;
-  display: flex; align-items: center; justify-content: center; padding: 0;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--draw-border-subtle);
+  background: rgba(255, 255, 255, 0.92);
+  color: #171717;
+  box-shadow: 0 1px 3px rgba(13, 18, 28, 0.14);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 120ms ease-out, transform 120ms ease-out;
 }
-.dimo-draw-root .dimo-draw-drawer-badge {
-  position: absolute; left: 3px; bottom: 2px; right: 3px; font-size: 9px; color: #ffffff;
-  background: rgba(18, 18, 18, 0.74); border-radius: 4px; padding: 0 3px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.dimo-draw-root .dimo-draw-drawer-remove:hover {
+  background: #ffffff;
+  transform: scale(1.04);
+}
+.dark .dimo-draw-root .dimo-draw-drawer-remove,
+.dimo-draw-root.dark .dimo-draw-drawer-remove {
+  background: rgba(38, 38, 38, 0.92);
+  color: #fafafa;
+}
+.dark .dimo-draw-root .dimo-draw-drawer-remove:hover,
+.dimo-draw-root.dark .dimo-draw-drawer-remove:hover {
+  background: #333333;
 }
 
 .dimo-draw-root .dimo-draw-composer-box {
@@ -9713,12 +10363,21 @@ var DRAW_PLUGIN_CSS = `
 /* ==================== INFINITE CANVAS (LEFT SIDE, PURE WHITE BG, NO BORDER, WORKSPACE SVG DOTS) ==================== */
 .dimo-draw-root .dimo-draw-canvas {
   flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden;
-  background: var(--draw-canvas-bg); cursor: grab; user-select: none;
+  background: var(--draw-canvas-bg); cursor: default; user-select: none;
   margin: 0;
   border-radius: 0 16px 16px 0;
   border: none;
 }
+.dimo-draw-root .dimo-draw-canvas.space-pan { cursor: grab; }
 .dimo-draw-root .dimo-draw-canvas.panning { cursor: grabbing; }
+.dimo-draw-root .dimo-draw-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 22;
+  background: hsl(var(--primary, 0 0% 10.6%) / 0.08);
+  border: 1px solid hsl(var(--primary, 0 0% 10.6%) / 0.45);
+  border-radius: 4px;
+}
 .dimo-draw-root .dimo-draw-canvas-dots {
   position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
   display: block;
@@ -9769,10 +10428,10 @@ var DRAW_PLUGIN_CSS = `
   box-shadow: 0 0 0 3px var(--draw-status-info-bg), var(--draw-shadow-node-hover);
 }
 .dimo-draw-root .dimo-draw-node.dragging { box-shadow: var(--draw-shadow-popover); z-index: 15; }
-.dimo-draw-root .dimo-draw-node-media { position: relative; aspect-ratio: 16 / 10; background: var(--draw-surface-frame); overflow: hidden; }
-.dimo-draw-root .dimo-draw-node-media img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.dimo-draw-root .dimo-draw-node-media { position: relative; background: var(--draw-surface-frame); overflow: hidden; line-height: 0; }
+.dimo-draw-root .dimo-draw-node-media img { width: 100%; height: auto; display: block; pointer-events: none; }
 .dimo-draw-root .dimo-draw-node-check {
-  position: absolute; top: 9px; left: 9px; width: 20px; height: 20px; border-radius: 6px;
+  position: absolute; top: 8px; left: 8px; width: 18px; height: 18px; border-radius: 5px;
   border: 1.5px solid rgba(255, 255, 255, 0.85); background: rgba(20, 20, 20, 0.45);
   color: #ffffff; display: flex; align-items: center; justify-content: center;
   cursor: pointer; padding: 0; opacity: 0; transition: opacity 140ms ease-out;
@@ -9784,23 +10443,20 @@ var DRAW_PLUGIN_CSS = `
   background: var(--draw-ink-primary); border-color: var(--draw-ink-primary); color: var(--draw-ink-primary-fg);
 }
 .dimo-draw-root .dimo-draw-node-actions {
-  position: absolute; top: 8px; right: 8px; display: flex; gap: 5px;
+  position: absolute; top: 7px; right: 7px; display: flex; gap: 4px;
   opacity: 0; transition: opacity 140ms ease-out;
 }
 .dimo-draw-root .dimo-draw-node:hover .dimo-draw-node-actions { opacity: 1; }
 .dimo-draw-root .dimo-draw-overlay-pill {
-  height: 26px; padding: 0 9px; border-radius: 8px;
+  height: 22px; padding: 0 7px; border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(18, 18, 18, 0.78);
-  color: #ffffff; font-size: 11px; font-weight: 500; font-family: var(--draw-font-ui);
-  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  color: #ffffff; font-size: 10px; font-weight: 500; font-family: var(--draw-font-ui);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1;
+}
+.dimo-draw-root .dimo-draw-overlay-pill-icon {
+  width: 22px; padding: 0; justify-content: center;
 }
 .dimo-draw-root .dimo-draw-overlay-pill:hover { background: rgba(18, 18, 18, 0.94); }
-.dimo-draw-root .dimo-draw-node-foot { padding: 8px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.dimo-draw-root .dimo-draw-tile-title {
-  font-size: 12px; font-weight: 500; color: var(--draw-text-strong);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.dimo-draw-root .dimo-draw-tile-meta { font-size: 11px; color: var(--draw-text-subtle); display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
 /* Floating Bottom Capsule Dock */
 .dimo-draw-root .dimo-draw-dock {
@@ -9893,11 +10549,389 @@ var DRAW_PLUGIN_CSS = `
 }
 
 .dimo-draw-root .dimo-draw-surface-card {
-  background: var(--draw-surface-card); border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-card); border: 1px solid var(--draw-border-strong);
   border-radius: var(--draw-r-container); overflow: hidden;
-  display: flex; flex-direction: column; transition: border-color 140ms ease-out;
+  display: flex; flex-direction: column; transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-surface-card:hover { border-color: var(--draw-border-strong); }
+.dimo-draw-root .dimo-draw-surface-card:hover {
+  border-color: var(--draw-text-subtle);
+  box-shadow: var(--draw-shadow-node);
+}
+.dimo-draw-root .dimo-draw-record-card.is-active {
+  border-color: var(--draw-ink-primary);
+}
+
+/* Natural Aspect-Ratio Responsive Masonry Grid (Records, Gallery, Templates \u2014 Compact 210-250px columns at any viewport width) */
+.dimo-draw-root .dimo-draw-masonry-grid {
+  column-width: 210px;
+  column-gap: 12px;
+}
+.dimo-draw-root .dimo-draw-masonry-grid.cols-3 {
+  column-width: 230px;
+  column-gap: 14px;
+}
+.dimo-draw-root .dimo-draw-media-tile {
+  position: relative;
+  break-inside: avoid;
+  margin-bottom: 12px;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-frame);
+  overflow: hidden;
+  cursor: pointer;
+  line-height: 0;
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-media-tile:hover {
+  border-color: var(--draw-border-strong);
+  box-shadow: var(--draw-shadow-node);
+}
+.dimo-draw-root .dimo-draw-media-tile img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Records Pure-Image Tile with Bottom Black Gradient Overlay + White Prompt Text */
+.dimo-draw-root .dimo-draw-record-tile {
+  position: relative;
+  break-inside: avoid;
+  margin-bottom: 14px;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-strong);
+  background: var(--draw-surface-frame);
+  overflow: hidden;
+  cursor: pointer;
+  line-height: 0;
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-record-tile:hover {
+  border-color: var(--draw-text-subtle);
+  box-shadow: var(--draw-shadow-node);
+}
+.dimo-draw-root .dimo-draw-record-tile.is-active {
+  border: 1.5px solid var(--draw-ink-primary);
+}
+.dimo-draw-root .dimo-draw-record-img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.dimo-draw-root .dimo-draw-record-top-badges {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 2;
+}
+.dimo-draw-root .dimo-draw-record-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: rgba(18, 18, 18, 0.72);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+}
+.dimo-draw-root .dimo-draw-record-pill.is-active {
+  background: var(--draw-ink-primary);
+  color: var(--draw-ink-primary-fg);
+}
+.dimo-draw-root .dimo-draw-record-confirm-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 18, 18, 0.8);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+}
+.dimo-draw-root .dimo-draw-record-confirm-btn.is-danger {
+  background: rgba(220, 38, 38, 0.9);
+  border-color: transparent;
+}
+.dimo-draw-root .dimo-draw-record-gradient {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 12px 11px;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.82) 0%,
+    rgba(0, 0, 0, 0.48) 56%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  pointer-events: none;
+}
+.dimo-draw-root .dimo-draw-record-prompt {
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.dimo-draw-root .dimo-draw-record-inline-input {
+  pointer-events: auto;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(18, 18, 18, 0.78);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.dimo-draw-root .dimo-draw-record-tile:hover .dimo-draw-media-icon-btn {
+  opacity: 1;
+}
+
+/* Independent Skill Package Inspector & Multi-File Editor Page */
+.dimo-draw-root .dimo-draw-skill-list-row:hover {
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--draw-surface-page);
+  color: var(--draw-text-strong);
+  overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-header {
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--draw-border-subtle);
+  flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-root {
+  font-size: 11px;
+  color: var(--draw-text-subtle);
+  max-width: 300px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-tree {
+  width: 248px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-frame);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-tree-head {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-newfile {
+  padding: 0 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row {
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  transition: background 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row:hover {
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row.active {
+  background: var(--draw-surface-raised);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-path {
+  font-size: 12px;
+  color: var(--draw-text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-size {
+  font-size: 10px;
+  color: var(--draw-text-subtle);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-actions {
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-file-row:hover .dimo-draw-skill-pkg-file-actions,
+.dimo-draw-root .dimo-draw-skill-pkg-file-row.active .dimo-draw-skill-pkg-file-actions {
+  opacity: 1;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-editor-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--draw-surface-page);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-editor-bar {
+  height: 38px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--draw-border-subtle);
+  flex-shrink: 0;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  padding: 16px 20px;
+  border: none !important;
+  outline: none !important;
+  resize: none;
+  background: transparent;
+  color: var(--draw-text-strong);
+  font-size: 13px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+.dimo-draw-root .dimo-draw-skill-pkg-binary {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-binary img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-subtle);
+}
+.dimo-draw-root .dimo-draw-skill-pkg-empty {
+  padding: 20px 14px;
+  font-size: 12px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-media-tile-placeholder {
+  width: 100%;
+  height: 100%;
+  background: var(--draw-surface-frame);
+}
+.dimo-draw-root .dimo-draw-media-tile-icons {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.dimo-draw-root .dimo-draw-media-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 18, 18, 0.72);
+  color: #ffffff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 130ms ease-out, background 130ms ease-out;
+}
+.dimo-draw-root .dimo-draw-media-tile:hover .dimo-draw-media-icon-btn,
+.dimo-draw-root .dimo-draw-media-icon-btn.is-pinned {
+  opacity: 1;
+}
+.dimo-draw-root .dimo-draw-media-icon-btn.is-pinned {
+  color: #f2ae49;
+}
+.dimo-draw-root .dimo-draw-media-icon-btn:hover {
+  background: rgba(18, 18, 18, 0.92);
+}
+.dimo-draw-root .dimo-draw-gallery-empty {
+  padding: 44px 20px;
+  border-radius: var(--draw-r-container);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-card);
+  text-align: center;
+  color: var(--draw-text-muted);
+  font-size: 13px;
+}
+.dimo-draw-root .dimo-draw-prompt-preview-box {
+  padding: 11px 12px;
+  border-radius: var(--draw-r-control);
+  background: var(--draw-surface-frame);
+  border: 1px solid var(--draw-border-subtle);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--draw-text-strong);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
 .dimo-draw-root .dimo-draw-mosaic { height: 124px; display: grid; grid-template-columns: 1.4fr 1fr; gap: 2px; background: var(--draw-surface-frame); }
 .dimo-draw-root .dimo-draw-mosaic-right { display: grid; grid-template-rows: 1fr 1fr; gap: 2px; }
 .dimo-draw-root .dimo-draw-mosaic-cell { overflow: hidden; background: var(--draw-surface-frame); }
@@ -10303,16 +11337,16 @@ var DRAW_PLUGIN_CSS = `
 `;
 
 // plugins/draw/runtime/app.tsx
-import { jsx as jsx13 } from "react/jsx-runtime";
+import { jsx as jsx14 } from "react/jsx-runtime";
 function createDrawKanbanView(ctx) {
   return function DrawKanbanView() {
-    return /* @__PURE__ */ jsx13(DrawRoot, { ctx, initialTab: "studio" });
+    return /* @__PURE__ */ jsx14(DrawRoot, { ctx, initialTab: "studio" });
   };
 }
 function createDrawSettingsView(ctx) {
   return function DrawSettingsView() {
     const invoke = (handler, input) => ctx.worker.invoke(handler, input ?? {});
-    return /* @__PURE__ */ jsx13("div", { className: "dimo-draw-root dimo-draw-standalone-settings", children: /* @__PURE__ */ jsx13(
+    return /* @__PURE__ */ jsx14("div", { className: "dimo-draw-root dimo-draw-standalone-settings", children: /* @__PURE__ */ jsx14(
       SettingsPage,
       {
         invoke,
