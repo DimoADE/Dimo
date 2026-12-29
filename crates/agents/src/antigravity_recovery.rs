@@ -194,11 +194,14 @@ pub fn classify_antigravity_failure(text: &str) -> Option<AntigravityFailureKind
 pub fn format_antigravity_failure_message(kind: &AntigravityFailureKind) -> String {
     match kind {
         AntigravityFailureKind::StaleModel { model_id } => match model_id {
-            Some(id) => format!(
+            Some(id) => workspace_utils::ui_text!(
+                "Antigravity's model list was out of date (it did not recognize model {id}), so the old process was closed. Send your message again to continue in this conversation.",
                 "Antigravity 进程的模型列表已过期（无法识别模型 {id}），已自动回收旧进程。请重发消息以在原会话中继续。"
             ),
-            None => "Antigravity 进程的模型列表已过期，已自动回收旧进程。请重发消息以在原会话中继续。"
-                .to_string(),
+            None => workspace_utils::ui_text!(
+                "Antigravity's model list was out of date, so the old process was closed. Send your message again to continue in this conversation.",
+                "Antigravity 进程的模型列表已过期，已自动回收旧进程。请重发消息以在原会话中继续。"
+            ),
         },
         AntigravityFailureKind::PoisonedSession {
             reason: "antigravity_media_budget_exceeded",
@@ -208,13 +211,16 @@ pub fn format_antigravity_failure_message(kind: &AntigravityFailureKind) -> Stri
                 .filter(|&bytes| bytes >= MIB)
                 .map(|bytes| format!("{:.1} MiB ", bytes as f64 / MIB as f64))
                 .unwrap_or_default();
-            format!(
+            workspace_utils::ui_text!(
+                "The images and videos in this conversation exceed Antigravity's {limit}inline media limit for one request. Send your message again to continue in a new session with the text history.",
                 "当前会话历史中的图片或视频附件已超过 Antigravity 单次请求的 {limit}内联媒体上限。请重发消息，系统将自动携带文字历史在新会话中继续。"
             )
         }
         AntigravityFailureKind::PoisonedSession { .. } => {
-            "Antigravity 历史会话状态已损坏（thought signature 异常）。请重发消息，系统将自动携带文字历史在新会话中继续。"
-                .to_string()
+            workspace_utils::ui_text!(
+                "Antigravity's saved session is damaged (invalid thought signature). Send your message again to continue in a new session with the text history.",
+                "Antigravity 历史会话状态已损坏（thought signature 异常）。请重发消息，系统将自动携带文字历史在新会话中继续。"
+            )
         }
         AntigravityFailureKind::ProviderNotice { raw } => raw.clone(),
     }

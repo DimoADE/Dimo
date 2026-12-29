@@ -729,7 +729,7 @@ impl ConnectorOAuthManager {
         else {
             return (
                 StatusCode::BAD_REQUEST,
-                "Missing OAuth state parameter.".to_string(),
+                utils::ui_text!("Missing OAuth state parameter.", "缺少 OAuth state 参数。"),
                 false,
             );
         };
@@ -738,7 +738,10 @@ impl ConnectorOAuthManager {
         let Some(session_id) = session_id else {
             return (
                 StatusCode::BAD_REQUEST,
-                "Unknown or already completed OAuth session.".to_string(),
+                utils::ui_text!(
+                    "Unknown or already completed OAuth session.",
+                    "OAuth 会话不存在或已完成。"
+                ),
                 false,
             );
         };
@@ -750,7 +753,7 @@ impl ConnectorOAuthManager {
         let Some(session) = session else {
             return (
                 StatusCode::NOT_FOUND,
-                "OAuth session expired.".to_string(),
+                utils::ui_text!("OAuth session expired.", "OAuth 会话已过期。"),
                 false,
             );
         };
@@ -759,12 +762,15 @@ impl ConnectorOAuthManager {
             self.mark_session_failed(
                 &session_id,
                 ConnectorOAuthSessionStatus::Expired,
-                "Authorization session expired.".to_string(),
+                utils::ui_text!("Authorization session expired.", "授权会话已过期。"),
             )
             .await;
             return (
                 StatusCode::GONE,
-                "Authorization session expired. Please restart from Dimo.".to_string(),
+                utils::ui_text!(
+                    "Authorization session expired. Please restart from Dimo.",
+                    "授权会话已过期，请在 Dimo 中重新开始。"
+                ),
                 false,
             );
         }
@@ -792,7 +798,7 @@ impl ConnectorOAuthManager {
             }
             return (
                 StatusCode::OK,
-                format!("Authorization declined: {detail}"),
+                utils::ui_text!("Authorization declined: {detail}", "授权被拒绝：{detail}"),
                 false,
             );
         }
@@ -802,7 +808,10 @@ impl ConnectorOAuthManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            let msg = "Missing authorization code from provider.".to_string();
+            let msg = utils::ui_text!(
+                "Missing authorization code from provider.",
+                "提供方未返回授权码。"
+            );
             self.mark_session_failed(
                 &session_id,
                 ConnectorOAuthSessionStatus::Failed,
@@ -833,8 +842,9 @@ impl ConnectorOAuthManager {
                 }
                 (
                     StatusCode::OK,
-                    format!(
+                    utils::ui_text!(
                         "Connected {} ({account_label}). You can close this tab and return to Dimo.",
+                        "已连接 {}（{account_label}）。可以关闭此标签页并返回 Dimo。",
                         session.provider.display_name()
                     ),
                     true,
@@ -854,7 +864,7 @@ impl ConnectorOAuthManager {
                 }
                 (
                     StatusCode::OK,
-                    format!("Connection failed: {message}"),
+                    utils::ui_text!("Connection failed: {message}", "连接失败：{message}"),
                     false,
                 )
             }

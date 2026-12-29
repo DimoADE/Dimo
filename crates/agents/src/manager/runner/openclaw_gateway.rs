@@ -465,11 +465,16 @@ where
         "local OpenClaw Gateway is not listening; attempting detached `openclaw gateway start`"
     );
     if let Err(error) = spawn_start().await {
-        return Err(AgentError::Runtime(format!(
+        return Err(AgentError::Runtime(workspace_utils::ui_text!(
+            "The local OpenClaw Gateway ({}) is not running, and `openclaw gateway start` failed: {}. \
+             Run `openclaw gateway start` yourself (if the background service is not installed, run `openclaw onboard` or `openclaw gateway run`). \
+             Troubleshooting: {}",
             "OpenClaw 本地 Gateway ({}) 未启动，自动启动 `openclaw gateway start` 失败：{}。\
              请手动运行 `openclaw gateway start`（未安装后台服务时请运行 `openclaw onboard` 或 `openclaw gateway run`）。\
              排查指南：{}",
-            endpoint.display, error, OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
+            endpoint.display,
+            error,
+            OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
         )));
     }
 
@@ -489,7 +494,10 @@ where
         tokio::time::sleep(poll_interval.min(deadline - now)).await;
     }
 
-    Err(AgentError::Runtime(format!(
+    Err(AgentError::Runtime(workspace_utils::ui_text!(
+        "The local OpenClaw Gateway ({}) is not running and could not be reached within {} seconds of `openclaw gateway start`. \
+         Run `openclaw gateway start` first (if the background service is not installed, run `openclaw onboard` or `openclaw gateway run`), \
+         or set a remote Gateway address in Settings. Troubleshooting: {}",
         "OpenClaw 本地 Gateway ({}) 未启动，自动执行 `openclaw gateway start` 后在 {} 秒内仍无法连接。\
          请先运行 `openclaw gateway start`（未安装后台服务时请运行 `openclaw onboard` 或 `openclaw gateway run`），\
          或在设置中配置远程 Gateway 地址。排查指南：{}",

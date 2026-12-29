@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// System locale reported by the desktop shell. GUI launches on macOS and
 /// Windows do not inherit `LANG`, so Electron passes it explicitly.
-const SYSTEM_LOCALE_ENV: &str = "DIMO_SYSTEM_LOCALE";
+pub const SYSTEM_LOCALE_ENV: &str = "DIMO_SYSTEM_LOCALE";
 
 static CURRENT: AtomicU8 = AtomicU8::new(UiLocale::En as u8);
 

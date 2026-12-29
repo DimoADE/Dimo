@@ -37,6 +37,7 @@ export function getSessionUiErrorMessage(
     return i18n.t('app:sessionErrors.workspaceRequired');
   if (
     message.includes('会话仍在执行') ||
+    message.includes('conversation is still running') ||
     message.includes('Process already running')
   ) {
     return i18n.t('app:sessionErrors.sessionStillRunning');

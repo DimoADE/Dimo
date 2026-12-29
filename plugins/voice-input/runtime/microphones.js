@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import {
   computeChunkRms,
   computeSmoothedLevel,
@@ -6,6 +7,27 @@ import {
 } from './pcmResampler.js';
 
 export const MIC_ORDER_STORAGE_KEY = 'dimo.voice-input.mic-order';
+
+/** Whether a saved label is a fallback that used to be stored like a real name. */
+function isSavedFallback(deviceId, label) {
+  return (
+    label === '系统默认麦克风' ||
+    label === `麦克风 (${deviceId.slice(0, 6)})` ||
+    /^麦克风 \d+$/.test(label)
+  );
+}
+
+/**
+ * Name to show for a device: its own label, or a numbered fallback in the UI
+ * language. Fallbacks are never stored.
+ */
+export function microphoneLabel(device, devices = []) {
+  if (device.label) return device.label;
+  const idx = devices.findIndex((item) => item.deviceId === device.deviceId);
+  if (idx >= 0) return tr(`Microphone ${idx + 1}`, `麦克风 ${idx + 1}`);
+  const shortId = device.deviceId.slice(0, 6);
+  return tr(`Microphone (${shortId})`, `麦克风 (${shortId})`);
+}
 
 export function normalizeDeviceId(id) {
   if (typeof id !== 'string') return 'default';
@@ -22,10 +44,11 @@ export function loadMicrophoneOrder() {
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((item) => item && typeof item.deviceId === 'string' && item.deviceId.trim())
-      .map((item) => ({
-        deviceId: item.deviceId.trim(),
-        label: typeof item.label === 'string' ? item.label.trim() : '',
-      }));
+      .map((item) => {
+        const deviceId = item.deviceId.trim();
+        const label = typeof item.label === 'string' ? item.label.trim() : '';
+        return { deviceId, label: isSavedFallback(deviceId, label) ? '' : label };
+      });
   } catch {
     return [];
   }
@@ -62,7 +85,10 @@ export function rememberMicrophones(existingOrder = [], devices = []) {
     if (existing) {
       if (label) existing.label = label;
     } else {
-      const entry = { deviceId: id, label: label || `麦克风 (${id.slice(0, 6)})` };
+      const entry = {
+        deviceId: id,
+        label,
+      };
       byId.set(id, entry);
       ordered.push(entry);
     }
@@ -126,12 +152,10 @@ export async function enumerateAudioInputs() {
     const all = await navigator.mediaDevices.enumerateDevices();
     return all
       .filter((d) => d && d.kind === 'audioinput')
-      .map((d, idx) => ({
+      .map((d) => ({
         deviceId: normalizeDeviceId(d.deviceId),
         groupId: d.groupId || '',
-        label:
-          (d.label && d.label.trim()) ||
-          (d.deviceId === 'default' ? '系统默认麦克风' : `麦克风 ${idx + 1}`),
+        label: (d.label && d.label.trim()) || '',
       }));
   } catch {
     return [];
@@ -256,7 +280,10 @@ export function createMicrophoneTester({ onUpdate, getUserMedia } = {}) {
 
     if (!gum) {
       state = 'error';
-      error = '当前环境不支持麦克风录音测试';
+      error = tr(
+        'Microphone tests are not supported in this environment',
+        '当前环境不支持麦克风录音测试'
+      );
       emit();
       return false;
     }
@@ -274,7 +301,10 @@ export function createMicrophoneTester({ onUpdate, getUserMedia } = {}) {
       if (!AudioCtx) {
         cleanupCapture();
         state = 'error';
-        error = '浏览器缺少 AudioContext 支持';
+        error = tr(
+          'The browser does not support AudioContext',
+          '浏览器缺少 AudioContext 支持'
+        );
         emit();
         return false;
       }
@@ -308,8 +338,14 @@ export function createMicrophoneTester({ onUpdate, getUserMedia } = {}) {
       state = 'error';
       error =
         err?.name === 'NotAllowedError'
-          ? '麦克风权限被拒绝，请在系统/浏览器设置中允许访问'
-          : `无法打开麦克风：${String(err?.message || err)}`;
+          ? tr(
+              'Microphone access was denied. Allow it in system/browser settings.',
+              '麦克风权限被拒绝，请在系统/浏览器设置中允许访问'
+            )
+          : tr(
+              `Could not open the microphone: ${String(err?.message || err)}`,
+              `无法打开麦克风：${String(err?.message || err)}`
+            );
       emit();
       return false;
     }
@@ -332,7 +368,7 @@ export function createMicrophoneTester({ onUpdate, getUserMedia } = {}) {
     };
     audioEl.onerror = () => {
       state = 'error';
-      error = '录音回放失败';
+      error = tr('Could not play back the recording', '录音回放失败');
       emit();
     };
     void audioEl.play().catch(() => {

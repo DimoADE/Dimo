@@ -209,7 +209,7 @@ pub(in crate::manager) fn vendor_session_controls_from_meta(
         config_options.push(
             AcpSessionConfigOption::select(
                 "effort",
-                "推理强度",
+                crate::localized_text::EFFORT_LABEL.to_string(),
                 current,
                 SessionConfigSelectOptions::Ungrouped(effort_options),
             )

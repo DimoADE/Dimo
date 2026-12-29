@@ -1173,12 +1173,9 @@ async fn resolve_visible_project_id_skips_hidden_bot_home_projects() {
     );
 }
 
-#[path = "../../tests/support/locale.rs"]
-mod locale;
-
 #[tokio::test]
 async fn turn_one_prefers_saved_language_over_desktop_locale() {
-    if !locale::in_isolated_home(
+    if !crate::locale_test_support::in_isolated_home(
         "delegation_runtime::official_mcp_tests::turn_one_prefers_saved_language_over_desktop_locale",
         "fr-FR",
     ) {

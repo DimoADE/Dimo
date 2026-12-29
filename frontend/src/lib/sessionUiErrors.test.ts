@@ -57,6 +57,15 @@ describe('getSessionUiErrorMessage', () => {
     ).toBe('创建工作区时检出仓库超时，请稍后重试。');
   });
 
+  it('recognises the running-conversation conflict in both host languages', () => {
+    const messages = [
+      'Conflict: 会话仍在执行，无法删除',
+      'Conflict: The conversation is still running and cannot be deleted',
+    ].map((message) => getSessionUiErrorMessage(message, 'fallback'));
+    expect(messages[0]).toBe(messages[1]);
+    expect(messages[0]).not.toContain('Conflict');
+  });
+
   it('does not treat agent handshake timeouts as workspace checkout failures', () => {
     expect(
       getSessionUiErrorMessage(

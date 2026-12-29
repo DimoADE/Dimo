@@ -201,7 +201,7 @@ pub fn build_native_controls_snapshot(
             .unwrap_or_else(|| effort_spec.default_value.clone());
         config_options.push(AgentSessionConfigOption {
             key: "effort".to_string(),
-            label: "推理强度".to_string(),
+            label: crate::localized_text::EFFORT_LABEL.to_string(),
             description: None,
             category: Some("thought_level".to_string()),
             value: Some(Value::String(default_value)),
@@ -255,7 +255,7 @@ pub fn build_native_controls_snapshot(
             .unwrap_or_else(|| "default".to_string());
         config_options.push(AgentSessionConfigOption {
             key: "service_tier".to_string(),
-            label: "速度".to_string(),
+            label: crate::localized_text::SPEED_LABEL.to_string(),
             description: None,
             category: Some("service_tier".to_string()),
             value: Some(Value::String(default_tier)),
