@@ -57,11 +57,7 @@ export function McpAppFrame({
         setError(null);
         return;
       }
-      setError(
-        t('mcpApp.missingServer', {
-          defaultValue: '无法确定 MCP App 所属服务器',
-        })
-      );
+      setError(t('mcpApp.missingServer'));
       setLoading(false);
       return;
     }
@@ -274,7 +270,7 @@ export function McpAppFrame({
             variant="ghost"
             size="icon"
             className="h-6 w-6"
-            title={t('common:buttons.refresh', { defaultValue: '刷新' })}
+            title={t('common:buttons.refresh')}
             onClick={() => setReloadNonce((n) => n + 1)}
           >
             <RotateCw className={cn('h-3 w-3', loading && 'animate-spin')} />
@@ -284,7 +280,7 @@ export function McpAppFrame({
             variant="ghost"
             size="icon"
             className="h-6 w-6"
-            title={expanded ? '收起' : '全屏展开'}
+            title={t(expanded ? 'mcpApp.collapse' : 'mcpApp.expand')}
             onClick={() => setExpanded((prev) => !prev)}
           >
             {expanded ? (
@@ -298,7 +294,7 @@ export function McpAppFrame({
 
       {loading ? (
         <div className="flex h-28 items-center justify-center text-xs text-muted-foreground">
-          {t('mcpApp.loading', { defaultValue: '正在加载 MCP App 交互视图…' })}
+          {t('mcpApp.loading')}
         </div>
       ) : error ? (
         <div className="px-3 py-2.5 text-xs text-destructive">{error}</div>

@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type {
   McpMarketplaceInstallOption,
   McpMarketplaceItem,
@@ -83,7 +84,7 @@ export const BUILTIN_CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     providerId: 'official_registry',
     serverId: 'github',
     name: 'GitHub',
-    description: '议题、拉取请求和代码',
+    description: 'Issues, pull requests, and code',
     category: 'developer_tools',
     kind: 'mcp',
     verified: true,
@@ -1117,6 +1118,15 @@ export function mergeConnectorCatalog(
   }
 
   return Array.from(merged.values());
+}
+
+export function connectorDescription(
+  entry: ConnectorCatalogEntry,
+  t: TFunction<'settings'>
+): string {
+  return t(`mcp.marketplace.builtinDescriptions.${entry.id}`, {
+    defaultValue: entry.description,
+  });
 }
 
 export function entryMatchesSearchQuery(

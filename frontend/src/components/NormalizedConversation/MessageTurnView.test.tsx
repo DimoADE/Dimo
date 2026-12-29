@@ -9,6 +9,7 @@ import {
 } from '@testing-library/react';
 import type { ContentBlock, MessageTurn } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '@/i18n';
 import { buildTimelineVirtualEntries } from '@/components/logs/assistantVirtualSlices';
 import { MessageTurnView } from './MessageTurnView';
 import { STREAMING_ACTIVITY_VERBS } from './assistantStreamingActivity';
@@ -983,6 +984,50 @@ describe('MessageTurnView', () => {
     expect(screen.getByTestId('user-message-bubble')).toHaveTextContent(
       '今晚帮我看看登录'
     );
+  });
+
+  it('labels the human sender in the UI language, not with the stored name', async () => {
+    const previous = i18n.language;
+    try {
+      for (const [language, label] of [
+        ['en', 'You'],
+        ['zh-CN', '你'],
+      ]) {
+        await i18n.changeLanguage(language);
+        const { unmount } = render(
+          <MessageTurnView
+            turn={
+              {
+                id: 'turn-group:user',
+                role: 'user',
+                blocks: [
+                  {
+                    type: 'protocol',
+                    content: {
+                      kind: 'collaboration_space_origin',
+                      spaceId: 'g1',
+                      threadKind: 'group',
+                      senderKind: 'user',
+                      senderNickname: '你',
+                    },
+                  },
+                  { type: 'text', text: 'Hello' },
+                ],
+                timestamp: '2026-06-14T00:00:00.000Z',
+              } as never
+            }
+            attempt={{ id: 'attempt-1', container_ref: null } as never}
+            task={null}
+          />
+        );
+        expect(
+          screen.getByTestId('user-message-space-sender')
+        ).toHaveTextContent(label);
+        unmount();
+      }
+    } finally {
+      await i18n.changeLanguage(previous);
+    }
   });
 
   it('renders user-turn image attachments above the message bubble', async () => {

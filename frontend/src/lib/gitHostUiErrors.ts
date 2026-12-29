@@ -90,25 +90,15 @@ export function getGitHostErrorPresentation(
     return {
       title: i18n.t('app:gitHostErrors.giteaAuthRequired.title', {
         subject,
-        defaultValue: `无法加载 ${subject}：Gitea 认证失败或缺少访问令牌`,
       }),
-      hint: i18n.t('app:gitHostErrors.giteaAuthRequired.hint', {
-        defaultValue:
-          '请检查 Gitea 实例地址与 Personal Access Token（可在 git_hosts.json、GITEA_TOKEN 环境变量或 git config dimo.giteaToken 中配置）。',
-      }),
+      hint: i18n.t('app:gitHostErrors.giteaAuthRequired.hint'),
     };
   }
 
   if (isGitHubCliSetupError(message)) {
     return {
-      title: i18n.t('app:gitHostErrors.ghSetupRequired.title', {
-        subject,
-        defaultValue: `暂无法加载 ${subject}：需要安装并登录 GitHub CLI (gh)`,
-      }),
-      hint: i18n.t('app:gitHostErrors.ghSetupRequired.hint', {
-        defaultValue:
-          '请检查或安装 GitHub CLI (gh)，并完成 GitHub 账号登录后即可查看。',
-      }),
+      title: i18n.t('app:gitHostErrors.ghSetupRequired.title', { subject }),
+      hint: i18n.t('app:gitHostErrors.ghSetupRequired.hint'),
       requiresGhSetup: true,
     };
   }

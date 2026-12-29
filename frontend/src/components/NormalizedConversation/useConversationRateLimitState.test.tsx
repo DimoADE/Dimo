@@ -6,6 +6,8 @@ import {
   ConversationStatusProvider,
   useConversationStatus,
 } from '@/contexts/ConversationStatusContext';
+import { toast } from '@/components/ui/toast';
+import i18n from '@/i18n';
 import { conversationApi } from '@/features/conversation/conversationApi';
 import { RateLimitRecoveryBanner } from './RateLimitRecoveryBanner';
 import {
@@ -282,6 +284,25 @@ describe('useConversationRateLimitState', () => {
         });
       });
       expect(screen.queryByTestId('rate-limit-recovery-banner')).toBeNull();
+
+      const info = trackSpy(vi.spyOn(toast, 'info').mockReturnValue('toast'));
+      const failover = {
+        conversationId: 'conv-rl-1',
+        kind: 'account_failover',
+        toInstanceId: 'work',
+        toInstanceName: 'Work account',
+      };
+      act(() => emitEvent(failover));
+      expect(info).toHaveBeenLastCalledWith(
+        '已触发限额自动切号，已切换至「Work account」并继续任务'
+      );
+      await act(async () => {
+        await i18n.changeLanguage('en');
+        emitEvent(failover);
+      });
+      expect(info).toHaveBeenLastCalledWith(
+        'Usage limit reached. Switched to “Work account” and continued the task.'
+      );
 
       unmount();
       expect(unlistenSpy).toHaveBeenCalledWith(

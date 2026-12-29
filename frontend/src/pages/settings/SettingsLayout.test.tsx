@@ -6,7 +6,8 @@ import {
   waitFor,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { lazy } from 'react';
+import { lazy, useSyncExternalStore } from 'react';
+import { bindExternalStoreHook } from '@dimoai/plugin-sdk';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -50,6 +51,9 @@ vi.mock('@/hooks/useProjects', () => ({
 vi.mock('@/hooks/useProjectSwitcher', () => ({
   useProjectSwitcher: () => vi.fn(),
 }));
+
+// The mocked module binds this on import; without it the hook order can change mid-test.
+bindExternalStoreHook(useSyncExternalStore);
 
 const useSettingsNavFloat = vi.hoisted(() => vi.fn(() => true));
 
@@ -901,5 +905,67 @@ describe('SettingsLayout menu float', () => {
     expect(
       screen.getByTestId('settings-nav-overflow-indicator')
     ).toBeInTheDocument();
+  });
+
+  it('localizes official plugin settings page labels in both en and zh-CN', async () => {
+    const previousLanguage = i18n.language;
+    usePluginHostContributions.mockReturnValue([
+      {
+        pluginId: 'dimo-plugin-computer-use',
+        id: 'computer-use',
+        label: '电脑控制',
+      },
+    ]);
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: vi.fn(),
+      capabilities: vi.fn().mockResolvedValue({
+        server_version: '1.0.0',
+        protocol_version: '1.0',
+        minimum_client_version: '0.1.0',
+        capabilities: ['application.call', 'plugin.read'],
+      }),
+    };
+
+    try {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      render(
+        <BackendTransportProvider transport={transport}>
+          <MemoryRouter initialEntries={['/settings/general']}>
+            <Routes>
+              <Route path="/settings" element={<SettingsLayout />}>
+                <Route path="general" element={<div>General content</div>} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </BackendTransportProvider>
+      );
+
+      const pluginsGroup = await screen.findByRole('group', {
+        name: 'For Plugin',
+      });
+      expect(
+        Array.from(pluginsGroup.querySelectorAll('button')).map((b) =>
+          b.textContent?.trim()
+        )
+      ).toEqual(['Computer Use']);
+      expect(pluginsGroup.textContent).not.toMatch(/[\u3400-\u9fff]/u);
+
+      await act(async () => {
+        await i18n.changeLanguage('zh-CN');
+      });
+      expect(
+        Array.from(pluginsGroup.querySelectorAll('button')).map((b) =>
+          b.textContent?.trim()
+        )
+      ).toEqual(['电脑控制']);
+    } finally {
+      usePluginHostContributions.mockReturnValue([]);
+      await act(async () => {
+        await i18n.changeLanguage(previousLanguage);
+      });
+    }
   });
 });

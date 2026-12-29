@@ -1,7 +1,8 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import { agentManagementApi } from '@/features/agent-management';
 import { renderWithQueryClient as render } from '@/test/QueryClientHarness';
 
@@ -27,7 +28,11 @@ vi.mock('@/features/agent-management', () => ({
   },
 }));
 
-const pluginCatalog = vi.hoisted(() => ({ enabled: false }));
+const pluginCatalog = vi.hoisted(() => ({
+  enabled: false,
+  name: 'Acme Router',
+  beforeLoad: vi.fn<() => Promise<void>>(),
+}));
 
 vi.mock('@/lib/api/plugins', () => ({
   createPluginControlApi: () => ({
@@ -46,25 +51,28 @@ vi.mock('@/lib/api/plugins', () => ({
           ]
         : [],
     }),
-    providerCatalogList: async () => ({
-      agent_id: 'claude_code',
-      generation: 4,
-      templates: [
-        {
-          id: 'acme-router',
-          plugin_id: 'acme.presets',
-          contribution_id: 'claude-code',
-          plugin_label: 'Acme Presets',
-          agent_id: 'claude_code',
-          name: 'Acme Router',
-          category: 'community',
-          surface: 'reusable',
-          api_url: 'https://router.acme.example/api',
-          model: '{"main":"acme/sonnet"}',
-        },
-      ],
-      sources: [],
-    }),
+    providerCatalogList: async () => {
+      await pluginCatalog.beforeLoad();
+      return {
+        agent_id: 'claude_code',
+        generation: 4,
+        templates: [
+          {
+            id: 'acme-router',
+            plugin_id: 'acme.presets',
+            contribution_id: 'claude-code',
+            plugin_label: 'Acme Presets',
+            agent_id: 'claude_code',
+            name: pluginCatalog.name,
+            category: 'community',
+            surface: 'reusable',
+            api_url: 'https://router.acme.example/api',
+            model: '{"main":"acme/sonnet"}',
+          },
+        ],
+        sources: [],
+      };
+    },
     invokeContribution: async () => ({}),
   }),
 }));
@@ -106,6 +114,8 @@ async function openNewProviderForm(user: ReturnType<typeof userEvent.setup>) {
 describe('AgentModelProviderManager catalog picker', () => {
   beforeEach(() => {
     pluginCatalog.enabled = false;
+    pluginCatalog.name = 'Acme Router';
+    pluginCatalog.beforeLoad.mockReset();
     vi.mocked(agentManagementApi.modelProviders).mockResolvedValue({
       agent_id: 'claude_code',
       providers: [],
@@ -210,6 +220,53 @@ describe('AgentModelProviderManager catalog picker', () => {
     expect(screen.queryByRole('textbox', { name: '网站' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: '获取密钥' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: '可用端点' })).toBeNull();
+  });
+
+  it('translates only the built-in preset when a plugin uses the same name', async () => {
+    pluginCatalog.enabled = true;
+    pluginCatalog.name = '模力方舟';
+    const user = userEvent.setup();
+    await openNewProviderForm(user);
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+
+    await user.click(
+      await screen.findByRole('combobox', { name: 'Search presets' })
+    );
+    expect(await screen.findByRole('option', { name: 'MoArk' })).toBeVisible();
+    await user.click(await screen.findByRole('option', { name: '模力方舟' }));
+    expect(screen.getByLabelText('Provider name')).toHaveValue('模力方舟');
+    expect(screen.getByLabelText('Provider API URL')).toHaveValue(
+      'https://router.acme.example/api'
+    );
+  });
+
+  it('updates built-in names while a plugin catalog refresh is pending', async () => {
+    pluginCatalog.enabled = true;
+    const user = userEvent.setup();
+    await openNewProviderForm(user);
+    await user.click(await screen.findByRole('combobox', { name: '搜索预置' }));
+    expect(
+      await screen.findByRole('option', { name: 'Acme Router' })
+    ).toBeVisible();
+    expect(screen.getByRole('option', { name: '模力方舟' })).toBeVisible();
+
+    let finishRefresh!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    pluginCatalog.beforeLoad.mockClear().mockReturnValue(pending);
+    try {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expect(pluginCatalog.beforeLoad).toHaveBeenCalled();
+      expect(screen.getByRole('option', { name: 'MoArk' })).toBeVisible();
+      expect(screen.queryByRole('option', { name: '模力方舟' })).toBeNull();
+    } finally {
+      await act(async () => finishRefresh());
+    }
   });
 
   it('appends plugin-contributed presets after the built-in ones', async () => {

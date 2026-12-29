@@ -55,6 +55,7 @@ import {
   PRIMARY_CONNECTOR_CATEGORIES,
   buildDefaultParameterValues,
   buildResolvedEntrySpec,
+  connectorDescription,
   countEntriesByCategory,
   entryMatchesSearchQuery,
   findMissingRequiredParameter,
@@ -395,7 +396,7 @@ export function ConnectorMarketplace({
         return entryMatchesSearchQuery(
           entry,
           searchQuery,
-          getCategoryLabel(entry.category),
+          `${getCategoryLabel(entry.category)} ${connectorDescription(entry, t)}`,
           isActiveLiveSearch
         );
       }),
@@ -406,6 +407,7 @@ export function ConnectorMarketplace({
       activeCategory,
       searchQuery,
       getCategoryLabel,
+      t,
       isActiveLiveSearch,
     ]
   );
@@ -425,7 +427,7 @@ export function ConnectorMarketplace({
           entryMatchesSearchQuery(
             entry,
             searchQuery,
-            getCategoryLabel(entry.category),
+            `${getCategoryLabel(entry.category)} ${connectorDescription(entry, t)}`,
             isActiveLiveSearch
           )
       ),
@@ -435,6 +437,7 @@ export function ConnectorMarketplace({
       connectedOnly,
       searchQuery,
       getCategoryLabel,
+      t,
       isActiveLiveSearch,
     ]
   );
@@ -755,7 +758,7 @@ export function ConnectorMarketplace({
               )}
             </div>
             <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-              {entry.description}
+              {connectorDescription(entry, t)}
             </p>
           </div>
         </div>
@@ -1202,7 +1205,7 @@ export function ConnectorMarketplace({
                       )}
                     </DialogTitle>
                     <DialogDescription className="line-clamp-2 text-xs">
-                      {connectingEntry.description}
+                      {connectorDescription(connectingEntry, t)}
                     </DialogDescription>
                   </div>
                 </div>

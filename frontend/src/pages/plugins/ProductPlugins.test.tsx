@@ -1,3 +1,4 @@
+import { viewRegistry } from '@dimoai/plugin-sdk';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
@@ -10,6 +11,8 @@ import {
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as pluginRuntime from '@/features/plugins/monorepoPluginBootstrap';
+import i18n from '@/i18n';
 import { BackendTransportProvider } from '@/lib/transport';
 import type { BackendTransport } from '@/lib/backendTransport';
 import {
@@ -1416,6 +1419,48 @@ describe('product plugin experience', () => {
     expect(
       within(detailHeader).queryByRole('button', { name: /^(安装|Install)$/ })
     ).not.toBeInTheDocument();
+  });
+
+  it('translates the registered Voice Input settings heading on the open config tab', async () => {
+    const id = 'dimo.voice-input';
+    const voice = { ...plugin, id, name: '语音输入' };
+    const call = vi.fn(async (command: string) => {
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [voice], runtimes: [] };
+      }
+      if (command === 'plugin_contribution_catalog') return { items: [] };
+      if (command === 'plugin_product_detail') {
+        return { ...detail, config: {}, configSchema: { type: 'object' } };
+      }
+      throw new Error(command);
+    });
+    const sync = vi
+      .spyOn(pluginRuntime, 'syncMonorepoPluginRuntime')
+      .mockResolvedValue(undefined);
+    const unregister = viewRegistry.register({
+      pluginId: id,
+      id: 'voice-input-local-models',
+      slot: 'plugin.settings',
+      title: '本地离线语音模型',
+      component: () => <div>Model list</div>,
+    });
+    try {
+      renderRoute(`/plugins/${id}?tab=config`, call);
+      expect(
+        await screen.findByRole('heading', { name: '本地离线语音模型' })
+      ).toBeVisible();
+      expect(screen.getByText('Model list')).toBeVisible();
+
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expect(
+        screen.getByRole('heading', { name: 'Offline speech models' })
+      ).toBeVisible();
+    } finally {
+      act(() => unregister());
+      sync.mockRestore();
+    }
   });
 
   it('opens an independent detail page with content and config tabs', async () => {

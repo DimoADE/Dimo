@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import i18n from '@/i18n';
 import { getSessionUiErrorMessage } from './sessionUiErrors';
 
 describe('getSessionUiErrorMessage', () => {
@@ -11,6 +12,15 @@ describe('getSessionUiErrorMessage', () => {
     ).toBe(
       '\u5f53\u524d\u5206\u652ffeature-a\u4e2d\u5b58\u5728\u672a\u63d0\u4ea4\u66f4\u6539\uff0c\u65e0\u6cd5\u5207\u6362\u5230main\u5206\u652f\uff0c\u8bf7\u5148\u63d0\u4ea4\u6216\u653e\u5f03\u66f4\u6539\u3002'
     );
+  });
+
+  it('recognizes the English checkout error in Chinese', () => {
+    const message = i18n.t('app:sessionErrors.uncommittedChangesCannotSwitch', {
+      lng: 'en',
+    });
+    expect(
+      getSessionUiErrorMessage(`Bad request: ${message}`, 'fallback')
+    ).toBe('当前分支存在未提交更改，无法切换分支，请先提交或放弃更改。');
   });
 
   it('maps invalid references to a branch-refresh hint', () => {
@@ -73,5 +83,29 @@ describe('getSessionUiErrorMessage', () => {
         '创建会话失败，请稍后重试。'
       )
     ).toBe('custom failure');
+  });
+
+  it('localizes uncommitted-changes checkout errors in English without leaking Chinese', async () => {
+    const previousLang = i18n.language;
+    await i18n.changeLanguage('en');
+    try {
+      const mapped = getSessionUiErrorMessage(
+        'Bad request: 当前分支feature-a中存在未提交更改，无法切换到main分支，请先提交或放弃更改。',
+        'fallback'
+      );
+      expect(mapped).not.toMatch(/[\u3400-\u9fff]/);
+      expect(mapped).toContain('uncommitted changes');
+
+      expect(
+        getSessionUiErrorMessage(
+          'Bad request: Current branch feature-a has uncommitted changes and cannot switch to main.',
+          'fallback'
+        )
+      ).toBe(
+        'Current branch feature-a has uncommitted changes and cannot switch to main.'
+      );
+    } finally {
+      await i18n.changeLanguage(previousLang);
+    }
   });
 });

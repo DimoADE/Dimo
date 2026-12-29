@@ -72,7 +72,6 @@ export function SessionInstanceChoices({
                 <span className="shrink-0 rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-warning">
                   {t('settings:providerInstances.cooldownBadge', {
                     time: cooldownClock,
-                    defaultValue: `限额至 ${cooldownClock}`,
                   })}
                 </span>
               ) : null}
@@ -95,9 +94,7 @@ export function SessionInstanceChoices({
             className={OPTION_ROW_CLASS}
           >
             <span className="truncate text-[12px] text-muted-foreground">
-              {t('settings:providerInstances.autoFailoverOnLimit', {
-                defaultValue: '限额自动切号',
-              })}
+              {t('settings:providerInstances.autoFailoverOnLimit')}
             </span>
             <span
               className={cn(

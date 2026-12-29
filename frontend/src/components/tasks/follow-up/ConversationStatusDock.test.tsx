@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -6,6 +7,7 @@ import {
   within,
 } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '@/i18n';
 import { ConversationStatusDock } from './ConversationStatusDock';
 
 describe('ConversationStatusDock', () => {
@@ -88,6 +90,36 @@ describe('ConversationStatusDock', () => {
     await waitFor(() =>
       expect(screen.queryByText('Agent 连接已断开')).not.toBeInTheDocument()
     );
+  });
+
+  it('updates the recovery command button for an archived session on language change', async () => {
+    render(
+      <ConversationStatusDock
+        notices={[
+          {
+            id: 'notice-archived',
+            kind: 'session-notice',
+            notice: {
+              title: '代理会话已归档',
+              severity: 'warning',
+              action: {
+                kind: 'copy_command',
+                label: '复制恢复命令',
+                command: 'codex unarchive abc',
+              },
+            },
+          },
+        ]}
+      />
+    );
+    expect(screen.getByRole('button', { name: '复制恢复命令' })).toBeVisible();
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expect(
+      screen.getByRole('button', { name: 'Copy recovery command' })
+    ).toBeVisible();
   });
 
   it('keeps warning details collapsed until the user asks to inspect them', () => {

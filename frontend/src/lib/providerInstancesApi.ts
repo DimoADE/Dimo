@@ -1,3 +1,4 @@
+import i18n from '@/i18n';
 import {
   configuredBackendTransport,
   type BackendTransport,
@@ -170,7 +171,7 @@ export function normalizeProviderInstanceIdForApi(
 export function buildAgentInstanceOptions(
   agentId: string | null | undefined,
   instances: ReadonlyArray<ProviderInstanceConfig>,
-  localLabel = '本地实例',
+  localLabel = i18n.t('settings:providerInstances.localInstance'),
   cooldowns: ReadonlyArray<AccountCooldown> = []
 ): AgentInstanceOption[] {
   const canonical = canonicalProviderAgentId(agentId);

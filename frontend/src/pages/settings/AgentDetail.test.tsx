@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -1294,6 +1294,13 @@ describe('AgentDetail', () => {
       expect(
         screen.getByRole('button', { name: '排查指南' })
       ).toBeInTheDocument();
+
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expect(
+        screen.getByRole('button', { name: 'Troubleshooting' })
+      ).toBeVisible();
     } finally {
       openSpy.mockRestore();
     }

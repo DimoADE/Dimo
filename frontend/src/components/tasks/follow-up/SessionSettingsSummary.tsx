@@ -32,6 +32,7 @@ import { AgentRail, type AgentRailProps } from './AgentRail';
 import { groupProviderModelChoices } from './ProviderModelChoices';
 import {
   configOptionDisplayState,
+  currentEffortLabel,
   jsonValueToString,
   presentableSessionConfigOptions,
   resolvedConfigOptionChoices,
@@ -335,17 +336,19 @@ export function SessionSettingsSummary({
   }, []);
 
   const activeModeId = selectedMode ?? sessionModes?.current ?? null;
+  const reasoningLabel = currentEffortLabel();
   const visibleOptions = useMemo(
-    () => visibleSessionConfigOptions(options),
-    [options]
+    () => visibleSessionConfigOptions(options, reasoningLabel),
+    [options, reasoningLabel]
   );
   const presentableOptions = useMemo(
     () =>
       presentableSessionConfigOptions(
         options,
-        onSelectMode ? (sessionModes?.modes ?? []) : []
+        onSelectMode ? (sessionModes?.modes ?? []) : [],
+        reasoningLabel
       ),
-    [onSelectMode, options, sessionModes?.modes]
+    [onSelectMode, options, reasoningLabel, sessionModes?.modes]
   );
   const presentableModes = useMemo(
     () => presentableSessionModes(sessionModes?.modes ?? []),

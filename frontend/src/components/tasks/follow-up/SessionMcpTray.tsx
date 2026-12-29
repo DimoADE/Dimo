@@ -30,22 +30,13 @@ function statusDotClass(status: string): string {
   }
 }
 
-function statusLabel(status: string): string {
-  switch (status) {
-    case 'connected':
-      return '已连接';
-    case 'needs_auth':
-      return '待授权';
-    case 'failed':
-      return '连接失败';
-    case 'stopped':
-      return '已停止';
-    case 'disabled':
-      return '已禁用';
-    default:
-      return status;
-  }
-}
+const STATUS_LABEL_KEYS = {
+  connected: 'mcpTray.status.connected',
+  needs_auth: 'mcpTray.status.needsAuth',
+  failed: 'mcpTray.status.failed',
+  stopped: 'mcpTray.status.stopped',
+  disabled: 'mcpTray.status.disabled',
+} as const;
 
 export function SessionMcpTray({
   open,
@@ -140,7 +131,7 @@ export function SessionMcpTray({
         <div className="flex items-center gap-2">
           <Plug className="h-3.5 w-3.5 text-muted-foreground" />
           <span className="text-xs font-medium text-foreground">
-            {t('mcpTray.title', { defaultValue: '会话 MCP 管理' })}
+            {t('mcpTray.title')}
           </span>
           {report ? (
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -156,7 +147,7 @@ export function SessionMcpTray({
             className="h-6 w-6"
             disabled={loading}
             onClick={() => void refresh()}
-            title={t('common:buttons.refresh', { defaultValue: '刷新' })}
+            title={t('common:buttons.refresh')}
           >
             <RotateCw className={cn('h-3 w-3', loading && 'animate-spin')} />
           </Button>
@@ -166,7 +157,7 @@ export function SessionMcpTray({
             size="icon"
             className="h-6 w-6"
             onClick={onClose}
-            title={t('common:buttons.close', { defaultValue: '关闭' })}
+            title={t('common:buttons.close')}
           >
             <X className="h-3.5 w-3.5" />
           </Button>
@@ -179,11 +170,11 @@ export function SessionMcpTray({
 
       {loading && !report ? (
         <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-          {t('mcpTray.loading', { defaultValue: '正在读取 MCP 服务器状态…' })}
+          {t('mcpTray.loading')}
         </div>
       ) : servers.length === 0 ? (
         <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-          {t('mcpTray.empty', { defaultValue: '当前未配置 MCP 服务器' })}
+          {t('mcpTray.empty')}
         </div>
       ) : (
         <div className="max-h-56 divide-y divide-border/50 overflow-y-auto">
@@ -220,7 +211,13 @@ export function SessionMcpTray({
                       {server.transport}
                     </span>
                     <span className="shrink-0 text-[11px] text-muted-foreground">
-                      {statusLabel(server.status)}
+                      {server.status in STATUS_LABEL_KEYS
+                        ? t(
+                            STATUS_LABEL_KEYS[
+                              server.status as keyof typeof STATUS_LABEL_KEYS
+                            ]
+                          )
+                        : server.status}
                     </span>
                     {server.toolCount > 0 ? (
                       <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -242,7 +239,7 @@ export function SessionMcpTray({
                       className="h-6 w-6"
                       disabled={isPending}
                       onClick={() => void handleReconnect(server)}
-                      title={t('mcpTray.reconnect', { defaultValue: '重连' })}
+                      title={t('mcpTray.reconnect')}
                     >
                       <RotateCw
                         className={cn('h-3 w-3', isPending && 'animate-spin')}

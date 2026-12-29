@@ -58,6 +58,7 @@ import {
 } from './PluginAttributeBadges';
 import {
   isOpenSourcePluginOrigin,
+  officialContributionLabel,
   officialListingName,
   officialListingSummary,
   officialPluginName,
@@ -628,6 +629,7 @@ function PluginDetailConfig({
   transport: ReturnType<typeof createBackendAppSurfaceTransport>;
   onSaved: (detail: PluginProductDetail) => void;
 }) {
+  const { t } = useTranslation('settings');
   const allViews = useViews();
   useEffect(() => {
     if (!plugin?.enabled) return;
@@ -672,7 +674,7 @@ function PluginDetailConfig({
           >
             {view.title ? (
               <h4 className="mb-3 text-sm font-medium text-foreground">
-                {view.title}
+                {officialContributionLabel(pluginId, view.id, view.title, t)}
               </h4>
             ) : null}
             <PluginBoundary pluginId={pluginId} slot="plugin.settings">
