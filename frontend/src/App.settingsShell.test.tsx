@@ -9,6 +9,7 @@ const mounted = {
   agentWorkbenchProvider: false,
   basicGuideProvider: false,
   projectWindowManager: false,
+  nativeLanguageSync: false,
   trayBadgeSync: false,
   focusConversationListener: false,
   accountHostConfigSyncBridge: false,
@@ -132,6 +133,12 @@ vi.mock('@/components/layout/ProjectWindowManager', () => ({
   },
 }));
 
+vi.mock('@/components/layout/NativeLanguageSync', () => ({
+  NativeLanguageSync: () => {
+    mounted.nativeLanguageSync = true;
+    return null;
+  },
+}));
 vi.mock('@/components/layout/TrayBadgeSync', () => ({
   TrayBadgeSync: () => {
     mounted.trayBadgeSync = true;
@@ -177,6 +184,7 @@ describe('App lightweight settings shell', () => {
     expect(screen.getByTestId('app-context-menu-host')).toBeInTheDocument();
     expect(screen.getByTestId('desktop-window-controls')).toBeInTheDocument();
     expect(screen.getByTestId('toaster')).toBeInTheDocument();
+    expect(mounted.nativeLanguageSync).toBe(true);
 
     expect(mounted.projectProvider).toBe(false);
     expect(mounted.searchProvider).toBe(false);

@@ -183,7 +183,10 @@ fn diagnostic_attention(
     match kind {
         "session_config_override_skipped" => Some((
             DesktopAttentionKind::Warning,
-            Some("会话配置未应用".into()),
+            Some(utils::ui_text!(
+                "Session settings not applied",
+                "会话配置未应用"
+            )),
             None,
         )),
         _ => None,

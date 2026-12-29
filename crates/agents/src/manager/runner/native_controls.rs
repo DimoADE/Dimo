@@ -92,7 +92,7 @@ fn build_effort_option_for_model(
         .collect();
     AcpSessionConfigOption::select(
         "effort",
-        "推理强度",
+        crate::localized_text::EFFORT_LABEL.to_string(),
         default_value.to_string(),
         SessionConfigSelectOptions::Ungrouped(choices),
     )
@@ -188,7 +188,7 @@ fn build_service_tier_option_for_model(
     Some(
         AcpSessionConfigOption::select(
             "service_tier",
-            "速度",
+            crate::localized_text::SPEED_LABEL.to_string(),
             default_value.to_string(),
             SessionConfigSelectOptions::Ungrouped(choices),
         )
@@ -253,7 +253,7 @@ fn build_effort_option(spec: &EngineEffortSpec) -> AcpSessionConfigOption {
         .collect();
     AcpSessionConfigOption::select(
         "effort",
-        "推理强度",
+        crate::localized_text::EFFORT_LABEL.to_string(),
         spec.default_value.clone(),
         SessionConfigSelectOptions::Ungrouped(choices),
     )

@@ -13,6 +13,458 @@ fn codex_catalog_cache(store_path: &Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn generated_provider_names_follow_locale_without_changing_identity() {
+    use utils::ui_locale::UiLocale::{En, ZhCn};
+
+    for (chinese, english) in [
+        (native_endpoint_name(), "Native endpoint"),
+        (current_native_name(), "Current native configuration"),
+    ] {
+        assert_eq!(provider_display_name("gateway", &chinese, En), english);
+        assert_eq!(provider_display_name("gateway", &chinese, ZhCn), chinese);
+
+        let save =
+            |name, locale| edited_provider_name("gateway", &chinese, name, locale).to_owned();
+        assert_eq!(save(english, En), chinese);
+        assert_eq!(save(&chinese, ZhCn), chinese);
+        // A name the user really changed is stored as typed.
+        assert_eq!(save(english, ZhCn), english);
+        assert_eq!(save("Mine", En), "Mine");
+        // A preset that the user created always shows its own name.
+        let own = uuid::Uuid::new_v4().to_string();
+        assert_eq!(provider_display_name(&own, &chinese, En), chinese);
+    }
+    assert_eq!(host_slug("invalid"), "原生端点");
+}
+
+#[test]
+fn saving_an_unedited_name_keeps_the_reimport_decision_stable() {
+    use utils::ui_locale::UiLocale::{En, ZhCn};
+
+    let old = "https://gateway.example/v1";
+    let source = "__native_live__";
+    let imported = StoredProvider {
+        id: native_provider_id(source, old),
+        name: current_native_name(),
+        agent_id: AgentId::parse("claude_code").unwrap(),
+        api_url: old.into(),
+        api_key: String::new(),
+        model: String::new(),
+    };
+    let skipped = |locale| {
+        let displayed = provider_display_name(&imported.id, &imported.name, locale);
+        let saved =
+            edited_provider_name(&imported.id, &imported.name, displayed, locale).to_owned();
+        let draft = ImportDraft {
+            source_id: source.into(),
+            name: current_native_name(),
+            api_url: old.into(),
+            api_key: String::new(),
+            model: String::new(),
+            skip_reason: None,
+        };
+        assert_eq!(
+            native_provider_id(&draft.source_id, &draft.api_url),
+            imported.id
+        );
+        annotate_duplicate(draft, &[saved]).skip_reason.is_some()
+    };
+    assert!(skipped(En));
+    assert!(skipped(ZhCn));
+}
+
+#[test]
+fn live_custom_endpoint_without_host_translates_the_generated_fallback() {
+    let agent = AgentId::parse("claude_code").unwrap();
+    let draft = ImportDraft {
+        source_id: "__native_live__".into(),
+        name: current_native_name(),
+        api_url: "localhost:8080/v1".into(),
+        api_key: String::new(),
+        model: String::new(),
+        skip_reason: None,
+    };
+    let native = custom_endpoint_drafts(&agent, vec![draft]);
+    let mut store = ProviderStore::default();
+    adopt_native_providers(&mut store, &agent, &native);
+    let response = localize_view(project(&store, agent));
+    assert_eq!(response.providers[0].name, "Native endpoint");
+}
+
+#[tokio::test]
+async fn idless_save_prefers_the_exact_stored_name_to_a_translation() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let store = home.join("data/providers.json");
+    let agent = AgentId::parse("codex").unwrap();
+    let env = HashMap::new();
+    let make = |id: Option<&str>, name: &str, model: &str| AgentModelProviderSaveRequest {
+        id: id.map(str::to_string),
+        agent_id: agent.clone(),
+        name: name.into(),
+        api_url: "https://gateway.example/v1".into(),
+        api_key: None,
+        model: model.into(),
+    };
+    save(
+        &store,
+        home,
+        &env,
+        make(Some("first"), "原生端点", "first-model"),
+    )
+    .await
+    .unwrap();
+    save(
+        &store,
+        home,
+        &env,
+        make(Some("second"), "Native endpoint", "second-model"),
+    )
+    .await
+    .unwrap();
+    let result = save(
+        &store,
+        home,
+        &env,
+        make(None, "Native endpoint", "edited-model"),
+    )
+    .await
+    .unwrap();
+    let edited = result
+        .providers
+        .iter()
+        .find(|p| p.model == "edited-model")
+        .unwrap();
+    assert_eq!(edited.id, "second");
+}
+
+#[tokio::test]
+async fn cc_switch_draft_does_not_replace_a_translated_codex_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let store = home.join("data/providers.json");
+    let agent = AgentId::parse("codex").unwrap();
+    let env = HashMap::new();
+    let codex = home.join(".codex");
+    tokio::fs::create_dir_all(&codex).await.unwrap();
+    tokio::fs::write(
+        codex.join("config.toml"),
+        "model = \"native-model\"\nopenai_base_url = \"https://gateway.example/v1\"\n",
+    )
+    .await
+    .unwrap();
+    let initial = list_with_native(&store, agent.clone(), Some(&codex))
+        .await
+        .unwrap();
+    assert_eq!(initial.providers[0].name, "原生端点");
+    let names = initial
+        .providers
+        .iter()
+        .map(|p| p.name.clone())
+        .collect::<Vec<_>>();
+    let draft = annotate_duplicate(
+        ImportDraft {
+            source_id: "cc1".into(),
+            name: "Native endpoint".into(),
+            api_url: "https://gateway.example/v1".into(),
+            api_key: String::new(),
+            model: r#"{"default_model":"imported-model"}"#.into(),
+            skip_reason: None,
+        },
+        &names,
+    );
+    assert!(draft.skip_reason.is_none());
+    // CC Switch passes the source's literal name and no Dimo provider ID.
+    let imported = save(
+        &store,
+        home,
+        &env,
+        AgentModelProviderSaveRequest {
+            id: None,
+            name: draft.name,
+            agent_id: agent,
+            api_url: draft.api_url,
+            api_key: Some(draft.api_key),
+            model: draft.model,
+        },
+    )
+    .await
+    .unwrap();
+    let old = imported
+        .providers
+        .iter()
+        .find(|p| p.id == initial.providers[0].id)
+        .unwrap();
+    assert_eq!(old.model, "native-model");
+    assert_eq!(imported.providers.len(), 2);
+}
+
+#[tokio::test]
+async fn a_new_preset_does_not_replace_a_generated_one_with_the_same_stored_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("data/providers.json");
+    let agent = AgentId::parse("codex").unwrap();
+    let request = |id: Option<&str>, model: &str| AgentModelProviderSaveRequest {
+        id: id.map(str::to_string),
+        agent_id: agent.clone(),
+        name: native_endpoint_name(),
+        api_url: "https://gateway.example/v1".into(),
+        api_key: None,
+        model: model.into(),
+    };
+    let env = HashMap::new();
+    let generated = request(Some(NATIVE_ENDPOINT_PROVIDER_ID), "native-model");
+    save(&store, dir.path(), &env, generated).await.unwrap();
+    // The generated one shows as "Native endpoint" here, so this is a new name.
+    let saved = save(&store, dir.path(), &env, request(None, "router-model"))
+        .await
+        .unwrap();
+    assert_eq!(saved.providers.len(), 2);
+    let created = localize_view(saved)
+        .providers
+        .into_iter()
+        .find(|provider| provider.model == "router-model")
+        .unwrap();
+    assert_eq!(created.name, native_endpoint_name());
+}
+
+#[tokio::test]
+async fn saving_a_preset_again_updates_it_and_not_the_generated_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let codex = home.join(".codex");
+    let store = home.join("data/providers.json");
+    let env = HashMap::new();
+    let agent = AgentId::parse("codex").unwrap();
+    tokio::fs::create_dir_all(&codex).await.unwrap();
+    tokio::fs::write(
+        codex.join("config.toml"),
+        "model = \"native-model\"\nopenai_base_url = \"https://gateway.example/v1\"\n",
+    )
+    .await
+    .unwrap();
+    let native = list_with_native(&store, agent.clone(), Some(&codex))
+        .await
+        .unwrap();
+    let request = |model: &str| AgentModelProviderSaveRequest {
+        id: None,
+        agent_id: agent.clone(),
+        name: "原生端点".into(),
+        api_url: "https://gateway.example/v1".into(),
+        api_key: Some("fixture".into()),
+        model: model.into(),
+    };
+    let first = save(&store, home, &env, request("plugin-v1"))
+        .await
+        .unwrap();
+    let own = first
+        .providers
+        .iter()
+        .find(|p| p.model == "plugin-v1")
+        .unwrap();
+    assert_ne!(own.id, native.providers[0].id);
+    let second = save(&store, home, &env, request("plugin-v2"))
+        .await
+        .unwrap();
+    let updated = second
+        .providers
+        .iter()
+        .find(|p| p.model == "plugin-v2")
+        .unwrap();
+    assert_eq!(updated.id, own.id);
+}
+
+#[tokio::test]
+async fn native_table_rename_is_imported_literally() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let codex = home.join(".codex");
+    let store = home.join("data/providers.json");
+    let env = HashMap::new();
+    let agent = AgentId::parse("codex").unwrap();
+    let source = api_types::AgentModelProviderImportSource::Native;
+    let config = |name: &str| {
+        format!(
+            "[model_providers.custom]\nname = \"{name}\"\nbase_url = \"https://gateway.example/v1\"\n"
+        )
+    };
+    tokio::fs::create_dir_all(&codex).await.unwrap();
+    tokio::fs::write(codex.join("config.toml"), config("原生端点"))
+        .await
+        .unwrap();
+    let native = list_with_native(&store, agent.clone(), Some(&codex))
+        .await
+        .unwrap();
+    assert_eq!(native.providers[0].name, "原生端点");
+    tokio::fs::write(codex.join("config.toml"), config("Native endpoint"))
+        .await
+        .unwrap();
+    let initial = preview_import(&store, home, &env, agent.clone(), source)
+        .await
+        .unwrap();
+    assert!(initial.candidates[0].skip_reason.is_none());
+    apply_import(
+        &store,
+        home,
+        &env,
+        agent.clone(),
+        source,
+        &["custom".into()],
+    )
+    .await
+    .unwrap();
+    let stored = list(&store, agent.clone()).await.unwrap();
+    let preview = preview_import(&store, home, &env, agent, source)
+        .await
+        .unwrap();
+    assert_eq!(stored.providers[0].name, "Native endpoint");
+    assert!(preview.candidates[0].skip_reason.is_some());
+}
+
+#[tokio::test]
+async fn an_edit_form_keeps_an_unedited_generated_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("data/providers.json");
+    let agent = AgentId::parse("codex").unwrap();
+    let env = HashMap::new();
+    let request = |name: &str, model: &str| AgentModelProviderSaveRequest {
+        id: Some(NATIVE_ENDPOINT_PROVIDER_ID.into()),
+        agent_id: agent.clone(),
+        name: name.into(),
+        api_url: "https://gateway.example/v1".into(),
+        api_key: None,
+        model: model.into(),
+    };
+    let generated = request(&native_endpoint_name(), "first");
+    save(&store, dir.path(), &env, generated).await.unwrap();
+    let edited = request("Native endpoint", "second");
+    let view = save_edited(&store, dir.path(), &env, edited).await.unwrap();
+    assert_eq!(view.providers.len(), 1);
+    assert_eq!(view.providers[0].name, native_endpoint_name());
+    assert_eq!(view.providers[0].model, "second");
+}
+
+#[tokio::test]
+async fn codex_form_edits_keep_the_binding_and_original_projection_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let codex = home.join(".codex");
+    let store = home.join("data/providers.json");
+    let env = HashMap::new();
+    let agent = AgentId::parse("codex").unwrap();
+    tokio::fs::create_dir_all(&codex).await.unwrap();
+    let config = codex.join("config.toml");
+    tokio::fs::write(&config, "model = \"original-model\"\n")
+        .await
+        .unwrap();
+    let request = |id: Option<String>, model: &str| AgentModelProviderSaveRequest {
+        id,
+        agent_id: agent.clone(),
+        name: "Work".into(),
+        api_url: "https://gateway.example/v1".into(),
+        api_key: Some("fixture".into()),
+        model: model.into(),
+    };
+    let first = save_edited(&store, home, &env, request(None, "first-model"))
+        .await
+        .unwrap();
+    let id = first.providers[0].id.clone();
+    let active = bind(&store, home, &env, agent.clone(), Some(id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(active.bound_provider_id.as_ref(), Some(&id));
+    let before = read_store(&store).await.unwrap();
+    assert!(before.projection_backups.contains_key("codex"));
+    let edited = save_edited(
+        &store,
+        home,
+        &env,
+        request(Some(id.clone()), "edited-model"),
+    )
+    .await
+    .unwrap();
+    let after = read_store(&store).await.unwrap();
+    let applied = read_toml_table(&config).await.unwrap();
+    assert_eq!(edited.bound_provider_id.as_ref(), Some(&id));
+    assert!(after.projection_backups.contains_key("codex"));
+    assert_eq!(
+        applied.get("model").and_then(toml::Value::as_str),
+        Some("edited-model")
+    );
+    let mut invalid = request(Some(id), "invalid");
+    invalid.api_url.clear();
+    assert!(save_edited(&store, home, &env, invalid).await.is_err());
+    bind(&store, home, &env, agent, None).await.unwrap();
+    let restored = read_toml_table(&config).await.unwrap();
+    assert_eq!(
+        restored.get("model").and_then(toml::Value::as_str),
+        Some("original-model")
+    );
+}
+
+#[test]
+fn only_responses_translate_generated_provider_names() {
+    let agent_id = AgentId::parse("codex").unwrap();
+    let stored = |id: &str, name: String| StoredProvider {
+        id: id.into(),
+        name,
+        agent_id: agent_id.clone(),
+        api_url: "https://api.example".into(),
+        api_key: String::new(),
+        model: String::new(),
+    };
+    let store = ProviderStore {
+        providers: vec![
+            stored(NATIVE_ENDPOINT_PROVIDER_ID, native_endpoint_name()),
+            stored("personal", "Personal".into()),
+        ],
+        ..Default::default()
+    };
+    let view = project(&store, agent_id);
+    let names = |view: &AgentModelProvidersView| -> Vec<String> {
+        view.providers.iter().map(|p| p.name.clone()).collect()
+    };
+    assert_eq!(names(&view), ["Personal", "原生端点"]);
+    assert_eq!(names(&localize_view(view)), ["Personal", "Native endpoint"]);
+}
+
+#[test]
+fn openclaw_binding_ignores_a_custom_name_matching_a_translated_label() {
+    let agent_id = AgentId::parse("openclaw").unwrap();
+    let preset = |id: &str, name: &str, url: &str| StoredProvider {
+        id: id.into(),
+        name: name.into(),
+        agent_id: agent_id.clone(),
+        api_url: url.into(),
+        api_key: String::new(),
+        model: String::new(),
+    };
+    let id = "native-endpoint";
+    let url = "https://existing.example/v1";
+    let store = ProviderStore {
+        providers: vec![
+            preset(id, id, url),
+            preset("custom", "原生端点", "https://different.example/v1"),
+        ],
+        ..Default::default()
+    };
+    let native = NativeOpenClawState {
+        primary_provider: Some(id.into()),
+        providers: vec![ImportDraft {
+            source_id: id.into(),
+            name: id.into(),
+            api_url: url.into(),
+            api_key: String::new(),
+            model: String::new(),
+            skip_reason: None,
+        }],
+    };
+    let view = project_with_openclaw_native(&store, agent_id, Some(&native));
+    assert_eq!(view.bound_provider_id.as_deref(), Some(id));
+    assert_eq!(view.providers.iter().filter(|p| p.bound).count(), 1);
+}
+
+#[test]
 fn provider_model_ids_reads_default_and_selected_models() {
     assert_eq!(
         provider_model_ids(r#"{"id":"primary","models":["primary","extra"]}"#),
@@ -1394,7 +1846,7 @@ async fn delete_rejects_the_in_use_provider_and_the_last_remaining_provider() {
     let in_use = delete(&store_path, &home, &environment, agent_id.clone(), "custom")
         .await
         .unwrap_err();
-    assert!(in_use.contains("无法删除正在使用的供应商"));
+    assert!(in_use.contains("Cannot delete a provider that is in use"));
 
     let view = delete(&store_path, &home, &environment, agent_id.clone(), &dimo_id)
         .await
@@ -1410,7 +1862,7 @@ async fn delete_rejects_the_in_use_provider_and_the_last_remaining_provider() {
     let last = delete(&store_path, &home, &environment, agent_id.clone(), "custom")
         .await
         .unwrap_err();
-    assert!(last.contains("至少需要保留一个供应商"));
+    assert!(last.contains("At least one provider must remain"));
 
     let config = read_toml_table(&codex_home.join("config.toml"))
         .await

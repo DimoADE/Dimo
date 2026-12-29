@@ -905,6 +905,7 @@ pub(super) async fn clear_local_app_data(
     save_config_to_file(&default_config, &utils::assets::settings_path())
         .await
         .map_err(internal_error)?;
+    crate::desktop::settings_watcher::refresh_ui_language();
     publish_config_runtime(&default_config).await;
     crate::apply_host_multi_agent_setting(
         domains

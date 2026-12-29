@@ -31,6 +31,9 @@ mod host_ops;
 mod host_runtime;
 mod host_token;
 pub mod http_client;
+#[cfg(test)]
+#[path = "../tests/support/locale.rs"]
+mod locale_test_support;
 pub mod mcp_oauth;
 mod pairing_cli;
 mod plugin_artifact;

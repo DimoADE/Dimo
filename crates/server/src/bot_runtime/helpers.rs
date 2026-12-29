@@ -543,10 +543,9 @@ pub fn resolve_bot_greeting_language_tag(
         UiLanguage::Ko => Some("ko"),
         UiLanguage::Fr => Some("fr"),
         UiLanguage::Es => Some("es"),
-        UiLanguage::Browser => ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .into_iter()
-            .find_map(|key| std::env::var(key).ok())
-            .and_then(|raw| normalize_greeting_language_tag(&raw)),
+        UiLanguage::Browser => {
+            utils::ui_locale::system_locale().and_then(|raw| normalize_greeting_language_tag(&raw))
+        }
     }
 }
 

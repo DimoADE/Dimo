@@ -84,10 +84,14 @@ fn notice_from_announcement(
         .title
         .as_deref()
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or("通知")
-        .to_string();
-    let announcement_id = announcement_id(announcement, &title, message);
+        .filter(|text| !text.is_empty());
+    // The content id identifies dismissed notices, so it must not follow the UI
+    // language.
+    let announcement_id = announcement_id(announcement, title.unwrap_or("通知"), message);
+    let title = title.map_or_else(
+        || workspace_utils::ui_text!("Notification", "通知"),
+        str::to_string,
+    );
     Some(ConversationSessionNotice {
         title,
         message: Some(message.to_string()),
@@ -141,8 +145,7 @@ fn notice_action(
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .unwrap_or("打开")
-        .to_string();
+        .map_or_else(|| workspace_utils::ui_text!("Open", "打开"), str::to_string);
     Some(ConversationNoticeAction::OpenUrl { url, label })
 }
 
@@ -268,6 +271,29 @@ mod tests {
             }
             other => panic!("expected update action, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn untitled_notice_keeps_its_legacy_dismissal_id_with_english_defaults() {
+        let update = parse_update(&serde_json::json!({
+            "announcements": [{
+                "title": " ",
+                "message": "Service restored",
+                "cta": { "url": "https://x.ai/status" }
+            }]
+        }))
+        .unwrap();
+        let notices = notices_from_update(&update, &agent());
+        let notice = &notices[0];
+        assert_eq!(notice.title, "Notification");
+        assert_eq!(
+            notice.announcement_id.as_deref(),
+            Some("content:通知\u{1f}Service restored")
+        );
+        assert!(matches!(
+            &notice.action,
+            Some(ConversationNoticeAction::OpenUrl { label, .. }) if label == "Open"
+        ));
     }
 
     #[test]

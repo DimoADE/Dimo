@@ -360,6 +360,16 @@ pub fn normalize_agent_controls_snapshot(
     agent_id: &str,
     snapshot: &mut AgentSessionControlsSnapshot,
 ) {
+    for option in &mut snapshot.config_options {
+        let label = match option.key.as_str() {
+            "effort" => crate::localized_text::EFFORT_LABEL,
+            "service_tier" => crate::localized_text::SPEED_LABEL,
+            _ => continue,
+        };
+        if label.matches(&option.label) {
+            option.label = label.to_string();
+        }
+    }
     let agent_kind = AgentKind::from_lenient(agent_id);
     if !uses_synthetic_yolo_mode(agent_kind) {
         return;

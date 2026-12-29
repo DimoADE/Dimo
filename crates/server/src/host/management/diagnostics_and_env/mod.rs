@@ -100,14 +100,20 @@ pub(super) fn environment_revision(environment: &HashMap<String, String>) -> Str
 
 pub(super) fn validate_agent_environment_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > MAX_AGENT_ENVIRONMENT_NAME_BYTES {
-        return Err("环境变量名称长度必须为 1 到 128 字节".to_string());
+        return Err(utils::ui_text!(
+            "Environment variable name must be 1 to 128 bytes long",
+            "环境变量名称长度必须为 1 到 128 字节"
+        ));
     }
     let mut bytes = name.bytes();
     let first = bytes.next().expect("non-empty environment name");
     if !(first == b'_' || first.is_ascii_alphabetic())
         || !bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
     {
-        return Err(format!("环境变量名称 `{name}` 不合法"));
+        return Err(utils::ui_text!(
+            "Invalid environment variable name `{name}`",
+            "环境变量名称 `{name}` 不合法"
+        ));
     }
     Ok(())
 }
@@ -142,7 +148,7 @@ pub(super) async fn probe_profile_dependencies(
         };
         let version_ok = version
             .as_deref()
-            .map(|version| dependency_version_ok(dependency.requirement, version))
+            .map(|version| dependency_version_ok(dependency.requirement.en(), version))
             .unwrap_or(path.is_some());
         let healthy = path.is_some() && version_ok;
         items.push(AgentPreflightItemView {
@@ -158,9 +164,11 @@ pub(super) async fn probe_profile_dependencies(
             detail: if healthy {
                 String::new()
             } else {
-                format!(
+                utils::ui_text!(
+                    "Dependency `{}` is not satisfied ({})",
                     "未满足依赖 `{}` ({})",
-                    dependency.executable, dependency.requirement
+                    dependency.executable,
+                    dependency.requirement
                 )
             },
             version,
@@ -628,16 +636,22 @@ pub(super) fn build_openclaw_gateway_preflight_item(
 ) -> AgentPreflightItemView {
     let repairable = !gateway.reachable && gateway.endpoint.is_local;
     let detail = if gateway.reachable {
-        format!("Gateway 已就绪 ({})", gateway.endpoint.display)
+        utils::ui_text!(
+            "Gateway is ready ({})",
+            "Gateway 已就绪 ({})",
+            gateway.endpoint.display
+        )
     } else if gateway.endpoint.is_local {
-        format!(
+        utils::ui_text!(
+            "The local OpenClaw Gateway ({}) is not running or cannot be reached. Click \"Start Gateway\" or run `openclaw gateway start` (if the background service is not installed, run `openclaw onboard` or `openclaw gateway run`). Troubleshooting: {} ({})",
             "本地 OpenClaw Gateway ({}) 未启动或无法连接；点击「启动 Gateway」或运行 `openclaw gateway start`（未安装后台服务时请运行 `openclaw onboard` 或 `openclaw gateway run`），排查指南：{} ({})",
             gateway.endpoint.display,
             OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
             gateway.error.as_deref().unwrap_or("connection refused")
         )
     } else {
-        format!(
+        utils::ui_text!(
+            "Cannot reach the remote OpenClaw Gateway ({}). Check the network and the gateway.remote.url setting. Troubleshooting: {} ({})",
             "无法连接远程 OpenClaw Gateway ({})；请检查网络与 gateway.remote.url 配置，排查指南：{} ({})",
             gateway.endpoint.display,
             OPENCLAW_GATEWAY_TROUBLESHOOTING_URL,
@@ -707,7 +721,8 @@ pub(super) async fn start_openclaw_local_gateway(
 ) -> Result<(), ApplicationError> {
     let endpoint = resolve_openclaw_gateway_endpoint(home, environment).await;
     let program = resolved_program.ok_or_else(|| {
-        ApplicationError::bad_request(format!(
+        ApplicationError::bad_request(utils::ui_text!(
+            "{} was not found. Reinstall or repair this agent.",
             "未找到 {}；请重新安装或修复此 Agent。",
             management_program_names(action)
         ))
@@ -735,9 +750,11 @@ where
     Fut: std::future::Future<Output = std::io::Result<()>>,
 {
     if !endpoint.is_local {
-        return Err(ApplicationError::bad_request(format!(
+        return Err(ApplicationError::bad_request(utils::ui_text!(
+            "OpenClaw is set up to use a remote Gateway ({}), which cannot be started from this computer. Troubleshooting: {}",
             "当前配置指向远程 OpenClaw Gateway ({})，无法从本机启动远程服务。排查指南：{}",
-            endpoint.display, OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
+            endpoint.display,
+            OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
         )));
     }
     if probe_openclaw_gateway_endpoint_once(&endpoint, OPENCLAW_GATEWAY_START_PROBE_TIMEOUT)
@@ -747,7 +764,8 @@ where
         return Ok(());
     }
     spawn_start().await.map_err(|error| {
-        ApplicationError::bad_request(format!(
+        ApplicationError::bad_request(utils::ui_text!(
+            "Failed to start the local OpenClaw Gateway ({}): {}. Run `openclaw onboard` or `openclaw gateway run`. Troubleshooting: {}",
             "启动本地 OpenClaw Gateway ({}) 失败：{}；请运行 `openclaw onboard` 或 `openclaw gateway run`。排查指南：{}",
             endpoint.display, error, OPENCLAW_GATEWAY_TROUBLESHOOTING_URL
         ))
@@ -768,7 +786,8 @@ where
         tokio::time::sleep(poll_interval.min(deadline - now)).await;
     }
 
-    Err(ApplicationError::bad_request(format!(
+    Err(ApplicationError::bad_request(utils::ui_text!(
+        "The local OpenClaw Gateway ({}) was not ready within {} seconds. Make sure you have run `openclaw onboard` (installs the background service), or run `openclaw gateway run` yourself. Troubleshooting: {}",
         "本地 OpenClaw Gateway ({}) 未能在 {} 秒内启动就绪；请确认已运行 `openclaw onboard`（安装后台服务）或手动执行 `openclaw gateway run`。排查指南：{}",
         endpoint.display,
         readiness_timeout.as_secs().max(1),
@@ -1056,7 +1075,8 @@ where
             .collect::<Vec<_>>();
         return match apply_native_file_mutations(&rollback).await {
             Ok(()) => Err(internal_error(operation_error)),
-            Err(rollback_error) => Err(internal_error(format!(
+            Err(rollback_error) => Err(internal_error(utils::ui_text!(
+                "{operation_error}; failed to restore the original configuration: {rollback_error}",
                 "{operation_error}；恢复原配置失败：{rollback_error}"
             ))),
         };
