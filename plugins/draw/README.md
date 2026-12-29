@@ -1,8 +1,8 @@
 ---
-summary: 看板独立 AI 绘图工作台：左侧对话与右侧无限画布、标注一键改图、私域绘图技能、主流全生图模型 API 配置与 dimo x draw CLI 联动。
+summary: 绘图工坊：看板独立 AI 绘图工作台，融合左侧无限画布与右侧对话、局部标注一键改图、私域绘图技能、主流生图模型 API 配置与 dimo x draw CLI 联动。
 ---
 
-# Dimo AI 绘图（`dimo.draw`）
+# Dimo 绘图工坊（`dimo.draw`）
 
 面向开发者与创作者的 Dimo 原生 AI 绘图工作台，以看板独立全屏视图呈现，融合左侧对话驱动、右侧无限画布与局部标注改图，同时提供 `dimo x draw` CLI 供普通会话 Agent 调用。
 

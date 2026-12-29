@@ -399,7 +399,7 @@ export function createDrawStore(paths = resolveDataPaths()) {
       const entry = {
         ...structuredClone(message),
         id: typeof message.id === 'string' && message.id.trim() ? message.id.trim() : makeId('msg'),
-        role: message.role === 'assistant' ? 'assistant' : 'user',
+        role: message.role === 'assistant' ? 'assistant' : message.role === 'system' ? 'system' : 'user',
         createdAt: typeof message.createdAt === 'string' && message.createdAt ? message.createdAt : now,
         text: typeof message.text === 'string' ? message.text : '',
       };

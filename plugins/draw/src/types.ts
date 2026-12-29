@@ -182,7 +182,8 @@ export interface OutputContainer {
 
 export interface DrawingMessage {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'system';
+  kind?: 'context-reset';
   createdAt: string;
   text: string;
   skillIds?: string[];

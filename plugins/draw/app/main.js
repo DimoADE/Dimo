@@ -2,7 +2,7 @@
 import { defineDimoPlugin } from "@dimoai/plugin-sdk";
 
 // plugins/draw/src/components/DrawRoot.tsx
-import { useCallback as useCallback4, useEffect as useEffect6, useMemo as useMemo9, useRef as useRef6, useState as useState10 } from "react";
+import { useCallback as useCallback5, useEffect as useEffect8, useMemo as useMemo9, useRef as useRef7, useState as useState12 } from "react";
 
 // plugins/draw/shared/contracts.mjs
 var ASPECT_RATIOS = Object.freeze([
@@ -238,6 +238,23 @@ function normalizeDrawConfig(raw) {
     providerProfiles
   };
 }
+function extractSkillTokens(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return [];
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const tokens = [];
+  const regex = /(?<![A-Za-z0-9_$])\$([\p{L}_][\p{L}\p{N}_-]*)/gu;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    const token = match[1];
+    if (token && !seen.has(token)) {
+      seen.add(token);
+      tokens.push(token);
+    }
+  }
+  return tokens;
+}
 function interpolateTemplatePrompt(template, vars = {}) {
   const source = typeof template === "string" ? template : template && typeof template === "object" && typeof template.prompt === "string" ? template.prompt : "";
   if (!source) return "";
@@ -255,8 +272,194 @@ function interpolateTemplatePrompt(template, vars = {}) {
   });
 }
 
+// plugins/draw/src/i18n.ts
+import { useEffect, useState } from "react";
+function detectDrawLocale() {
+  if (typeof window === "undefined") return "zh";
+  try {
+    const htmlLang = document.documentElement?.lang || "";
+    const stored = window.localStorage?.getItem("i18nextLng") || "";
+    const nav = window.navigator?.language || "";
+    const candidate = (stored || htmlLang || nav || "zh").toLowerCase();
+    return candidate.startsWith("en") ? "en" : "zh";
+  } catch {
+    return "zh";
+  }
+}
+var MESSAGES = {
+  zh: {
+    appName: "\u7ED8\u56FE\u5DE5\u574A",
+    openStudioCmd: "\u6253\u5F00\u7ED8\u56FE\u5DE5\u574A",
+    newRecordCmd: "\u65B0\u5EFA\u7ED8\u753B\u8BB0\u5F55",
+    navStudio: "\u753B\u5BA4",
+    navRecords: "\u7ED8\u753B\u8BB0\u5F55",
+    navGallery: "\u56FE\u7247\u5E93",
+    navTemplates: "\u6A21\u677F\u5E93",
+    navSkills: "\u6280\u80FD\u5E93",
+    navSettings: "\u7ED8\u56FE\u5DE5\u574A\u8BBE\u7F6E",
+    settingsTitle: "\u7ED8\u56FE\u5DE5\u574A",
+    settingsSubtitle: "\u914D\u7F6E\u4E3B\u6D41\u4E91\u7AEF\u4E0E\u672C\u5730\u751F\u56FE\u6A21\u578B API\uFF0C\u62D6\u62FD\u8C03\u6574\u670D\u52A1\u5546\u6392\u5E8F\uFF08\u9996\u4F4D\u5373\u4E3A\u9ED8\u8BA4\u670D\u52A1\u5546\uFF09\u3002API \u5BC6\u94A5\u7531\u7CFB\u7EDF\u94A5\u5319\u4E32\u52A0\u5BC6\u6258\u7BA1\uFF0C\u7EDD\u4E0D\u843D\u76D8\u660E\u6587\u3002",
+    saveAll: "\u4FDD\u5B58\u8BBE\u7F6E",
+    saving: "\u4FDD\u5B58\u4E2D\u2026",
+    savedOk: "\u5DF2\u4FDD\u5B58\u7ED8\u56FE\u5DE5\u574A\u8BBE\u7F6E",
+    providersSection: "\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546",
+    providersSectionDesc: "\u5DF2\u914D\u7F6E {count} \u4E2A\u670D\u52A1\u5546 \xB7 \u62D6\u62FD\u8C03\u6574\u987A\u5E8F\uFF0C\u9996\u4F4D\u5DF2\u542F\u7528\u670D\u52A1\u5546\u5373\u4E3A\u9ED8\u8BA4\u670D\u52A1\u5546\uFF08\u5185\u7F6E {presets} \u79CD\u4E3B\u6D41\u534F\u8BAE\u9884\u8BBE\uFF09\u3002",
+    defaultProviderBadge: "\u9ED8\u8BA4",
+    dragToReorder: "\u62D6\u62FD\u8C03\u6574\u4F18\u5148\u7EA7",
+    noModelEnabledWarn: "\u672A\u542F\u7528\u6A21\u578B\uFF0C\u70B9\u51FB\u7F16\u8F91\u542F\u7528",
+    switchProviderTitle: "\u5207\u6362\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546",
+    switchProviderConfirmMsg: "\u4FEE\u6539\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\u4F1A\u5C06\u5F53\u524D\u4E0A\u4E0B\u6587\u6E05\u7A7A\uFF0C\u4F46\u4E0D\u4F1A\u5207\u6362\u753B\u5BA4\uFF0C\u662F\u5426\u786E\u8BA4\u5207\u6362",
+    switchProviderConfirmBtn: "\u786E\u8BA4\u5207\u6362",
+    switchedContextNotice: "\u5207\u6362\u81F3 {name}\uFF0C\u4E0A\u4E0B\u6587\u5DF2\u5237\u65B0",
+    noProviderConfigured: "\u672A\u914D\u7F6E\u670D\u52A1\u5546",
+    runtimeSection: "\u8FD0\u884C\u4E0E\u5DE5\u7A0B\u4EA4\u4ED8",
+    runtimeSectionDesc: "\u63A7\u5236\u6279\u91CF\u7ED8\u56FE\u5E76\u53D1\u5EA6\u3001\u5F02\u6B65\u8F6E\u8BE2\u8D85\u65F6\u4E0E\u5DE5\u4F5C\u533A\u9ED8\u8BA4\u5BFC\u51FA\u8DEF\u5F84\u3002",
+    maxConcurrency: "\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570",
+    maxConcurrencyDesc: "\u6279\u91CF\u751F\u56FE\u4E0E\u6279\u91CF\u6539\u56FE\u961F\u5217\u7684\u5E76\u53D1\u8BF7\u6C42\u4E0A\u9650\uFF081\u20138\uFF09",
+    requestTimeout: "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\uFF08\u79D2\uFF09",
+    requestTimeoutDesc: "\u5F02\u6B65\u751F\u56FE\u8F6E\u8BE2\u4E0E 4K \u539F\u56FE\u4E0B\u8F7D\u8D85\u65F6\u9608\u503C\uFF0815\u2013600 \u79D2\uFF09",
+    exportDir: "\u9ED8\u8BA4\u5DE5\u4F5C\u533A\u5BFC\u51FA\u76EE\u5F55",
+    exportDirDesc: "\u4EA7\u7269\u4E00\u952E\u5BFC\u51FA\u81F3\u5F53\u524D\u9879\u76EE\u65F6\u7684\u9ED8\u8BA4\u76F8\u5BF9\u8DEF\u5F84",
+    addProvider: "\u6DFB\u52A0\u670D\u52A1\u5546",
+    closePicker: "\u6536\u8D77\u9884\u8BBE",
+    emptyProviders: "\u5C1A\u672A\u914D\u7F6E\u751F\u56FE\u670D\u52A1\u5546\u3002\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u6DFB\u52A0\u670D\u52A1\u5546\u300D\uFF0C\u53EF\u4ECE 15 \u79CD\u4E3B\u6D41\u4E91\u7AEF\u4E0E\u672C\u5730\u534F\u8BAE\u9884\u8BBE\u4E00\u952E\u521B\u5EFA\u3002",
+    testConnection: "\u6D4B\u8BD5\u8FDE\u901A\u6027",
+    testing: "\u6D4B\u8BD5\u4E2D\u2026",
+    edit: "\u7F16\u8F91",
+    collapse: "\u6536\u8D77",
+    delete: "\u5220\u9664",
+    confirmDelete: "\u786E\u8BA4\u5220\u9664",
+    cancel: "\u53D6\u6D88",
+    secretConfigured: "\u5DF2\u914D\u7F6E\u5BC6\u94A5",
+    secretEnv: "\u73AF\u5883\u53D8\u91CF\u5BC6\u94A5",
+    secretLocal: "\u672C\u5730\u514D\u5BC6\u94A5",
+    secretMissing: "\u672A\u914D\u7F6E\u5BC6\u94A5",
+    modelsEnabled: "\u5DF2\u542F\u7528 {enabled}/{total} \u6A21\u578B",
+    profileName: "\u670D\u52A1\u5546\u540D\u79F0",
+    baseUrl: "Base URL",
+    apiKey: "API Key\uFF08\u52A0\u5BC6\u4FDD\u5B58\u81F3\u7CFB\u7EDF\u94A5\u5319\u4E32\uFF09",
+    apiKeyPlaceholderSet: "\u5DF2\u52A0\u5BC6\u4FDD\u5B58\uFF08\u7559\u7A7A\u4FDD\u6301\u4E0D\u53D8\uFF0C\u8F93\u5165\u65B0\u503C\u53EF\u8986\u76D6\uFF09",
+    apiKeyPlaceholderEmpty: "\u8F93\u5165 API Key\uFF08\u652F\u6301\u81EA\u52A8\u8BFB\u53D6\u73AF\u5883\u53D8\u91CF\uFF09",
+    clearKey: "\u6E05\u9664\u5BC6\u94A5",
+    localNoKeyHint: "\u672C\u5730\u63A8\u7406\u5F15\u64CE\u9ED8\u8BA4\u65E0\u9700 API Key\uFF0C\u786E\u4FDD\u672C\u673A\u670D\u52A1\u5DF2\u542F\u52A8\u5373\u53EF\u4F7F\u7528\u3002",
+    extraHeaders: "\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934\uFF08JSON\uFF0C\u53EF\u9009\uFF09",
+    comfyTemplate: "ComfyUI Workflow API \u6A21\u677F\uFF08JSON\uFF0C\u53EF\u9009\uFF09",
+    modelList: "\u6A21\u578B\u5217\u8868\u4E0E\u80FD\u529B\u77E9\u9635",
+    addCustomModel: "\u6DFB\u52A0\u81EA\u5B9A\u4E49\u6A21\u578B",
+    customModelId: "\u81EA\u5B9A\u4E49 Model ID",
+    customModelLabel: "\u663E\u793A\u540D\u79F0\uFF08\u53EF\u9009\uFF09",
+    addModelBtn: "\u6DFB\u52A0\u6A21\u578B",
+    validationFailed: "\u8BF7\u5148\u4FEE\u6B63\u4EE5\u4E0B {count} \u9879\u914D\u7F6E\u95EE\u9898\u540E\u518D\u4FDD\u5B58\uFF1A",
+    loadingSettings: "\u6B63\u5728\u52A0\u8F7D\u7ED8\u56FE\u5DE5\u574A\u914D\u7F6E\u2026",
+    storageSection: "\u672C\u5730\u6570\u636E\u5B58\u50A8",
+    storageSectionDesc: "\u539F\u56FE\u3001\u8499\u7248\u4E0E\u79C1\u57DF\u6280\u80FD\u9694\u79BB\u4FDD\u5B58\u5728 ~/.dimo/plugin-data/dimo.draw/\uFF0C\u505C\u7528\u63D2\u4EF6\u4E0D\u4F1A\u81EA\u52A8\u5220\u9664\u3002",
+    storageUsage: "\u7F13\u5B58\u4E0E\u539F\u56FE\u5360\u7528",
+    clearThumbs: "\u6E05\u7406\u7F29\u7565\u56FE\u7F13\u5B58",
+    thumbsCleared: "\u5DF2\u6E05\u7406\u7F29\u7565\u56FE\u7F13\u5B58"
+  },
+  en: {
+    appName: "Draw Studio",
+    openStudioCmd: "Open Draw Studio",
+    newRecordCmd: "New Drawing Record",
+    navStudio: "Studio",
+    navRecords: "Records",
+    navGallery: "Gallery",
+    navTemplates: "Templates",
+    navSkills: "Skills",
+    navSettings: "Draw Studio Settings",
+    settingsTitle: "Draw Studio",
+    settingsSubtitle: "Configure mainstream cloud & local image generation APIs and drag to reorder priority (the first enabled provider is default). API keys are stored encrypted in the OS keychain.",
+    saveAll: "Save Settings",
+    saving: "Saving\u2026",
+    savedOk: "Draw Studio settings saved",
+    providersSection: "Image Providers",
+    providersSectionDesc: "{count} configured \xB7 Drag to reorder priority; the first enabled provider is default ({presets} mainstream presets).",
+    defaultProviderBadge: "Default",
+    dragToReorder: "Drag to reorder",
+    noModelEnabledWarn: "No model enabled",
+    switchProviderTitle: "Switch Image Provider",
+    switchProviderConfirmMsg: "Switching the image provider will clear the current conversation context without leaving this studio. Continue?",
+    switchProviderConfirmBtn: "Switch Provider",
+    switchedContextNotice: "Switched to {name}, context refreshed",
+    noProviderConfigured: "No provider",
+    runtimeSection: "Runtime & Export",
+    runtimeSectionDesc: "Control batch concurrency, async polling timeout, and default workspace export folder.",
+    maxConcurrency: "Global Max Concurrency",
+    maxConcurrencyDesc: "Maximum concurrent requests for batch generation/editing (1\u20138)",
+    requestTimeout: "Request Timeout (sec)",
+    requestTimeoutDesc: "Timeout for async polling and 4K image download (15\u2013600s)",
+    exportDir: "Default Workspace Export Directory",
+    exportDirDesc: "Default relative directory when exporting outputs into the workspace",
+    addProvider: "Add Provider",
+    closePicker: "Hide Presets",
+    emptyProviders: 'No image provider configured yet. Click "Add Provider" to pick from 15 mainstream cloud & local presets.',
+    testConnection: "Test",
+    testing: "Testing\u2026",
+    edit: "Edit",
+    collapse: "Done",
+    delete: "Delete",
+    confirmDelete: "Confirm",
+    cancel: "Cancel",
+    secretConfigured: "Key saved",
+    secretEnv: "Env key",
+    secretLocal: "Local (no key)",
+    secretMissing: "Missing key",
+    modelsEnabled: "{enabled}/{total} models enabled",
+    profileName: "Provider Name",
+    baseUrl: "Base URL",
+    apiKey: "API Key (stored encrypted in OS keychain)",
+    apiKeyPlaceholderSet: "Stored securely (leave blank to keep, enter new key to replace)",
+    apiKeyPlaceholderEmpty: "Enter API Key (or rely on environment variable)",
+    clearKey: "Clear Key",
+    localNoKeyHint: "Local inference engines require no API key; ensure your local server is running.",
+    extraHeaders: "Custom Headers (JSON, optional)",
+    comfyTemplate: "ComfyUI Workflow API Template (JSON, optional)",
+    modelList: "Models & Capabilities",
+    addCustomModel: "Add Custom Model",
+    customModelId: "Custom Model ID",
+    customModelLabel: "Display Name (optional)",
+    addModelBtn: "Add Model",
+    validationFailed: "Fix {count} configuration issue(s) before saving:",
+    loadingSettings: "Loading Draw Studio settings\u2026",
+    storageSection: "Local Storage",
+    storageSectionDesc: "Blobs, masks, and private skills live in ~/.dimo/plugin-data/dimo.draw/ and are retained on disable.",
+    storageUsage: "Storage Usage",
+    clearThumbs: "Clear Thumbnails",
+    thumbsCleared: "Thumbnail cache cleared"
+  }
+};
+function tDraw(key, vars, locale = detectDrawLocale()) {
+  const dict = MESSAGES[locale] ?? MESSAGES.zh;
+  let text = dict[key] ?? MESSAGES.zh[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      text = text.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return text;
+}
+function useDrawI18n() {
+  const [locale, setLocale] = useState(() => detectDrawLocale());
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sync = () => setLocale(detectDrawLocale());
+    window.addEventListener("storage", sync);
+    const observer = typeof MutationObserver !== "undefined" && document.documentElement ? new MutationObserver(sync) : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["lang"]
+    });
+    return () => {
+      window.removeEventListener("storage", sync);
+      observer?.disconnect();
+    };
+  }, []);
+  const t = (key, vars) => tDraw(key, vars, locale);
+  return { locale, t };
+}
+
 // plugins/draw/src/components/GalleryView.tsx
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState as useState2 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 function getItemSrc(item) {
   const candidate = item;
@@ -273,11 +476,11 @@ function GalleryView({
   onOpenRecordForImage,
   onDeleteItem
 }) {
-  const [tab, setTab] = useState(initialTab);
-  const [query, setQuery] = useState("");
-  const [starredOnly, setStarredOnly] = useState(false);
-  const [selectedTag, setSelectedTag] = useState(null);
-  const [uploading, setUploading] = useState(false);
+  const [tab, setTab] = useState2(initialTab);
+  const [query, setQuery] = useState2("");
+  const [starredOnly, setStarredOnly] = useState2(false);
+  const [selectedTag, setSelectedTag] = useState2(null);
+  const [uploading, setUploading] = useState2(false);
   const fileInputRef = useRef(null);
   const recordTitleById = useMemo(() => {
     const map = {};
@@ -973,9 +1176,200 @@ function GalleryView({
   );
 }
 
+// plugins/draw/src/components/Icons.tsx
+import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+function SvgIcon({
+  size = 14,
+  strokeWidth = 1.75,
+  className,
+  title,
+  children
+}) {
+  return /* @__PURE__ */ jsxs2(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      className: className ? `dimo-draw-ic ${className}` : "dimo-draw-ic",
+      "aria-hidden": title ? void 0 : true,
+      children: [
+        title ? /* @__PURE__ */ jsx2("title", { children: title }) : null,
+        children
+      ]
+    }
+  );
+}
+function SparklesIcon(props) {
+  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" }) });
+}
+function SlidersIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
+    /* @__PURE__ */ jsx2("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
+    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
+    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
+    /* @__PURE__ */ jsx2("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
+    /* @__PURE__ */ jsx2("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
+    /* @__PURE__ */ jsx2("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
+    /* @__PURE__ */ jsx2("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
+    /* @__PURE__ */ jsx2("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
+  ] });
+}
+function PlusIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M12 5v14" }),
+    /* @__PURE__ */ jsx2("path", { d: "M5 12h14" })
+  ] });
+}
+function SendIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M5 12h14" }),
+    /* @__PURE__ */ jsx2("path", { d: "m13 6 6 6-6 6" })
+  ] });
+}
+function GridIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx2("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx2("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ jsx2("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1.5" })
+  ] });
+}
+function ZoomInIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "5", x2: "12", y2: "19" }),
+    /* @__PURE__ */ jsx2("line", { x1: "5", y1: "12", x2: "19", y2: "12" })
+  ] });
+}
+function ZoomOutIcon(props) {
+  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("line", { x1: "5", y1: "12", x2: "19", y2: "12" }) });
+}
+function FitIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M15 3h6v6" }),
+    /* @__PURE__ */ jsx2("path", { d: "M9 21H3v-6" }),
+    /* @__PURE__ */ jsx2("path", { d: "M21 3l-7 7" }),
+    /* @__PURE__ */ jsx2("path", { d: "M3 21l7-7" })
+  ] });
+}
+function CompareIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M12 3v18" }),
+    /* @__PURE__ */ jsx2("path", { d: "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3" }),
+    /* @__PURE__ */ jsx2("path", { d: "M16 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" })
+  ] });
+}
+function BatchCheckIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("polyline", { points: "9 11 12 14 22 4" }),
+    /* @__PURE__ */ jsx2("path", { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" })
+  ] });
+}
+function AnnotateIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M12 20h9" }),
+    /* @__PURE__ */ jsx2("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" })
+  ] });
+}
+function StarIcon({ filled, ...props }) {
+  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2(
+    "polygon",
+    {
+      points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2",
+      fill: filled ? "currentColor" : "none"
+    }
+  ) });
+}
+function UploadIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
+    /* @__PURE__ */ jsx2("polyline", { points: "17 8 12 3 7 8" }),
+    /* @__PURE__ */ jsx2("line", { x1: "12", y1: "3", x2: "12", y2: "15" })
+  ] });
+}
+function SettingsIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("circle", { cx: "12", cy: "12", r: "3" }),
+    /* @__PURE__ */ jsx2("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" })
+  ] });
+}
+function TrashIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("polyline", { points: "3 6 5 6 21 6" }),
+    /* @__PURE__ */ jsx2("path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" })
+  ] });
+}
+function CheckIcon(props) {
+  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("polyline", { points: "20 6 9 17 4 12" }) });
+}
+function XIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("line", { x1: "18", y1: "6", x2: "6", y2: "18" }),
+    /* @__PURE__ */ jsx2("line", { x1: "6", y1: "6", x2: "18", y2: "18" })
+  ] });
+}
+function RefreshIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
+    /* @__PURE__ */ jsx2("path", { d: "M3 3v5h5" }),
+    /* @__PURE__ */ jsx2("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
+    /* @__PURE__ */ jsx2("path", { d: "M16 16h5v5" })
+  ] });
+}
+function StudioIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+    /* @__PURE__ */ jsx2("path", { d: "M9 3v18" }),
+    /* @__PURE__ */ jsx2("path", { d: "m14 14 2-2 3 3" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "14.5", cy: "9.5", r: "1.2" })
+  ] });
+}
+function HistoryIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("circle", { cx: "12", cy: "12", r: "9" }),
+    /* @__PURE__ */ jsx2("polyline", { points: "12 7 12 12 15.5 14" })
+  ] });
+}
+function GalleryIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "9", r: "1.8" }),
+    /* @__PURE__ */ jsx2("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
+  ] });
+}
+function TemplatesIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "7", rx: "2" }),
+    /* @__PURE__ */ jsx2("rect", { x: "3", y: "13", width: "8", height: "8", rx: "2" }),
+    /* @__PURE__ */ jsx2("rect", { x: "14", y: "13", width: "7", height: "8", rx: "2" })
+  ] });
+}
+function ChevronRightIcon(props) {
+  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("path", { d: "m9 18 6-6-6-6" }) });
+}
+function ChevronDownIcon(props) {
+  return /* @__PURE__ */ jsx2(SvgIcon, { ...props, children: /* @__PURE__ */ jsx2("path", { d: "m6 9 6 6 6-6" }) });
+}
+function GripVerticalIcon(props) {
+  return /* @__PURE__ */ jsxs2(SvgIcon, { ...props, children: [
+    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "6", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "15", cy: "6", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "15", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "18", r: "1.2", fill: "currentColor", stroke: "none" }),
+    /* @__PURE__ */ jsx2("circle", { cx: "15", cy: "18", r: "1.2", fill: "currentColor", stroke: "none" })
+  ] });
+}
+
 // plugins/draw/src/components/RecordsView.tsx
-import { useMemo as useMemo2, useState as useState2 } from "react";
-import { Fragment as Fragment2, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+import { useMemo as useMemo2, useState as useState3 } from "react";
+import { Fragment as Fragment2, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
 function resolveImageSrc(item) {
   if (!item) return null;
   const candidate = item;
@@ -997,7 +1391,7 @@ function formatUpdatedAt(iso) {
 }
 function MosaicSlot({ src, label }) {
   if (src) {
-    return /* @__PURE__ */ jsx2(
+    return /* @__PURE__ */ jsx3(
       "div",
       {
         className: "dimo-draw-mosaic-cell",
@@ -1006,7 +1400,7 @@ function MosaicSlot({ src, label }) {
           overflow: "hidden",
           background: "var(--surface-frame, var(--muted, #f4f4f4))"
         },
-        children: /* @__PURE__ */ jsx2(
+        children: /* @__PURE__ */ jsx3(
           "img",
           {
             src,
@@ -1023,7 +1417,7 @@ function MosaicSlot({ src, label }) {
       }
     );
   }
-  return /* @__PURE__ */ jsx2(
+  return /* @__PURE__ */ jsx3(
     "div",
     {
       className: "dimo-draw-mosaic-cell",
@@ -1035,7 +1429,7 @@ function MosaicSlot({ src, label }) {
         color: "var(--text-faint, var(--muted-foreground, #a3a3a3))"
       },
       "aria-hidden": "true",
-      children: /* @__PURE__ */ jsxs2(
+      children: /* @__PURE__ */ jsxs3(
         "svg",
         {
           width: "18",
@@ -1048,9 +1442,9 @@ function MosaicSlot({ src, label }) {
           strokeLinejoin: "round",
           style: { opacity: 0.45 },
           children: [
-            /* @__PURE__ */ jsx2("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
-            /* @__PURE__ */ jsx2("circle", { cx: "9", cy: "9", r: "1.8" }),
-            /* @__PURE__ */ jsx2("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
+            /* @__PURE__ */ jsx3("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+            /* @__PURE__ */ jsx3("circle", { cx: "9", cy: "9", r: "1.8" }),
+            /* @__PURE__ */ jsx3("path", { d: "m21 15-4-4a2 2 0 0 0-2.8 0L6 21" })
           ]
         }
       )
@@ -1066,12 +1460,12 @@ function RecordsView({
   onRenameRecord,
   onDeleteRecord
 }) {
-  const [originFilter, setOriginFilter] = useState2("all");
-  const [query, setQuery] = useState2("");
-  const [editingId, setEditingId] = useState2(null);
-  const [editingTitle, setEditingTitle] = useState2("");
-  const [confirmDeleteId, setConfirmDeleteId] = useState2(null);
-  const [pendingActionId, setPendingActionId] = useState2(null);
+  const [originFilter, setOriginFilter] = useState3("all");
+  const [query, setQuery] = useState3("");
+  const [editingId, setEditingId] = useState3(null);
+  const [editingTitle, setEditingTitle] = useState3("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState3(null);
+  const [pendingActionId, setPendingActionId] = useState3(null);
   const counts = useMemo2(() => {
     let studio = 0;
     let cli = 0;
@@ -1118,7 +1512,7 @@ function RecordsView({
       setPendingActionId(null);
     }
   };
-  return /* @__PURE__ */ jsxs2(
+  return /* @__PURE__ */ jsxs3(
     "div",
     {
       className: "dimo-draw-page-scroll",
@@ -1130,7 +1524,7 @@ function RecordsView({
         color: "var(--text-strong, var(--foreground))"
       },
       children: [
-        /* @__PURE__ */ jsxs2(
+        /* @__PURE__ */ jsxs3(
           "div",
           {
             className: "dimo-draw-page-header",
@@ -1143,9 +1537,9 @@ function RecordsView({
               marginBottom: "16px"
             },
             children: [
-              /* @__PURE__ */ jsxs2("div", { children: [
-                /* @__PURE__ */ jsx2("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u753B\u8BB0\u5F55" }),
-                /* @__PURE__ */ jsx2(
+              /* @__PURE__ */ jsxs3("div", { children: [
+                /* @__PURE__ */ jsx3("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u753B\u8BB0\u5F55" }),
+                /* @__PURE__ */ jsx3(
                   "div",
                   {
                     style: {
@@ -1157,8 +1551,8 @@ function RecordsView({
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsxs2("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
-                /* @__PURE__ */ jsx2(
+              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
+                /* @__PURE__ */ jsx3(
                   "div",
                   {
                     role: "tablist",
@@ -1176,7 +1570,7 @@ function RecordsView({
                       ["cli", `CLI \u5B50\u4EE3\u7406 (${counts.cli})`]
                     ].map(([key, label]) => {
                       const active = originFilter === key;
-                      return /* @__PURE__ */ jsx2(
+                      return /* @__PURE__ */ jsx3(
                         "button",
                         {
                           type: "button",
@@ -1203,7 +1597,7 @@ function RecordsView({
                     })
                   }
                 ),
-                /* @__PURE__ */ jsx2(
+                /* @__PURE__ */ jsx3(
                   "input",
                   {
                     type: "search",
@@ -1224,7 +1618,7 @@ function RecordsView({
                     }
                   }
                 ),
-                /* @__PURE__ */ jsx2(
+                /* @__PURE__ */ jsx3(
                   "button",
                   {
                     type: "button",
@@ -1248,7 +1642,7 @@ function RecordsView({
             ]
           }
         ),
-        filteredRecords.length === 0 ? /* @__PURE__ */ jsxs2(
+        filteredRecords.length === 0 ? /* @__PURE__ */ jsxs3(
           "div",
           {
             style: {
@@ -1261,8 +1655,8 @@ function RecordsView({
               fontSize: "13px"
             },
             children: [
-              /* @__PURE__ */ jsx2("div", { children: query.trim() ? "\u6CA1\u6709\u5339\u914D\u7684\u7ED8\u753B\u8BB0\u5F55" : "\u6682\u65E0\u7ED8\u753B\u8BB0\u5F55" }),
-              /* @__PURE__ */ jsx2(
+              /* @__PURE__ */ jsx3("div", { children: query.trim() ? "\u6CA1\u6709\u5339\u914D\u7684\u7ED8\u753B\u8BB0\u5F55" : "\u6682\u65E0\u7ED8\u753B\u8BB0\u5F55" }),
+              /* @__PURE__ */ jsx3(
                 "button",
                 {
                   type: "button",
@@ -1284,7 +1678,7 @@ function RecordsView({
               )
             ]
           }
-        ) : /* @__PURE__ */ jsx2(
+        ) : /* @__PURE__ */ jsx3(
           "div",
           {
             className: "dimo-draw-grid-3",
@@ -1305,7 +1699,7 @@ function RecordsView({
               const slot0 = resolveImageSrc(previewItems[0]);
               const slot1 = resolveImageSrc(previewItems[1]);
               const slot2 = resolveImageSrc(previewItems[2]);
-              return /* @__PURE__ */ jsxs2(
+              return /* @__PURE__ */ jsxs3(
                 "div",
                 {
                   role: "button",
@@ -1334,7 +1728,7 @@ function RecordsView({
                     transition: "border-color 140ms ease-out"
                   },
                   children: [
-                    /* @__PURE__ */ jsxs2(
+                    /* @__PURE__ */ jsxs3(
                       "div",
                       {
                         style: {
@@ -1345,8 +1739,8 @@ function RecordsView({
                           background: "var(--border-subtle, rgba(128,128,128,0.12))"
                         },
                         children: [
-                          /* @__PURE__ */ jsx2(MosaicSlot, { src: slot0, label: `${rec.title} \u9884\u89C8 1` }),
-                          /* @__PURE__ */ jsxs2(
+                          /* @__PURE__ */ jsx3(MosaicSlot, { src: slot0, label: `${rec.title} \u9884\u89C8 1` }),
+                          /* @__PURE__ */ jsxs3(
                             "div",
                             {
                               style: {
@@ -1355,15 +1749,15 @@ function RecordsView({
                                 gap: "2px"
                               },
                               children: [
-                                /* @__PURE__ */ jsx2(MosaicSlot, { src: slot1, label: `${rec.title} \u9884\u89C8 2` }),
-                                /* @__PURE__ */ jsx2(MosaicSlot, { src: slot2, label: `${rec.title} \u9884\u89C8 3` })
+                                /* @__PURE__ */ jsx3(MosaicSlot, { src: slot1, label: `${rec.title} \u9884\u89C8 2` }),
+                                /* @__PURE__ */ jsx3(MosaicSlot, { src: slot2, label: `${rec.title} \u9884\u89C8 3` })
                               ]
                             }
                           )
                         ]
                       }
                     ),
-                    /* @__PURE__ */ jsxs2(
+                    /* @__PURE__ */ jsxs3(
                       "div",
                       {
                         style: {
@@ -1374,7 +1768,7 @@ function RecordsView({
                           flex: 1
                         },
                         children: [
-                          /* @__PURE__ */ jsxs2(
+                          /* @__PURE__ */ jsxs3(
                             "div",
                             {
                               style: {
@@ -1384,7 +1778,7 @@ function RecordsView({
                                 gap: "8px"
                               },
                               children: [
-                                isEditing ? /* @__PURE__ */ jsx2(
+                                isEditing ? /* @__PURE__ */ jsx3(
                                   "input",
                                   {
                                     type: "text",
@@ -1415,7 +1809,7 @@ function RecordsView({
                                       outline: "none"
                                     }
                                   }
-                                ) : /* @__PURE__ */ jsx2(
+                                ) : /* @__PURE__ */ jsx3(
                                   "div",
                                   {
                                     style: {
@@ -1430,7 +1824,7 @@ function RecordsView({
                                     children: rec.title || "\u672A\u547D\u540D\u753B\u5BA4"
                                   }
                                 ),
-                                /* @__PURE__ */ jsx2(
+                                /* @__PURE__ */ jsx3(
                                   "span",
                                   {
                                     style: {
@@ -1451,7 +1845,7 @@ function RecordsView({
                               ]
                             }
                           ),
-                          /* @__PURE__ */ jsxs2(
+                          /* @__PURE__ */ jsxs3(
                             "div",
                             {
                               style: {
@@ -1470,8 +1864,8 @@ function RecordsView({
                               ]
                             }
                           ),
-                          /* @__PURE__ */ jsxs2("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
-                            rec.params?.modelId ? /* @__PURE__ */ jsx2(
+                          /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
+                            rec.params?.modelId ? /* @__PURE__ */ jsx3(
                               "span",
                               {
                                 style: {
@@ -1493,7 +1887,7 @@ function RecordsView({
                                 children: rec.params.modelId
                               }
                             ) : null,
-                            /* @__PURE__ */ jsxs2(
+                            /* @__PURE__ */ jsxs3(
                               "span",
                               {
                                 style: {
@@ -1515,7 +1909,7 @@ function RecordsView({
                                 ]
                               }
                             ),
-                            isActive ? /* @__PURE__ */ jsx2(
+                            isActive ? /* @__PURE__ */ jsx3(
                               "span",
                               {
                                 style: {
@@ -1533,7 +1927,7 @@ function RecordsView({
                               }
                             ) : null
                           ] }),
-                          /* @__PURE__ */ jsxs2(
+                          /* @__PURE__ */ jsxs3(
                             "div",
                             {
                               style: {
@@ -1545,7 +1939,7 @@ function RecordsView({
                                 paddingTop: "4px"
                               },
                               children: [
-                                /* @__PURE__ */ jsxs2(
+                                /* @__PURE__ */ jsxs3(
                                   "span",
                                   {
                                     style: {
@@ -1559,13 +1953,13 @@ function RecordsView({
                                     ]
                                   }
                                 ),
-                                /* @__PURE__ */ jsx2(
+                                /* @__PURE__ */ jsx3(
                                   "div",
                                   {
                                     style: { display: "flex", alignItems: "center", gap: "4px" },
                                     onClick: (e) => e.stopPropagation(),
-                                    children: isConfirmingDelete ? /* @__PURE__ */ jsxs2(Fragment2, { children: [
-                                      /* @__PURE__ */ jsx2(
+                                    children: isConfirmingDelete ? /* @__PURE__ */ jsxs3(Fragment2, { children: [
+                                      /* @__PURE__ */ jsx3(
                                         "button",
                                         {
                                           type: "button",
@@ -1584,7 +1978,7 @@ function RecordsView({
                                           children: "\u786E\u8BA4\u5220\u9664"
                                         }
                                       ),
-                                      /* @__PURE__ */ jsx2(
+                                      /* @__PURE__ */ jsx3(
                                         "button",
                                         {
                                           type: "button",
@@ -1605,8 +1999,8 @@ function RecordsView({
                                           children: "\u53D6\u6D88"
                                         }
                                       )
-                                    ] }) : /* @__PURE__ */ jsxs2(Fragment2, { children: [
-                                      /* @__PURE__ */ jsx2(
+                                    ] }) : /* @__PURE__ */ jsxs3(Fragment2, { children: [
+                                      /* @__PURE__ */ jsx3(
                                         "button",
                                         {
                                           type: "button",
@@ -1625,7 +2019,7 @@ function RecordsView({
                                           children: "\u91CD\u547D\u540D"
                                         }
                                       ),
-                                      /* @__PURE__ */ jsx2(
+                                      /* @__PURE__ */ jsx3(
                                         "button",
                                         {
                                           type: "button",
@@ -1670,7 +2064,7 @@ function RecordsView({
 }
 
 // plugins/draw/src/components/SettingsPage.tsx
-import { useCallback, useEffect, useMemo as useMemo3, useState as useState3 } from "react";
+import { useCallback, useEffect as useEffect3, useMemo as useMemo3, useState as useState5 } from "react";
 
 // plugins/draw/worker/providers/catalog.mjs
 var SUPPORTED_RESOLUTIONS = Object.freeze(["1K", "2K", "4K"]);
@@ -1725,12 +2119,30 @@ var PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: "openai-images",
     name: "OpenAI \u5B98\u65B9",
-    description: "GPT Image \u4E0E DALL\xB7E \u5B98\u65B9\u751F\u56FE/\u5C40\u90E8\u7F16\u8F91\u63A5\u53E3\uFF0C\u652F\u6301\u539F\u751F\u900F\u660E\u5E95\u4E0E\u591A\u53C2\u8003\u56FE\u3002",
+    description: "GPT Image 2 \u4E0E 1.5 \u5B98\u65B9\u751F\u56FE/\u5C40\u90E8\u7F16\u8F91\u63A5\u53E3\uFF0C\u652F\u6301\u539F\u751F\u900F\u660E\u5E95\u4E0E\u591A\u53C2\u8003\u56FE\u3002",
     baseUrl: "https://api.openai.com/v1",
     authType: "bearer",
     envVars: Object.freeze(["OPENAI_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
+      makeModel("gpt-image-2", "GPT Image 2", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        transparentBg: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: OPENAI_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("gpt-image-2-mini", "GPT Image 2 Mini", {
+        imageEdit: true,
+        maskInpaint: true,
+        transparentBg: true,
+        maxReferenceImages: 6,
+        maxBatchCount: 4,
+        supportedRatios: OPENAI_RATIOS
+      }),
       makeModel("gpt-image-1.5", "GPT Image 1.5", {
         imageEdit: true,
         maskInpaint: true,
@@ -1738,39 +2150,29 @@ var PROVIDER_PRESETS = Object.freeze([
         maxReferenceImages: 8,
         maxBatchCount: 4,
         supportedRatios: OPENAI_RATIOS
-      }),
-      makeModel("gpt-image-1", "GPT Image 1", {
-        imageEdit: true,
-        maskInpaint: true,
-        transparentBg: true,
-        maxReferenceImages: 8,
-        maxBatchCount: 4,
-        supportedRatios: OPENAI_RATIOS
-      }),
-      makeModel("gpt-image-1-mini", "GPT Image 1 Mini", {
-        imageEdit: true,
-        maskInpaint: true,
-        transparentBg: true,
-        maxReferenceImages: 4,
-        maxBatchCount: 4,
-        supportedRatios: ["1:1", "3:2", "2:3"],
-        supportedResolutions: ["1K"]
-      }),
-      makeModel("dall-e-3", "DALL\xB7E 3", {
-        supportedRatios: ["1:1", "16:9", "9:16"]
       })
     ])
   }),
   Object.freeze({
     protocol: "google-gemini-image",
     name: "Google Gemini / Imagen",
-    description: "Nano Banana Pro \u591A\u6A21\u6001\u751F\u56FE\u6539\u56FE\u4E0E Imagen 4 \u9AD8\u4FDD\u771F\u6444\u5F71\u751F\u56FE\u3002",
+    description: "Nano Banana 2 / Pro \u591A\u6A21\u6001\u751F\u56FE\u6539\u56FE\u4E0E Imagen 4 \u9AD8\u4FDD\u771F\u6444\u5F71\u751F\u56FE\u3002",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     authType: "api-key-header",
     authHeader: "x-goog-api-key",
     envVars: Object.freeze(["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
+      makeModel("gemini-3.1-flash-image-preview", "Nano Banana 2 (Gemini 3.1 Flash Image)", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
       makeModel("gemini-3-pro-image-preview", "Nano Banana Pro (Gemini 3 Pro Image)", {
         imageEdit: true,
         maskInpaint: true,
@@ -1781,25 +2183,13 @@ var PROVIDER_PRESETS = Object.freeze([
         supportedRatios: STANDARD_RATIOS,
         supportedResolutions: ["1K", "2K", "4K"]
       }),
-      makeModel("gemini-2.5-flash-image", "Gemini 2.5 Flash Image", {
-        imageEdit: true,
-        maskInpaint: true,
-        supportsSeed: true,
-        maxReferenceImages: 6,
-        maxBatchCount: 4,
-        supportedRatios: WIDE_RATIOS
-      }),
       makeModel("imagen-4.0-ultra-generate-001", "Imagen 4 Ultra", {
         supportsSeed: true,
         maxBatchCount: 1,
-        supportedRatios: CORE_RATIOS
+        supportedRatios: CORE_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
       }),
       makeModel("imagen-4.0-generate-001", "Imagen 4", {
-        supportsSeed: true,
-        maxBatchCount: 4,
-        supportedRatios: CORE_RATIOS
-      }),
-      makeModel("imagen-3.0-generate-002", "Imagen 3", {
         supportsSeed: true,
         maxBatchCount: 4,
         supportedRatios: CORE_RATIOS
@@ -1809,21 +2199,30 @@ var PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: "bfl-flux",
     name: "Black Forest Labs FLUX",
-    description: "FLUX Kontext \u6307\u4EE4\u6539\u56FE\u3001FLUX 1.1 Pro Ultra \u6444\u5F71\u8D28\u611F\u4E0E Fill \u5C40\u90E8\u91CD\u7ED8\u3002",
+    description: "FLUX.2 Max / Pro \u65D7\u8230\u751F\u56FE\u6539\u56FE\u4E0E FLUX Kontext \u7CBE\u51C6\u7F16\u8F91\u3002",
     baseUrl: "https://api.bfl.ai/v1",
     authType: "api-key-header",
     authHeader: "x-key",
     envVars: Object.freeze(["BFL_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("flux-kontext-max", "FLUX Kontext Max", {
+      makeModel("flux-2-max", "FLUX.2 Max", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 6,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("flux-2-pro", "FLUX.2 Pro", {
         imageEdit: true,
         maskInpaint: true,
         supportsSeed: true,
         maxReferenceImages: 4,
         supportedRatios: STANDARD_RATIOS
       }),
-      makeModel("flux-kontext-pro", "FLUX Kontext Pro", {
+      makeModel("flux-kontext-max", "FLUX Kontext Max", {
         imageEdit: true,
         maskInpaint: true,
         supportsSeed: true,
@@ -1836,31 +2235,19 @@ var PROVIDER_PRESETS = Object.freeze([
         maxReferenceImages: 1,
         supportedRatios: STANDARD_RATIOS,
         supportedResolutions: ["2K", "4K"]
-      }),
-      makeModel("flux-pro-1.1", "FLUX 1.1 Pro", {
-        supportsSeed: true,
-        supportedRatios: WIDE_RATIOS
-      }),
-      makeModel("flux-pro-1.0-fill", "FLUX 1.0 Pro Fill", {
-        textToImage: false,
-        imageEdit: true,
-        maskInpaint: true,
-        supportsSeed: true,
-        maxReferenceImages: 1,
-        supportedRatios: WIDE_RATIOS
       })
     ])
   }),
   Object.freeze({
     protocol: "volcengine-ark",
     name: "\u5B57\u8282\u706B\u5C71\u65B9\u821F / Seedream",
-    description: "\u5373\u68A6 Seedream 4.0/3.0 \u4E0E SeedEdit\uFF0C\u4E2D\u6587\u5BA1\u7F8E\u4E0E\u9AD8\u901F\u51FA\u56FE\u3002",
+    description: "\u5373\u68A6 Seedream 4.5 / 4.0 \u4E0E SeedEdit\uFF0C\u4E2D\u6587\u5BA1\u7F8E\u4E0E\u9AD8\u901F\u51FA\u56FE\u3002",
     baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     authType: "bearer",
     envVars: Object.freeze(["ARK_API_KEY", "VOLCENGINE_ARK_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("doubao-seedream-4-0", "Seedream 4.0", {
+      makeModel("doubao-seedream-4-5", "Seedream 4.5", {
         imageEdit: true,
         maskInpaint: true,
         upscale: true,
@@ -1870,10 +2257,15 @@ var PROVIDER_PRESETS = Object.freeze([
         supportedRatios: STANDARD_RATIOS,
         supportedResolutions: ["1K", "2K", "4K"]
       }, { extraBody: { watermark: false } }),
-      makeModel("doubao-seedream-3-0-t2i", "Seedream 3.0 T2I", {
+      makeModel("doubao-seedream-4-0", "Seedream 4.0", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
         supportsSeed: true,
+        maxReferenceImages: 6,
         maxBatchCount: 4,
-        supportedRatios: WIDE_RATIOS
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
       }, { extraBody: { watermark: false } }),
       makeModel("doubao-seededit-3-0-i2i", "SeedEdit 3.0 I2I", {
         textToImage: false,
@@ -1888,13 +2280,29 @@ var PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: "dashscope-wanx",
     name: "\u963F\u91CC\u767E\u70BC / Qwen-Image & \u4E07\u76F8",
-    description: "\u901A\u4E49\u5343\u95EE\u751F\u56FE\u4E0E\u901A\u4E49\u4E07\u76F8\u5F02\u6B65\u4EFB\u52A1\u63A5\u53E3\uFF0C\u64C5\u957F\u4E2D\u6587\u6D77\u62A5\u4E0E\u6587\u5B57\u6392\u7248\u3002",
+    description: "\u901A\u4E49\u4E07\u76F8 2.6 \u4E0E Qwen-Image Plus\uFF0C\u64C5\u957F\u4E2D\u6587\u6D77\u62A5\u4E0E\u6587\u5B57\u6392\u7248\u3002",
     baseUrl: "https://dashscope.aliyuncs.com/api/v1",
     authType: "bearer",
     envVars: Object.freeze(["DASHSCOPE_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("qwen-image", "Qwen-Image", {
+      makeModel("wan2.6-t2i", "\u4E07\u76F8 Wan 2.6 T2I", {
+        upscale: true,
+        supportsSeed: true,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("wan2.6-image", "\u4E07\u76F8 Wan 2.6 \u56FE\u50CF\u7F16\u8F91", {
+        imageEdit: true,
+        maskInpaint: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        maxBatchCount: 4,
+        supportedRatios: WIDE_RATIOS
+      }),
+      makeModel("qwen-image-plus", "Qwen-Image Plus", {
+        imageEdit: true,
         supportsSeed: true,
         maxBatchCount: 4,
         supportedRatios: WIDE_RATIOS
@@ -1907,43 +2315,27 @@ var PROVIDER_PRESETS = Object.freeze([
         maxReferenceImages: 3,
         maxBatchCount: 4,
         supportedRatios: WIDE_RATIOS
-      }),
-      makeModel("wan2.6-t2i", "\u4E07\u76F8 Wan 2.6 T2I", {
-        supportsSeed: true,
-        maxBatchCount: 4,
-        supportedRatios: WIDE_RATIOS
-      }),
-      makeModel("wanx2.1-t2i-plus", "\u4E07\u76F8 Wanx 2.1 Plus", {
-        supportsSeed: true,
-        maxBatchCount: 4,
-        supportedRatios: WIDE_RATIOS
-      }),
-      makeModel("wanx2.1-imageedit", "\u4E07\u76F8 Wanx 2.1 ImageEdit", {
-        textToImage: false,
-        imageEdit: true,
-        maskInpaint: true,
-        supportsSeed: true,
-        maxReferenceImages: 2,
-        maxBatchCount: 4,
-        supportedRatios: WIDE_RATIOS
       })
     ])
   }),
   Object.freeze({
     protocol: "xai-imagine",
     name: "xAI Grok Imagine",
-    description: "xAI Grok \u56FE\u50CF\u751F\u6210\u63A5\u53E3\uFF0C\u517C\u5BB9 OpenAI \u98CE\u683C\u4E14\u54CD\u5E94\u8FC5\u901F\u3002",
+    description: "xAI Grok Imagine \u6700\u65B0\u751F\u56FE\u4E0E\u7F16\u8F91\u63A5\u53E3\uFF0C\u54CD\u5E94\u8FC5\u901F\u3002",
     baseUrl: "https://api.x.ai/v1",
     authType: "bearer",
     envVars: Object.freeze(["XAI_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("grok-2-image-1212", "Grok 2 Image", {
+      makeModel("grok-imagine-image-pro", "Grok Imagine Pro", {
+        imageEdit: true,
+        upscale: true,
+        maxReferenceImages: 4,
         maxBatchCount: 4,
-        supportedRatios: CORE_RATIOS,
-        supportedResolutions: ["1K"]
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
       }),
-      makeModel("grok-imagine", "Grok Imagine", {
+      makeModel("grok-imagine-image", "Grok Imagine Image", {
         imageEdit: true,
         maxReferenceImages: 2,
         maxBatchCount: 4,
@@ -1990,12 +2382,21 @@ var PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: "recraft",
     name: "Recraft",
-    description: "\u652F\u6301\u54C1\u724C\u98CE\u683C\u590D\u7528\u4E0E\u539F\u751F\u77E2\u91CF SVG \u8F93\u51FA\uFF0C\u9002\u5408\u56FE\u6807\u4E0E UI \u8BBE\u8BA1\u7D20\u6750\u3002",
+    description: "Recraft v4 / v3 \u54C1\u724C\u8BBE\u8BA1\u98CE\u683C\u4E0E\u539F\u751F\u77E2\u91CF SVG \u8F93\u51FA\uFF0C\u9002\u5408\u56FE\u6807\u4E0E UI \u7D20\u6750\u3002",
     baseUrl: "https://external.api.recraft.ai/v1",
     authType: "bearer",
     envVars: Object.freeze(["RECRAFT_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
+      makeModel("recraftv4", "Recraft v4", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        maxReferenceImages: 2,
+        maxBatchCount: 2,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
       makeModel("recraftv3", "Recraft v3", {
         imageEdit: true,
         maskInpaint: true,
@@ -2057,7 +2458,7 @@ var PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: "fal-ai",
     name: "fal.ai \u805A\u5408\u961F\u5217",
-    description: "\u4E00\u7AD9\u5F0F\u5F02\u6B65\u961F\u5217\u8C03\u7528 FLUX Kontext\u3001Ideogram v3\u3001Recraft v3 \u4E0E Seedream\u3002",
+    description: "\u4E00\u7AD9\u5F0F\u5F02\u6B65\u961F\u5217\u8C03\u7528 FLUX.2 Pro\u3001Ideogram v3\u3001Seedream 4.5 \u4E0E Recraft v4\u3002",
     baseUrl: "https://queue.fal.run",
     authType: "api-key-header",
     authHeader: "Authorization",
@@ -2065,7 +2466,17 @@ var PROVIDER_PRESETS = Object.freeze([
     envVars: Object.freeze(["FAL_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("fal-ai/flux-pro/kontext/max", "FLUX Pro Kontext Max (fal)", {
+      makeModel("fal-ai/flux-2-pro", "FLUX.2 Pro (fal)", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("fal-ai/flux-pro/kontext/max", "FLUX Kontext Max (fal)", {
         imageEdit: true,
         maskInpaint: true,
         supportsSeed: true,
@@ -2073,13 +2484,10 @@ var PROVIDER_PRESETS = Object.freeze([
         maxBatchCount: 4,
         supportedRatios: STANDARD_RATIOS
       }),
-      makeModel("fal-ai/flux-pro/v1.1-ultra", "FLUX Pro 1.1 Ultra (fal)", {
-        upscale: true,
+      makeModel("fal-ai/bytedance/seedream/v4/text-to-image", "Seedream 4.0 (fal)", {
         supportsSeed: true,
-        maxReferenceImages: 1,
         maxBatchCount: 4,
-        supportedRatios: STANDARD_RATIOS,
-        supportedResolutions: ["2K", "4K"]
+        supportedRatios: STANDARD_RATIOS
       }),
       makeModel("fal-ai/ideogram/v3", "Ideogram v3 (fal)", {
         imageEdit: true,
@@ -2088,27 +2496,32 @@ var PROVIDER_PRESETS = Object.freeze([
         maxReferenceImages: 3,
         maxBatchCount: 4,
         supportedRatios: STANDARD_RATIOS
-      }),
-      makeModel("fal-ai/recraft/v3/text-to-image", "Recraft v3 (fal)", {
-        maxBatchCount: 2,
-        supportedRatios: WIDE_RATIOS
-      }),
-      makeModel("fal-ai/bytedance/seedream/v3/text-to-image", "Seedream v3 (fal)", {
-        supportsSeed: true,
-        maxBatchCount: 4,
-        supportedRatios: WIDE_RATIOS
       })
     ])
   }),
   Object.freeze({
     protocol: "replicate",
     name: "Replicate",
-    description: "Prediction API\uFF0C\u8986\u76D6\u5B98\u65B9\u4E0E\u793E\u533A\u5168\u90E8\u5F00\u6E90\u751F\u56FE\u548C LoRA \u6A21\u578B\u3002",
+    description: "Prediction API\uFF0C\u8986\u76D6 FLUX.2\u3001Imagen 4 \u4E0E\u793E\u533A\u5F00\u6E90\u751F\u56FE/LoRA \u6A21\u578B\u3002",
     baseUrl: "https://api.replicate.com/v1",
     authType: "bearer",
     envVars: Object.freeze(["REPLICATE_API_TOKEN"]),
     isLocal: false,
     models: Object.freeze([
+      makeModel("black-forest-labs/flux-2-pro", "FLUX.2 Pro (Replicate)", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("google/imagen-4-ultra", "Imagen 4 Ultra (Replicate)", {
+        supportsSeed: true,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
       makeModel("black-forest-labs/flux-kontext-pro", "FLUX Kontext Pro (Replicate)", {
         imageEdit: true,
         maskInpaint: true,
@@ -2116,21 +2529,11 @@ var PROVIDER_PRESETS = Object.freeze([
         maxReferenceImages: 2,
         supportedRatios: STANDARD_RATIOS
       }),
-      makeModel("black-forest-labs/flux-1.1-pro-ultra", "FLUX 1.1 Pro Ultra (Replicate)", {
-        upscale: true,
-        supportsSeed: true,
-        maxReferenceImages: 1,
-        supportedRatios: STANDARD_RATIOS,
-        supportedResolutions: ["2K", "4K"]
-      }),
       makeModel("ideogram-ai/ideogram-v3-turbo", "Ideogram v3 Turbo (Replicate)", {
         maskInpaint: true,
         supportsSeed: true,
         maxReferenceImages: 2,
         supportedRatios: STANDARD_RATIOS
-      }),
-      makeModel("recraft-ai/recraft-v3", "Recraft v3 (Replicate)", {
-        supportedRatios: WIDE_RATIOS
       })
     ])
   }),
@@ -2143,18 +2546,27 @@ var PROVIDER_PRESETS = Object.freeze([
     envVars: Object.freeze(["OPENROUTER_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("google/gemini-2.5-flash-image-preview", "Gemini 2.5 Flash Image (OpenRouter)", {
+      makeModel("google/gemini-3-pro-image-preview", "Nano Banana Pro (OpenRouter)", {
         imageEdit: true,
         maskInpaint: true,
-        maxReferenceImages: 6,
-        supportedRatios: WIDE_RATIOS
+        upscale: true,
+        maxReferenceImages: 8,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
       }),
-      makeModel("openai/gpt-image-1", "GPT Image 1 (OpenRouter)", {
+      makeModel("openai/gpt-image-2", "GPT Image 2 (OpenRouter)", {
         imageEdit: true,
         maskInpaint: true,
         transparentBg: true,
-        maxReferenceImages: 6,
-        supportedRatios: OPENAI_RATIOS
+        maxReferenceImages: 8,
+        supportedRatios: OPENAI_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("black-forest-labs/flux-2-pro", "FLUX.2 Pro (OpenRouter)", {
+        imageEdit: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        supportedRatios: STANDARD_RATIOS
       })
     ])
   }),
@@ -2167,16 +2579,17 @@ var PROVIDER_PRESETS = Object.freeze([
     envVars: Object.freeze([]),
     isLocal: true,
     models: Object.freeze([
-      makeModel("flux1-dev.safetensors", "FLUX.1 Dev (ComfyUI)", {
+      makeModel("flux2-dev.safetensors", "FLUX.2 Dev (ComfyUI)", {
         imageEdit: true,
         maskInpaint: true,
         upscale: true,
         supportsSeed: true,
         maxReferenceImages: 2,
         maxBatchCount: 4,
-        supportedRatios: STANDARD_RATIOS
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
       }),
-      makeModel("sdxl-base-1.0.safetensors", "SDXL Base 1.0 (ComfyUI)", {
+      makeModel("qwen-image.safetensors", "Qwen-Image (ComfyUI)", {
         imageEdit: true,
         maskInpaint: true,
         upscale: true,
@@ -2210,26 +2623,61 @@ var PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: "openai-compatible",
     name: "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u7F51\u5173",
-    description: "\u4EFB\u610F OneAPI / NewAPI / LiteLLM / \u7845\u57FA\u6D41\u52A8 / \u81EA\u5EFA\u4E2D\u8F6C\u670D\u52A1\u3002",
+    description: "\u4EFB\u610F OneAPI / NewAPI / LiteLLM / \u7845\u57FA\u6D41\u52A8 / \u81EA\u5EFA\u4E2D\u8F6C\u670D\u52A1\uFF0C\u9884\u7F6E\u5F53\u524D\u4E3B\u6D41\u65D7\u8230\u751F\u56FE\u6A21\u578B\u3002",
     baseUrl: "https://api.openai.com/v1",
     authType: "bearer",
     envVars: Object.freeze(["OPENAI_API_KEY", "DIMO_DRAW_API_KEY"]),
     isLocal: false,
     models: Object.freeze([
-      makeModel("gpt-image-1", "GPT Image 1 (\u517C\u5BB9\u7F51\u5173)", {
+      makeModel("gpt-image-2", "GPT Image 2", {
         imageEdit: true,
         maskInpaint: true,
+        upscale: true,
         transparentBg: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("gpt-image-2.6", "GPT Image 2.6", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        transparentBg: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("gemini-3-pro-image-preview", "Nano Banana Pro", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 8,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("flux-2-pro", "FLUX.2 Pro", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
+        maxReferenceImages: 4,
+        maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
+      }),
+      makeModel("doubao-seedream-4-5", "Seedream 4.5", {
+        imageEdit: true,
+        maskInpaint: true,
+        upscale: true,
+        supportsSeed: true,
         maxReferenceImages: 6,
         maxBatchCount: 4,
-        supportedRatios: OPENAI_RATIOS
-      }),
-      makeModel("flux-pro", "FLUX Pro (\u517C\u5BB9\u7F51\u5173)", {
-        imageEdit: true,
-        supportsSeed: true,
-        maxReferenceImages: 2,
-        maxBatchCount: 4,
-        supportedRatios: STANDARD_RATIOS
+        supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ["1K", "2K", "4K"]
       })
     ])
   })
@@ -2420,8 +2868,164 @@ function validateProviderProfiles(profiles) {
   };
 }
 
+// plugins/draw/src/components/TahoeControls.tsx
+import { useEffect as useEffect2, useRef as useRef2, useState as useState4 } from "react";
+import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+function TahoeSelect({
+  value,
+  options,
+  placeholder = "\u8BF7\u9009\u62E9",
+  ariaLabel,
+  disabled = false,
+  size = "md",
+  align = "left",
+  className = "",
+  onChange
+}) {
+  const [open, setOpen] = useState4(false);
+  const wrapRef = useRef2(null);
+  useEffect2(() => {
+    if (!open) return;
+    const onPointerDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+  const current = options.find((opt) => opt.value === value) ?? null;
+  return /* @__PURE__ */ jsxs4(
+    "div",
+    {
+      ref: wrapRef,
+      className: `dimo-draw-tahoe-select ${size === "sm" ? "is-sm" : ""} ${className}`.trim(),
+      children: [
+        /* @__PURE__ */ jsxs4(
+          "button",
+          {
+            type: "button",
+            role: "combobox",
+            "aria-expanded": open,
+            "aria-haspopup": "listbox",
+            "aria-label": ariaLabel,
+            disabled,
+            className: `dimo-draw-tahoe-select-trigger ${open ? "open" : ""}`,
+            onClick: () => setOpen((v) => !v),
+            children: [
+              /* @__PURE__ */ jsx4("span", { className: "dimo-draw-tahoe-select-label", children: current ? current.label : placeholder }),
+              current?.badge ? /* @__PURE__ */ jsx4("span", { className: "dimo-draw-badge", style: { flexShrink: 0 }, children: current.badge }) : null,
+              /* @__PURE__ */ jsx4(ChevronDownIcon, { size: 13, className: "dimo-draw-tahoe-select-caret" })
+            ]
+          }
+        ),
+        open ? /* @__PURE__ */ jsx4(
+          "div",
+          {
+            role: "listbox",
+            className: `dimo-draw-tahoe-select-menu ${align === "right" ? "align-right" : ""}`,
+            children: options.length > 0 ? options.map((opt) => {
+              const selected = opt.value === value;
+              return /* @__PURE__ */ jsxs4(
+                "button",
+                {
+                  type: "button",
+                  role: "option",
+                  "aria-selected": selected,
+                  disabled: opt.disabled,
+                  className: `dimo-draw-tahoe-select-item ${selected ? "active" : ""}`,
+                  onClick: () => {
+                    setOpen(false);
+                    if (opt.value !== value) onChange(opt.value);
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs4("span", { className: "dimo-draw-tahoe-select-item-main", children: [
+                      /* @__PURE__ */ jsx4("span", { className: "dimo-draw-tahoe-select-item-text", children: opt.label }),
+                      opt.badge ? /* @__PURE__ */ jsx4("span", { className: "dimo-draw-badge", children: opt.badge }) : null
+                    ] }),
+                    selected ? /* @__PURE__ */ jsx4(CheckIcon, { size: 12 }) : null
+                  ]
+                },
+                opt.value
+              );
+            }) : /* @__PURE__ */ jsx4("div", { className: "dimo-draw-tahoe-select-empty", children: placeholder })
+          }
+        ) : null
+      ]
+    }
+  );
+}
+function TahoeCheckbox({ checked, label, disabled = false, onChange }) {
+  return /* @__PURE__ */ jsxs4(
+    "button",
+    {
+      type: "button",
+      role: "checkbox",
+      "aria-checked": checked,
+      disabled,
+      className: `dimo-draw-tahoe-check ${checked ? "checked" : ""}`,
+      onClick: () => onChange(!checked),
+      children: [
+        /* @__PURE__ */ jsx4("span", { className: "dimo-draw-tahoe-check-box", "aria-hidden": "true", children: checked ? /* @__PURE__ */ jsx4(CheckIcon, { size: 11, strokeWidth: 2.4 }) : null }),
+        /* @__PURE__ */ jsx4("span", { className: "dimo-draw-tahoe-check-label", children: label })
+      ]
+    }
+  );
+}
+function TahoeSlider({
+  value,
+  min,
+  max,
+  step = 1,
+  disabled = false,
+  ariaLabel,
+  onChange
+}) {
+  const clamped = Math.min(max, Math.max(min, value));
+  const pct = max > min ? (clamped - min) / (max - min) * 100 : 0;
+  return /* @__PURE__ */ jsxs4(
+    "div",
+    {
+      className: `dimo-draw-slider-wrap ${disabled ? "disabled" : ""}`,
+      style: { "--draw-slider-pct": `${pct}%` },
+      children: [
+        /* @__PURE__ */ jsx4("div", { className: "dimo-draw-slider-track", "aria-hidden": "true", children: /* @__PURE__ */ jsx4("div", { className: "dimo-draw-slider-fill", style: { width: `${pct}%` } }) }),
+        /* @__PURE__ */ jsx4(
+          "div",
+          {
+            className: "dimo-draw-slider-thumb",
+            "aria-hidden": "true",
+            style: { left: `${pct}%` }
+          }
+        ),
+        /* @__PURE__ */ jsx4(
+          "input",
+          {
+            type: "range",
+            min,
+            max,
+            step,
+            disabled,
+            "aria-label": ariaLabel,
+            value: clamped,
+            className: "dimo-draw-slider-native",
+            onChange: (e) => onChange(Number(e.target.value))
+          }
+        )
+      ]
+    }
+  );
+}
+
 // plugins/draw/src/components/SettingsPage.tsx
-import { Fragment as Fragment3, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+import { Fragment as Fragment3, jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
 var EMPTY_CUSTOM_MODEL = {
   id: "",
   label: "",
@@ -2433,93 +3037,13 @@ var EMPTY_CUSTOM_MODEL = {
   vectorSvg: false
 };
 var CAP_LABELS = [
-  ["textToImage", "\u6587\u751F\u56FE"],
-  ["imageEdit", "\u6307\u4EE4\u6539\u56FE"],
-  ["maskInpaint", "\u8499\u7248\u91CD\u7ED8"],
-  ["upscale", "4K\u653E\u5927"],
-  ["transparentBg", "\u900F\u660E\u5E95"],
-  ["vectorSvg", "\u77E2\u91CFSVG"]
+  ["textToImage", "\u6587\u751F\u56FE", "Text-to-Image"],
+  ["imageEdit", "\u6307\u4EE4\u6539\u56FE", "Image Edit"],
+  ["maskInpaint", "\u8499\u7248\u91CD\u7ED8", "Inpaint"],
+  ["upscale", "4K \u653E\u5927", "4K Upscale"],
+  ["transparentBg", "\u900F\u660E\u5E95", "Alpha PNG"],
+  ["vectorSvg", "\u77E2\u91CF SVG", "SVG"]
 ];
-var S = {
-  page: {
-    flex: 1,
-    overflowY: "auto",
-    padding: "20px 24px 36px",
-    background: "var(--draw-surface-page, var(--surface-page, var(--background)))",
-    color: "var(--draw-text-strong, var(--text-strong, var(--foreground)))"
-  },
-  group: {
-    background: "var(--draw-surface-card, var(--card))",
-    border: "1px solid var(--draw-border-subtle, var(--border))",
-    borderRadius: "12px",
-    overflow: "hidden"
-  },
-  input: {
-    height: "32px",
-    padding: "0 10px",
-    borderRadius: "8px",
-    border: "1px solid var(--draw-border-subtle, var(--border))",
-    background: "var(--draw-surface-raised, var(--card))",
-    color: "var(--draw-text-strong, var(--foreground))",
-    fontSize: "12px",
-    outline: "none"
-  },
-  mono: { fontFamily: "var(--draw-font-mono, ui-monospace, monospace)" },
-  label: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "4px",
-    fontSize: "11px",
-    color: "var(--draw-text-muted, var(--muted-foreground))"
-  },
-  btnPrimary: {
-    height: "30px",
-    padding: "0 13px",
-    borderRadius: "9px",
-    border: "none",
-    background: "var(--draw-ink-primary, var(--primary, #1B1B1B))",
-    color: "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))",
-    fontSize: "12px",
-    fontWeight: 500,
-    cursor: "pointer"
-  },
-  btnSecondary: {
-    height: "28px",
-    padding: "0 10px",
-    borderRadius: "8px",
-    border: "1px solid var(--draw-border-subtle, var(--border))",
-    background: "var(--draw-surface-raised, var(--card))",
-    color: "var(--draw-text-strong, var(--foreground))",
-    fontSize: "11px",
-    fontWeight: 500,
-    cursor: "pointer"
-  },
-  btnGhost: {
-    height: "28px",
-    padding: "0 8px",
-    borderRadius: "8px",
-    border: "none",
-    background: "transparent",
-    color: "var(--draw-text-muted, var(--muted-foreground))",
-    fontSize: "11px",
-    cursor: "pointer"
-  },
-  pill: {
-    height: "19px",
-    padding: "0 7px",
-    borderRadius: "6px",
-    fontSize: "10px",
-    background: "var(--draw-surface-control, rgba(128,128,128,0.1))",
-    color: "var(--draw-text-muted, var(--muted-foreground))",
-    display: "inline-flex",
-    alignItems: "center"
-  }
-};
-var makeModelValue = (pid, mid) => pid && mid ? `${pid}::${mid}` : "";
-var parseModelValue = (raw) => {
-  const sep = raw.indexOf("::");
-  return sep <= 0 ? { profileId: "", modelId: "" } : { profileId: raw.slice(0, sep), modelId: raw.slice(sep + 2) };
-};
 var isLocalProtocol = (protocol) => Boolean(getPresetByProtocol(protocol)?.isLocal);
 function normalizeSecretStatus(raw) {
   if (!raw || typeof raw !== "object") return {};
@@ -2536,13 +3060,25 @@ function normalizeSecretStatus(raw) {
 function collectAllConfigIssues(config, extra = []) {
   const issues = [...extra];
   if (!Number.isInteger(config.maxConcurrency) || config.maxConcurrency < 1 || config.maxConcurrency > 8) {
-    issues.push({ field: "maxConcurrency", severity: "error", message: `\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570\u5FC5\u987B\u5728 1..8 \u4E4B\u95F4\uFF08\u5F53\u524D\uFF1A${String(config.maxConcurrency)}\uFF09\u3002` });
+    issues.push({
+      field: "maxConcurrency",
+      severity: "error",
+      message: `\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570\u5FC5\u987B\u5728 1..8 \u4E4B\u95F4\uFF08\u5F53\u524D\uFF1A${String(config.maxConcurrency)}\uFF09\u3002`
+    });
   }
   if (!Number.isFinite(config.requestTimeoutSec) || config.requestTimeoutSec < 15 || config.requestTimeoutSec > 600) {
-    issues.push({ field: "requestTimeoutSec", severity: "error", message: `\u8BF7\u6C42\u8D85\u65F6\u65F6\u95F4\u5FC5\u987B\u5728 15..600 \u79D2\u4E4B\u95F4\uFF08\u5F53\u524D\uFF1A${String(config.requestTimeoutSec)}\uFF09\u3002` });
+    issues.push({
+      field: "requestTimeoutSec",
+      severity: "error",
+      message: `\u8BF7\u6C42\u8D85\u65F6\u65F6\u95F4\u5FC5\u987B\u5728 15..600 \u79D2\u4E4B\u95F4\uFF08\u5F53\u524D\uFF1A${String(config.requestTimeoutSec)}\uFF09\u3002`
+    });
   }
   if (!config.defaultExportDir.trim()) {
-    issues.push({ field: "defaultExportDir", severity: "warning", message: "\u672A\u8BBE\u7F6E\u9ED8\u8BA4\u5DE5\u4F5C\u533A\u5BFC\u51FA\u76EE\u5F55\uFF0C\u5C06\u56DE\u9000\u5230 assets/images\u3002" });
+    issues.push({
+      field: "defaultExportDir",
+      severity: "warning",
+      message: "\u672A\u8BBE\u7F6E\u9ED8\u8BA4\u5DE5\u4F5C\u533A\u5BFC\u51FA\u76EE\u5F55\uFF0C\u5C06\u56DE\u9000\u5230 assets/images\u3002"
+    });
   }
   const check = validateProviderProfiles(config.providerProfiles);
   for (const issue of check.issues) {
@@ -2554,54 +3090,85 @@ function collectAllConfigIssues(config, extra = []) {
   }
   return issues;
 }
-function SettingsPage({ invoke, onSaved, onBack }) {
-  const [config, setConfig] = useState3(
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function syncDefaultsFromPriority(config) {
+  const enabled = config.providerProfiles.filter((p) => p.enabled !== false);
+  const first = enabled[0];
+  const firstModel = first?.models.find((m) => m.enabled !== false) ?? first?.models[0];
+  return {
+    ...config,
+    defaultGenerateProfileId: first?.id ?? "",
+    defaultGenerateModelId: firstModel?.id ?? ""
+  };
+}
+function SettingsPage({ invoke, embedded = false, onSaved }) {
+  const { locale, t } = useDrawI18n();
+  const [config, setConfig] = useState5(
     () => normalizeDrawConfig(DEFAULT_DRAW_CONFIG)
   );
-  const [secretStatus, setSecretStatus] = useState3({});
-  const [loading, setLoading] = useState3(true);
-  const [saving, setSaving] = useState3(false);
-  const [notice, setNotice] = useState3(null);
-  const [presetPickerOpen, setPresetPickerOpen] = useState3(false);
-  const [editingProfileId, setEditingProfileId] = useState3(null);
-  const [draftProfile, setDraftProfile] = useState3(null);
-  const [draftApiKey, setDraftApiKey] = useState3("");
-  const [draftHeadersText, setDraftHeadersText] = useState3("");
-  const [draftComfyText, setDraftComfyText] = useState3("");
-  const [draftJsonIssues, setDraftJsonIssues] = useState3([]);
-  const [customModel, setCustomModel] = useState3(EMPTY_CUSTOM_MODEL);
-  const [connectivity, setConnectivity] = useState3({});
-  const [confirmDeleteId, setConfirmDeleteId] = useState3(null);
+  const [secretStatus, setSecretStatus] = useState5({});
+  const [storageStat, setStorageStat] = useState5(null);
+  const [loading, setLoading] = useState5(true);
+  const [saving, setSaving] = useState5(false);
+  const [notice, setNotice] = useState5(null);
+  const [presetPickerOpen, setPresetPickerOpen] = useState5(false);
+  const [editingProfileId, setEditingProfileId] = useState5(null);
+  const [draftProfile, setDraftProfile] = useState5(null);
+  const [draftApiKey, setDraftApiKey] = useState5("");
+  const [draftHeadersText, setDraftHeadersText] = useState5("");
+  const [draftComfyText, setDraftComfyText] = useState5("");
+  const [draftJsonIssues, setDraftJsonIssues] = useState5([]);
+  const [customModel, setCustomModel] = useState5(EMPTY_CUSTOM_MODEL);
+  const [connectivity, setConnectivity] = useState5({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState5(null);
+  const [draggingProfileId, setDraggingProfileId] = useState5(null);
+  const [dragOverProfileId, setDragOverProfileId] = useState5(null);
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await invoke("draw.config.get", {}) ?? {};
-      setConfig(normalizeDrawConfig(res.config ?? res));
-      setSecretStatus(normalizeSecretStatus(res.secretStatus));
+      const [cfgRes, bootRes] = await Promise.all([
+        invoke("draw.config.get", {}),
+        invoke("draw.bootstrap", {}).catch(() => null)
+      ]);
+      const rawCfg = cfgRes?.config ?? cfgRes;
+      setConfig(normalizeDrawConfig(rawCfg));
+      setSecretStatus(normalizeSecretStatus(cfgRes?.secretStatus));
+      if (bootRes?.storageStat && typeof bootRes.storageStat === "object") {
+        const st = bootRes.storageStat;
+        setStorageStat({
+          blobCount: Number(st.blobCount) || 0,
+          totalBytes: Number(st.totalBytes) || 0
+        });
+      }
     } catch (err) {
-      setNotice({ kind: "error", text: `\u52A0\u8F7D\u914D\u7F6E\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` });
+      setNotice({ kind: "error", text: `${err instanceof Error ? err.message : String(err)}` });
     } finally {
       setLoading(false);
     }
   }, [invoke]);
-  useEffect(() => {
+  useEffect3(() => {
     void loadSettings();
   }, [loadSettings]);
   const allIssues = useMemo3(() => collectAllConfigIssues(config, draftJsonIssues), [config, draftJsonIssues]);
   const errorCount = useMemo3(() => allIssues.filter((i) => i.severity === "error").length, [allIssues]);
-  const modelRouteGroups = useMemo3(() => {
-    const enabled = config.providerProfiles.filter((p) => p.enabled !== false);
-    const groupBy = (pred) => enabled.map((profile) => ({ profile, models: (profile.models ?? []).filter((m) => m.enabled !== false && pred(m)) })).filter((g) => g.models.length > 0);
-    return {
-      generate: groupBy((m) => m.capabilities?.textToImage !== false),
-      edit: groupBy((m) => Boolean(m.capabilities?.maskInpaint || m.capabilities?.imageEdit)),
-      upscale: groupBy((m) => Boolean(m.capabilities?.upscale || (m.capabilities?.supportedResolutions ?? []).includes("4K")))
-    };
-  }, [config.providerProfiles]);
-  const persistConfig = async (nextConfig, secretUpdates, deleteSecrets) => {
+  const defaultProviderId = useMemo3(
+    () => config.providerProfiles.find((p) => p.enabled !== false)?.id ?? null,
+    [config.providerProfiles]
+  );
+  const persistConfig = async (rawNextConfig, secretUpdates, deleteSecrets) => {
+    const nextConfig = syncDefaultsFromPriority(rawNextConfig);
     const issues = collectAllConfigIssues(nextConfig, draftJsonIssues);
     if (issues.some((i) => i.severity === "error")) {
-      setNotice({ kind: "error", text: `\u914D\u7F6E\u5B58\u5728 ${issues.filter((i) => i.severity === "error").length} \u5904\u9519\u8BEF\uFF0C\u8BF7\u4FEE\u6B63\u540E\u518D\u4FDD\u5B58\u3002` });
+      setNotice({
+        kind: "error",
+        text: t("validationFailed", { count: issues.filter((i) => i.severity === "error").length })
+      });
       return false;
     }
     setSaving(true);
@@ -2612,17 +3179,17 @@ function SettingsPage({ invoke, onSaved, onBack }) {
       if (deleteSecrets && deleteSecrets.length > 0) payload.deleteSecrets = deleteSecrets;
       const res = await invoke("draw.config.save", payload) ?? {};
       if (res.ok === false) {
-        setNotice({ kind: "error", text: "\u914D\u7F6E\u6821\u9A8C\u672A\u901A\u8FC7\uFF0C\u8BF7\u67E5\u770B\u4E0A\u65B9\u9519\u8BEF\u63D0\u793A\u3002" });
+        setNotice({ kind: "error", text: t("validationFailed", { count: errorCount || 1 }) });
         return false;
       }
       const saved = normalizeDrawConfig(res.config ?? nextConfig);
       setConfig(saved);
       if (res.secretStatus) setSecretStatus(normalizeSecretStatus(res.secretStatus));
-      setNotice({ kind: "ok", text: "\u6A21\u578B\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5E76\u5B9E\u65F6\u540C\u6B65\u5230\u753B\u5BA4" });
+      setNotice({ kind: "ok", text: t("savedOk") });
       onSaved?.(saved);
       return true;
     } catch (err) {
-      setNotice({ kind: "error", text: `\u4FDD\u5B58\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` });
+      setNotice({ kind: "error", text: `${err instanceof Error ? err.message : String(err)}` });
       return false;
     } finally {
       setSaving(false);
@@ -2630,9 +3197,14 @@ function SettingsPage({ invoke, onSaved, onBack }) {
   };
   const openEditor = (profile) => {
     setEditingProfileId(profile.id);
-    setDraftProfile({ ...profile, models: (profile.models ?? []).map((m) => ({ ...m, capabilities: { ...m.capabilities } })) });
+    setDraftProfile({
+      ...profile,
+      models: (profile.models ?? []).map((m) => ({ ...m, capabilities: { ...m.capabilities } }))
+    });
     setDraftApiKey("");
-    setDraftHeadersText(profile.extraHeaders && Object.keys(profile.extraHeaders).length > 0 ? JSON.stringify(profile.extraHeaders, null, 2) : "");
+    setDraftHeadersText(
+      profile.extraHeaders && Object.keys(profile.extraHeaders).length > 0 ? JSON.stringify(profile.extraHeaders, null, 2) : ""
+    );
     setDraftComfyText(profile.comfyWorkflowTemplate ?? "");
     setDraftJsonIssues([]);
     setCustomModel(EMPTY_CUSTOM_MODEL);
@@ -2643,15 +3215,25 @@ function SettingsPage({ invoke, onSaved, onBack }) {
     let id = `${protocol}-main`;
     for (let n = 2; existing.has(id); n += 1) id = `${protocol}-${n}`;
     const created = createProfileFromPreset(protocol, { id });
-    const nextConfig = {
+    const nextConfig = syncDefaultsFromPriority({
       ...config,
-      providerProfiles: [...config.providerProfiles, created],
-      defaultGenerateProfileId: config.defaultGenerateProfileId || created.id,
-      defaultGenerateModelId: config.defaultGenerateModelId || created.models[0]?.id || ""
-    };
+      providerProfiles: [...config.providerProfiles, created]
+    });
     setConfig(nextConfig);
     setPresetPickerOpen(false);
     openEditor(created);
+  };
+  const handleReorderProviders = (sourceId, targetId) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const list = [...config.providerProfiles];
+    const fromIdx = list.findIndex((p) => p.id === sourceId);
+    const toIdx = list.findIndex((p) => p.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    const nextConfig = syncDefaultsFromPriority({ ...config, providerProfiles: list });
+    setConfig(nextConfig);
+    void persistConfig(nextConfig);
   };
   const handleApplyProfileEditor = async () => {
     if (!draftProfile) return;
@@ -2661,92 +3243,115 @@ function SettingsPage({ invoke, onSaved, onBack }) {
       try {
         const raw = JSON.parse(draftHeadersText);
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-          jsonIssues.push({ field: `${draftProfile.id}.extraHeaders`, severity: "error", message: "\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934\u5FC5\u987B\u662F JSON \u952E\u503C\u5BF9\u5BF9\u8C61\u3002" });
+          jsonIssues.push({
+            field: `${draftProfile.id}.extraHeaders`,
+            severity: "error",
+            message: "\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934\u5FC5\u987B\u662F JSON \u952E\u503C\u5BF9\u5BF9\u8C61\u3002"
+          });
         } else {
           parsedHeaders = {};
           for (const [k, v] of Object.entries(raw)) {
-            if (typeof v !== "string") jsonIssues.push({ field: `${draftProfile.id}.extraHeaders.${k}`, severity: "error", message: `\u8BF7\u6C42\u5934 "${k}" \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u3002` });
-            else parsedHeaders[k] = v;
+            if (typeof v !== "string") {
+              jsonIssues.push({
+                field: `${draftProfile.id}.extraHeaders.${k}`,
+                severity: "error",
+                message: `\u8BF7\u6C42\u5934 "${k}" \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u3002`
+              });
+            } else {
+              parsedHeaders[k] = v;
+            }
           }
         }
       } catch (err) {
-        jsonIssues.push({ field: `${draftProfile.id}.extraHeaders`, severity: "error", message: `\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934 JSON \u683C\u5F0F\u9519\u8BEF\uFF1A${err instanceof Error ? err.message : String(err)}` });
+        jsonIssues.push({
+          field: `${draftProfile.id}.extraHeaders`,
+          severity: "error",
+          message: `\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934 JSON \u683C\u5F0F\u65E0\u6548\uFF1A${err instanceof Error ? err.message : String(err)}`
+        });
       }
     }
-    let comfyWorkflow;
     if (draftProfile.protocol === "comfyui-local" && draftComfyText.trim()) {
       try {
         const parsed = JSON.parse(draftComfyText);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          jsonIssues.push({ field: `${draftProfile.id}.comfyWorkflowTemplate`, severity: "error", message: "ComfyUI Workflow \u6A21\u677F\u5FC5\u987B\u662F JSON \u5BF9\u8C61\u3002" });
-        } else comfyWorkflow = draftComfyText.trim();
+          jsonIssues.push({
+            field: `${draftProfile.id}.comfyWorkflowTemplate`,
+            severity: "error",
+            message: "ComfyUI \u6A21\u677F\u5FC5\u987B\u662F JSON \u5BF9\u8C61\u3002"
+          });
+        }
       } catch (err) {
-        jsonIssues.push({ field: `${draftProfile.id}.comfyWorkflowTemplate`, severity: "error", message: `ComfyUI Workflow JSON \u683C\u5F0F\u9519\u8BEF\uFF1A${err instanceof Error ? err.message : String(err)}` });
+        jsonIssues.push({
+          field: `${draftProfile.id}.comfyWorkflowTemplate`,
+          severity: "error",
+          message: `ComfyUI \u6A21\u677F JSON \u683C\u5F0F\u65E0\u6548\uFF1A${err instanceof Error ? err.message : String(err)}`
+        });
       }
     }
     setDraftJsonIssues(jsonIssues);
     if (jsonIssues.length > 0) return;
-    const updated = {
+    const updatedProfile = {
       ...draftProfile,
       name: draftProfile.name.trim(),
-      baseUrl: draftProfile.baseUrl.trim().replace(/\/+$/, ""),
-      secretRef: isLocalProtocol(draftProfile.protocol) ? "" : draftProfile.secretRef || `provider:${draftProfile.id}:apiKey`,
+      baseUrl: draftProfile.baseUrl.trim(),
       extraHeaders: parsedHeaders,
-      ...draftProfile.protocol === "comfyui-local" ? { comfyWorkflowTemplate: comfyWorkflow } : {}
+      ...draftProfile.protocol === "comfyui-local" ? { comfyWorkflowTemplate: draftComfyText.trim() || void 0 } : {}
     };
     const nextConfig = {
       ...config,
-      providerProfiles: config.providerProfiles.map((p) => p.id === updated.id ? updated : p)
+      providerProfiles: config.providerProfiles.map((p) => p.id === updatedProfile.id ? updatedProfile : p)
     };
-    const secretUpdates = {};
-    if (draftApiKey.trim() && updated.secretRef) secretUpdates[updated.secretRef] = draftApiKey.trim();
-    setConfig(nextConfig);
-    if (await persistConfig(nextConfig, secretUpdates)) {
+    const secretUpdates = draftApiKey.trim() && updatedProfile.secretRef ? { [updatedProfile.secretRef]: draftApiKey.trim() } : void 0;
+    const ok = await persistConfig(nextConfig, secretUpdates);
+    if (ok) {
       setDraftApiKey("");
       setEditingProfileId(null);
       setDraftProfile(null);
     }
   };
-  const handleTestConnectivity = async (profileId) => {
-    setConnectivity((prev) => ({ ...prev, [profileId]: { status: "testing" } }));
+  const handleTestConnectivity = async (profile, keyOverride) => {
+    setConnectivity((prev) => ({ ...prev, [profile.id]: { status: "testing" } }));
     try {
-      const res = await invoke("draw.providers.test", { profileId }) ?? {};
+      const payload = { profile };
+      if (keyOverride?.trim()) payload.apiKeyOverride = keyOverride.trim();
+      const res = await invoke("draw.providers.test", payload) ?? {};
       setConnectivity((prev) => ({
         ...prev,
-        [profileId]: {
+        [profile.id]: {
           status: res.ok ? "ok" : "error",
-          latencyMs: typeof res.latencyMs === "number" ? Math.round(res.latencyMs) : void 0,
-          message: res.message || res.error || (res.ok ? "\u8FDE\u901A\u6B63\u5E38" : "\u8FDE\u63A5\u5931\u8D25")
+          latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : void 0,
+          message: typeof res.message === "string" ? res.message : res.ok ? "OK" : "Failed"
         }
       }));
     } catch (err) {
-      setConnectivity((prev) => ({ ...prev, [profileId]: { status: "error", message: err instanceof Error ? err.message : String(err) } }));
+      setConnectivity((prev) => ({
+        ...prev,
+        [profile.id]: { status: "error", message: err instanceof Error ? err.message : String(err) }
+      }));
     }
   };
-  const handleDeleteProfile = async (profileId) => {
-    const target = config.providerProfiles.find((p) => p.id === profileId);
-    const nextConfig = {
+  const handleDeleteProfile = async (profile) => {
+    const nextConfig = syncDefaultsFromPriority({
       ...config,
-      providerProfiles: config.providerProfiles.filter((p) => p.id !== profileId),
-      defaultGenerateProfileId: config.defaultGenerateProfileId === profileId ? "" : config.defaultGenerateProfileId,
-      defaultGenerateModelId: config.defaultGenerateProfileId === profileId ? "" : config.defaultGenerateModelId,
-      defaultEditProfileId: config.defaultEditProfileId === profileId ? "" : config.defaultEditProfileId,
-      defaultEditModelId: config.defaultEditProfileId === profileId ? "" : config.defaultEditModelId,
-      defaultUpscaleProfileId: config.defaultUpscaleProfileId === profileId ? "" : config.defaultUpscaleProfileId,
-      defaultUpscaleModelId: config.defaultUpscaleProfileId === profileId ? "" : config.defaultUpscaleModelId
-    };
+      providerProfiles: config.providerProfiles.filter((p) => p.id !== profile.id)
+    });
     setConfirmDeleteId(null);
-    if (editingProfileId === profileId) {
+    if (editingProfileId === profile.id) {
       setEditingProfileId(null);
       setDraftProfile(null);
     }
-    setConfig(nextConfig);
-    await persistConfig(nextConfig, void 0, target?.secretRef ? [target.secretRef] : void 0);
+    await persistConfig(nextConfig, void 0, profile.secretRef ? [profile.secretRef] : void 0);
+  };
+  const handleClearSecret = async (profile) => {
+    if (!profile.secretRef) return;
+    setDraftApiKey("");
+    await persistConfig(config, void 0, [profile.secretRef]);
   };
   const handleAddCustomModel = () => {
-    if (!draftProfile || !customModel.id.trim()) return;
+    if (!draftProfile) return;
     const id = customModel.id.trim();
-    const capabilities = {
+    if (!id || draftProfile.models.some((m) => m.id === id)) return;
+    const caps = {
       textToImage: customModel.textToImage,
       imageEdit: customModel.imageEdit,
       maskInpaint: customModel.maskInpaint,
@@ -2761,368 +3366,538 @@ function SettingsPage({ invoke, onSaved, onBack }) {
     };
     setDraftProfile({
       ...draftProfile,
-      models: [...draftProfile.models, { id, label: customModel.label.trim() || id, enabled: true, capabilities }]
+      models: [
+        ...draftProfile.models,
+        { id, label: customModel.label.trim() || id, enabled: true, capabilities: caps }
+      ]
     });
     setCustomModel(EMPTY_CUSTOM_MODEL);
   };
-  const renderModelSelect = (value, groups, emptyLabel, onChange) => /* @__PURE__ */ jsxs3(
-    "select",
-    {
-      value,
-      onChange: (e) => {
-        const parsed = parseModelValue(e.target.value);
-        onChange(parsed.profileId, parsed.modelId);
-      },
-      style: { ...S.input, minWidth: "240px", borderRadius: "10px" },
-      children: [
-        /* @__PURE__ */ jsx3("option", { value: "", children: groups.length === 0 ? emptyLabel : "\u81EA\u52A8\u9009\u62E9\u9996\u4E2A\u53EF\u7528\u6A21\u578B" }),
-        groups.map((g) => /* @__PURE__ */ jsx3("optgroup", { label: `${g.profile.name} (${g.profile.protocol})`, children: g.models.map((m) => /* @__PURE__ */ jsxs3("option", { value: makeModelValue(g.profile.id, m.id), children: [
-          m.label,
-          " (",
-          m.id,
-          ")"
-        ] }, m.id)) }, g.profile.id))
-      ]
+  const handleClearThumbs = async () => {
+    try {
+      const res = await invoke(
+        "draw.storage.clearThumbs",
+        {}
+      );
+      if (res?.storageStat) setStorageStat(res.storageStat);
+      setNotice({ kind: "ok", text: t("thumbsCleared") });
+    } catch (err) {
+      setNotice({ kind: "error", text: `${err instanceof Error ? err.message : String(err)}` });
     }
-  );
-  return /* @__PURE__ */ jsx3("div", { className: "dimo-draw-root settings-surface dimo-draw-page-scroll", style: S.page, children: /* @__PURE__ */ jsxs3("div", { style: { maxWidth: "920px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "18px" }, children: [
-    /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }, children: [
-      /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "10px" }, children: [
-        onBack ? /* @__PURE__ */ jsx3("button", { type: "button", onClick: onBack, style: S.btnSecondary, children: "\u2190 \u8FD4\u56DE\u753B\u5BA4" }) : null,
-        /* @__PURE__ */ jsxs3("div", { children: [
-          /* @__PURE__ */ jsx3("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "AI \u7ED8\u56FE\u4E0E\u6A21\u578B API" }),
-          /* @__PURE__ */ jsx3("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: "\u7BA1\u7406 15 \u79CD\u4E3B\u6D41\u4E91\u7AEF\u4E0E\u672C\u5730\u751F\u56FE\u670D\u52A1\u5546\uFF1BAPI Key \u52A0\u5BC6\u5B58\u653E\u5728\u7CFB\u7EDF\u5BC6\u94A5\u94FE\uFF0C\u4E0D\u843D\u76D8\u660E\u6587" })
-        ] })
+  };
+  if (loading) {
+    return /* @__PURE__ */ jsx5("div", { className: `settings-page dimo-draw-settings-shell ${embedded ? "is-embedded" : ""}`, children: /* @__PURE__ */ jsx5("div", { className: "settings-content", children: /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-loading", children: t("loadingSettings") }) }) });
+  }
+  return /* @__PURE__ */ jsx5("div", { className: `settings-page dimo-draw-settings-shell ${embedded ? "is-embedded" : ""}`, children: /* @__PURE__ */ jsxs5("div", { className: "settings-content", children: [
+    /* @__PURE__ */ jsxs5("div", { className: "settings-page-header dimo-draw-settings-header", children: [
+      /* @__PURE__ */ jsxs5("div", { style: { minWidth: 0 }, children: [
+        /* @__PURE__ */ jsx5("h2", { children: t("settingsTitle") }),
+        /* @__PURE__ */ jsx5("p", { children: t("settingsSubtitle") })
       ] }),
-      /* @__PURE__ */ jsx3(
+      /* @__PURE__ */ jsx5(
         "button",
         {
           type: "button",
-          disabled: saving || loading || errorCount > 0,
+          disabled: saving,
           onClick: () => void persistConfig(config),
-          style: { ...S.btnPrimary, height: "32px", opacity: saving || errorCount > 0 ? 0.55 : 1 },
-          children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u5168\u90E8\u8BBE\u7F6E"
+          className: "dimo-draw-btn dimo-draw-btn-primary",
+          children: saving ? t("saving") : t("saveAll")
         }
       )
     ] }),
-    notice ? /* @__PURE__ */ jsx3(
-      "div",
-      {
-        role: "status",
-        style: {
-          padding: "9px 13px",
-          borderRadius: "10px",
-          fontSize: "12px",
-          background: notice.kind === "ok" ? "var(--draw-status-success-bg, rgba(134,179,0,0.13))" : "rgba(245,24,24,0.1)",
-          color: notice.kind === "ok" ? "var(--draw-status-success-text, #445c00)" : "var(--draw-status-danger, #dc2626)"
-        },
-        children: notice.text
-      }
-    ) : null,
-    allIssues.length > 0 ? /* @__PURE__ */ jsxs3(
-      "div",
-      {
-        role: "alert",
-        style: {
-          padding: "12px 14px",
-          borderRadius: "12px",
-          border: errorCount > 0 ? "1px solid rgba(245,24,24,0.35)" : "1px solid rgba(242,174,73,0.45)",
-          background: errorCount > 0 ? "rgba(245,24,24,0.06)" : "rgba(242,174,73,0.08)",
-          display: "flex",
-          flexDirection: "column",
-          gap: "6px"
-        },
-        children: [
-          /* @__PURE__ */ jsxs3("div", { style: { fontSize: "12px", fontWeight: 600, fontVariantNumeric: "tabular-nums" }, children: [
-            "\u914D\u7F6E\u68C0\u67E5\u53D1\u73B0 ",
-            allIssues.length,
-            " \u9879\u63D0\u793A\uFF08\u9519\u8BEF ",
-            errorCount,
-            " \xB7 \u63D0\u9192 ",
-            allIssues.length - errorCount,
-            "\uFF09"
+    notice ? /* @__PURE__ */ jsx5("div", { className: `dimo-draw-settings-banner ${notice.kind === "error" ? "is-error" : "is-ok"}`, children: notice.text }) : null,
+    allIssues.length > 0 ? /* @__PURE__ */ jsxs5("div", { className: `dimo-draw-settings-banner ${errorCount > 0 ? "is-error" : "is-warn"}`, children: [
+      /* @__PURE__ */ jsx5("div", { style: { fontWeight: 600, marginBottom: 4 }, children: t("validationFailed", { count: allIssues.length }) }),
+      /* @__PURE__ */ jsx5("ul", { className: "dimo-draw-settings-issue-list", children: allIssues.map((issue, i) => /* @__PURE__ */ jsxs5("li", { children: [
+        /* @__PURE__ */ jsxs5("span", { className: "dimo-draw-mono", style: { opacity: 0.85 }, children: [
+          "[",
+          issue.field,
+          "]"
+        ] }),
+        " ",
+        issue.message
+      ] }, `${issue.field}-${i}`)) })
+    ] }) : null,
+    /* @__PURE__ */ jsxs5("div", { className: "settings-sections", children: [
+      /* @__PURE__ */ jsxs5("section", { className: "settings-section", children: [
+        /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-section-head", children: [
+          /* @__PURE__ */ jsxs5("div", { children: [
+            /* @__PURE__ */ jsxs5("h3", { children: [
+              /* @__PURE__ */ jsx5(SlidersIcon, { size: 15 }),
+              /* @__PURE__ */ jsx5("span", { children: t("providersSection") })
+            ] }),
+            /* @__PURE__ */ jsx5("p", { className: "dimo-draw-tnum", children: t("providersSectionDesc", {
+              count: config.providerProfiles.length,
+              presets: PROVIDER_PRESETS.length
+            }) })
           ] }),
-          /* @__PURE__ */ jsx3("ul", { style: { margin: 0, paddingLeft: "18px", fontSize: "11px", lineHeight: 1.55 }, children: allIssues.map((issue, idx) => /* @__PURE__ */ jsxs3("li", { style: { color: issue.severity === "error" ? "var(--draw-status-danger, #dc2626)" : "var(--draw-text-muted, var(--muted-foreground))" }, children: [
-            /* @__PURE__ */ jsx3("code", { style: { marginRight: "6px", opacity: 0.8 }, children: issue.field }),
-            issue.message
-          ] }, `${issue.field}-${idx}`)) })
-        ]
-      }
-    ) : null,
-    /* @__PURE__ */ jsxs3("section", { style: { display: "flex", flexDirection: "column", gap: "8px" }, children: [
-      /* @__PURE__ */ jsx3("div", { style: { fontSize: "13px", fontWeight: 600 }, children: "\u573A\u666F\u9ED8\u8BA4\u8DEF\u7531\u4E0E\u8FD0\u884C\u53C2\u6570" }),
-      /* @__PURE__ */ jsx3("div", { className: "dimo-draw-inset-group", style: S.group, children: [
-        {
-          title: "\u9ED8\u8BA4\u6587\u751F\u56FE\u6A21\u578B",
-          desc: "\u753B\u5BA4\u65B0\u5EFA\u5BF9\u8BDD\u4E0E dimo x draw generate \u9ED8\u8BA4\u4F7F\u7528",
-          control: renderModelSelect(
-            makeModelValue(config.defaultGenerateProfileId, config.defaultGenerateModelId),
-            modelRouteGroups.generate,
-            "\u8BF7\u5148\u5728\u4E0B\u65B9\u6DFB\u52A0\u670D\u52A1\u5546",
-            (defaultGenerateProfileId, defaultGenerateModelId) => setConfig((p) => ({ ...p, defaultGenerateProfileId, defaultGenerateModelId }))
+          /* @__PURE__ */ jsxs5(
+            "button",
+            {
+              type: "button",
+              onClick: () => setPresetPickerOpen((v) => !v),
+              className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+              children: [
+                /* @__PURE__ */ jsx5(PlusIcon, { size: 13 }),
+                presetPickerOpen ? t("closePicker") : t("addProvider")
+              ]
+            }
           )
-        },
-        {
-          title: "\u9ED8\u8BA4\u5C40\u90E8\u6807\u6CE8\u6539\u56FE\u6A21\u578B",
-          desc: "\u4EC5\u7B5B\u9009\u652F\u6301\u6307\u4EE4\u6539\u56FE\u6216\u8499\u7248\u91CD\u7ED8\uFF08Inpaint\uFF09\u7684\u6A21\u578B",
-          control: renderModelSelect(
-            makeModelValue(config.defaultEditProfileId, config.defaultEditModelId),
-            modelRouteGroups.edit,
-            "\u6682\u65E0\u652F\u6301\u6539\u56FE/\u91CD\u7ED8\u7684\u6A21\u578B",
-            (defaultEditProfileId, defaultEditModelId) => setConfig((p) => ({ ...p, defaultEditProfileId, defaultEditModelId }))
-          )
-        },
-        {
-          title: "\u9ED8\u8BA4 4K \u653E\u5927\u6A21\u578B",
-          desc: "\u753B\u5E03\u4E00\u952E 4K \u653E\u5927\u4E0E\u9AD8\u6E05\u91CD\u7ED8\u9ED8\u8BA4\u4F7F\u7528",
-          control: renderModelSelect(
-            makeModelValue(config.defaultUpscaleProfileId, config.defaultUpscaleModelId),
-            modelRouteGroups.upscale,
-            "\u6682\u65E0\u652F\u6301 4K/\u653E\u5927\u7684\u6A21\u578B",
-            (defaultUpscaleProfileId, defaultUpscaleModelId) => setConfig((p) => ({ ...p, defaultUpscaleProfileId, defaultUpscaleModelId }))
-          )
-        },
-        {
-          title: "\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570",
-          desc: "\u6279\u91CF\u751F\u56FE\u4E0E\u6539\u56FE\u961F\u5217\u7684\u5E76\u53D1\u4E0A\u9650\uFF081\u20138\uFF09",
-          control: /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "8px" }, children: [
-            /* @__PURE__ */ jsx3("input", { type: "range", min: 1, max: 8, value: config.maxConcurrency, onChange: (e) => setConfig((p) => ({ ...p, maxConcurrency: Number(e.target.value) })), "aria-label": "\u5168\u5C40\u6700\u5927\u5E76\u53D1\u6570" }),
-            /* @__PURE__ */ jsx3("span", { style: { width: "24px", textAlign: "right", fontSize: "12px", fontWeight: 600, fontVariantNumeric: "tabular-nums" }, children: config.maxConcurrency })
-          ] })
-        },
-        {
-          title: "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\uFF08\u79D2\uFF09",
-          desc: "\u5F02\u6B65\u961F\u5217\u8F6E\u8BE2\u4E0E 4K \u5927\u56FE\u4E0B\u8F7D\u8D85\u65F6\u9608\u503C\uFF0815\u2013600\uFF09",
-          control: /* @__PURE__ */ jsx3("input", { type: "number", min: 15, max: 600, value: config.requestTimeoutSec, onChange: (e) => setConfig((p) => ({ ...p, requestTimeoutSec: Number(e.target.value) })), style: { ...S.input, width: "108px", fontVariantNumeric: "tabular-nums" } })
-        },
-        {
-          title: "\u9ED8\u8BA4\u5DE5\u4F5C\u533A\u5BFC\u51FA\u76EE\u5F55",
-          desc: "\u4EA7\u7269\u4E00\u952E\u5BFC\u51FA\u81F3\u5F53\u524D\u9879\u76EE\u65F6\u7684\u76F8\u5BF9\u76EE\u5F55",
-          control: /* @__PURE__ */ jsx3("input", { type: "text", value: config.defaultExportDir, onChange: (e) => setConfig((p) => ({ ...p, defaultExportDir: e.target.value })), placeholder: "assets/images", style: { ...S.input, ...S.mono, width: "220px" } })
-        }
-      ].map((row, idx) => /* @__PURE__ */ jsxs3("div", { style: { padding: "12px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", borderTop: idx > 0 ? "1px solid var(--draw-border-subtle, rgba(128,128,128,0.12))" : "none" }, children: [
-        /* @__PURE__ */ jsxs3("div", { children: [
-          /* @__PURE__ */ jsx3("div", { style: { fontSize: "13px", fontWeight: 500 }, children: row.title }),
-          /* @__PURE__ */ jsx3("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: row.desc })
         ] }),
-        row.control
-      ] }, row.title)) })
-    ] }),
-    /* @__PURE__ */ jsxs3("section", { style: { display: "flex", flexDirection: "column", gap: "10px" }, children: [
-      /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }, children: [
-        /* @__PURE__ */ jsxs3("div", { style: { fontSize: "13px", fontWeight: 600 }, children: [
-          "\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\uFF08Providers\uFF09",
-          /* @__PURE__ */ jsxs3("span", { style: { marginLeft: "8px", fontSize: "11px", fontWeight: 400, fontVariantNumeric: "tabular-nums", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
-            "\u5DF2\u914D\u7F6E ",
-            config.providerProfiles.length,
-            " \u4E2A \xB7 \u9884\u8BBE\u5E93 ",
-            PROVIDER_PRESETS.length,
-            " \u79CD"
-          ] })
-        ] }),
-        /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => setPresetPickerOpen((v) => !v), style: S.btnPrimary, children: presetPickerOpen ? "\u6536\u8D77\u9884\u8BBE\u5E93" : "+ \u6DFB\u52A0\u670D\u52A1\u5546" })
-      ] }),
-      presetPickerOpen ? /* @__PURE__ */ jsxs3("div", { style: { padding: "14px", borderRadius: "12px", border: "1px solid var(--draw-border-strong, var(--border))", background: "var(--draw-surface-card, var(--card))", display: "flex", flexDirection: "column", gap: "10px" }, children: [
-        /* @__PURE__ */ jsxs3("div", { style: { fontSize: "12px", fontWeight: 600 }, children: [
-          "\u9009\u62E9\u751F\u56FE\u534F\u8BAE\u9884\u8BBE\uFF08\u5168\u90E8 ",
-          PROVIDER_PRESETS.length,
-          " \u79CD\u4E3B\u6D41\u4E91\u7AEF\u4E0E\u672C\u5730\u5F15\u64CE\uFF09"
-        ] }),
-        /* @__PURE__ */ jsx3("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }, children: PROVIDER_PRESETS.map((preset) => /* @__PURE__ */ jsxs3(
+        presetPickerOpen ? /* @__PURE__ */ jsx5("div", { className: "settings-card dimo-draw-settings-card dimo-draw-preset-panel", children: /* @__PURE__ */ jsx5("div", { className: "dimo-draw-preset-grid", children: PROVIDER_PRESETS.map((preset) => /* @__PURE__ */ jsxs5(
           "button",
           {
             type: "button",
             onClick: () => handleAddPreset(preset.protocol),
-            style: { textAlign: "left", padding: "10px 11px", borderRadius: "10px", border: "1px solid var(--draw-border-subtle, var(--border))", background: "var(--draw-surface-raised, var(--card))", color: "var(--draw-text-strong, var(--foreground))", cursor: "pointer", display: "flex", flexDirection: "column", gap: "4px" },
+            className: "dimo-draw-preset-tile",
             children: [
-              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }, children: [
-                /* @__PURE__ */ jsx3("span", { style: { fontSize: "12px", fontWeight: 600 }, children: preset.name }),
-                /* @__PURE__ */ jsx3("span", { style: { ...S.pill, borderRadius: "9999px", fontSize: "9px" }, children: preset.isLocal ? "\u672C\u5730" : `${preset.models.length} \u6A21\u578B` })
+              /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-preset-tile-head", children: [
+                /* @__PURE__ */ jsx5("span", { className: "dimo-draw-preset-tile-name", children: preset.name }),
+                /* @__PURE__ */ jsx5("span", { className: "dimo-draw-badge dimo-draw-mono", children: preset.protocol })
               ] }),
-              /* @__PURE__ */ jsx3("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.4 }, children: preset.description })
+              /* @__PURE__ */ jsx5("span", { className: "dimo-draw-preset-tile-desc", children: preset.description })
             ]
           },
           preset.protocol
-        )) })
-      ] }) : null,
-      /* @__PURE__ */ jsx3("div", { className: "dimo-draw-inset-group", style: S.group, children: config.providerProfiles.length === 0 ? /* @__PURE__ */ jsx3("div", { style: { padding: "28px 16px", textAlign: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u5C1A\u672A\u914D\u7F6E\u4EFB\u4F55\u751F\u56FE\u670D\u52A1\u5546\u3002\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C+ \u6DFB\u52A0\u670D\u52A1\u5546\u300D\u4ECE 15 \u79CD\u4E3B\u6D41\u9884\u8BBE\u5FEB\u901F\u521B\u5EFA\u3002" }) : config.providerProfiles.map((profile, idx) => {
-        const isLocal = isLocalProtocol(profile.protocol);
-        const statusInfo = secretStatus[profile.id] ?? (profile.secretRef ? secretStatus[profile.secretRef] : void 0);
-        const hasKey = Boolean(statusInfo?.configured);
-        const keyText = isLocal ? "\u672C\u5730\u514D\u5BC6\u94A5" : statusInfo?.source === "env" ? "\u73AF\u5883\u53D8\u91CF\u5BC6\u94A5" : hasKey ? "\u5DF2\u914D\u7F6E\u5BC6\u94A5" : "\u672A\u914D\u7F6E";
-        const enabledCount = (profile.models ?? []).filter((m) => m.enabled !== false).length;
-        const conn = connectivity[profile.id];
-        const isEditing = editingProfileId === profile.id && draftProfile?.id === profile.id;
-        return /* @__PURE__ */ jsxs3("div", { style: { borderTop: idx > 0 ? "1px solid var(--draw-border-subtle, rgba(128,128,128,0.12))" : "none" }, children: [
-          /* @__PURE__ */ jsxs3("div", { style: { padding: "13px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }, children: [
-            /* @__PURE__ */ jsxs3("div", { style: { minWidth: 0, flex: 1 }, children: [
-              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }, children: [
-                /* @__PURE__ */ jsx3("span", { style: { fontSize: "13px", fontWeight: 600 }, children: profile.name }),
-                /* @__PURE__ */ jsx3("span", { style: { ...S.pill, ...S.mono }, children: profile.protocol }),
-                /* @__PURE__ */ jsx3(
-                  "span",
-                  {
-                    style: {
-                      ...S.pill,
-                      borderRadius: "9999px",
-                      fontWeight: 500,
-                      background: isLocal ? "var(--draw-status-info-bg, rgba(59,130,246,0.12))" : hasKey ? "var(--draw-status-success-bg, rgba(134,179,0,0.13))" : "rgba(242,174,73,0.16)",
-                      color: isLocal ? "var(--draw-status-info-text, #2563eb)" : hasKey ? "var(--draw-status-success-text, #445c00)" : "#b45309"
-                    },
-                    children: keyText
-                  }
-                ),
-                /* @__PURE__ */ jsxs3("span", { style: { fontSize: "11px", color: "var(--draw-text-subtle, var(--muted-foreground))", fontVariantNumeric: "tabular-nums" }, children: [
-                  enabledCount,
-                  " \u4E2A\u542F\u7528\u6A21\u578B"
-                ] })
-              ] }),
-              /* @__PURE__ */ jsx3("div", { style: { ...S.mono, marginTop: "3px", fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: profile.baseUrl }),
-              conn && conn.status !== "idle" ? /* @__PURE__ */ jsx3("div", { style: { marginTop: "5px", fontSize: "11px", fontVariantNumeric: "tabular-nums", color: conn.status === "ok" ? "var(--draw-status-success-text, #445c00)" : conn.status === "error" ? "var(--draw-status-danger, #dc2626)" : "var(--draw-text-muted, var(--muted-foreground))" }, children: conn.status === "testing" ? "\u6B63\u5728\u6D4B\u8BD5\u8FDE\u901A\u6027\u2026" : `${conn.status === "ok" ? "\u2713" : "\u2715"} ${conn.message || ""}${conn.latencyMs !== void 0 ? ` \xB7 ${conn.latencyMs} ms` : ""}` }) : null
+        )) }) }) : null,
+        /* @__PURE__ */ jsx5("div", { className: "settings-card dimo-draw-settings-card", children: config.providerProfiles.length === 0 ? /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-empty", children: t("emptyProviders") }) : config.providerProfiles.map((profile) => {
+          const sec = secretStatus[profile.id];
+          const local = isLocalProtocol(profile.protocol);
+          const conn = connectivity[profile.id];
+          const isEditing = editingProfileId === profile.id && draftProfile?.id === profile.id;
+          const isDefault = profile.id === defaultProviderId;
+          const isDragging = draggingProfileId === profile.id;
+          const isDragOver = dragOverProfileId === profile.id && draggingProfileId !== profile.id;
+          const enabledModelCount = (profile.models ?? []).filter((m) => m.enabled !== false).length;
+          const keyBadgeText = local ? t("secretLocal") : sec?.source === "secret" ? t("secretConfigured") : sec?.source === "env" ? t("secretEnv") : t("secretMissing");
+          const keyBadgeClass = local || sec?.configured ? "dimo-draw-badge dimo-draw-badge-ok" : "dimo-draw-badge dimo-draw-badge-warn";
+          return /* @__PURE__ */ jsxs5(
+            "div",
+            {
+              draggable: !isEditing,
+              onDragStart: (e) => {
+                if (isEditing) return;
+                setDraggingProfileId(profile.id);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", profile.id);
+              },
+              onDragOver: (e) => {
+                if (!draggingProfileId || draggingProfileId === profile.id) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (dragOverProfileId !== profile.id) setDragOverProfileId(profile.id);
+              },
+              onDragLeave: () => {
+                if (dragOverProfileId === profile.id) setDragOverProfileId(null);
+              },
+              onDrop: (e) => {
+                e.preventDefault();
+                const src = draggingProfileId || e.dataTransfer.getData("text/plain");
+                setDraggingProfileId(null);
+                setDragOverProfileId(null);
+                if (src && src !== profile.id) handleReorderProviders(src, profile.id);
+              },
+              onDragEnd: () => {
+                setDraggingProfileId(null);
+                setDragOverProfileId(null);
+              },
+              className: `settings-item dimo-draw-settings-item ${isDragging ? "is-dragging" : ""} ${isDragOver ? "is-drag-over" : ""}`,
+              children: [
+                /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-row", children: [
+                  /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-provider-lead", children: [
+                    /* @__PURE__ */ jsx5(
+                      "span",
+                      {
+                        className: "dimo-draw-drag-handle",
+                        title: t("dragToReorder"),
+                        "aria-hidden": "true",
+                        children: /* @__PURE__ */ jsx5(GripVerticalIcon, { size: 14 })
+                      }
+                    ),
+                    /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-copy", children: [
+                      /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-provider-title-row", children: [
+                        /* @__PURE__ */ jsx5("span", { className: "dimo-draw-settings-label", style: { fontWeight: 500 }, children: profile.name }),
+                        isDefault ? /* @__PURE__ */ jsx5("span", { className: "dimo-draw-badge dimo-draw-badge-default", children: t("defaultProviderBadge") }) : null,
+                        /* @__PURE__ */ jsx5("span", { className: "dimo-draw-badge dimo-draw-mono", children: profile.protocol }),
+                        /* @__PURE__ */ jsx5("span", { className: keyBadgeClass, children: keyBadgeText }),
+                        enabledModelCount === 0 ? /* @__PURE__ */ jsx5("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: t("noModelEnabledWarn") }) : null,
+                        conn && conn.status !== "idle" ? /* @__PURE__ */ jsx5(
+                          "span",
+                          {
+                            className: `dimo-draw-badge dimo-draw-tnum ${conn.status === "ok" ? "dimo-draw-badge-ok" : conn.status === "error" ? "dimo-draw-badge-danger" : ""}`,
+                            title: conn.message,
+                            children: conn.status === "testing" ? t("testing") : conn.status === "ok" ? `${conn.latencyMs ?? 0}ms` : conn.message?.slice(0, 26) || "Failed"
+                          }
+                        ) : null
+                      ] }),
+                      /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-desc dimo-draw-tnum", children: [
+                        t("modelsEnabled", {
+                          enabled: enabledModelCount,
+                          total: (profile.models ?? []).length
+                        }),
+                        " \xB7 ",
+                        /* @__PURE__ */ jsx5("span", { className: "dimo-draw-mono", children: profile.baseUrl })
+                      ] })
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-provider-actions", children: [
+                    /* @__PURE__ */ jsx5(
+                      "button",
+                      {
+                        type: "button",
+                        role: "switch",
+                        "aria-checked": profile.enabled !== false,
+                        "aria-label": profile.name,
+                        className: `dimo-draw-switch ${profile.enabled !== false ? "on" : ""}`,
+                        onClick: () => {
+                          const nextConfig = {
+                            ...config,
+                            providerProfiles: config.providerProfiles.map(
+                              (p) => p.id === profile.id ? { ...p, enabled: p.enabled === false } : p
+                            )
+                          };
+                          setConfig(nextConfig);
+                          void persistConfig(nextConfig);
+                        }
+                      }
+                    ),
+                    /* @__PURE__ */ jsx5(
+                      "button",
+                      {
+                        type: "button",
+                        disabled: conn?.status === "testing",
+                        className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                        onClick: () => void handleTestConnectivity(
+                          isEditing && draftProfile ? draftProfile : profile,
+                          isEditing ? draftApiKey : void 0
+                        ),
+                        children: conn?.status === "testing" ? t("testing") : t("testConnection")
+                      }
+                    ),
+                    /* @__PURE__ */ jsx5(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                        onClick: () => isEditing ? (setEditingProfileId(null), setDraftProfile(null)) : openEditor(profile),
+                        children: isEditing ? t("collapse") : t("edit")
+                      }
+                    ),
+                    confirmDeleteId === profile.id ? /* @__PURE__ */ jsxs5(Fragment3, { children: [
+                      /* @__PURE__ */ jsx5(
+                        "button",
+                        {
+                          type: "button",
+                          className: "dimo-draw-btn dimo-draw-btn-danger dimo-draw-btn-sm",
+                          onClick: () => void handleDeleteProfile(profile),
+                          children: t("confirmDelete")
+                        }
+                      ),
+                      /* @__PURE__ */ jsx5(
+                        "button",
+                        {
+                          type: "button",
+                          className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                          onClick: () => setConfirmDeleteId(null),
+                          children: t("cancel")
+                        }
+                      )
+                    ] }) : /* @__PURE__ */ jsx5(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                        "aria-label": t("delete"),
+                        onClick: () => setConfirmDeleteId(profile.id),
+                        children: /* @__PURE__ */ jsx5(TrashIcon, { size: 13 })
+                      }
+                    )
+                  ] })
+                ] }),
+                isEditing && draftProfile ? /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-nested", children: [
+                  /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-form-grid-2", children: [
+                    /* @__PURE__ */ jsxs5("label", { className: "dimo-draw-form-field", children: [
+                      /* @__PURE__ */ jsx5("span", { children: t("profileName") }),
+                      /* @__PURE__ */ jsx5(
+                        "input",
+                        {
+                          type: "text",
+                          className: "dimo-draw-settings-input",
+                          value: draftProfile.name,
+                          onChange: (e) => setDraftProfile({ ...draftProfile, name: e.target.value })
+                        }
+                      )
+                    ] }),
+                    /* @__PURE__ */ jsxs5("label", { className: "dimo-draw-form-field", children: [
+                      /* @__PURE__ */ jsx5("span", { children: t("baseUrl") }),
+                      /* @__PURE__ */ jsx5(
+                        "input",
+                        {
+                          type: "text",
+                          className: "dimo-draw-settings-input dimo-draw-mono",
+                          value: draftProfile.baseUrl,
+                          onChange: (e) => setDraftProfile({ ...draftProfile, baseUrl: e.target.value })
+                        }
+                      )
+                    ] })
+                  ] }),
+                  !local ? /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-form-field", children: [
+                    /* @__PURE__ */ jsx5("span", { children: t("apiKey") }),
+                    /* @__PURE__ */ jsxs5("div", { style: { display: "flex", gap: 8 }, children: [
+                      /* @__PURE__ */ jsx5(
+                        "input",
+                        {
+                          type: "password",
+                          autoComplete: "new-password",
+                          className: "dimo-draw-settings-input dimo-draw-mono",
+                          style: { flex: 1 },
+                          value: draftApiKey,
+                          placeholder: sec?.configured ? t("apiKeyPlaceholderSet") : t("apiKeyPlaceholderEmpty"),
+                          onChange: (e) => setDraftApiKey(e.target.value)
+                        }
+                      ),
+                      sec?.source === "secret" ? /* @__PURE__ */ jsx5(
+                        "button",
+                        {
+                          type: "button",
+                          className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                          onClick: () => void handleClearSecret(draftProfile),
+                          children: t("clearKey")
+                        }
+                      ) : null
+                    ] })
+                  ] }) : /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-desc", children: t("localNoKeyHint") }),
+                  /* @__PURE__ */ jsxs5("label", { className: "dimo-draw-form-field", children: [
+                    /* @__PURE__ */ jsx5("span", { children: t("extraHeaders") }),
+                    /* @__PURE__ */ jsx5(
+                      "textarea",
+                      {
+                        rows: 2,
+                        className: "dimo-draw-settings-textarea dimo-draw-mono",
+                        value: draftHeadersText,
+                        placeholder: '{"X-Custom-Header": "value"}',
+                        onChange: (e) => setDraftHeadersText(e.target.value)
+                      }
+                    )
+                  ] }),
+                  draftProfile.protocol === "comfyui-local" ? /* @__PURE__ */ jsxs5("label", { className: "dimo-draw-form-field", children: [
+                    /* @__PURE__ */ jsx5("span", { children: t("comfyTemplate") }),
+                    /* @__PURE__ */ jsx5(
+                      "textarea",
+                      {
+                        rows: 3,
+                        className: "dimo-draw-settings-textarea dimo-draw-mono",
+                        value: draftComfyText,
+                        placeholder: '{"3":{"class_type":"KSampler","inputs":{"seed":"{{seed}}"}}}',
+                        onChange: (e) => setDraftComfyText(e.target.value)
+                      }
+                    )
+                  ] }) : null,
+                  /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-form-field", children: [
+                    /* @__PURE__ */ jsx5("span", { children: t("modelList") }),
+                    /* @__PURE__ */ jsx5("div", { className: "dimo-draw-model-list", children: draftProfile.models.map((m) => /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-model-row", children: [
+                      /* @__PURE__ */ jsxs5("div", { style: { minWidth: 0 }, children: [
+                        /* @__PURE__ */ jsx5("div", { style: { fontSize: 12, fontWeight: 500 }, children: m.label }),
+                        /* @__PURE__ */ jsx5("div", { className: "dimo-draw-mono", style: { fontSize: 10, opacity: 0.72 }, children: m.id })
+                      ] }),
+                      /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-model-caps", children: [
+                        CAP_LABELS.filter(([k]) => Boolean(m.capabilities?.[k])).map(([k, zh, en]) => /* @__PURE__ */ jsx5("span", { className: "dimo-draw-badge", children: locale === "en" ? en : zh }, k)),
+                        /* @__PURE__ */ jsx5(
+                          "button",
+                          {
+                            type: "button",
+                            role: "switch",
+                            "aria-checked": m.enabled !== false,
+                            className: `dimo-draw-switch ${m.enabled !== false ? "on" : ""}`,
+                            onClick: () => setDraftProfile({
+                              ...draftProfile,
+                              models: draftProfile.models.map(
+                                (x) => x.id === m.id ? { ...x, enabled: x.enabled === false } : x
+                              )
+                            })
+                          }
+                        )
+                      ] })
+                    ] }, m.id)) })
+                  ] }),
+                  /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-custom-model-box", children: [
+                    /* @__PURE__ */ jsx5("div", { style: { fontSize: 11, fontWeight: 600 }, children: t("addCustomModel") }),
+                    /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-form-grid-2", children: [
+                      /* @__PURE__ */ jsx5(
+                        "input",
+                        {
+                          type: "text",
+                          className: "dimo-draw-settings-input dimo-draw-mono",
+                          placeholder: t("customModelId"),
+                          value: customModel.id,
+                          onChange: (e) => setCustomModel({ ...customModel, id: e.target.value })
+                        }
+                      ),
+                      /* @__PURE__ */ jsx5(
+                        "input",
+                        {
+                          type: "text",
+                          className: "dimo-draw-settings-input",
+                          placeholder: t("customModelLabel"),
+                          value: customModel.label,
+                          onChange: (e) => setCustomModel({ ...customModel, label: e.target.value })
+                        }
+                      )
+                    ] }),
+                    /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-cap-checks", children: [
+                      CAP_LABELS.map(([key, zh, en]) => /* @__PURE__ */ jsx5(
+                        TahoeCheckbox,
+                        {
+                          checked: customModel[key],
+                          label: locale === "en" ? en : zh,
+                          onChange: (checked) => setCustomModel({ ...customModel, [key]: checked })
+                        },
+                        key
+                      )),
+                      /* @__PURE__ */ jsxs5(
+                        "button",
+                        {
+                          type: "button",
+                          className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                          style: { marginLeft: "auto" },
+                          onClick: handleAddCustomModel,
+                          children: [
+                            /* @__PURE__ */ jsx5(PlusIcon, { size: 12 }),
+                            t("addModelBtn")
+                          ]
+                        }
+                      )
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ jsxs5("div", { style: { display: "flex", justifyContent: "flex-end", gap: 8 }, children: [
+                    /* @__PURE__ */ jsx5(
+                      "button",
+                      {
+                        type: "button",
+                        className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                        onClick: () => {
+                          setEditingProfileId(null);
+                          setDraftProfile(null);
+                          setDraftJsonIssues([]);
+                        },
+                        children: t("cancel")
+                      }
+                    ),
+                    /* @__PURE__ */ jsx5(
+                      "button",
+                      {
+                        type: "button",
+                        disabled: saving,
+                        className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                        onClick: () => void handleApplyProfileEditor(),
+                        children: saving ? t("saving") : t("saveAll")
+                      }
+                    )
+                  ] })
+                ] }) : null
+              ]
+            },
+            profile.id
+          );
+        }) })
+      ] }),
+      /* @__PURE__ */ jsxs5("section", { className: "settings-section", children: [
+        /* @__PURE__ */ jsx5("div", { className: "dimo-draw-section-head", children: /* @__PURE__ */ jsxs5("div", { children: [
+          /* @__PURE__ */ jsxs5("h3", { children: [
+            /* @__PURE__ */ jsx5(SettingsIcon, { size: 15 }),
+            /* @__PURE__ */ jsx5("span", { children: t("runtimeSection") })
+          ] }),
+          /* @__PURE__ */ jsx5("p", { children: t("runtimeSectionDesc") })
+        ] }) }),
+        /* @__PURE__ */ jsxs5("div", { className: "settings-card dimo-draw-settings-card", children: [
+          /* @__PURE__ */ jsx5("div", { className: "settings-item dimo-draw-settings-item", children: /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-row", children: [
+            /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-copy", children: [
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-label", children: t("maxConcurrency") }),
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-desc", children: t("maxConcurrencyDesc") })
             ] }),
-            /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }, children: [
-              /* @__PURE__ */ jsxs3("label", { style: { display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", cursor: "pointer", marginRight: "4px" }, children: [
-                /* @__PURE__ */ jsx3(
-                  "input",
-                  {
-                    type: "checkbox",
-                    checked: profile.enabled !== false,
-                    onChange: () => {
-                      const nextCfg = { ...config, providerProfiles: config.providerProfiles.map((p) => p.id === profile.id ? { ...p, enabled: !p.enabled } : p) };
-                      setConfig(nextCfg);
-                      void persistConfig(nextCfg);
-                    }
-                  }
-                ),
-                "\u542F\u7528"
-              ] }),
-              /* @__PURE__ */ jsx3("button", { type: "button", disabled: conn?.status === "testing", onClick: () => void handleTestConnectivity(profile.id), style: S.btnSecondary, children: conn?.status === "testing" ? "\u6D4B\u8BD5\u4E2D\u2026" : "\u6D4B\u8BD5\u8FDE\u901A\u6027" }),
-              /* @__PURE__ */ jsx3(
-                "button",
+            /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-range-control", children: [
+              /* @__PURE__ */ jsx5(
+                TahoeSlider,
                 {
-                  type: "button",
-                  onClick: () => isEditing ? (setEditingProfileId(null), setDraftProfile(null)) : openEditor(profile),
-                  style: isEditing ? { ...S.btnPrimary, height: "28px", padding: "0 10px", fontSize: "11px" } : S.btnSecondary,
-                  children: isEditing ? "\u6536\u8D77" : "\u7F16\u8F91"
+                  min: 1,
+                  max: 8,
+                  step: 1,
+                  ariaLabel: t("maxConcurrency"),
+                  value: config.maxConcurrency,
+                  onChange: (val) => setConfig((c) => ({ ...c, maxConcurrency: val }))
                 }
               ),
-              confirmDeleteId === profile.id ? /* @__PURE__ */ jsxs3(Fragment3, { children: [
-                /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => void handleDeleteProfile(profile.id), style: { ...S.btnGhost, background: "rgba(245,24,24,0.14)", color: "var(--draw-status-danger, #dc2626)", fontWeight: 500 }, children: "\u786E\u8BA4\u5220\u9664" }),
-                /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: S.btnGhost, children: "\u53D6\u6D88" })
-              ] }) : /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => setConfirmDeleteId(profile.id), style: S.btnGhost, children: "\u5220\u9664" })
+              /* @__PURE__ */ jsx5("span", { className: "dimo-draw-tnum dimo-draw-range-val", children: config.maxConcurrency })
             ] })
-          ] }),
-          isEditing && draftProfile ? /* @__PURE__ */ jsxs3("div", { style: { padding: "14px 16px 16px", background: "var(--draw-surface-frame, var(--muted))", display: "flex", flexDirection: "column", gap: "12px" }, children: [
-            /* @__PURE__ */ jsxs3("div", { style: { display: "grid", gridTemplateColumns: "1fr 1.6fr", gap: "10px" }, children: [
-              /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
-                "\u670D\u52A1\u5546\u540D\u79F0",
-                /* @__PURE__ */ jsx3("input", { type: "text", value: draftProfile.name, onChange: (e) => setDraftProfile({ ...draftProfile, name: e.target.value }), style: S.input })
-              ] }),
-              /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
-                "Base URL\uFF08\u652F\u6301\u4E2D\u8F6C\u7F51\u5173\u6216\u672C\u673A\u5730\u5740\uFF09",
-                /* @__PURE__ */ jsx3("input", { type: "url", value: draftProfile.baseUrl, onChange: (e) => setDraftProfile({ ...draftProfile, baseUrl: e.target.value }), style: { ...S.input, ...S.mono } })
+          ] }) }),
+          /* @__PURE__ */ jsx5("div", { className: "settings-item dimo-draw-settings-item", children: /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-row", children: [
+            /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-copy", children: [
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-label", children: t("requestTimeout") }),
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-desc", children: t("requestTimeoutDesc") })
+            ] }),
+            /* @__PURE__ */ jsx5(
+              "input",
+              {
+                type: "number",
+                min: 15,
+                max: 600,
+                "aria-label": t("requestTimeout"),
+                className: "dimo-draw-settings-input dimo-draw-tnum",
+                style: { width: 120 },
+                value: config.requestTimeoutSec,
+                onChange: (e) => setConfig((c) => ({ ...c, requestTimeoutSec: Number(e.target.value) || 120 }))
+              }
+            )
+          ] }) }),
+          /* @__PURE__ */ jsx5("div", { className: "settings-item dimo-draw-settings-item", children: /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-row", children: [
+            /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-copy", children: [
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-label", children: t("exportDir") }),
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-desc", children: t("exportDirDesc") })
+            ] }),
+            /* @__PURE__ */ jsx5(
+              "input",
+              {
+                type: "text",
+                "aria-label": t("exportDir"),
+                className: "dimo-draw-settings-input dimo-draw-mono",
+                style: { width: 220 },
+                value: config.defaultExportDir,
+                onChange: (e) => setConfig((c) => ({ ...c, defaultExportDir: e.target.value }))
+              }
+            )
+          ] }) }),
+          storageStat ? /* @__PURE__ */ jsx5("div", { className: "settings-item dimo-draw-settings-item", children: /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-row", children: [
+            /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-copy", children: [
+              /* @__PURE__ */ jsx5("div", { className: "dimo-draw-settings-label", children: t("storageUsage") }),
+              /* @__PURE__ */ jsxs5("div", { className: "dimo-draw-settings-desc dimo-draw-tnum", children: [
+                storageStat.blobCount,
+                " files \xB7 ",
+                formatBytes(storageStat.totalBytes),
+                " \xB7 ~/.dimo/plugin-data/dimo.draw/"
               ] })
             ] }),
-            !isLocal ? /* @__PURE__ */ jsxs3("div", { style: S.label, children: [
-              /* @__PURE__ */ jsx3("span", { children: "API Key\uFF08\u901A\u8FC7 Worker \u52A0\u5BC6\u4FDD\u5B58\uFF0C\u4FDD\u5B58\u540E\u4E0D\u518D\u56DE\u663E\u660E\u6587\uFF09" }),
-              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", gap: "8px" }, children: [
-                /* @__PURE__ */ jsx3(
-                  "input",
-                  {
-                    type: "password",
-                    autoComplete: "new-password",
-                    value: draftApiKey,
-                    onChange: (e) => setDraftApiKey(e.target.value),
-                    placeholder: hasKey ? "\u5DF2\u52A0\u5BC6\u4FDD\u5B58\u4E8E\u5BC6\u94A5\u5E93\uFF08\u7559\u7A7A\u5219\u4FDD\u6301\u4E0D\u53D8\uFF09" : "\u8F93\u5165\u65B0\u7684 API Key / Bearer Token\u2026",
-                    style: { ...S.input, ...S.mono, flex: 1 }
-                  }
-                ),
-                hasKey ? /* @__PURE__ */ jsx3(
-                  "button",
-                  {
-                    type: "button",
-                    onClick: () => void persistConfig(config, void 0, draftProfile.secretRef ? [draftProfile.secretRef] : void 0),
-                    style: { ...S.btnSecondary, height: "32px", color: "var(--draw-status-danger, #dc2626)" },
-                    children: "\u6E05\u9664\u5BC6\u94A5"
-                  }
-                ) : null
-              ] })
-            ] }) : null,
-            /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
-              "\u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934 JSON\uFF08\u53EF\u9009\uFF09",
-              /* @__PURE__ */ jsx3("textarea", { rows: 2, value: draftHeadersText, onChange: (e) => setDraftHeadersText(e.target.value), placeholder: '{"HTTP-Referer": "https://dimo.ai"}', style: { ...S.input, ...S.mono, height: "auto", padding: "7px 10px", fontSize: "11px" } })
-            ] }),
-            draftProfile.protocol === "comfyui-local" ? /* @__PURE__ */ jsxs3("label", { style: S.label, children: [
-              "ComfyUI Workflow API \u6A21\u677F JSON\uFF08\u53EF\u9009\uFF0C\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u7CBE\u7B80\u5DE5\u4F5C\u6D41\uFF09",
-              /* @__PURE__ */ jsx3("textarea", { rows: 4, value: draftComfyText, onChange: (e) => setDraftComfyText(e.target.value), placeholder: '{"3":{"class_type":"KSampler","inputs":{...}}}', style: { ...S.input, ...S.mono, height: "auto", padding: "7px 10px", fontSize: "11px" } })
-            ] }) : null,
-            /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: "6px" }, children: [
-              /* @__PURE__ */ jsxs3("div", { style: { fontSize: "11px", fontWeight: 600, color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
-                "\u6A21\u578B\u5217\u8868\u4E0E\u80FD\u529B\u77E9\u9635\uFF08",
-                draftProfile.models.length,
-                "\uFF09"
-              ] }),
-              /* @__PURE__ */ jsx3("div", { style: S.group, children: draftProfile.models.map((m, mIdx) => /* @__PURE__ */ jsxs3("div", { style: { padding: "8px 11px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", borderTop: mIdx > 0 ? "1px solid var(--draw-border-subtle, rgba(128,128,128,0.12))" : "none" }, children: [
-                /* @__PURE__ */ jsxs3("label", { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, cursor: "pointer" }, children: [
-                  /* @__PURE__ */ jsx3(
-                    "input",
-                    {
-                      type: "checkbox",
-                      checked: m.enabled !== false,
-                      onChange: () => setDraftProfile({
-                        ...draftProfile,
-                        models: draftProfile.models.map((item, i) => i === mIdx ? { ...item, enabled: item.enabled === false } : item)
-                      })
-                    }
-                  ),
-                  /* @__PURE__ */ jsx3("span", { style: { fontSize: "12px", fontWeight: 500 }, children: m.label }),
-                  /* @__PURE__ */ jsx3("code", { style: { fontSize: "10px", color: "var(--draw-text-subtle, var(--muted-foreground))" }, children: m.id })
-                ] }),
-                /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }, children: [
-                  CAP_LABELS.filter(([k]) => Boolean(m.capabilities?.[k])).map(([, tag]) => /* @__PURE__ */ jsx3("span", { style: S.pill, children: tag }, tag)),
-                  draftProfile.models.length > 1 ? /* @__PURE__ */ jsx3(
-                    "button",
-                    {
-                      type: "button",
-                      onClick: () => setDraftProfile({ ...draftProfile, models: draftProfile.models.filter((_, i) => i !== mIdx) }),
-                      title: "\u79FB\u9664\u6A21\u578B",
-                      style: { ...S.btnGhost, height: "20px", padding: "0 4px" },
-                      children: "\xD7"
-                    }
-                  ) : null
-                ] })
-              ] }, `${m.id}-${mIdx}`)) })
-            ] }),
-            /* @__PURE__ */ jsxs3("div", { style: { padding: "10px 12px", borderRadius: "10px", border: "1px dashed var(--draw-border-strong, var(--border))", display: "flex", flexDirection: "column", gap: "8px" }, children: [
-              /* @__PURE__ */ jsx3("div", { style: { fontSize: "11px", fontWeight: 600 }, children: "+ \u6DFB\u52A0\u81EA\u5B9A\u4E49\u6A21\u578B ID" }),
-              /* @__PURE__ */ jsxs3("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: "8px" }, children: [
-                /* @__PURE__ */ jsx3("input", { type: "text", value: customModel.id, onChange: (e) => setCustomModel((p) => ({ ...p, id: e.target.value })), placeholder: "\u4E0A\u6E38 Model ID\uFF08\u5982 flux-2-pro\uFF09", style: { ...S.input, ...S.mono, height: "30px" } }),
-                /* @__PURE__ */ jsx3("input", { type: "text", value: customModel.label, onChange: (e) => setCustomModel((p) => ({ ...p, label: e.target.value })), placeholder: "\u663E\u793A\u540D\u79F0\uFF08\u53EF\u9009\uFF09", style: { ...S.input, height: "30px" } }),
-                /* @__PURE__ */ jsx3("button", { type: "button", disabled: !customModel.id.trim(), onClick: handleAddCustomModel, style: { ...S.btnSecondary, height: "30px", opacity: customModel.id.trim() ? 1 : 0.5 }, children: "\u6DFB\u52A0\u6A21\u578B" })
-              ] }),
-              /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexWrap: "wrap", gap: "12px", fontSize: "11px" }, children: CAP_LABELS.map(([key, label]) => /* @__PURE__ */ jsxs3("label", { style: { display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
-                /* @__PURE__ */ jsx3("input", { type: "checkbox", checked: customModel[key], onChange: (e) => setCustomModel((p) => ({ ...p, [key]: e.target.checked })) }),
-                label
-              ] }, key)) })
-            ] }),
-            /* @__PURE__ */ jsxs3("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-              /* @__PURE__ */ jsx3("button", { type: "button", onClick: () => {
-                setEditingProfileId(null);
-                setDraftProfile(null);
-                setDraftJsonIssues([]);
-              }, style: S.btnSecondary, children: "\u53D6\u6D88" }),
-              /* @__PURE__ */ jsx3("button", { type: "button", disabled: saving, onClick: () => void handleApplyProfileEditor(), style: S.btnPrimary, children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6B64\u670D\u52A1\u5546" })
-            ] })
-          ] }) : null
-        ] }, profile.id);
-      }) })
+            /* @__PURE__ */ jsxs5(
+              "button",
+              {
+                type: "button",
+                className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                onClick: () => void handleClearThumbs(),
+                children: [
+                  /* @__PURE__ */ jsx5(RefreshIcon, { size: 12 }),
+                  t("clearThumbs")
+                ]
+              }
+            )
+          ] }) }) : null
+        ] })
+      ] })
     ] })
   ] }) });
 }
 
 // plugins/draw/src/components/SkillsView.tsx
-import { useMemo as useMemo4, useState as useState4 } from "react";
-import { Fragment as Fragment4, jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+import { useMemo as useMemo4, useState as useState6 } from "react";
+import { Fragment as Fragment4, jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
 var SKILL_CATEGORIES = [
   "\u6784\u56FE\u89C4\u5219",
   "\u8272\u8C03\u89C4\u8303",
@@ -3148,14 +3923,14 @@ function SkillsView({
   onDeleteSkill,
   onInsertSkillToSession
 }) {
-  const [categoryFilter, setCategoryFilter] = useState4("\u5168\u90E8");
-  const [editorMode, setEditorMode] = useState4("closed");
-  const [editingId, setEditingId] = useState4(void 0);
-  const [nameInput, setNameInput] = useState4("");
-  const [categoryInput, setCategoryInput] = useState4("\u6784\u56FE\u89C4\u5219");
-  const [ruleInput, setRuleInput] = useState4("");
-  const [saving, setSaving] = useState4(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState4(null);
+  const [categoryFilter, setCategoryFilter] = useState6("\u5168\u90E8");
+  const [editorMode, setEditorMode] = useState6("closed");
+  const [editingId, setEditingId] = useState6(void 0);
+  const [nameInput, setNameInput] = useState6("");
+  const [categoryInput, setCategoryInput] = useState6("\u6784\u56FE\u89C4\u5219");
+  const [ruleInput, setRuleInput] = useState6("");
+  const [saving, setSaving] = useState6(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState6(null);
   const visibleSkills = useMemo4(() => {
     if (categoryFilter === "\u5168\u90E8") return skills;
     return skills.filter(
@@ -3195,7 +3970,7 @@ function SkillsView({
       setSaving(false);
     }
   };
-  return /* @__PURE__ */ jsxs4(
+  return /* @__PURE__ */ jsxs6(
     "div",
     {
       className: "dimo-draw-page-scroll",
@@ -3207,7 +3982,7 @@ function SkillsView({
         color: "var(--text-strong, var(--foreground))"
       },
       children: [
-        /* @__PURE__ */ jsxs4(
+        /* @__PURE__ */ jsxs6(
           "div",
           {
             style: {
@@ -3219,9 +3994,9 @@ function SkillsView({
               marginBottom: "14px"
             },
             children: [
-              /* @__PURE__ */ jsxs4("div", { children: [
-                /* @__PURE__ */ jsx4("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u56FE\u6280\u80FD\u5E93" }),
-                /* @__PURE__ */ jsx4(
+              /* @__PURE__ */ jsxs6("div", { children: [
+                /* @__PURE__ */ jsx6("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u7ED8\u56FE\u6280\u80FD\u5E93" }),
+                /* @__PURE__ */ jsx6(
                   "div",
                   {
                     style: {
@@ -3233,7 +4008,7 @@ function SkillsView({
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsx4(
+              /* @__PURE__ */ jsx6(
                 "button",
                 {
                   type: "button",
@@ -3255,7 +4030,7 @@ function SkillsView({
             ]
           }
         ),
-        /* @__PURE__ */ jsxs4(
+        /* @__PURE__ */ jsxs6(
           "div",
           {
             style: {
@@ -3272,9 +4047,9 @@ function SkillsView({
               marginBottom: "14px"
             },
             children: [
-              /* @__PURE__ */ jsxs4("span", { children: [
+              /* @__PURE__ */ jsxs6("span", { children: [
                 "\u9694\u79BB\u4F5C\u7528\u57DF\uFF1A",
-                /* @__PURE__ */ jsx4(
+                /* @__PURE__ */ jsx6(
                   "code",
                   {
                     style: {
@@ -3286,9 +4061,9 @@ function SkillsView({
                     children: "plugin-private://dimo.draw/skills/"
                   }
                 ),
-                /* @__PURE__ */ jsx4("span", { style: { marginLeft: "6px" }, children: "\xB7 \u4EC5\u5BF9\u7ED8\u56FE\u63D2\u4EF6\u4F1A\u8BDD\u53EF\u89C1\uFF0C\u4E0D\u5199\u5165\u5168\u5C40 Skill \u76EE\u5F55" })
+                /* @__PURE__ */ jsx6("span", { style: { marginLeft: "6px" }, children: "\xB7 \u4EC5\u5BF9\u7ED8\u56FE\u63D2\u4EF6\u4F1A\u8BDD\u53EF\u89C1\uFF0C\u4E0D\u5199\u5165\u5168\u5C40 Skill \u76EE\u5F55" })
               ] }),
-              /* @__PURE__ */ jsx4(
+              /* @__PURE__ */ jsx6(
                 "span",
                 {
                   style: {
@@ -3308,9 +4083,9 @@ function SkillsView({
             ]
           }
         ),
-        /* @__PURE__ */ jsx4("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "14px" }, children: ["\u5168\u90E8", ...SKILL_CATEGORIES].map((cat) => {
+        /* @__PURE__ */ jsx6("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "14px" }, children: ["\u5168\u90E8", ...SKILL_CATEGORIES].map((cat) => {
           const active = categoryFilter === cat;
-          return /* @__PURE__ */ jsx4(
+          return /* @__PURE__ */ jsx6(
             "button",
             {
               type: "button",
@@ -3331,7 +4106,7 @@ function SkillsView({
             cat
           );
         }) }),
-        editorMode !== "closed" ? /* @__PURE__ */ jsxs4(
+        editorMode !== "closed" ? /* @__PURE__ */ jsxs6(
           "div",
           {
             style: {
@@ -3345,9 +4120,9 @@ function SkillsView({
               gap: "11px"
             },
             children: [
-              /* @__PURE__ */ jsxs4("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-                /* @__PURE__ */ jsx4("span", { style: { fontSize: "13px", fontWeight: 600 }, children: editorMode === "create" ? "\u65B0\u5EFA\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" : "\u7F16\u8F91\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" }),
-                nameInput.trim() ? /* @__PURE__ */ jsxs4(
+              /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+                /* @__PURE__ */ jsx6("span", { style: { fontSize: "13px", fontWeight: 600 }, children: editorMode === "create" ? "\u65B0\u5EFA\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" : "\u7F16\u8F91\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD" }),
+                nameInput.trim() ? /* @__PURE__ */ jsxs6(
                   "span",
                   {
                     style: {
@@ -3369,10 +4144,10 @@ function SkillsView({
                   }
                 ) : null
               ] }),
-              /* @__PURE__ */ jsxs4("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }, children: [
-                /* @__PURE__ */ jsxs4("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+              /* @__PURE__ */ jsxs6("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }, children: [
+                /* @__PURE__ */ jsxs6("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
                   "\u6280\u80FD\u540D\u79F0\uFF08\u7528\u4F5C $Token \u6807\u8BC6\uFF09",
-                  /* @__PURE__ */ jsx4(
+                  /* @__PURE__ */ jsx6(
                     "input",
                     {
                       type: "text",
@@ -3391,30 +4166,22 @@ function SkillsView({
                     }
                   )
                 ] }),
-                /* @__PURE__ */ jsxs4("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
-                  "\u89C4\u5219\u5206\u7C7B",
-                  /* @__PURE__ */ jsx4(
-                    "select",
+                /* @__PURE__ */ jsxs6("div", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+                  /* @__PURE__ */ jsx6("span", { children: "\u89C4\u5219\u5206\u7C7B" }),
+                  /* @__PURE__ */ jsx6(
+                    TahoeSelect,
                     {
                       value: categoryInput,
-                      onChange: (e) => setCategoryInput(e.target.value),
-                      style: {
-                        height: "32px",
-                        padding: "0 8px",
-                        borderRadius: "8px",
-                        border: "1px solid var(--border-subtle, var(--border))",
-                        background: "var(--surface-raised, var(--card))",
-                        color: "var(--text-strong, var(--foreground))",
-                        fontSize: "12px"
-                      },
-                      children: SKILL_CATEGORIES.map((cat) => /* @__PURE__ */ jsx4("option", { value: cat, children: cat }, cat))
+                      ariaLabel: "\u89C4\u5219\u5206\u7C7B",
+                      options: SKILL_CATEGORIES.map((cat) => ({ value: cat, label: cat })),
+                      onChange: setCategoryInput
                     }
                   )
                 ] })
               ] }),
-              /* @__PURE__ */ jsxs4("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
+              /* @__PURE__ */ jsxs6("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted, var(--muted-foreground))" }, children: [
                 "Markdown \u7ED8\u56FE\u89C4\u5219\u6B63\u6587\uFF08\u751F\u56FE\u65F6\u81EA\u52A8\u7F16\u8BD1\u6CE8\u5165\u63D0\u793A\u8BCD\uFF09",
-                /* @__PURE__ */ jsx4(
+                /* @__PURE__ */ jsx6(
                   "textarea",
                   {
                     value: ruleInput,
@@ -3435,8 +4202,8 @@ function SkillsView({
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsxs4("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-                /* @__PURE__ */ jsx4(
+              /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx6(
                   "button",
                   {
                     type: "button",
@@ -3454,7 +4221,7 @@ function SkillsView({
                     children: "\u53D6\u6D88"
                   }
                 ),
-                /* @__PURE__ */ jsx4(
+                /* @__PURE__ */ jsx6(
                   "button",
                   {
                     type: "button",
@@ -3479,7 +4246,7 @@ function SkillsView({
             ]
           }
         ) : null,
-        /* @__PURE__ */ jsx4(
+        /* @__PURE__ */ jsx6(
           "div",
           {
             className: "dimo-draw-inset-group",
@@ -3489,7 +4256,7 @@ function SkillsView({
               borderRadius: "12px",
               overflow: "hidden"
             },
-            children: visibleSkills.length === 0 ? /* @__PURE__ */ jsx4(
+            children: visibleSkills.length === 0 ? /* @__PURE__ */ jsx6(
               "div",
               {
                 style: {
@@ -3505,7 +4272,7 @@ function SkillsView({
               const ruleBody = getSkillRuleBody(sk);
               const isInDraft = activeDraftSkillIds.includes(sk.id);
               const isConfirmDelete = confirmDeleteId === sk.id;
-              return /* @__PURE__ */ jsxs4(
+              return /* @__PURE__ */ jsxs6(
                 "div",
                 {
                   className: "dimo-draw-inset-row",
@@ -3519,9 +4286,9 @@ function SkillsView({
                     borderTop: index > 0 ? "1px solid var(--border-subtle, rgba(128,128,128,0.12))" : "none"
                   },
                   children: [
-                    /* @__PURE__ */ jsxs4("div", { style: { flex: 1, minWidth: 0 }, children: [
-                      /* @__PURE__ */ jsxs4("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
-                        /* @__PURE__ */ jsxs4(
+                    /* @__PURE__ */ jsxs6("div", { style: { flex: 1, minWidth: 0 }, children: [
+                      /* @__PURE__ */ jsxs6("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
+                        /* @__PURE__ */ jsxs6(
                           "span",
                           {
                             style: {
@@ -3538,7 +4305,7 @@ function SkillsView({
                               fontWeight: 500
                             },
                             children: [
-                              /* @__PURE__ */ jsx4(
+                              /* @__PURE__ */ jsx6(
                                 "svg",
                                 {
                                   width: "11",
@@ -3549,7 +4316,7 @@ function SkillsView({
                                   strokeWidth: "2",
                                   strokeLinecap: "round",
                                   strokeLinejoin: "round",
-                                  children: /* @__PURE__ */ jsx4("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" })
+                                  children: /* @__PURE__ */ jsx6("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" })
                                 }
                               ),
                               "$",
@@ -3557,7 +4324,7 @@ function SkillsView({
                             ]
                           }
                         ),
-                        /* @__PURE__ */ jsx4(
+                        /* @__PURE__ */ jsx6(
                           "span",
                           {
                             style: {
@@ -3574,7 +4341,7 @@ function SkillsView({
                             children: sk.category
                           }
                         ),
-                        /* @__PURE__ */ jsx4(
+                        /* @__PURE__ */ jsx6(
                           "code",
                           {
                             style: {
@@ -3586,7 +4353,7 @@ function SkillsView({
                           }
                         )
                       ] }),
-                      /* @__PURE__ */ jsx4(
+                      /* @__PURE__ */ jsx6(
                         "div",
                         {
                           className: "dimo-draw-skill-rule-box",
@@ -3607,7 +4374,7 @@ function SkillsView({
                         }
                       )
                     ] }),
-                    /* @__PURE__ */ jsxs4(
+                    /* @__PURE__ */ jsxs6(
                       "div",
                       {
                         style: {
@@ -3617,7 +4384,7 @@ function SkillsView({
                           flexShrink: 0
                         },
                         children: [
-                          /* @__PURE__ */ jsx4(
+                          /* @__PURE__ */ jsx6(
                             "button",
                             {
                               type: "button",
@@ -3636,7 +4403,7 @@ function SkillsView({
                               children: isInDraft ? "\u2713 \u5DF2\u63D2\u5165\u4F1A\u8BDD" : "+ \u63D2\u5165\u5230\u5F53\u524D\u4F1A\u8BDD"
                             }
                           ),
-                          /* @__PURE__ */ jsx4(
+                          /* @__PURE__ */ jsx6(
                             "button",
                             {
                               type: "button",
@@ -3654,8 +4421,8 @@ function SkillsView({
                               children: "\u7F16\u8F91"
                             }
                           ),
-                          isConfirmDelete ? /* @__PURE__ */ jsxs4(Fragment4, { children: [
-                            /* @__PURE__ */ jsx4(
+                          isConfirmDelete ? /* @__PURE__ */ jsxs6(Fragment4, { children: [
+                            /* @__PURE__ */ jsx6(
                               "button",
                               {
                                 type: "button",
@@ -3677,7 +4444,7 @@ function SkillsView({
                                 children: "\u786E\u8BA4"
                               }
                             ),
-                            /* @__PURE__ */ jsx4(
+                            /* @__PURE__ */ jsx6(
                               "button",
                               {
                                 type: "button",
@@ -3695,7 +4462,7 @@ function SkillsView({
                                 children: "\u53D6\u6D88"
                               }
                             )
-                          ] }) : /* @__PURE__ */ jsx4(
+                          ] }) : /* @__PURE__ */ jsx6(
                             "button",
                             {
                               type: "button",
@@ -3729,160 +4496,11 @@ function SkillsView({
 }
 
 // plugins/draw/src/components/StudioView.tsx
-import React8, { useEffect as useEffect5, useMemo as useMemo7, useRef as useRef5, useState as useState8 } from "react";
+import React9, { useEffect as useEffect7, useMemo as useMemo7, useRef as useRef6, useState as useState10 } from "react";
 
 // plugins/draw/src/components/AnnotationOverlay.tsx
-import { useCallback as useCallback2, useEffect as useEffect2, useRef as useRef2, useState as useState5 } from "react";
-
-// plugins/draw/src/components/Icons.tsx
-import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
-function SvgIcon({
-  size = 14,
-  strokeWidth = 1.75,
-  className,
-  title,
-  children
-}) {
-  return /* @__PURE__ */ jsxs5(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 24 24",
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      className: className ? `dimo-draw-ic ${className}` : "dimo-draw-ic",
-      "aria-hidden": title ? void 0 : true,
-      children: [
-        title ? /* @__PURE__ */ jsx5("title", { children: title }) : null,
-        children
-      ]
-    }
-  );
-}
-function SparklesIcon(props) {
-  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5("path", { d: "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" }) });
-}
-function SlidersIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
-    /* @__PURE__ */ jsx5("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
-    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
-    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
-    /* @__PURE__ */ jsx5("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
-    /* @__PURE__ */ jsx5("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
-    /* @__PURE__ */ jsx5("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
-    /* @__PURE__ */ jsx5("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
-    /* @__PURE__ */ jsx5("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
-  ] });
-}
-function PlusIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M12 5v14" }),
-    /* @__PURE__ */ jsx5("path", { d: "M5 12h14" })
-  ] });
-}
-function SendIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M5 12h14" }),
-    /* @__PURE__ */ jsx5("path", { d: "m13 6 6 6-6 6" })
-  ] });
-}
-function GridIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }),
-    /* @__PURE__ */ jsx5("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }),
-    /* @__PURE__ */ jsx5("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }),
-    /* @__PURE__ */ jsx5("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1.5" })
-  ] });
-}
-function ZoomInIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "5", x2: "12", y2: "19" }),
-    /* @__PURE__ */ jsx5("line", { x1: "5", y1: "12", x2: "19", y2: "12" })
-  ] });
-}
-function ZoomOutIcon(props) {
-  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5("line", { x1: "5", y1: "12", x2: "19", y2: "12" }) });
-}
-function FitIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M15 3h6v6" }),
-    /* @__PURE__ */ jsx5("path", { d: "M9 21H3v-6" }),
-    /* @__PURE__ */ jsx5("path", { d: "M21 3l-7 7" }),
-    /* @__PURE__ */ jsx5("path", { d: "M3 21l7-7" })
-  ] });
-}
-function CompareIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M12 3v18" }),
-    /* @__PURE__ */ jsx5("path", { d: "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3" }),
-    /* @__PURE__ */ jsx5("path", { d: "M16 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" })
-  ] });
-}
-function BatchCheckIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("polyline", { points: "9 11 12 14 22 4" }),
-    /* @__PURE__ */ jsx5("path", { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" })
-  ] });
-}
-function AnnotateIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M12 20h9" }),
-    /* @__PURE__ */ jsx5("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" })
-  ] });
-}
-function StarIcon({ filled, ...props }) {
-  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5(
-    "polygon",
-    {
-      points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2",
-      fill: filled ? "currentColor" : "none"
-    }
-  ) });
-}
-function UploadIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
-    /* @__PURE__ */ jsx5("polyline", { points: "17 8 12 3 7 8" }),
-    /* @__PURE__ */ jsx5("line", { x1: "12", y1: "3", x2: "12", y2: "15" })
-  ] });
-}
-function SettingsIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("circle", { cx: "12", cy: "12", r: "3" }),
-    /* @__PURE__ */ jsx5("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" })
-  ] });
-}
-function TrashIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("polyline", { points: "3 6 5 6 21 6" }),
-    /* @__PURE__ */ jsx5("path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" })
-  ] });
-}
-function CheckIcon(props) {
-  return /* @__PURE__ */ jsx5(SvgIcon, { ...props, children: /* @__PURE__ */ jsx5("polyline", { points: "20 6 9 17 4 12" }) });
-}
-function XIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("line", { x1: "18", y1: "6", x2: "6", y2: "18" }),
-    /* @__PURE__ */ jsx5("line", { x1: "6", y1: "6", x2: "18", y2: "18" })
-  ] });
-}
-function RefreshIcon(props) {
-  return /* @__PURE__ */ jsxs5(SvgIcon, { ...props, children: [
-    /* @__PURE__ */ jsx5("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
-    /* @__PURE__ */ jsx5("path", { d: "M3 3v5h5" }),
-    /* @__PURE__ */ jsx5("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
-    /* @__PURE__ */ jsx5("path", { d: "M16 16h5v5" })
-  ] });
-}
-
-// plugins/draw/src/components/AnnotationOverlay.tsx
-import { jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
+import { useCallback as useCallback2, useEffect as useEffect4, useRef as useRef3, useState as useState7 } from "react";
+import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
 var BRUSH_RATIO_BY_SIZE = {
   S: 0.018,
   M: 0.032,
@@ -3973,16 +4591,16 @@ function AnnotationOverlay({
   onClose,
   onSendAnnotations
 }) {
-  const [tool, setTool] = useState5("rect");
-  const [brushSize, setBrushSize] = useState5("M");
-  const [items, setItems] = useState5(() => hydrateInitial(initialAnnotations));
-  const [canvasDims, setCanvasDims] = useState5({
+  const [tool, setTool] = useState7("rect");
+  const [brushSize, setBrushSize] = useState7("M");
+  const [items, setItems] = useState7(() => hydrateInitial(initialAnnotations));
+  const [canvasDims, setCanvasDims] = useState7({
     w: image.width > 0 ? image.width : 960,
     h: image.height > 0 ? image.height : 600
   });
-  const canvasRef = useRef2(null);
-  const imgRef = useRef2(null);
-  const drawingRef = useRef2({
+  const canvasRef = useRef3(null);
+  const imgRef = useRef3(null);
+  const drawingRef = useRef3({
     active: false,
     start: [0, 0],
     brushPts: [],
@@ -4005,7 +4623,7 @@ function AnnotationOverlay({
     },
     [items]
   );
-  useEffect2(() => {
+  useEffect4(() => {
     redraw(drawingRef.current.preview);
   }, [redraw, canvasDims]);
   const toNormalized = (e) => {
@@ -4223,7 +4841,7 @@ function AnnotationOverlay({
       annotations: normalized
     });
   };
-  return /* @__PURE__ */ jsxs6(
+  return /* @__PURE__ */ jsxs7(
     "div",
     {
       className: "dimo-draw-anno-overlay",
@@ -4232,9 +4850,9 @@ function AnnotationOverlay({
       onPointerDown: (e) => e.stopPropagation(),
       onWheel: (e) => e.stopPropagation(),
       children: [
-        /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-topbar", children: [
-          /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", style: { minWidth: 0 }, children: [
-            /* @__PURE__ */ jsx6(
+        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-topbar", children: [
+          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-toolbar-group", style: { minWidth: 0 }, children: [
+            /* @__PURE__ */ jsx7(
               "button",
               {
                 type: "button",
@@ -4243,7 +4861,7 @@ function AnnotationOverlay({
                 children: "\u2190 \u8FD4\u56DE\u753B\u5E03"
               }
             ),
-            /* @__PURE__ */ jsxs6(
+            /* @__PURE__ */ jsxs7(
               "span",
               {
                 style: {
@@ -4260,9 +4878,9 @@ function AnnotationOverlay({
               }
             )
           ] }),
-          /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", children: [
-            /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u6807\u6CE8\u5DE5\u5177", children: [
-              /* @__PURE__ */ jsx6(
+          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-toolbar-group", children: [
+            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-seg-control", role: "tablist", "aria-label": "\u6807\u6CE8\u5DE5\u5177", children: [
+              /* @__PURE__ */ jsx7(
                 "button",
                 {
                   type: "button",
@@ -4271,7 +4889,7 @@ function AnnotationOverlay({
                   children: "\u753B\u6846"
                 }
               ),
-              /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsx7(
                 "button",
                 {
                   type: "button",
@@ -4280,7 +4898,7 @@ function AnnotationOverlay({
                   children: "\u6D82\u62B9\u8499\u7248"
                 }
               ),
-              /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsx7(
                 "button",
                 {
                   type: "button",
@@ -4290,7 +4908,7 @@ function AnnotationOverlay({
                 }
               )
             ] }),
-            tool === "brush" ? /* @__PURE__ */ jsx6("div", { className: "dimo-draw-seg-control", "aria-label": "\u7B14\u5237\u7C97\u7EC6", children: ["S", "M", "L"].map((sz) => /* @__PURE__ */ jsx6(
+            tool === "brush" ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-control", "aria-label": "\u7B14\u5237\u7C97\u7EC6", children: ["S", "M", "L"].map((sz) => /* @__PURE__ */ jsx7(
               "button",
               {
                 type: "button",
@@ -4301,8 +4919,8 @@ function AnnotationOverlay({
               sz
             )) }) : null
           ] }),
-          /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-toolbar-group", children: [
-            /* @__PURE__ */ jsx6(
+          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-toolbar-group", children: [
+            /* @__PURE__ */ jsx7(
               "button",
               {
                 type: "button",
@@ -4312,7 +4930,7 @@ function AnnotationOverlay({
                 children: "\u64A4\u9500"
               }
             ),
-            /* @__PURE__ */ jsx6(
+            /* @__PURE__ */ jsx7(
               "button",
               {
                 type: "button",
@@ -4322,7 +4940,7 @@ function AnnotationOverlay({
                 children: "\u6E05\u7A7A"
               }
             ),
-            /* @__PURE__ */ jsxs6(
+            /* @__PURE__ */ jsxs7(
               "button",
               {
                 type: "button",
@@ -4331,15 +4949,15 @@ function AnnotationOverlay({
                 onClick: handleSend,
                 children: [
                   "\u4E00\u952E\u53D1\u9001\u5230\u4F1A\u8BDD",
-                  /* @__PURE__ */ jsx6(SendIcon, { size: 12 })
+                  /* @__PURE__ */ jsx7(SendIcon, { size: 12 })
                 ]
               }
             )
           ] })
         ] }),
-        /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-workspace", children: [
-          /* @__PURE__ */ jsx6("div", { className: "dimo-draw-anno-stage-wrap", children: /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-stage", children: [
-            /* @__PURE__ */ jsx6(
+        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-workspace", children: [
+          /* @__PURE__ */ jsx7("div", { className: "dimo-draw-anno-stage-wrap", children: /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-stage", children: [
+            /* @__PURE__ */ jsx7(
               "img",
               {
                 ref: imgRef,
@@ -4354,7 +4972,7 @@ function AnnotationOverlay({
                 }
               }
             ),
-            /* @__PURE__ */ jsx6(
+            /* @__PURE__ */ jsx7(
               "canvas",
               {
                 ref: canvasRef,
@@ -4368,33 +4986,33 @@ function AnnotationOverlay({
               }
             )
           ] }) }),
-          /* @__PURE__ */ jsxs6("aside", { className: "dimo-draw-anno-side", children: [
-            /* @__PURE__ */ jsxs6("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-              /* @__PURE__ */ jsx6("span", { style: { fontSize: 12, fontWeight: 600 }, children: "\u6587\u5B57\u6279\u6CE8\u5217\u8868" }),
-              /* @__PURE__ */ jsxs6("span", { className: "dimo-draw-badge dimo-draw-tnum", children: [
+          /* @__PURE__ */ jsxs7("aside", { className: "dimo-draw-anno-side", children: [
+            /* @__PURE__ */ jsxs7("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+              /* @__PURE__ */ jsx7("span", { style: { fontSize: 12, fontWeight: 600 }, children: "\u6587\u5B57\u6279\u6CE8\u5217\u8868" }),
+              /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-badge dimo-draw-tnum", children: [
                 items.length,
                 " \u5904"
               ] })
             ] }),
-            /* @__PURE__ */ jsx6("div", { style: { fontSize: 11, color: "var(--draw-text-muted)" }, children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u6216\u70B9\u9009\uFF0C\u6BCF\u5904\u81EA\u52A8\u7F16\u53F7\u5E76\u586B\u5199\u4FEE\u6539\u610F\u89C1\u3002" }),
-            /* @__PURE__ */ jsx6("div", { className: "dimo-draw-anno-list", children: items.length > 0 ? items.map((item, idx) => /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-card", children: [
-              /* @__PURE__ */ jsxs6("div", { className: "dimo-draw-anno-card-head", children: [
-                /* @__PURE__ */ jsxs6("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 }, children: [
-                  /* @__PURE__ */ jsx6("span", { className: "dimo-draw-anno-num", children: idx + 1 }),
-                  /* @__PURE__ */ jsx6("span", { children: item.kind === "rect" ? "\u753B\u6846\u533A\u57DF" : item.kind === "brush" ? "\u6D82\u62B9\u8499\u7248" : "\u70B9\u9009\u4F4D\u7F6E" })
+            /* @__PURE__ */ jsx7("div", { style: { fontSize: 11, color: "var(--draw-text-muted)" }, children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u6216\u70B9\u9009\uFF0C\u6BCF\u5904\u81EA\u52A8\u7F16\u53F7\u5E76\u586B\u5199\u4FEE\u6539\u610F\u89C1\u3002" }),
+            /* @__PURE__ */ jsx7("div", { className: "dimo-draw-anno-list", children: items.length > 0 ? items.map((item, idx) => /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-card", children: [
+              /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-anno-card-head", children: [
+                /* @__PURE__ */ jsxs7("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 }, children: [
+                  /* @__PURE__ */ jsx7("span", { className: "dimo-draw-anno-num", children: idx + 1 }),
+                  /* @__PURE__ */ jsx7("span", { children: item.kind === "rect" ? "\u753B\u6846\u533A\u57DF" : item.kind === "brush" ? "\u6D82\u62B9\u8499\u7248" : "\u70B9\u9009\u4F4D\u7F6E" })
                 ] }),
-                /* @__PURE__ */ jsx6(
+                /* @__PURE__ */ jsx7(
                   "button",
                   {
                     type: "button",
                     className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
                     "aria-label": `\u5220\u9664\u6807\u6CE8 #${idx + 1}`,
                     onClick: () => handleRemoveItem(item.id),
-                    children: /* @__PURE__ */ jsx6(TrashIcon, { size: 12 })
+                    children: /* @__PURE__ */ jsx7(TrashIcon, { size: 12 })
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsx6(
+              /* @__PURE__ */ jsx7(
                 "input",
                 {
                   type: "text",
@@ -4404,7 +5022,7 @@ function AnnotationOverlay({
                   onChange: (e) => handleNoteChange(item.id, e.target.value)
                 }
               )
-            ] }, item.id)) : /* @__PURE__ */ jsx6(
+            ] }, item.id)) : /* @__PURE__ */ jsx7(
               "div",
               {
                 style: {
@@ -4416,7 +5034,7 @@ function AnnotationOverlay({
                 children: "\u5728\u5DE6\u4FA7\u753B\u9762\u62D6\u62FD\u753B\u6846\u3001\u6D82\u62B9\u8499\u7248\u6216\u70B9\u9009\u6807\u8BB0\u6DFB\u52A0\u6279\u6CE8"
               }
             ) }),
-            /* @__PURE__ */ jsx6(
+            /* @__PURE__ */ jsx7(
               "button",
               {
                 type: "button",
@@ -4435,11 +5053,13 @@ function AnnotationOverlay({
 }
 
 // plugins/draw/src/components/ComposerPanel.tsx
-import { useEffect as useEffect3, useMemo as useMemo5, useRef as useRef3, useState as useState6 } from "react";
-import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
+import { useCallback as useCallback3, useEffect as useEffect5, useMemo as useMemo5, useRef as useRef4, useState as useState8 } from "react";
+import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
 var RATIO_OPTIONS = ["1:1", "16:9", "4:3", "3:4", "9:16", "3:2", "2:3", "21:9"];
 var RESOLUTION_OPTIONS = ["1K", "2K", "4K"];
 var COUNT_OPTIONS = [1, 2, 4, 8];
+var INLINE_SKILL_TOKEN_REGEX = /(\$[\p{L}_][\p{L}\p{N}_-]*)/gu;
+var DOLLAR_TRIGGER_REGEX = /(?:^|[\s\u00A0])\$([\p{L}\p{N}_-]*)$/u;
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -4449,17 +5069,110 @@ function readFileAsDataUrl(file) {
   });
 }
 function findSelectedModel(profiles, profileId, modelId) {
-  const enabledProfiles = profiles.filter((p) => p.enabled);
+  const enabledProfiles = profiles.filter((p) => p.enabled !== false);
   const directProfile = enabledProfiles.find((p) => p.id === profileId) ?? null;
   if (directProfile) {
-    const directModel = directProfile.models.find((m) => m.enabled && m.id === modelId) ?? directProfile.models.find((m) => m.enabled) ?? null;
+    const enabledModels = directProfile.models.filter((m) => m.enabled !== false);
+    const pool = enabledModels.length > 0 ? enabledModels : directProfile.models;
+    const directModel = pool.find((m) => m.id === modelId) ?? pool[0] ?? null;
     if (directModel) return { profile: directProfile, model: directModel };
   }
   for (const p of enabledProfiles) {
-    const firstModel = p.models.find((m) => m.enabled);
+    const firstModel = p.models.find((m) => m.enabled !== false) ?? p.models[0];
     if (firstModel) return { profile: p, model: firstModel };
   }
   return { profile: null, model: null };
+}
+function createSkillTokenNode(tokenText) {
+  const normalized = tokenText.startsWith("$") ? tokenText : `$${tokenText}`;
+  const span = document.createElement("span");
+  span.className = "dimo-draw-skill-token dimo-draw-skill-token--inline";
+  span.contentEditable = "false";
+  span.setAttribute("data-skill-token", normalized);
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "11");
+  svg.setAttribute("height", "11");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("class", "dimo-draw-ic");
+  svg.setAttribute("aria-hidden", "true");
+  const p1 = document.createElementNS(svgNS, "path");
+  p1.setAttribute("d", "m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z");
+  svg.appendChild(p1);
+  const label = document.createElement("span");
+  label.textContent = normalized;
+  span.appendChild(svg);
+  span.appendChild(label);
+  return span;
+}
+function serializeEditorNode(node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.textContent ?? "").replace(/\u00A0/g, " ");
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return "";
+  const el = node;
+  const token = el.getAttribute("data-skill-token");
+  if (token) return token;
+  if (el.tagName === "BR") return "\n";
+  let out = "";
+  for (let i = 0; i < el.childNodes.length; i += 1) {
+    const child = el.childNodes[i];
+    if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === "DIV" || child.tagName === "P")) {
+      if (out.length > 0 && !out.endsWith("\n")) out += "\n";
+      out += serializeEditorNode(child);
+    } else {
+      out += serializeEditorNode(child);
+    }
+  }
+  return out;
+}
+function serializeEditorRoot(root) {
+  const raw = serializeEditorNode(root);
+  if (raw === "\n") return "";
+  return raw;
+}
+function renderTextToEditorDom(root, value) {
+  root.innerHTML = "";
+  if (!value) return;
+  const lines = value.split("\n");
+  lines.forEach((line, lineIdx) => {
+    if (lineIdx > 0) root.appendChild(document.createElement("br"));
+    if (!line) return;
+    const parts = line.split(INLINE_SKILL_TOKEN_REGEX);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith("$") && part.length > 1) {
+        root.appendChild(createSkillTokenNode(part));
+      } else {
+        root.appendChild(document.createTextNode(part));
+      }
+    }
+  });
+}
+function placeCaretAfterNode(node) {
+  const sel = window.getSelection();
+  if (!sel) return null;
+  const range = document.createRange();
+  range.setStartAfter(node);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return range.cloneRange();
+}
+function placeCaretAtEnd(root) {
+  const sel = window.getSelection();
+  if (!sel) return null;
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return range.cloneRange();
 }
 function ComposerPanel({
   text,
@@ -4467,13 +5180,11 @@ function ComposerPanel({
   providerProfiles,
   skills,
   assets,
-  draftSkillIds,
   pendingAttachments,
   isGenerating = false,
   resolveImageUrl,
   onTextChange,
   onParamsChange,
-  onToggleDraftSkill,
   onAddAttachment,
   onRemoveAttachment,
   onClearAttachments,
@@ -4481,12 +5192,19 @@ function ComposerPanel({
   onNavigateSkills,
   onOpenSettings
 }) {
-  const [openPopover, setOpenPopover] = useState6(null);
-  const [batchOpen, setBatchOpen] = useState6(false);
-  const [batchText, setBatchText] = useState6("");
-  const [dragOver, setDragOver] = useState6(false);
-  const stackRef = useRef3(null);
-  const fileInputRef = useRef3(null);
+  const [openPopover, setOpenPopover] = useState8(null);
+  const [activeParamSection, setActiveParamSection] = useState8(null);
+  const [skillQuery, setSkillQuery] = useState8("");
+  const [skillTriggerMode, setSkillTriggerMode] = useState8("button");
+  const [activeSkillIdx, setActiveSkillIdx] = useState8(0);
+  const [batchOpen, setBatchOpen] = useState8(false);
+  const [batchText, setBatchText] = useState8("");
+  const [dragOver, setDragOver] = useState8(false);
+  const stackRef = useRef4(null);
+  const editorRef = useRef4(null);
+  const fileInputRef = useRef4(null);
+  const savedRangeRef = useRef4(null);
+  const lastEmittedTextRef = useRef4(text);
   const enabledGroups = useMemo5(
     () => providerProfiles.filter((p) => p.enabled).map((p) => ({
       profile: p,
@@ -4503,30 +5221,156 @@ function ComposerPanel({
     () => batchText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
     [batchText]
   );
-  const skillById = useMemo5(() => {
-    const map = /* @__PURE__ */ new Map();
-    for (const sk of skills) map.set(sk.id, sk);
-    return map;
-  }, [skills]);
-  useEffect3(() => {
+  const filteredSkills = useMemo5(() => {
+    const q = skillQuery.trim().toLowerCase();
+    if (!q) return skills;
+    return skills.filter(
+      (sk) => sk.name.toLowerCase().includes(q) || sk.category.toLowerCase().includes(q) || (sk.summary || "").toLowerCase().includes(q)
+    );
+  }, [skills, skillQuery]);
+  useEffect5(() => {
+    setActiveSkillIdx((idx) => filteredSkills.length === 0 ? 0 : Math.min(idx, filteredSkills.length - 1));
+  }, [filteredSkills.length]);
+  useEffect5(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (text === lastEmittedTextRef.current) return;
+    lastEmittedTextRef.current = text;
+    renderTextToEditorDom(editor, text);
+    if (document.activeElement === editor) {
+      savedRangeRef.current = placeCaretAtEnd(editor);
+    } else {
+      savedRangeRef.current = null;
+    }
+  }, [text]);
+  useEffect5(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (text) {
+      renderTextToEditorDom(editor, text);
+    }
+  }, []);
+  useEffect5(() => {
     if (!openPopover) return;
     const handlePointerDown = (e) => {
       if (stackRef.current && !stackRef.current.contains(e.target)) {
         setOpenPopover(null);
+        setActiveParamSection(null);
       }
     };
-    const handleKeyDown2 = (e) => {
-      if (e.key === "Escape") setOpenPopover(null);
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setOpenPopover(null);
+        setActiveParamSection(null);
+      }
     };
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown2);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown2);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [openPopover]);
+  const captureCaretRange = useCallback3(() => {
+    const editor = editorRef.current;
+    const sel = window.getSelection();
+    if (!editor || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (editor.contains(range.startContainer) && editor.contains(range.endContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  }, []);
+  const detectDollarTrigger = useCallback3(() => {
+    const editor = editorRef.current;
+    const sel = window.getSelection();
+    if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
+    const range = sel.getRangeAt(0);
+    if (!editor.contains(range.startContainer)) return;
+    if (range.startContainer.nodeType === Node.TEXT_NODE) {
+      const beforeCaret = (range.startContainer.textContent ?? "").slice(0, range.startOffset);
+      const match = beforeCaret.match(DOLLAR_TRIGGER_REGEX);
+      if (match) {
+        setSkillTriggerMode("dollar");
+        setSkillQuery(match[1] ?? "");
+        setActiveSkillIdx(0);
+        setOpenPopover("skills");
+        return;
+      }
+    }
+    if (openPopover === "skills" && skillTriggerMode === "dollar") {
+      setOpenPopover(null);
+      setSkillQuery("");
+    }
+  }, [openPopover, skillTriggerMode]);
+  const emitEditorText = useCallback3(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const serialized = serializeEditorRoot(editor);
+    lastEmittedTextRef.current = serialized;
+    onTextChange(serialized);
+  }, [onTextChange]);
+  const insertSkillAtCaret = useCallback3(
+    (skill) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.focus();
+      const sel = window.getSelection();
+      let range = null;
+      if (sel && sel.rangeCount > 0) {
+        const current = sel.getRangeAt(0);
+        if (editor.contains(current.startContainer) && editor.contains(current.endContainer)) {
+          range = current.cloneRange();
+        }
+      }
+      if (!range && savedRangeRef.current && editor.contains(savedRangeRef.current.startContainer) && editor.contains(savedRangeRef.current.endContainer)) {
+        range = savedRangeRef.current.cloneRange();
+      }
+      if (!range) {
+        range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+      }
+      if (skillTriggerMode === "dollar" && range.collapsed && range.startContainer.nodeType === Node.TEXT_NODE) {
+        const textNode = range.startContainer;
+        const before = (textNode.textContent ?? "").slice(0, range.startOffset);
+        const match = before.match(DOLLAR_TRIGGER_REGEX);
+        if (match) {
+          const fullMatchedLen = match[1].length + 1;
+          range.setStart(textNode, Math.max(0, range.startOffset - fullMatchedLen));
+        }
+      }
+      range.deleteContents();
+      let needsLeadingSpace = false;
+      if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+        const prevChar = (range.startContainer.textContent ?? "")[range.startOffset - 1];
+        if (prevChar && !/\s/.test(prevChar)) needsLeadingSpace = true;
+      }
+      const tokenEl = createSkillTokenNode(`$${skill.name}`);
+      const trailingSpace = document.createTextNode("\xA0");
+      const frag = document.createDocumentFragment();
+      if (needsLeadingSpace) frag.appendChild(document.createTextNode(" "));
+      frag.appendChild(tokenEl);
+      frag.appendChild(trailingSpace);
+      range.insertNode(frag);
+      savedRangeRef.current = placeCaretAfterNode(trailingSpace);
+      setOpenPopover(null);
+      setSkillQuery("");
+      setSkillTriggerMode("button");
+      emitEditorText();
+    },
+    [emitEditorText, skillTriggerMode]
+  );
   const togglePopover = (kind) => {
-    setOpenPopover((prev) => prev === kind ? null : kind);
+    setOpenPopover((prev) => {
+      const next = prev === kind ? null : kind;
+      if (next !== "params") setActiveParamSection(null);
+      if (next === "skills") {
+        setSkillTriggerMode("button");
+        setSkillQuery("");
+        setActiveSkillIdx(0);
+      }
+      return next;
+    });
   };
   const attachImageFiles = async (files) => {
     const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
@@ -4548,18 +5392,27 @@ function ComposerPanel({
   };
   const handlePaste = (e) => {
     const items = e.clipboardData?.items;
-    if (!items) return;
-    const imageFiles = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const f = item.getAsFile();
-        if (f) imageFiles.push(f);
+    if (items) {
+      const imageFiles = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const f = item.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void attachImageFiles(imageFiles);
+        return;
       }
     }
-    if (imageFiles.length > 0) {
+    const plain = e.clipboardData?.getData("text/plain");
+    if (typeof plain === "string") {
       e.preventDefault();
-      void attachImageFiles(imageFiles);
+      document.execCommand("insertText", false, plain);
+      captureCaretRange();
+      emitEditorText();
     }
   };
   const handleDrop = (e) => {
@@ -4599,12 +5452,14 @@ function ComposerPanel({
   };
   const handleSubmit = () => {
     if (isGenerating) return;
-    const trimmed = text.trim();
+    const currentText = editorRef.current ? serializeEditorRoot(editorRef.current) : text;
+    const trimmed = currentText.trim();
     const lines = batchOpen ? batchLines : void 0;
     if (!trimmed && pendingAttachments.length === 0 && (!lines || lines.length === 0)) {
       return;
     }
     setOpenPopover(null);
+    setActiveParamSection(null);
     onSend({
       text: trimmed,
       batchLines: lines && lines.length > 0 ? lines : void 0
@@ -4613,7 +5468,30 @@ function ComposerPanel({
       setBatchOpen(false);
     }
   };
-  const handleKeyDown = (e) => {
+  const handleEditorKeyDown = (e) => {
+    if (openPopover === "skills" && filteredSkills.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveSkillIdx((idx) => (idx + 1) % filteredSkills.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveSkillIdx((idx) => (idx - 1 + filteredSkills.length) % filteredSkills.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        const chosen = filteredSkills[activeSkillIdx] ?? filteredSkills[0];
+        if (chosen) insertSkillAtCaret(chosen);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpenPopover(null);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSubmit();
@@ -4625,8 +5503,8 @@ function ComposerPanel({
   const transparentSupported = capabilities ? capabilities.transparentBg : true;
   const editSupported = capabilities ? capabilities.imageEdit || capabilities.maskInpaint : true;
   const refUnsupported = pendingAttachments.length > 0 && capabilities !== null && capabilities.maxReferenceImages === 0;
-  return /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-composer-stack", ref: stackRef, children: [
-    /* @__PURE__ */ jsx7(
+  return /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-composer-stack", ref: stackRef, children: [
+    /* @__PURE__ */ jsx8(
       "input",
       {
         ref: fileInputRef,
@@ -4643,228 +5521,40 @@ function ComposerPanel({
         }
       }
     ),
-    openPopover === "params" ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u7ED8\u56FE\u53C2\u6570\u914D\u7F6E", children: [
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover-title", children: [
-        /* @__PURE__ */ jsx7("span", { children: "\u7ED8\u56FE\u53C2\u6570" }),
-        /* @__PURE__ */ jsx7(
-          "button",
-          {
-            type: "button",
-            className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-xs",
-            onClick: () => setOpenPopover(null),
-            children: "\u5B8C\u6210"
+    openPopover === "skills" ? /* @__PURE__ */ jsx8(
+      "div",
+      {
+        className: "dimo-draw-command-menu",
+        role: "listbox",
+        "aria-label": "\u63D2\u5165\u7ED8\u56FE\u6280\u80FD Token",
+        onMouseDown: (e) => {
+          if (e.target.tagName !== "INPUT") {
+            e.preventDefault();
           }
-        )
-      ] }),
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
-        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
-          /* @__PURE__ */ jsx7("span", { children: "\u751F\u56FE\u6A21\u578B" }),
-          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-mono", children: activeProfile?.protocol ?? "\u672A\u914D\u7F6E" })
-        ] }),
-        enabledGroups.length > 0 ? /* @__PURE__ */ jsx7(
-          "select",
-          {
-            className: "dimo-draw-select",
-            "aria-label": "\u9009\u62E9\u751F\u56FE\u6A21\u578B",
-            value: activeProfile && activeModel ? `${activeProfile.id}::${activeModel.id}` : "",
-            onChange: (e) => handleModelSelect(e.target.value),
-            children: enabledGroups.map(({ profile, models }) => /* @__PURE__ */ jsx7("optgroup", { label: profile.name, children: models.map((m) => /* @__PURE__ */ jsx7("option", { value: `${profile.id}::${m.id}`, children: m.label }, `${profile.id}::${m.id}`)) }, profile.id))
-          }
-        ) : /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-cta-box", children: [
-          /* @__PURE__ */ jsx7("span", { children: "\u5C1A\u672A\u914D\u7F6E\u53EF\u7528\u7684\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\u3002" }),
-          /* @__PURE__ */ jsxs7(
+        },
+        children: filteredSkills.length > 0 ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-command-list", children: filteredSkills.map((sk, idx) => {
+          const isActive = idx === activeSkillIdx;
+          const desc = sk.summary || sk.category;
+          return /* @__PURE__ */ jsxs8(
             "button",
             {
               type: "button",
-              className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
-              onClick: () => {
-                setOpenPopover(null);
-                onOpenSettings();
-              },
+              role: "option",
+              "aria-selected": isActive,
+              className: `dimo-draw-command-row ${isActive ? "active" : ""}`,
+              onMouseEnter: () => setActiveSkillIdx(idx),
+              onClick: () => insertSkillAtCaret(sk),
               children: [
-                /* @__PURE__ */ jsx7(SettingsIcon, { size: 13 }),
-                "\u524D\u5F80\u63D2\u4EF6\u8BBE\u7F6E\u914D\u7F6E\u751F\u56FE\u6A21\u578B API"
+                /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-command-name", children: [
+                  "$",
+                  sk.name
+                ] }),
+                desc ? /* @__PURE__ */ jsx8("span", { className: "dimo-draw-command-desc", title: desc, children: desc }) : null
               ]
-            }
-          )
-        ] })
-      ] }),
-      refUnsupported ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u57AB\u56FE\u53C2\u8003\uFF08maxReferenceImages = 0\uFF09\uFF0C\u5EFA\u8BAE\u5207\u6362\u81F3\u652F\u6301\u56FE\u751F\u56FE\u7684\u6A21\u578B\u3002" }) : null,
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
-        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
-          /* @__PURE__ */ jsx7("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
-          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-tnum", children: params.ratio })
-        ] }),
-        /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-grid", children: RATIO_OPTIONS.map((r) => {
-          const supported = !capabilities || capabilities.supportedRatios.includes(r);
-          return /* @__PURE__ */ jsx7(
-            "button",
-            {
-              type: "button",
-              disabled: !supported,
-              title: supported ? `\u753B\u5E45 ${r}` : `\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u753B\u5E45 ${r}`,
-              className: `dimo-draw-seg-btn ${params.ratio === r ? "active" : ""}`,
-              onClick: () => onParamsChange({ ratio: r }),
-              children: r
             },
-            r
+            sk.id
           );
-        }) })
-      ] }),
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
-        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
-          /* @__PURE__ */ jsx7("span", { children: "\u8F93\u51FA\u5206\u8FA8\u7387" }),
-          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-tnum", children: params.resolution })
-        ] }),
-        /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-grid cols-3", children: RESOLUTION_OPTIONS.map((res) => {
-          const supported = !capabilities || capabilities.supportedResolutions.includes(res);
-          return /* @__PURE__ */ jsx7(
-            "button",
-            {
-              type: "button",
-              disabled: !supported,
-              title: supported ? `\u5206\u8FA8\u7387 ${res}` : `\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301 ${res} \u5206\u8FA8\u7387`,
-              className: `dimo-draw-seg-btn ${params.resolution === res ? "active" : ""}`,
-              onClick: () => onParamsChange({ resolution: res }),
-              children: res
-            },
-            res
-          );
-        }) })
-      ] }),
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
-        /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
-          /* @__PURE__ */ jsx7("span", { children: "\u5355\u6B21\u5F20\u6570" }),
-          /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
-            params.count,
-            " \u5F20",
-            capabilities && params.count > capabilities.maxBatchCount ? `\uFF08\u81EA\u52A8\u62C6\u6279 \xB7 \u4E0A\u9650 ${capabilities.maxBatchCount}\uFF09` : ""
-          ] })
-        ] }),
-        /* @__PURE__ */ jsx7("div", { className: "dimo-draw-seg-grid", children: COUNT_OPTIONS.map((c) => {
-          const exceeds = capabilities ? c > capabilities.maxBatchCount : false;
-          return /* @__PURE__ */ jsx7(
-            "button",
-            {
-              type: "button",
-              title: exceeds ? `\u5355\u6B21\u63A5\u53E3\u4E0A\u9650 ${capabilities?.maxBatchCount} \u5F20\uFF0CWorker \u5C06\u81EA\u52A8\u62C6\u6279\u5E76\u53D1` : `\u751F\u6210 ${c} \u5F20`,
-              className: `dimo-draw-seg-btn ${params.count === c ? "active" : ""}`,
-              onClick: () => onParamsChange({ count: c }),
-              children: c
-            },
-            c
-          );
-        }) })
-      ] }),
-      /* @__PURE__ */ jsxs7(
-        "div",
-        {
-          className: `dimo-draw-param-inline ${!transparentSupported ? "disabled" : ""}`,
-          title: transparentSupported ? "\u8F93\u51FA\u900F\u660E\u901A\u9053 PNG" : "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u539F\u751F\u900F\u660E\u80CC\u666F (PNG Alpha)",
-          children: [
-            /* @__PURE__ */ jsx7("span", { children: "\u900F\u660E\u80CC\u666F (PNG Alpha)" }),
-            /* @__PURE__ */ jsx7(
-              "button",
-              {
-                type: "button",
-                role: "switch",
-                "aria-checked": Boolean(params.transparentBg && transparentSupported),
-                "aria-label": "\u900F\u660E\u80CC\u666F",
-                disabled: !transparentSupported,
-                className: `dimo-draw-switch ${params.transparentBg && transparentSupported ? "on" : ""}`,
-                onClick: () => onParamsChange({ transparentBg: !params.transparentBg })
-              }
-            )
-          ]
-        }
-      ),
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-row", children: [
-        /* @__PURE__ */ jsxs7(
-          "div",
-          {
-            className: `dimo-draw-param-inline ${!seedSupported ? "disabled" : ""}`,
-            title: seedSupported ? "\u56FA\u5B9A\u968F\u673A\u79CD\u5B50\u4FBF\u4E8E\u590D\u73B0\u6784\u56FE" : "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u9501\u5B9A\u968F\u673A\u79CD\u5B50",
-            children: [
-              /* @__PURE__ */ jsx7("span", { children: "\u9501\u5B9A\u968F\u673A\u79CD\u5B50" }),
-              /* @__PURE__ */ jsx7(
-                "button",
-                {
-                  type: "button",
-                  role: "switch",
-                  "aria-checked": Boolean(lockSeedOn && seedSupported),
-                  "aria-label": "\u9501\u5B9A\u968F\u673A\u79CD\u5B50",
-                  disabled: !seedSupported,
-                  className: `dimo-draw-switch ${lockSeedOn && seedSupported ? "on" : ""}`,
-                  onClick: () => {
-                    if (lockSeedOn) {
-                      onParamsChange({ lockSeed: false, seed: null });
-                    } else {
-                      const nextSeed = params.seed ?? Math.floor(1e4 + Math.random() * 89999);
-                      onParamsChange({ lockSeed: true, seed: nextSeed });
-                    }
-                  }
-                }
-              )
-            ]
-          }
-        ),
-        lockSeedOn && seedSupported ? /* @__PURE__ */ jsx7(
-          "input",
-          {
-            type: "number",
-            className: "dimo-draw-input dimo-draw-mono dimo-draw-tnum",
-            "aria-label": "\u968F\u673A\u79CD\u5B50\u6570\u503C",
-            placeholder: "\u8F93\u5165\u6574\u6570\u79CD\u5B50\uFF0C\u4F8B\u5982 84291",
-            value: params.seed ?? "",
-            onChange: (e) => {
-              const val = e.target.value.trim();
-              const parsed = val === "" ? null : Math.floor(Number(val));
-              onParamsChange({
-                lockSeed: true,
-                seed: parsed !== null && Number.isFinite(parsed) ? parsed : null
-              });
-            }
-          }
-        ) : null
-      ] }),
-      /* @__PURE__ */ jsxs7(
-        "div",
-        {
-          className: "dimo-draw-param-row",
-          title: editSupported ? "\u63A7\u5236\u6539\u56FE\u4E0E\u5C40\u90E8\u91CD\u7ED8\u65F6\u7684\u753B\u9762\u4FEE\u6539\u5F3A\u5EA6" : "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u751F\u56FE / \u5C40\u90E8\u91CD\u7ED8",
-          children: [
-            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-param-label", children: [
-              /* @__PURE__ */ jsx7("span", { children: "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6 (Edit Strength)" }),
-              /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
-                Math.round((params.editStrength ?? 0.7) * 100),
-                "%"
-              ] })
-            ] }),
-            /* @__PURE__ */ jsx7(
-              "input",
-              {
-                type: "range",
-                className: "dimo-draw-range",
-                min: 0.1,
-                max: 1,
-                step: 0.05,
-                disabled: !editSupported,
-                value: params.editStrength ?? 0.7,
-                onChange: (e) => onParamsChange({ editStrength: Number(e.target.value) }),
-                "aria-label": "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6"
-              }
-            )
-          ]
-        }
-      )
-    ] }) : null,
-    openPopover === "skills" ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u63D2\u5165\u7ED8\u56FE\u6280\u80FD Token", children: [
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover-title", children: [
-        /* @__PURE__ */ jsxs7("div", { children: [
-          /* @__PURE__ */ jsx7("div", { children: "\u7ED8\u56FE\u6280\u80FD" }),
-          /* @__PURE__ */ jsx7("div", { style: { fontSize: 10, fontWeight: 400, color: "var(--draw-text-subtle)" }, children: "\u4EC5\u7ED8\u56FE\u4F1A\u8BDD\u751F\u6548 \xB7 \u4EE5 $\u6280\u80FD Token \u6CE8\u5165\u672C\u8F6E" })
-        ] }),
-        /* @__PURE__ */ jsx7(
+        }) }) : /* @__PURE__ */ jsx8("div", { className: "dimo-draw-command-empty", children: skills.length === 0 ? /* @__PURE__ */ jsx8(
           "button",
           {
             type: "button",
@@ -4873,56 +5563,30 @@ function ComposerPanel({
               setOpenPopover(null);
               onNavigateSkills();
             },
-            children: "\u7BA1\u7406"
+            children: "\u6682\u65E0\u7ED8\u56FE\u6280\u80FD \xB7 \u524D\u5F80\u6280\u80FD\u5E93\u521B\u5EFA"
           }
-        )
-      ] }),
-      skills.length > 0 ? /* @__PURE__ */ jsx7("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: skills.map((sk) => {
-        const active = draftSkillIds.includes(sk.id);
-        return /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-skill-row", children: [
-          /* @__PURE__ */ jsxs7("div", { style: { minWidth: 0 }, children: [
-            /* @__PURE__ */ jsxs7("div", { style: { fontSize: 12, fontWeight: 500 }, children: [
-              "$",
-              sk.name
-            ] }),
-            /* @__PURE__ */ jsxs7("div", { style: { fontSize: 10, color: "var(--draw-text-subtle)" }, children: [
-              sk.category,
-              " \xB7 \u4EC5\u7ED8\u56FE\u4F1A\u8BDD\u751F\u6548"
-            ] })
-          ] }),
-          /* @__PURE__ */ jsx7(
-            "button",
-            {
-              type: "button",
-              role: "switch",
-              "aria-checked": active,
-              "aria-label": `\u5207\u6362\u6280\u80FD ${sk.name}`,
-              className: `dimo-draw-switch ${active ? "on" : ""}`,
-              onClick: () => onToggleDraftSkill(sk.id)
-            }
-          )
-        ] }, sk.id);
-      }) }) : /* @__PURE__ */ jsx7("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "8px 2px" }, children: "\u6682\u65E0\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF0C\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u7BA1\u7406\u300D\u521B\u5EFA\u3002" })
-    ] }) : null,
-    openPopover === "assets" ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u9009\u62E9\u53C2\u8003\u7D20\u6750", children: [
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-popover-title", children: [
-        /* @__PURE__ */ jsx7("span", { children: "\u53C2\u8003\u7D20\u6750" }),
-        /* @__PURE__ */ jsxs7(
+        ) : `\u672A\u627E\u5230\u5339\u914D\u300C${skillQuery}\u300D\u7684\u6280\u80FD` })
+      }
+    ) : null,
+    openPopover === "assets" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-popover", role: "dialog", "aria-label": "\u9009\u62E9\u53C2\u8003\u7D20\u6750", children: [
+      /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-popover-title", children: [
+        /* @__PURE__ */ jsx8("span", { children: "\u53C2\u8003\u7D20\u6750" }),
+        /* @__PURE__ */ jsxs8(
           "button",
           {
             type: "button",
             className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
             onClick: () => fileInputRef.current?.click(),
             children: [
-              /* @__PURE__ */ jsx7(UploadIcon, { size: 12 }),
+              /* @__PURE__ */ jsx8(UploadIcon, { size: 12 }),
               "\u4E0A\u4F20\u672C\u5730\u56FE\u7247"
             ]
           }
         )
       ] }),
-      assets.length > 0 ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-asset-grid", children: assets.slice(0, 9).map((asset) => {
+      assets.length > 0 ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-asset-grid", children: assets.slice(0, 9).map((asset) => {
         const src = resolveImageUrl?.(asset) || asset.thumbUrl || asset.imageUrl || "";
-        return /* @__PURE__ */ jsxs7(
+        return /* @__PURE__ */ jsxs8(
           "button",
           {
             type: "button",
@@ -4940,21 +5604,21 @@ function ComposerPanel({
               setOpenPopover(null);
             },
             children: [
-              src ? /* @__PURE__ */ jsx7("img", { src, alt: asset.title }) : /* @__PURE__ */ jsx7("div", { style: { aspectRatio: "16/10" } }),
-              /* @__PURE__ */ jsx7("span", { children: asset.title })
+              src ? /* @__PURE__ */ jsx8("img", { src, alt: asset.title }) : /* @__PURE__ */ jsx8("div", { style: { aspectRatio: "16/10" } }),
+              /* @__PURE__ */ jsx8("span", { children: asset.title })
             ]
           },
           asset.id
         );
-      }) }) : /* @__PURE__ */ jsx7("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "6px 2px" }, children: "\u7D20\u6750\u5E93\u6682\u65E0\u56FE\u7247\uFF0C\u53EF\u76F4\u63A5\u4E0A\u4F20\u672C\u5730\u56FE\u7247\u6216\u5728\u8F93\u5165\u6846\u4E2D Ctrl/Cmd+V \u7C98\u8D34\u622A\u56FE\u3002" })
+      }) }) : /* @__PURE__ */ jsx8("div", { style: { fontSize: 12, color: "var(--draw-text-muted)", padding: "6px 2px" }, children: "\u7D20\u6750\u5E93\u6682\u65E0\u56FE\u7247\uFF0C\u53EF\u76F4\u63A5\u4E0A\u4F20\u672C\u5730\u56FE\u7247\u6216\u5728\u8F93\u5165\u6846\u4E2D Ctrl/Cmd+V \u7C98\u8D34\u622A\u56FE\u3002" })
     ] }) : null,
-    pendingAttachments.length > 0 ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-attachment-drawer", "aria-label": "\u5DF2\u5F15\u7528\u56FE\u7247\u9644\u4EF6", children: [
-      /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-drawer-head", children: [
-        /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+    pendingAttachments.length > 0 ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-attachment-drawer", "aria-label": "\u5DF2\u5F15\u7528\u56FE\u7247\u9644\u4EF6", children: [
+      /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-drawer-head", children: [
+        /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
           "\u53C2\u8003\u9644\u4EF6 \xB7 ",
           pendingAttachments.length
         ] }),
-        /* @__PURE__ */ jsx7(
+        /* @__PURE__ */ jsx8(
           "button",
           {
             type: "button",
@@ -4964,25 +5628,25 @@ function ComposerPanel({
           }
         )
       ] }),
-      /* @__PURE__ */ jsx7("div", { className: "dimo-draw-drawer-row", children: pendingAttachments.map((att) => {
+      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-drawer-row", children: pendingAttachments.map((att) => {
         const thumb = att.annotatedPreviewDataUrl || att.previewUrl || att.dataUrl || "";
-        return /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-drawer-card", title: att.label, children: [
-          thumb ? /* @__PURE__ */ jsx7("img", { src: thumb, alt: att.label }) : null,
-          /* @__PURE__ */ jsx7(
+        return /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-drawer-card", title: att.label, children: [
+          thumb ? /* @__PURE__ */ jsx8("img", { src: thumb, alt: att.label }) : null,
+          /* @__PURE__ */ jsx8(
             "button",
             {
               type: "button",
               className: "dimo-draw-drawer-remove",
               "aria-label": `\u79FB\u9664\u9644\u4EF6 ${att.label}`,
               onClick: () => onRemoveAttachment(att.id),
-              children: /* @__PURE__ */ jsx7(XIcon, { size: 10 })
+              children: /* @__PURE__ */ jsx8(XIcon, { size: 10 })
             }
           ),
-          /* @__PURE__ */ jsx7("span", { className: "dimo-draw-drawer-badge", children: att.label })
+          /* @__PURE__ */ jsx8("span", { className: "dimo-draw-drawer-badge", children: att.label })
         ] }, att.id);
       }) })
     ] }) : null,
-    /* @__PURE__ */ jsxs7(
+    /* @__PURE__ */ jsxs8(
       "div",
       {
         className: `dimo-draw-composer-box ${dragOver ? "drag-over" : ""}`,
@@ -4993,15 +5657,15 @@ function ComposerPanel({
         onDragLeave: () => setDragOver(false),
         onDrop: handleDrop,
         children: [
-          batchOpen ? /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-batch-drawer", children: [
-            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-batch-head", children: [
-              /* @__PURE__ */ jsx7("span", { children: "\u6279\u91CF\u7ED8\u56FE\u6E05\u5355\uFF08\u6BCF\u884C\u4E00\u7EC4\u63D0\u793A\u8BCD\uFF09" }),
-              /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
+          batchOpen ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-batch-drawer", children: [
+            /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-batch-head", children: [
+              /* @__PURE__ */ jsx8("span", { children: "\u6279\u91CF\u7ED8\u56FE\u6E05\u5355\uFF08\u6BCF\u884C\u4E00\u7EC4\u63D0\u793A\u8BCD\uFF09" }),
+              /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
                 batchLines.length,
                 " \u7EC4\u5F85\u751F\u6210"
               ] })
             ] }),
-            /* @__PURE__ */ jsx7(
+            /* @__PURE__ */ jsx8(
               "textarea",
               {
                 className: "dimo-draw-batch-lines",
@@ -5011,41 +5675,36 @@ function ComposerPanel({
               }
             )
           ] }) : null,
-          draftSkillIds.length > 0 ? /* @__PURE__ */ jsx7("div", { className: "dimo-draw-token-inline", children: draftSkillIds.map((sid) => {
-            const sk = skillById.get(sid);
-            if (!sk) return null;
-            return /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-skill-token", children: [
-              /* @__PURE__ */ jsx7(SparklesIcon, { size: 11 }),
-              /* @__PURE__ */ jsxs7("span", { children: [
-                "$",
-                sk.name
-              ] }),
-              /* @__PURE__ */ jsx7(
-                "button",
-                {
-                  type: "button",
-                  className: "dimo-draw-token-x",
-                  "aria-label": `\u79FB\u9664\u6280\u80FD ${sk.name}`,
-                  onClick: () => onToggleDraftSkill(sid),
-                  children: /* @__PURE__ */ jsx7(XIcon, { size: 10 })
-                }
-              )
-            ] }, sid);
-          }) }) : null,
-          /* @__PURE__ */ jsx7(
-            "textarea",
+          /* @__PURE__ */ jsx8(
+            "div",
             {
-              className: "dimo-draw-textarea",
-              placeholder: "\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u652F\u6301\u7C98\u8D34\u53C2\u8003\u56FE\u6216\u70B9\u4E0B\u65B9\u300C\u6280\u80FD\u300D\u63D2\u5165 $\u7ED8\u56FE\u6280\u80FD Token\u2026",
-              value: text,
-              onChange: (e) => onTextChange(e.target.value),
-              onKeyDown: handleKeyDown,
+              ref: editorRef,
+              className: "dimo-draw-editor",
+              role: "textbox",
+              "aria-multiline": "true",
+              "aria-label": "\u8F93\u5165\u753B\u9762\u63CF\u8FF0",
+              contentEditable: true,
+              suppressContentEditableWarning: true,
+              "data-empty": text.length === 0 ? "true" : "false",
+              "data-placeholder": "\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u8F93\u5165 $ \u6216\u70B9\u4E0B\u65B9\u300C\u6280\u80FD\u300D\u5728\u5149\u6807\u5904\u63D2\u5165\u6280\u80FD Token\u2026",
+              onInput: () => {
+                captureCaretRange();
+                emitEditorText();
+                detectDollarTrigger();
+              },
+              onKeyDown: handleEditorKeyDown,
+              onKeyUp: () => {
+                captureCaretRange();
+                detectDollarTrigger();
+              },
+              onMouseUp: captureCaretRange,
+              onFocus: captureCaretRange,
               onPaste: handlePaste
             }
           ),
-          /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-composer-bar", children: [
-            /* @__PURE__ */ jsxs7("div", { className: "dimo-draw-composer-tools", children: [
-              /* @__PURE__ */ jsxs7(
+          /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-composer-bar", children: [
+            /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-composer-tools", children: [
+              /* @__PURE__ */ jsxs8(
                 "button",
                 {
                   type: "button",
@@ -5053,42 +5712,367 @@ function ComposerPanel({
                   onClick: () => togglePopover("assets"),
                   title: "\u4ECE\u7D20\u6750\u5E93\u9009\u62E9\u6216\u4E0A\u4F20\u672C\u5730\u53C2\u8003\u56FE",
                   children: [
-                    /* @__PURE__ */ jsx7(PlusIcon, { size: 13 }),
+                    /* @__PURE__ */ jsx8(PlusIcon, { size: 13 }),
                     "\u7D20\u6750"
                   ]
                 }
               ),
-              /* @__PURE__ */ jsxs7(
-                "button",
-                {
-                  type: "button",
-                  className: `dimo-draw-tool-trigger ${openPopover === "params" ? "active" : ""}`,
-                  onClick: () => togglePopover("params"),
-                  title: "\u914D\u7F6E\u6A21\u578B\u3001\u753B\u5E45\u3001\u5206\u8FA8\u7387\u3001\u79CD\u5B50\u7B49\u53C2\u6570",
-                  children: [
-                    /* @__PURE__ */ jsx7(SlidersIcon, { size: 13 }),
-                    /* @__PURE__ */ jsxs7("span", { className: "dimo-draw-tnum", children: [
-                      params.ratio,
-                      " \xB7 ",
-                      params.resolution
-                    ] })
-                  ]
-                }
-              ),
-              /* @__PURE__ */ jsxs7(
+              /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-tool-anchor", children: [
+                openPopover === "params" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu", role: "menu", "aria-label": "\u7ED8\u753B\u914D\u7F6E", children: [
+                  /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-menu-title", children: "\u7ED8\u753B\u914D\u7F6E" }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "model" ? "active" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "model" ? null : "model"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u6A21\u578B" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val", children: [
+                            /* @__PURE__ */ jsx8("span", { children: activeModel?.label ?? "\u672A\u914D\u7F6E" }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "model" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u751F\u56FE\u6A21\u578B", children: enabledGroups.length > 0 ? enabledGroups.map(({ profile, models }) => /* @__PURE__ */ jsxs8("div", { children: [
+                      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-submenu-group-label", children: profile.name }),
+                      models.map((m) => {
+                        const selected = activeProfile?.id === profile.id && activeModel?.id === m.id;
+                        return /* @__PURE__ */ jsxs8(
+                          "button",
+                          {
+                            type: "button",
+                            role: "menuitemradio",
+                            "aria-checked": selected,
+                            className: `dimo-draw-submenu-option ${selected ? "active" : ""}`,
+                            onClick: () => {
+                              handleModelSelect(`${profile.id}::${m.id}`);
+                              setActiveParamSection(null);
+                            },
+                            children: [
+                              /* @__PURE__ */ jsx8("span", { children: m.label }),
+                              selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                            ]
+                          },
+                          `${profile.id}::${m.id}`
+                        );
+                      })
+                    ] }, profile.id)) : /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-cta-box", children: [
+                      /* @__PURE__ */ jsx8("span", { children: "\u5C1A\u672A\u914D\u7F6E\u53EF\u7528\u7684\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546\u3002" }),
+                      /* @__PURE__ */ jsxs8(
+                        "button",
+                        {
+                          type: "button",
+                          className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                          onClick: () => {
+                            setOpenPopover(null);
+                            setActiveParamSection(null);
+                            onOpenSettings();
+                          },
+                          children: [
+                            /* @__PURE__ */ jsx8(SettingsIcon, { size: 13 }),
+                            "\u524D\u5F80\u914D\u7F6E\u6A21\u578B API"
+                          ]
+                        }
+                      )
+                    ] }) }) : null
+                  ] }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "ratio" ? "active" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "ratio" ? null : "ratio"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx8("span", { children: params.ratio }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "ratio" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u753B\u5E45\u6BD4\u4F8B", children: /* @__PURE__ */ jsx8("div", { className: "dimo-draw-seg-grid", children: RATIO_OPTIONS.map((r) => {
+                      const supported = !capabilities || capabilities.supportedRatios.includes(r);
+                      return /* @__PURE__ */ jsx8(
+                        "button",
+                        {
+                          type: "button",
+                          disabled: !supported,
+                          title: supported ? `\u753B\u5E45 ${r}` : `\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u753B\u5E45 ${r}`,
+                          className: `dimo-draw-seg-btn ${params.ratio === r ? "active" : ""}`,
+                          onClick: () => {
+                            onParamsChange({ ratio: r });
+                            setActiveParamSection(null);
+                          },
+                          children: r
+                        },
+                        r
+                      );
+                    }) }) }) : null
+                  ] }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "resolution" ? "active" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "resolution" ? null : "resolution"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u8F93\u51FA\u5206\u8FA8\u7387" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx8("span", { children: params.resolution }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "resolution" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u8F93\u51FA\u5206\u8FA8\u7387", children: RESOLUTION_OPTIONS.map((res) => {
+                      const supported = !capabilities || capabilities.supportedResolutions.includes(res);
+                      const selected = params.resolution === res;
+                      return /* @__PURE__ */ jsxs8(
+                        "button",
+                        {
+                          type: "button",
+                          disabled: !supported,
+                          title: supported ? `\u5206\u8FA8\u7387 ${res}` : `\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301 ${res}`,
+                          className: `dimo-draw-submenu-option dimo-draw-tnum ${selected ? "active" : ""}`,
+                          onClick: () => {
+                            onParamsChange({ resolution: res });
+                            setActiveParamSection(null);
+                          },
+                          children: [
+                            /* @__PURE__ */ jsx8("span", { children: res }),
+                            selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                          ]
+                        },
+                        res
+                      );
+                    }) }) : null
+                  ] }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "count" ? "active" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "count" ? null : "count"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u751F\u6210\u5F20\u6570" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsxs8("span", { children: [
+                              params.count,
+                              " \u5F20"
+                            ] }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "count" ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u9009\u62E9\u751F\u6210\u5F20\u6570", children: COUNT_OPTIONS.map((c) => {
+                      const exceeds = capabilities ? c > capabilities.maxBatchCount : false;
+                      const selected = params.count === c;
+                      return /* @__PURE__ */ jsxs8(
+                        "button",
+                        {
+                          type: "button",
+                          className: `dimo-draw-submenu-option dimo-draw-tnum ${selected ? "active" : ""}`,
+                          onClick: () => {
+                            onParamsChange({ count: c });
+                            setActiveParamSection(null);
+                          },
+                          children: [
+                            /* @__PURE__ */ jsxs8("span", { children: [
+                              c,
+                              " \u5F20",
+                              exceeds ? `\uFF08\u81EA\u52A8\u62C6\u6279\uFF09` : ""
+                            ] }),
+                            selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                          ]
+                        },
+                        c
+                      );
+                    }) }) : null
+                  ] }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "transparent" ? "active" : ""} ${!transparentSupported ? "disabled" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "transparent" ? null : "transparent"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u900F\u660E\u80CC\u666F" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val", children: [
+                            /* @__PURE__ */ jsx8("span", { children: !transparentSupported ? "\u4E0D\u652F\u6301" : params.transparentBg ? "\u5F00\u542F" : "\u5173\u95ED" }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "transparent" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u900F\u660E\u80CC\u666F\u914D\u7F6E", children: [
+                      /* @__PURE__ */ jsxs8("div", { className: `dimo-draw-param-inline ${!transparentSupported ? "disabled" : ""}`, children: [
+                        /* @__PURE__ */ jsx8("span", { children: "PNG Alpha \u900F\u660E\u901A\u9053" }),
+                        /* @__PURE__ */ jsx8(
+                          "button",
+                          {
+                            type: "button",
+                            role: "switch",
+                            "aria-checked": Boolean(params.transparentBg && transparentSupported),
+                            "aria-label": "\u900F\u660E\u80CC\u666F",
+                            disabled: !transparentSupported,
+                            className: `dimo-draw-switch ${params.transparentBg && transparentSupported ? "on" : ""}`,
+                            onClick: () => onParamsChange({ transparentBg: !params.transparentBg })
+                          }
+                        )
+                      ] }),
+                      !transparentSupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u539F\u751F\u900F\u660E\u80CC\u666F\u3002" }) : null
+                    ] }) : null
+                  ] }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "seed" ? "active" : ""} ${!seedSupported ? "disabled" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "seed" ? null : "seed"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u968F\u673A\u79CD\u5B50" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx8("span", { children: !seedSupported ? "\u4E0D\u652F\u6301" : lockSeedOn && params.seed != null ? `#${params.seed}` : "\u968F\u673A" }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "seed" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u968F\u673A\u79CD\u5B50\u914D\u7F6E", children: [
+                      /* @__PURE__ */ jsxs8("div", { className: `dimo-draw-param-inline ${!seedSupported ? "disabled" : ""}`, children: [
+                        /* @__PURE__ */ jsx8("span", { children: "\u9501\u5B9A\u968F\u673A\u79CD\u5B50" }),
+                        /* @__PURE__ */ jsx8(
+                          "button",
+                          {
+                            type: "button",
+                            role: "switch",
+                            "aria-checked": Boolean(lockSeedOn && seedSupported),
+                            "aria-label": "\u9501\u5B9A\u968F\u673A\u79CD\u5B50",
+                            disabled: !seedSupported,
+                            className: `dimo-draw-switch ${lockSeedOn && seedSupported ? "on" : ""}`,
+                            onClick: () => {
+                              if (lockSeedOn) {
+                                onParamsChange({ lockSeed: false, seed: null });
+                              } else {
+                                const nextSeed = params.seed ?? Math.floor(1e4 + Math.random() * 89999);
+                                onParamsChange({ lockSeed: true, seed: nextSeed });
+                              }
+                            }
+                          }
+                        )
+                      ] }),
+                      lockSeedOn && seedSupported ? /* @__PURE__ */ jsx8(
+                        "input",
+                        {
+                          type: "number",
+                          className: "dimo-draw-input dimo-draw-mono dimo-draw-tnum",
+                          "aria-label": "\u968F\u673A\u79CD\u5B50\u6570\u503C",
+                          placeholder: "\u8F93\u5165\u6574\u6570\u79CD\u5B50\uFF0C\u4F8B\u5982 84291",
+                          value: params.seed ?? "",
+                          onChange: (e) => {
+                            const val = e.target.value.trim();
+                            const parsed = val === "" ? null : Math.floor(Number(val));
+                            onParamsChange({
+                              lockSeed: true,
+                              seed: parsed !== null && Number.isFinite(parsed) ? parsed : null
+                            });
+                          }
+                        }
+                      ) : null,
+                      !seedSupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FA\u5B9A\u968F\u673A\u79CD\u5B50\u3002" }) : null
+                    ] }) : null
+                  ] }),
+                  /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-menu-item-wrap", children: [
+                    /* @__PURE__ */ jsxs8(
+                      "button",
+                      {
+                        type: "button",
+                        role: "menuitem",
+                        className: `dimo-draw-param-menu-row ${activeParamSection === "editStrength" ? "active" : ""} ${!editSupported ? "disabled" : ""}`,
+                        onClick: () => setActiveParamSection((s) => s === "editStrength" ? null : "editStrength"),
+                        children: [
+                          /* @__PURE__ */ jsx8("span", { children: "\u91CD\u7ED8\u5F3A\u5EA6" }),
+                          /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-param-menu-val dimo-draw-tnum", children: [
+                            /* @__PURE__ */ jsx8("span", { children: !editSupported ? "\u4E0D\u652F\u6301" : `${Math.round((params.editStrength ?? 0.7) * 100)}%` }),
+                            /* @__PURE__ */ jsx8(ChevronRightIcon, { size: 12 })
+                          ] })
+                        ]
+                      }
+                    ),
+                    activeParamSection === "editStrength" ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-submenu", role: "menu", "aria-label": "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6", children: [
+                      /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-param-label", children: [
+                        /* @__PURE__ */ jsx8("span", { children: "Edit Strength" }),
+                        /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
+                          Math.round((params.editStrength ?? 0.7) * 100),
+                          "%"
+                        ] })
+                      ] }),
+                      /* @__PURE__ */ jsx8(
+                        TahoeSlider,
+                        {
+                          min: 0.1,
+                          max: 1,
+                          step: 0.05,
+                          disabled: !editSupported,
+                          value: params.editStrength ?? 0.7,
+                          onChange: (val) => onParamsChange({ editStrength: val }),
+                          ariaLabel: "\u6539\u56FE\u91CD\u7ED8\u5F3A\u5EA6"
+                        }
+                      ),
+                      !editSupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u751F\u56FE\u6216\u5C40\u90E8\u91CD\u7ED8\u3002" }) : null
+                    ] }) : null
+                  ] }),
+                  refUnsupported ? /* @__PURE__ */ jsx8("div", { className: "dimo-draw-cap-note", style: { margin: "4px 4px 2px" }, children: "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u57AB\u56FE\u53C2\u8003\uFF0C\u5EFA\u8BAE\u5207\u6362\u652F\u6301\u56FE\u751F\u56FE\u7684\u6A21\u578B\u3002" }) : null
+                ] }) : null,
+                /* @__PURE__ */ jsxs8(
+                  "button",
+                  {
+                    type: "button",
+                    className: `dimo-draw-tool-trigger ${openPopover === "params" ? "active" : ""}`,
+                    onClick: () => togglePopover("params"),
+                    title: "\u7ED8\u753B\u914D\u7F6E\uFF1A\u6A21\u578B\u3001\u753B\u5E45\u3001\u5206\u8FA8\u7387\u3001\u79CD\u5B50\u7B49\u53C2\u6570",
+                    children: [
+                      /* @__PURE__ */ jsx8(SlidersIcon, { size: 13 }),
+                      /* @__PURE__ */ jsxs8("span", { className: "dimo-draw-tnum", children: [
+                        params.ratio,
+                        " \xB7 ",
+                        params.resolution
+                      ] })
+                    ]
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxs8(
                 "button",
                 {
                   type: "button",
                   className: `dimo-draw-tool-trigger ${openPopover === "skills" ? "active" : ""}`,
+                  onMouseDown: (e) => e.preventDefault(),
                   onClick: () => togglePopover("skills"),
-                  title: "\u63D2\u5165\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD Token",
+                  title: "\u9009\u62E9\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\u5E76\u63D2\u5165\u5230\u5149\u6807\u4F4D\u7F6E\uFF08\u4E5F\u53EF\u76F4\u63A5\u8F93\u5165 $\uFF09",
                   children: [
-                    /* @__PURE__ */ jsx7(SparklesIcon, { size: 13 }),
+                    /* @__PURE__ */ jsx8(SparklesIcon, { size: 13 }),
                     "\u6280\u80FD"
                   ]
                 }
               ),
-              /* @__PURE__ */ jsxs7(
+              /* @__PURE__ */ jsxs8(
                 "button",
                 {
                   type: "button",
@@ -5096,13 +6080,13 @@ function ComposerPanel({
                   onClick: () => setBatchOpen((v) => !v),
                   title: "\u5C55\u5F00\u6279\u91CF\u751F\u56FE\u6E05\u5355",
                   children: [
-                    /* @__PURE__ */ jsx7(GridIcon, { size: 13 }),
+                    /* @__PURE__ */ jsx8(GridIcon, { size: 13 }),
                     "\u6279\u91CF"
                   ]
                 }
               )
             ] }),
-            /* @__PURE__ */ jsxs7(
+            /* @__PURE__ */ jsxs8(
               "button",
               {
                 type: "button",
@@ -5111,7 +6095,7 @@ function ComposerPanel({
                 onClick: handleSubmit,
                 children: [
                   isGenerating ? "\u751F\u6210\u4E2D\u2026" : "\u751F\u6210",
-                  /* @__PURE__ */ jsx7(SendIcon, { size: 13 })
+                  /* @__PURE__ */ jsx8(SendIcon, { size: 13 })
                 ]
               }
             )
@@ -5123,8 +6107,8 @@ function ComposerPanel({
 }
 
 // plugins/draw/src/components/InfiniteCanvas.tsx
-import { useCallback as useCallback3, useEffect as useEffect4, useMemo as useMemo6, useRef as useRef4, useState as useState7 } from "react";
-import { Fragment as Fragment5, jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
+import { useCallback as useCallback4, useEffect as useEffect6, useMemo as useMemo6, useRef as useRef5, useState as useState9 } from "react";
+import { Fragment as Fragment5, jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
 var MIN_ZOOM = 0.4;
 var MAX_ZOOM = 2;
 var NODE_WIDTH = 316;
@@ -5147,23 +6131,23 @@ function InfiniteCanvas({
   onBatchAction,
   children
 }) {
-  const [viewport, setViewport] = useState7(record.viewport);
-  const [nodes, setNodes] = useState7(record.nodes);
-  const [filter, setFilter] = useState7(record.canvasFilter ?? "all");
-  const [batchSelectMode, setBatchSelectMode] = useState7(false);
-  const [selectedIds, setSelectedIds] = useState7(() => /* @__PURE__ */ new Set());
-  const [compareOpen, setCompareOpen] = useState7(false);
-  const [compareSplit, setCompareSplit] = useState7(50);
-  const [highlightId, setHighlightId] = useState7(null);
-  const [isPanning, setIsPanning] = useState7(false);
-  const [draggingNodeId, setDraggingNodeId] = useState7(null);
-  const canvasRef = useRef4(null);
-  const viewportRef = useRef4(viewport);
-  const nodesRef = useRef4(nodes);
-  const persistTimerRef = useRef4(null);
-  const pulseTimerRef = useRef4(null);
-  const panStateRef = useRef4({ active: false, startX: 0, startY: 0, origVx: 0, origVy: 0 });
-  const dragNodeRef = useRef4({
+  const [viewport, setViewport] = useState9(record.viewport);
+  const [nodes, setNodes] = useState9(record.nodes);
+  const [filter, setFilter] = useState9(record.canvasFilter ?? "all");
+  const [batchSelectMode, setBatchSelectMode] = useState9(false);
+  const [selectedIds, setSelectedIds] = useState9(() => /* @__PURE__ */ new Set());
+  const [compareOpen, setCompareOpen] = useState9(false);
+  const [compareSplit, setCompareSplit] = useState9(50);
+  const [highlightId, setHighlightId] = useState9(null);
+  const [isPanning, setIsPanning] = useState9(false);
+  const [draggingNodeId, setDraggingNodeId] = useState9(null);
+  const canvasRef = useRef5(null);
+  const viewportRef = useRef5(viewport);
+  const nodesRef = useRef5(nodes);
+  const persistTimerRef = useRef5(null);
+  const pulseTimerRef = useRef5(null);
+  const panStateRef = useRef5({ active: false, startX: 0, startY: 0, origVx: 0, origVy: 0 });
+  const dragNodeRef = useRef5({
     active: false,
     nodeId: "",
     imageId: "",
@@ -5175,7 +6159,7 @@ function InfiniteCanvas({
   });
   viewportRef.current = viewport;
   nodesRef.current = nodes;
-  useEffect4(() => {
+  useEffect6(() => {
     setViewport(record.viewport);
     setNodes(record.nodes);
     setFilter(record.canvasFilter ?? "all");
@@ -5183,21 +6167,21 @@ function InfiniteCanvas({
     setBatchSelectMode(false);
     setCompareOpen(false);
   }, [record.id]);
-  useEffect4(() => {
+  useEffect6(() => {
     if (!dragNodeRef.current.active) {
       setNodes(record.nodes);
     }
   }, [record.nodes]);
-  useEffect4(() => {
+  useEffect6(() => {
     setFilter(record.canvasFilter ?? "all");
   }, [record.canvasFilter]);
-  useEffect4(() => {
+  useEffect6(() => {
     return () => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
     };
   }, []);
-  const schedulePersist = useCallback3(
+  const schedulePersist = useCallback4(
     (patch, immediate = false) => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
       if (immediate) {
@@ -5230,7 +6214,7 @@ function InfiniteCanvas({
     }
     return null;
   }, [selectedIds, visibleNodes, galleryById]);
-  const panToNode = useCallback3(
+  const panToNode = useCallback4(
     (imageId) => {
       const target = nodesRef.current.find((n) => n.imageId === imageId);
       const container = canvasRef.current;
@@ -5252,11 +6236,11 @@ function InfiniteCanvas({
     },
     [schedulePersist]
   );
-  useEffect4(() => {
+  useEffect6(() => {
     if (!focusImageId) return;
     panToNode(focusImageId);
   }, [focusImageId, focusTrigger, panToNode]);
-  useEffect4(() => {
+  useEffect6(() => {
     const el = canvasRef.current;
     if (!el) return;
     const onWheel = (e) => {
@@ -5395,7 +6379,7 @@ function InfiniteCanvas({
     setViewport(nextVp);
     schedulePersist({ viewport: nextVp });
   };
-  const fitView = useCallback3(
+  const fitView = useCallback4(
     (targetNodes = visibleNodes) => {
       const el = canvasRef.current;
       if (!el || targetNodes.length === 0) return;
@@ -5437,10 +6421,13 @@ function InfiniteCanvas({
     setSelectedIds(/* @__PURE__ */ new Set());
     setBatchSelectMode(false);
   };
-  const dotGap = Math.max(10, 22 * viewport.zoom);
+  const dotGap = Math.max(16, 28 * viewport.zoom);
+  const dotRadius = Math.max(0.65, Math.min(1.6, 0.9 * viewport.zoom));
+  const dotOffsetX = (viewport.x % dotGap + dotGap) % dotGap;
+  const dotOffsetY = (viewport.y % dotGap + dotGap) % dotGap;
   const selectedList = Array.from(selectedIds);
   const showBatchDock = selectedList.length > 0;
-  return /* @__PURE__ */ jsxs8(
+  return /* @__PURE__ */ jsxs9(
     "section",
     {
       ref: canvasRef,
@@ -5451,18 +6438,23 @@ function InfiniteCanvas({
       onPointerCancel: handlePointerUp,
       "aria-label": "\u65E0\u9650\u753B\u5E03",
       children: [
-        /* @__PURE__ */ jsx8(
-          "div",
-          {
-            className: "dimo-draw-canvas-dots",
-            style: {
-              backgroundSize: `${dotGap}px ${dotGap}px`,
-              backgroundPosition: `${viewport.x}px ${viewport.y}px`
+        /* @__PURE__ */ jsxs9("svg", { className: "dimo-draw-canvas-dots", "aria-hidden": "true", children: [
+          /* @__PURE__ */ jsx9("defs", { children: /* @__PURE__ */ jsx9(
+            "pattern",
+            {
+              id: "dimo-draw-dot-pattern",
+              x: dotOffsetX,
+              y: dotOffsetY,
+              width: dotGap,
+              height: dotGap,
+              patternUnits: "userSpaceOnUse",
+              children: /* @__PURE__ */ jsx9("circle", { cx: dotGap / 2, cy: dotGap / 2, r: dotRadius })
             }
-          }
-        ),
-        /* @__PURE__ */ jsx8("div", { className: "dimo-draw-hud-tl", children: /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-hud-pill", children: [
-          /* @__PURE__ */ jsxs8(
+          ) }),
+          /* @__PURE__ */ jsx9("rect", { width: "100%", height: "100%", fill: "url(#dimo-draw-dot-pattern)" })
+        ] }),
+        /* @__PURE__ */ jsx9("div", { className: "dimo-draw-hud-tl", children: /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-hud-pill", children: [
+          /* @__PURE__ */ jsxs9(
             "span",
             {
               className: "dimo-draw-tnum",
@@ -5473,7 +6465,7 @@ function InfiniteCanvas({
               ]
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5482,7 +6474,7 @@ function InfiniteCanvas({
               children: "\u5168\u90E8"
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5492,11 +6484,11 @@ function InfiniteCanvas({
             }
           )
         ] }) }),
-        visibleNodes.length === 0 ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-canvas-empty", children: [
-          /* @__PURE__ */ jsx8("div", { style: { fontWeight: 500, color: "var(--draw-text-strong)" }, children: filter === "starred" ? "\u6682\u65E0\u5DF2\u6536\u85CF\u56FE\u7247" : "\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA" }),
-          /* @__PURE__ */ jsx8("div", { children: filter === "starred" ? "\u53EF\u5207\u6362\u56DE\u300C\u5168\u90E8\u300D\u67E5\u770B\u672C\u8BB0\u5F55\u6240\u6709\u751F\u6210\u4EA7\u7269" : "\u5728\u5DE6\u4FA7\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u751F\u6210\u7684\u56FE\u7247\u5C06\u5E73\u94FA\u4E8E\u6B64\uFF0C\u652F\u6301\u81EA\u7531\u62D6\u62FD\u3001\u7F29\u653E\u4E0E\u5C40\u90E8\u6807\u6CE8" })
+        visibleNodes.length === 0 ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-canvas-empty", children: [
+          /* @__PURE__ */ jsx9("div", { style: { fontWeight: 500, color: "var(--draw-text-strong)" }, children: filter === "starred" ? "\u6682\u65E0\u5DF2\u6536\u85CF\u56FE\u7247" : "\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA" }),
+          /* @__PURE__ */ jsx9("div", { children: filter === "starred" ? "\u53EF\u5207\u6362\u56DE\u300C\u5168\u90E8\u300D\u67E5\u770B\u672C\u8BB0\u5F55\u6240\u6709\u751F\u6210\u4EA7\u7269" : "\u5728\u53F3\u4FA7\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u751F\u6210\u7684\u56FE\u7247\u5C06\u5E73\u94FA\u4E8E\u6B64\uFF0C\u652F\u6301\u81EA\u7531\u62D6\u62FD\u3001\u7F29\u653E\u4E0E\u5C40\u90E8\u6807\u6CE8" })
         ] }) : null,
-        /* @__PURE__ */ jsx8(
+        /* @__PURE__ */ jsx9(
           "div",
           {
             className: "dimo-draw-canvas-world",
@@ -5510,7 +6502,7 @@ function InfiniteCanvas({
               const isHighlight = highlightId === item.id;
               const isDragging = draggingNodeId === node.nodeId;
               const imgUrl = resolveImageUrl(item);
-              return /* @__PURE__ */ jsxs8(
+              return /* @__PURE__ */ jsxs9(
                 "article",
                 {
                   "data-draw-node-id": node.nodeId,
@@ -5527,9 +6519,9 @@ function InfiniteCanvas({
                     onOpenContextMenu(e, item.id);
                   },
                   children: [
-                    /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-node-media", children: [
-                      imgUrl ? /* @__PURE__ */ jsx8("img", { src: imgUrl, alt: item.title, draggable: false }) : null,
-                      /* @__PURE__ */ jsx8(
+                    /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-node-media", children: [
+                      imgUrl ? /* @__PURE__ */ jsx9("img", { src: imgUrl, alt: item.title, draggable: false }) : null,
+                      /* @__PURE__ */ jsx9(
                         "button",
                         {
                           type: "button",
@@ -5539,44 +6531,44 @@ function InfiniteCanvas({
                             e.stopPropagation();
                             toggleSelect(item.id);
                           },
-                          children: selected ? /* @__PURE__ */ jsx8(CheckIcon, { size: 12 }) : null
+                          children: selected ? /* @__PURE__ */ jsx9(CheckIcon, { size: 12 }) : null
                         }
                       ),
-                      /* @__PURE__ */ jsxs8(
+                      /* @__PURE__ */ jsxs9(
                         "div",
                         {
                           className: "dimo-draw-node-actions",
                           onClick: (e) => e.stopPropagation(),
                           children: [
-                            /* @__PURE__ */ jsxs8(
+                            /* @__PURE__ */ jsxs9(
                               "button",
                               {
                                 type: "button",
                                 className: "dimo-draw-overlay-pill",
                                 onClick: () => onOpenAnnotator(item.id),
                                 children: [
-                                  /* @__PURE__ */ jsx8(AnnotateIcon, { size: 12 }),
+                                  /* @__PURE__ */ jsx9(AnnotateIcon, { size: 12 }),
                                   "\u6807\u6CE8\u4FEE\u6539"
                                 ]
                               }
                             ),
-                            /* @__PURE__ */ jsx8(
+                            /* @__PURE__ */ jsx9(
                               "button",
                               {
                                 type: "button",
                                 className: "dimo-draw-overlay-pill",
                                 "aria-label": item.starred ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
                                 onClick: () => onToggleStar(item.id),
-                                children: /* @__PURE__ */ jsx8(StarIcon, { size: 12, filled: item.starred })
+                                children: /* @__PURE__ */ jsx9(StarIcon, { size: 12, filled: item.starred })
                               }
                             )
                           ]
                         }
                       )
                     ] }),
-                    /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-node-foot", children: [
-                      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-tile-title", children: item.title }),
-                      /* @__PURE__ */ jsx8("div", { className: "dimo-draw-tile-meta dimo-draw-tnum", children: /* @__PURE__ */ jsxs8("span", { children: [
+                    /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-node-foot", children: [
+                      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-tile-title", children: item.title }),
+                      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-tile-meta dimo-draw-tnum", children: /* @__PURE__ */ jsxs9("span", { children: [
                         item.ratio,
                         item.provenance?.resolution ? ` \xB7 ${item.provenance.resolution}` : ""
                       ] }) })
@@ -5588,7 +6580,7 @@ function InfiniteCanvas({
             })
           }
         ),
-        compareOpen ? /* @__PURE__ */ jsxs8(
+        compareOpen ? /* @__PURE__ */ jsxs9(
           "div",
           {
             className: "dimo-draw-compare-float",
@@ -5596,13 +6588,13 @@ function InfiniteCanvas({
             "aria-label": "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4",
             onPointerDown: (e) => e.stopPropagation(),
             children: [
-              /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-compare-head", children: [
-                /* @__PURE__ */ jsxs8("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: [
-                  /* @__PURE__ */ jsx8("strong", { children: "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4" }),
+              /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-compare-head", children: [
+                /* @__PURE__ */ jsxs9("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: [
+                  /* @__PURE__ */ jsx9("strong", { children: "\u7248\u672C\u5377\u5E18\u5BF9\u6BD4" }),
                   " ",
-                  /* @__PURE__ */ jsx8("span", { style: { color: "var(--draw-text-muted)" }, children: comparePair ? `${comparePair[0].title} \u2194 ${comparePair[1].title}` : "\u753B\u5E03\u81F3\u5C11\u9700\u8981 2 \u5F20\u56FE\u7247\uFF08\u6216\u52FE\u9009 2 \u5F20\uFF09" })
+                  /* @__PURE__ */ jsx9("span", { style: { color: "var(--draw-text-muted)" }, children: comparePair ? `${comparePair[0].title} \u2194 ${comparePair[1].title}` : "\u753B\u5E03\u81F3\u5C11\u9700\u8981 2 \u5F20\u56FE\u7247\uFF08\u6216\u52FE\u9009 2 \u5F20\uFF09" })
                 ] }),
-                /* @__PURE__ */ jsx8(
+                /* @__PURE__ */ jsx9(
                   "button",
                   {
                     type: "button",
@@ -5612,8 +6604,8 @@ function InfiniteCanvas({
                   }
                 )
               ] }),
-              comparePair ? /* @__PURE__ */ jsxs8("div", { className: "dimo-draw-compare-box", children: [
-                /* @__PURE__ */ jsx8(
+              comparePair ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-compare-box", children: [
+                /* @__PURE__ */ jsx9(
                   "img",
                   {
                     src: resolveImageUrl(comparePair[0]),
@@ -5621,12 +6613,12 @@ function InfiniteCanvas({
                     className: "dimo-draw-compare-img"
                   }
                 ),
-                /* @__PURE__ */ jsx8(
+                /* @__PURE__ */ jsx9(
                   "div",
                   {
                     className: "dimo-draw-compare-after",
                     style: { clipPath: `inset(0 0 0 ${compareSplit}%)` },
-                    children: /* @__PURE__ */ jsx8(
+                    children: /* @__PURE__ */ jsx9(
                       "img",
                       {
                         src: resolveImageUrl(comparePair[1]),
@@ -5636,8 +6628,8 @@ function InfiniteCanvas({
                     )
                   }
                 ),
-                /* @__PURE__ */ jsx8("div", { className: "dimo-draw-compare-line", style: { left: `${compareSplit}%` } }),
-                /* @__PURE__ */ jsx8(
+                /* @__PURE__ */ jsx9("div", { className: "dimo-draw-compare-line", style: { left: `${compareSplit}%` } }),
+                /* @__PURE__ */ jsx9(
                   "input",
                   {
                     type: "range",
@@ -5653,8 +6645,8 @@ function InfiniteCanvas({
             ]
           }
         ) : null,
-        /* @__PURE__ */ jsx8("div", { className: "dimo-draw-dock", onPointerDown: (e) => e.stopPropagation(), children: !showBatchDock ? /* @__PURE__ */ jsxs8(Fragment5, { children: [
-          /* @__PURE__ */ jsx8(
+        /* @__PURE__ */ jsx9("div", { className: "dimo-draw-dock", onPointerDown: (e) => e.stopPropagation(), children: !showBatchDock ? /* @__PURE__ */ jsxs9(Fragment5, { children: [
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5662,10 +6654,10 @@ function InfiniteCanvas({
               title: "\u7F29\u5C0F",
               "aria-label": "\u7F29\u5C0F",
               onClick: () => zoomBy(-0.15),
-              children: /* @__PURE__ */ jsx8(ZoomOutIcon, { size: 14 })
+              children: /* @__PURE__ */ jsx9(ZoomOutIcon, { size: 14 })
             }
           ),
-          /* @__PURE__ */ jsxs8(
+          /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
@@ -5678,7 +6670,7 @@ function InfiniteCanvas({
               ]
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5686,11 +6678,11 @@ function InfiniteCanvas({
               title: "\u653E\u5927",
               "aria-label": "\u653E\u5927",
               onClick: () => zoomBy(0.15),
-              children: /* @__PURE__ */ jsx8(ZoomInIcon, { size: 14 })
+              children: /* @__PURE__ */ jsx9(ZoomInIcon, { size: 14 })
             }
           ),
-          /* @__PURE__ */ jsx8("span", { className: "dimo-draw-dock-sep" }),
-          /* @__PURE__ */ jsxs8(
+          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
@@ -5698,12 +6690,12 @@ function InfiniteCanvas({
               title: "\u9002\u5E94\u5168\u90E8\u56FE\u7247",
               onClick: () => fitView(),
               children: [
-                /* @__PURE__ */ jsx8(FitIcon, { size: 13 }),
+                /* @__PURE__ */ jsx9(FitIcon, { size: 13 }),
                 "\u9002\u5E94\u89C6\u56FE"
               ]
             }
           ),
-          /* @__PURE__ */ jsxs8(
+          /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
@@ -5711,13 +6703,13 @@ function InfiniteCanvas({
               title: "\u81EA\u52A8\u7F51\u683C\u6574\u7406\u753B\u5E03",
               onClick: autoArrange,
               children: [
-                /* @__PURE__ */ jsx8(GridIcon, { size: 13 }),
+                /* @__PURE__ */ jsx9(GridIcon, { size: 13 }),
                 "\u81EA\u52A8\u6574\u7406"
               ]
             }
           ),
-          /* @__PURE__ */ jsx8("span", { className: "dimo-draw-dock-sep" }),
-          /* @__PURE__ */ jsxs8(
+          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-dock-sep" }),
+          /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
@@ -5725,12 +6717,12 @@ function InfiniteCanvas({
               title: "\u5BF9\u6BD4\u4E24\u5F20\u56FE\u7247",
               onClick: () => setCompareOpen((v) => !v),
               children: [
-                /* @__PURE__ */ jsx8(CompareIcon, { size: 13 }),
+                /* @__PURE__ */ jsx9(CompareIcon, { size: 13 }),
                 "\u5BF9\u6BD4"
               ]
             }
           ),
-          /* @__PURE__ */ jsxs8(
+          /* @__PURE__ */ jsxs9(
             "button",
             {
               type: "button",
@@ -5743,13 +6735,13 @@ function InfiniteCanvas({
                 });
               },
               children: [
-                /* @__PURE__ */ jsx8(BatchCheckIcon, { size: 13 }),
+                /* @__PURE__ */ jsx9(BatchCheckIcon, { size: 13 }),
                 "\u6279\u91CF\u6539\u56FE"
               ]
             }
           )
-        ] }) : /* @__PURE__ */ jsxs8(Fragment5, { children: [
-          /* @__PURE__ */ jsxs8(
+        ] }) : /* @__PURE__ */ jsxs9(Fragment5, { children: [
+          /* @__PURE__ */ jsxs9(
             "span",
             {
               className: "dimo-draw-tnum",
@@ -5761,7 +6753,7 @@ function InfiniteCanvas({
               ]
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5774,7 +6766,7 @@ function InfiniteCanvas({
               children: "\u88C5\u5165\u9644\u4EF6 Drawer \u6539\u56FE"
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5786,7 +6778,7 @@ function InfiniteCanvas({
               children: "4K \u653E\u5927"
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5798,7 +6790,7 @@ function InfiniteCanvas({
               children: "\u5BFC\u51FA\u5230\u5DE5\u4F5C\u533A"
             }
           ),
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsx9(
             "button",
             {
               type: "button",
@@ -5815,19 +6807,19 @@ function InfiniteCanvas({
 }
 
 // plugins/draw/src/components/StudioView.tsx
-import { jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
-var INLINE_SKILL_TOKEN_REGEX = /(\$[\p{L}_][\p{L}\p{N}_-]*)/gu;
+import { jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
+var INLINE_SKILL_TOKEN_REGEX2 = /(\$[\p{L}_][\p{L}\p{N}_-]*)/gu;
 function renderMessageTextWithTokens(text) {
   if (!text) return null;
-  const parts = text.split(INLINE_SKILL_TOKEN_REGEX);
+  const parts = text.split(INLINE_SKILL_TOKEN_REGEX2);
   return parts.map((part, idx) => {
     if (part.startsWith("$") && part.length > 1) {
-      return /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-skill-token", children: [
-        /* @__PURE__ */ jsx9(SparklesIcon, { size: 11 }),
-        /* @__PURE__ */ jsx9("span", { children: part })
+      return /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-skill-token", children: [
+        /* @__PURE__ */ jsx10(SparklesIcon, { size: 11 }),
+        /* @__PURE__ */ jsx10("span", { children: part })
       ] }, idx);
     }
-    return /* @__PURE__ */ jsx9(React8.Fragment, { children: part }, idx);
+    return /* @__PURE__ */ jsx10(React9.Fragment, { children: part }, idx);
   });
 }
 function formatMessageTime(iso) {
@@ -5848,6 +6840,21 @@ function collectMessageAnnotations(msg) {
   }
   return all;
 }
+var CHAT_WIDTH_STORAGE_KEY = "dimo.draw.chatWidth";
+var DEFAULT_CHAT_WIDTH = 400;
+var MIN_CHAT_WIDTH = 320;
+var MAX_CHAT_WIDTH = 680;
+function loadStoredChatWidth() {
+  if (typeof window === "undefined") return DEFAULT_CHAT_WIDTH;
+  try {
+    const raw = Number(window.localStorage.getItem(CHAT_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_CHAT_WIDTH && raw <= MAX_CHAT_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+  }
+  return DEFAULT_CHAT_WIDTH;
+}
 function StudioView({
   record,
   config,
@@ -5867,6 +6874,7 @@ function StudioView({
   onOpenSkills,
   onOpenSettings,
   onUpdateParams,
+  onSwitchProvider,
   onSnapshotChange,
   onComposerTextChange,
   onToggleDraftSkill,
@@ -5882,23 +6890,58 @@ function StudioView({
   onRetryBatchItem,
   onBatchCanvasAction
 }) {
-  const [editingTitle, setEditingTitle] = useState8(false);
-  const [titleDraft, setTitleDraft] = useState8(record.title);
-  const [localFocus, setLocalFocus] = useState8({
+  const { t } = useDrawI18n();
+  const [editingTitle, setEditingTitle] = useState10(false);
+  const [titleDraft, setTitleDraft] = useState10(record.title);
+  const [pendingProviderId, setPendingProviderId] = useState10(null);
+  const [localFocus, setLocalFocus] = useState10({
     id: null,
     trigger: 0
   });
-  const streamRef = useRef5(null);
-  useEffect5(() => {
+  const [chatWidth, setChatWidth] = useState10(() => loadStoredChatWidth());
+  const [isResizing, setIsResizing] = useState10(false);
+  const studioRef = useRef6(null);
+  const streamRef = useRef6(null);
+  const resizeStateRef = useRef6(null);
+  const handleResizePointerDown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizeStateRef.current = { startX: e.clientX, startWidth: chatWidth };
+    setIsResizing(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const handleResizePointerMove = (e) => {
+    const st = resizeStateRef.current;
+    if (!st) return;
+    const deltaX = st.startX - e.clientX;
+    const containerWidth = studioRef.current?.getBoundingClientRect().width ?? 1200;
+    const maxAllowed = Math.min(MAX_CHAT_WIDTH, Math.max(MIN_CHAT_WIDTH, Math.floor(containerWidth * 0.58)));
+    const nextWidth = Math.max(MIN_CHAT_WIDTH, Math.min(maxAllowed, Math.round(st.startWidth + deltaX)));
+    setChatWidth(nextWidth);
+  };
+  const handleResizePointerUp = (e) => {
+    if (!resizeStateRef.current) return;
+    resizeStateRef.current = null;
+    setIsResizing(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+    }
+    try {
+      window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, String(chatWidth));
+    } catch {
+    }
+  };
+  useEffect7(() => {
     setTitleDraft(record.title);
     setEditingTitle(false);
   }, [record.id, record.title]);
-  useEffect5(() => {
+  useEffect7(() => {
     if (focusImageId) {
       setLocalFocus({ id: focusImageId, trigger: focusTrigger + 1 });
     }
   }, [focusImageId, focusTrigger]);
-  useEffect5(() => {
+  useEffect7(() => {
     const el = streamRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
@@ -5910,6 +6953,18 @@ function StudioView({
     return map;
   }, [gallery]);
   const assets = useMemo7(() => gallery.filter((g) => g.kind === "asset"), [gallery]);
+  const enabledProviders = useMemo7(
+    () => config.providerProfiles.filter((p) => p.enabled !== false),
+    [config.providerProfiles]
+  );
+  const activeProvider = useMemo7(
+    () => enabledProviders.find((p) => p.id === record.params.profileId) ?? enabledProviders[0] ?? null,
+    [enabledProviders, record.params.profileId]
+  );
+  const pendingSwitchProvider = useMemo7(
+    () => pendingProviderId ? enabledProviders.find((p) => p.id === pendingProviderId) ?? null : null,
+    [enabledProviders, pendingProviderId]
+  );
   const annotatingItem = annotatingImageId ? galleryById[annotatingImageId] ?? null : null;
   const commitTitle = () => {
     const trimmed = titleDraft.trim();
@@ -5924,272 +6979,372 @@ function StudioView({
     if (!imageId) return;
     setLocalFocus((prev) => ({ id: imageId, trigger: prev.trigger + 1 }));
   };
-  return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-studio", children: [
-    /* @__PURE__ */ jsxs9("aside", { className: "dimo-draw-chat", children: [
-      /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-chat-header", children: [
-        /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-record-title-wrap", children: [
-          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-save-dot", title: "\u4F1A\u8BDD\u4E0E\u65E0\u9650\u753B\u5E03\u72B6\u6001\u5DF2\u81EA\u52A8\u4FDD\u5B58" }),
-          editingTitle ? /* @__PURE__ */ jsx9(
-            "input",
+  return /* @__PURE__ */ jsxs10(
+    "div",
+    {
+      ref: studioRef,
+      className: `dimo-draw-studio ${isResizing ? "is-resizing" : ""}`,
+      children: [
+        /* @__PURE__ */ jsx10(
+          InfiniteCanvas,
+          {
+            record,
+            galleryById,
+            resolveImageUrl: (item) => resolveImageUrl(item),
+            focusImageId: localFocus.id,
+            focusTrigger: localFocus.trigger,
+            onSnapshotChange,
+            onOpenAnnotator: (imgId) => onOpenAnnotator(imgId),
+            onToggleStar,
+            onOpenContextMenu,
+            onBatchAction: onBatchCanvasAction,
+            children: annotatingItem ? /* @__PURE__ */ jsx10(
+              AnnotationOverlay,
+              {
+                image: annotatingItem,
+                imageUrl: resolveImageUrl(annotatingItem),
+                initialAnnotations: record.annotationDraft && record.annotationDraft.imageId === annotatingItem.id ? record.annotationDraft.annotations : void 0,
+                onClose: () => onOpenAnnotator(null),
+                onSendAnnotations
+              }
+            ) : null
+          }
+        ),
+        /* @__PURE__ */ jsx10(
+          "div",
+          {
+            role: "separator",
+            "aria-orientation": "vertical",
+            "aria-label": "\u62D6\u52A8\u8C03\u6574\u753B\u5E03\u4E0E\u4F1A\u8BDD\u680F\u5BBD\u5EA6",
+            title: "\u62D6\u52A8\u8C03\u6574\u5BBD\u5EA6\uFF0C\u53CC\u51FB\u91CD\u7F6E",
+            className: `dimo-draw-resizer ${isResizing ? "active" : ""}`,
+            onPointerDown: handleResizePointerDown,
+            onPointerMove: handleResizePointerMove,
+            onPointerUp: handleResizePointerUp,
+            onPointerCancel: handleResizePointerUp,
+            onDoubleClick: () => {
+              setChatWidth(DEFAULT_CHAT_WIDTH);
+              try {
+                window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, String(DEFAULT_CHAT_WIDTH));
+              } catch {
+              }
+            },
+            children: /* @__PURE__ */ jsx10("span", { className: "dimo-draw-resizer-grip", "aria-hidden": "true" })
+          }
+        ),
+        /* @__PURE__ */ jsxs10("aside", { className: "dimo-draw-chat", style: { width: `${chatWidth}px` }, children: [
+          /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-chat-header", children: [
+            /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-record-title-wrap", children: [
+              /* @__PURE__ */ jsx10("span", { className: "dimo-draw-save-dot", title: "\u4F1A\u8BDD\u4E0E\u65E0\u9650\u753B\u5E03\u72B6\u6001\u5DF2\u81EA\u52A8\u4FDD\u5B58" }),
+              editingTitle ? /* @__PURE__ */ jsx10(
+                "input",
+                {
+                  type: "text",
+                  className: "dimo-draw-record-title-input",
+                  value: titleDraft,
+                  autoFocus: true,
+                  "aria-label": "\u7F16\u8F91\u7ED8\u753B\u8BB0\u5F55\u6807\u9898",
+                  onChange: (e) => setTitleDraft(e.target.value),
+                  onBlur: commitTitle,
+                  onKeyDown: (e) => {
+                    if (e.key === "Enter") commitTitle();
+                    if (e.key === "Escape") {
+                      setTitleDraft(record.title);
+                      setEditingTitle(false);
+                    }
+                  }
+                }
+              ) : /* @__PURE__ */ jsx10(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-record-title",
+                  title: "\u70B9\u51FB\u91CD\u547D\u540D\u7ED8\u753B\u8BB0\u5F55",
+                  onClick: () => setEditingTitle(true),
+                  children: record.title
+                }
+              ),
+              record.origin === "cli" ? /* @__PURE__ */ jsx10("span", { className: "dimo-draw-badge dimo-draw-badge-cli", children: "CLI \u5B50\u4EE3\u7406" }) : null
+            ] }),
+            /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-toolbar-group", children: [
+              /* @__PURE__ */ jsx10(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                  onClick: onOpenRecords,
+                  children: "\u8BB0\u5F55"
+                }
+              ),
+              /* @__PURE__ */ jsxs10(
+                "button",
+                {
+                  type: "button",
+                  className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
+                  onClick: onCreateRecord,
+                  children: [
+                    /* @__PURE__ */ jsx10(PlusIcon, { size: 12 }),
+                    "\u65B0\u5EFA"
+                  ]
+                }
+              )
+            ] })
+          ] }),
+          /* @__PURE__ */ jsx10("div", { className: "dimo-draw-chat-provider-bar", children: enabledProviders.length > 0 ? /* @__PURE__ */ jsx10(
+            TahoeSelect,
             {
-              type: "text",
-              className: "dimo-draw-record-title-input",
-              value: titleDraft,
-              autoFocus: true,
-              "aria-label": "\u7F16\u8F91\u7ED8\u753B\u8BB0\u5F55\u6807\u9898",
-              onChange: (e) => setTitleDraft(e.target.value),
-              onBlur: commitTitle,
-              onKeyDown: (e) => {
-                if (e.key === "Enter") commitTitle();
-                if (e.key === "Escape") {
-                  setTitleDraft(record.title);
-                  setEditingTitle(false);
+              size: "sm",
+              ariaLabel: "\u9009\u62E9\u5F53\u524D\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546",
+              value: activeProvider?.id ?? "",
+              placeholder: t("noProviderConfigured"),
+              options: enabledProviders.map((p, idx) => ({
+                value: p.id,
+                label: p.name,
+                badge: idx === 0 ? t("defaultProviderBadge") : void 0
+              })),
+              onChange: (nextId) => {
+                if (nextId && nextId !== activeProvider?.id) {
+                  setPendingProviderId(nextId);
                 }
               }
             }
-          ) : /* @__PURE__ */ jsx9(
-            "button",
-            {
-              type: "button",
-              className: "dimo-draw-record-title",
-              title: "\u70B9\u51FB\u91CD\u547D\u540D\u7ED8\u753B\u8BB0\u5F55",
-              onClick: () => setEditingTitle(true),
-              children: record.title
-            }
-          ),
-          record.origin === "cli" ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-badge dimo-draw-badge-cli", children: "CLI \u5B50\u4EE3\u7406" }) : null
-        ] }),
-        /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-toolbar-group", children: [
-          /* @__PURE__ */ jsx9(
-            "button",
-            {
-              type: "button",
-              className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
-              onClick: onOpenRecords,
-              children: "\u8BB0\u5F55"
-            }
-          ),
-          /* @__PURE__ */ jsxs9(
+          ) : /* @__PURE__ */ jsxs10(
             "button",
             {
               type: "button",
               className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm",
-              onClick: onCreateRecord,
+              onClick: onOpenSettings,
               children: [
-                /* @__PURE__ */ jsx9(PlusIcon, { size: 12 }),
-                "\u65B0\u5EFA"
+                /* @__PURE__ */ jsx10(SettingsIcon, { size: 12 }),
+                "\u914D\u7F6E\u751F\u56FE\u6A21\u578B\u670D\u52A1\u5546"
               ]
             }
-          )
-        ] })
-      ] }),
-      /* @__PURE__ */ jsx9("div", { className: "dimo-draw-chat-stream", ref: streamRef, children: record.messages.length === 0 ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-chat-empty", children: [
-        "\u65B0\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA\u3002\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u6216\u5728\u4E0B\u65B9\u914D\u7F6E\u53C2\u6570\u4E0E\u63D2\u5165",
-        " ",
-        /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-skill-token", children: [
-          /* @__PURE__ */ jsx9(SparklesIcon, { size: 11 }),
-          /* @__PURE__ */ jsx9("span", { children: "$\u6280\u80FD" })
-        ] }),
-        " ",
-        "Token \u540E\u5F00\u59CB\u7ED8\u5236\u3002"
-      ] }) : record.messages.map((msg) => {
-        if (msg.role === "user") {
-          const annos = collectMessageAnnotations(msg);
-          return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-user-turn", children: [
-            msg.attachments && msg.attachments.length > 0 ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-sent-attachments", children: msg.attachments.map((att, idx) => {
-              const src = att.previewUrl || (att.annotatedPreviewBlobId ? resolveImageUrl(att.annotatedPreviewBlobId) : "") || (att.imageId && galleryById[att.imageId] ? resolveImageUrl(galleryById[att.imageId]) : "") || resolveImageUrl(att.blobId);
-              return /* @__PURE__ */ jsxs9(
-                "button",
-                {
-                  type: "button",
-                  className: "dimo-draw-sent-thumb",
-                  title: att.label,
-                  onClick: () => panToImage(att.imageId),
-                  children: [
-                    src ? /* @__PURE__ */ jsx9("img", { src, alt: att.label }) : null,
-                    /* @__PURE__ */ jsx9("span", { className: "dimo-draw-sent-label", children: att.label })
-                  ]
-                },
-                `${msg.id}_att_${idx}`
-              );
-            }) }) : null,
-            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-msg-bubble", children: [
-              /* @__PURE__ */ jsx9("div", { children: renderMessageTextWithTokens(msg.text) }),
-              annos.length > 0 ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-anno-summary-list", children: annos.map((ann) => /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-anno-summary-item", children: [
-                /* @__PURE__ */ jsx9("span", { className: "dimo-draw-anno-num", children: ann.index }),
-                /* @__PURE__ */ jsx9("span", { children: ann.note })
-              ] }, ann.index)) }) : null
-            ] })
-          ] }, msg.id);
-        }
-        const oc = msg.outputContainer;
-        const firstDoneImageId = oc?.items.find(
-          (it) => it.status === "done" && it.imageId
-        )?.imageId;
-        return /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-assistant", children: [
-          /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-assistant-head", children: [
-            /* @__PURE__ */ jsx9("span", { children: "\u7ED8\u56FE\u52A9\u624B" }),
-            /* @__PURE__ */ jsx9("span", { className: "dimo-draw-tnum", children: formatMessageTime(msg.createdAt) })
-          ] }),
-          msg.text ? /* @__PURE__ */ jsx9("div", { className: "dimo-draw-msg-text", children: msg.text }) : null,
-          oc ? /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-result-card", children: [
-            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-result-head", children: [
-              /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-tnum", children: [
-                oc.paramsSnapshot.modelId || "\u9ED8\u8BA4\u6A21\u578B",
-                " \xB7 ",
-                oc.paramsSnapshot.ratio,
-                " \xB7",
-                " ",
-                oc.paramsSnapshot.resolution,
-                " \xB7 ",
-                oc.completed,
-                "/",
-                oc.total
-              ] }),
-              oc.status === "running" ? /* @__PURE__ */ jsxs9("span", { className: "dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum", children: [
-                "\u751F\u6210\u4E2D ",
-                oc.completed,
-                "/",
-                oc.total
-              ] }) : oc.status === "partial_failed" ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: "\u90E8\u5206\u5931\u8D25" }) : oc.status === "failed" ? /* @__PURE__ */ jsx9("span", { className: "dimo-draw-badge dimo-draw-badge-danger", children: "\u5931\u8D25" }) : /* @__PURE__ */ jsx9("span", { children: "\u70B9\u51FB\u5B9A\u4F4D\u81F3\u753B\u5E03" })
+          ) }),
+          /* @__PURE__ */ jsx10("div", { className: "dimo-draw-chat-stream", ref: streamRef, children: record.messages.length === 0 ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-chat-empty", children: [
+            "\u65B0\u65E0\u9650\u753B\u5E03\u5DF2\u5C31\u7EEA\u3002\u8F93\u5165\u753B\u9762\u63CF\u8FF0\uFF0C\u6216\u5728\u4E0B\u65B9\u914D\u7F6E\u53C2\u6570\u4E0E\u63D2\u5165",
+            " ",
+            /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-skill-token", children: [
+              /* @__PURE__ */ jsx10(SparklesIcon, { size: 11 }),
+              /* @__PURE__ */ jsx10("span", { children: "$\u6280\u80FD" })
             ] }),
-            /* @__PURE__ */ jsx9(
-              "div",
-              {
-                className: `dimo-draw-thumb-grid ${oc.items.length === 1 ? "single" : ""}`,
-                children: oc.items.map((item, idx) => {
-                  if (item.status === "done" && item.imageId) {
-                    const gal = galleryById[item.imageId];
-                    const src = gal ? resolveImageUrl(gal) : "";
-                    return /* @__PURE__ */ jsxs9(
-                      "button",
-                      {
-                        type: "button",
-                        className: "dimo-draw-chat-thumb",
-                        title: "\u70B9\u51FB\u5E73\u79FB\u65E0\u9650\u753B\u5E03\u5B9A\u4F4D\u6B64\u56FE",
-                        onClick: () => panToImage(item.imageId),
-                        children: [
-                          src ? /* @__PURE__ */ jsx9("img", { src, alt: gal?.title ?? "\u751F\u6210\u56FE\u7247" }) : null,
-                          /* @__PURE__ */ jsx9("span", { className: "dimo-draw-chat-thumb-tag", children: gal?.title ?? `#${idx + 1}` })
-                        ]
-                      },
-                      `${oc.batchId}_${idx}`
-                    );
-                  }
-                  if (item.status === "error") {
-                    return /* @__PURE__ */ jsxs9(
-                      "div",
-                      {
-                        className: "dimo-draw-chat-thumb-state",
-                        children: [
-                          /* @__PURE__ */ jsx9("span", { style: { color: "var(--draw-status-danger)" }, children: item.errorMessage || "\u751F\u6210\u5931\u8D25" }),
-                          onRetryBatchItem ? /* @__PURE__ */ jsxs9(
-                            "button",
-                            {
-                              type: "button",
-                              className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
-                              onClick: () => onRetryBatchItem(msg.id, idx),
-                              children: [
-                                /* @__PURE__ */ jsx9(RefreshIcon, { size: 11 }),
-                                "\u91CD\u8BD5"
-                              ]
-                            }
-                          ) : null
-                        ]
-                      },
-                      `${oc.batchId}_${idx}`
-                    );
-                  }
-                  return /* @__PURE__ */ jsx9(
-                    "div",
+            " ",
+            "Token \u540E\u5F00\u59CB\u7ED8\u5236\u3002"
+          ] }) : record.messages.map((msg) => {
+            if (msg.role === "system") {
+              return /* @__PURE__ */ jsx10("div", { className: "dimo-draw-system-notice", role: "status", children: /* @__PURE__ */ jsx10("span", { className: "dimo-draw-system-notice-pill", children: msg.text }) }, msg.id);
+            }
+            if (msg.role === "user") {
+              const annos = collectMessageAnnotations(msg);
+              return /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-user-turn", children: [
+                msg.attachments && msg.attachments.length > 0 ? /* @__PURE__ */ jsx10("div", { className: "dimo-draw-sent-attachments", children: msg.attachments.map((att, idx) => {
+                  const src = att.previewUrl || (att.annotatedPreviewBlobId ? resolveImageUrl(att.annotatedPreviewBlobId) : "") || (att.imageId && galleryById[att.imageId] ? resolveImageUrl(galleryById[att.imageId]) : "") || resolveImageUrl(att.blobId);
+                  return /* @__PURE__ */ jsxs10(
+                    "button",
                     {
-                      className: "dimo-draw-chat-thumb-state dimo-draw-tnum",
-                      children: /* @__PURE__ */ jsx9("span", { children: item.status === "running" ? "\u7ED8\u5236\u4E2D\u2026" : "\u6392\u961F\u4E2D\u2026" })
+                      type: "button",
+                      className: "dimo-draw-sent-thumb",
+                      title: att.label,
+                      onClick: () => panToImage(att.imageId),
+                      children: [
+                        src ? /* @__PURE__ */ jsx10("img", { src, alt: att.label }) : null,
+                        /* @__PURE__ */ jsx10("span", { className: "dimo-draw-sent-label", children: att.label })
+                      ]
                     },
-                    `${oc.batchId}_${idx}`
+                    `${msg.id}_att_${idx}`
                   );
-                })
-              }
-            ),
-            /* @__PURE__ */ jsxs9("div", { className: "dimo-draw-result-foot", children: [
-              firstDoneImageId ? /* @__PURE__ */ jsx9(
-                "button",
-                {
-                  type: "button",
-                  className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
-                  onClick: () => onOpenAnnotator(firstDoneImageId),
-                  children: "\u6807\u6CE8\u9996\u56FE"
-                }
-              ) : /* @__PURE__ */ jsx9("span", {}),
-              /* @__PURE__ */ jsx9(
-                "button",
-                {
-                  type: "button",
-                  className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
-                  onClick: () => onReuseMessageParams(oc.paramsSnapshot),
-                  children: "\u590D\u7528\u53C2\u6570"
-                }
-              )
-            ] })
-          ] }) : null
-        ] }, msg.id);
-      }) }),
-      /* @__PURE__ */ jsx9(
-        ComposerPanel,
-        {
-          text: composerText,
-          params: record.params,
-          providerProfiles: config.providerProfiles,
-          skills,
-          assets,
-          draftSkillIds,
-          pendingAttachments,
-          isGenerating,
-          resolveImageUrl: (item) => resolveImageUrl(item),
-          onTextChange: onComposerTextChange,
-          onParamsChange: onUpdateParams,
-          onToggleDraftSkill,
-          onAddAttachment,
-          onRemoveAttachment,
-          onClearAttachments,
-          onSend,
-          onNavigateSkills: onOpenSkills,
-          onOpenSettings
-        }
-      )
-    ] }),
-    /* @__PURE__ */ jsx9(
-      InfiniteCanvas,
-      {
-        record,
-        galleryById,
-        resolveImageUrl: (item) => resolveImageUrl(item),
-        focusImageId: localFocus.id,
-        focusTrigger: localFocus.trigger,
-        onSnapshotChange,
-        onOpenAnnotator: (imgId) => onOpenAnnotator(imgId),
-        onToggleStar,
-        onOpenContextMenu,
-        onBatchAction: onBatchCanvasAction,
-        children: annotatingItem ? /* @__PURE__ */ jsx9(
-          AnnotationOverlay,
+                }) }) : null,
+                /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-msg-bubble", children: [
+                  /* @__PURE__ */ jsx10("div", { children: renderMessageTextWithTokens(msg.text) }),
+                  annos.length > 0 ? /* @__PURE__ */ jsx10("div", { className: "dimo-draw-anno-summary-list", children: annos.map((ann) => /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-anno-summary-item", children: [
+                    /* @__PURE__ */ jsx10("span", { className: "dimo-draw-anno-num", children: ann.index }),
+                    /* @__PURE__ */ jsx10("span", { children: ann.note })
+                  ] }, ann.index)) }) : null
+                ] })
+              ] }, msg.id);
+            }
+            const oc = msg.outputContainer;
+            const firstDoneImageId = oc?.items.find(
+              (it) => it.status === "done" && it.imageId
+            )?.imageId;
+            return /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-assistant", children: [
+              /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-assistant-head", children: [
+                /* @__PURE__ */ jsx10("span", { children: "\u7ED8\u56FE\u52A9\u624B" }),
+                /* @__PURE__ */ jsx10("span", { className: "dimo-draw-tnum", children: formatMessageTime(msg.createdAt) })
+              ] }),
+              msg.text ? /* @__PURE__ */ jsx10("div", { className: "dimo-draw-msg-text", children: msg.text }) : null,
+              oc ? /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-result-card", children: [
+                /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-result-head", children: [
+                  /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-tnum", children: [
+                    oc.paramsSnapshot.modelId || "\u9ED8\u8BA4\u6A21\u578B",
+                    " \xB7 ",
+                    oc.paramsSnapshot.ratio,
+                    " \xB7",
+                    " ",
+                    oc.paramsSnapshot.resolution,
+                    " \xB7 ",
+                    oc.completed,
+                    "/",
+                    oc.total
+                  ] }),
+                  oc.status === "running" ? /* @__PURE__ */ jsxs10("span", { className: "dimo-draw-badge dimo-draw-badge-cli dimo-draw-tnum", children: [
+                    "\u751F\u6210\u4E2D ",
+                    oc.completed,
+                    "/",
+                    oc.total
+                  ] }) : oc.status === "partial_failed" ? /* @__PURE__ */ jsx10("span", { className: "dimo-draw-badge dimo-draw-badge-warn", children: "\u90E8\u5206\u5931\u8D25" }) : oc.status === "failed" ? /* @__PURE__ */ jsx10("span", { className: "dimo-draw-badge dimo-draw-badge-danger", children: "\u5931\u8D25" }) : /* @__PURE__ */ jsx10("span", { children: "\u70B9\u51FB\u5B9A\u4F4D\u81F3\u753B\u5E03" })
+                ] }),
+                /* @__PURE__ */ jsx10(
+                  "div",
+                  {
+                    className: `dimo-draw-thumb-grid ${oc.items.length === 1 ? "single" : ""}`,
+                    children: oc.items.map((item, idx) => {
+                      if (item.status === "done" && item.imageId) {
+                        const gal = galleryById[item.imageId];
+                        const src = gal ? resolveImageUrl(gal) : "";
+                        return /* @__PURE__ */ jsxs10(
+                          "button",
+                          {
+                            type: "button",
+                            className: "dimo-draw-chat-thumb",
+                            title: "\u70B9\u51FB\u5E73\u79FB\u65E0\u9650\u753B\u5E03\u5B9A\u4F4D\u6B64\u56FE",
+                            onClick: () => panToImage(item.imageId),
+                            children: [
+                              src ? /* @__PURE__ */ jsx10("img", { src, alt: gal?.title ?? "\u751F\u6210\u56FE\u7247" }) : null,
+                              /* @__PURE__ */ jsx10("span", { className: "dimo-draw-chat-thumb-tag", children: gal?.title ?? `#${idx + 1}` })
+                            ]
+                          },
+                          `${oc.batchId}_${idx}`
+                        );
+                      }
+                      if (item.status === "error") {
+                        return /* @__PURE__ */ jsxs10(
+                          "div",
+                          {
+                            className: "dimo-draw-chat-thumb-state",
+                            children: [
+                              /* @__PURE__ */ jsx10("span", { style: { color: "var(--draw-status-danger)" }, children: item.errorMessage || "\u751F\u6210\u5931\u8D25" }),
+                              onRetryBatchItem ? /* @__PURE__ */ jsxs10(
+                                "button",
+                                {
+                                  type: "button",
+                                  className: "dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-xs",
+                                  onClick: () => onRetryBatchItem(msg.id, idx),
+                                  children: [
+                                    /* @__PURE__ */ jsx10(RefreshIcon, { size: 11 }),
+                                    "\u91CD\u8BD5"
+                                  ]
+                                }
+                              ) : null
+                            ]
+                          },
+                          `${oc.batchId}_${idx}`
+                        );
+                      }
+                      return /* @__PURE__ */ jsx10(
+                        "div",
+                        {
+                          className: "dimo-draw-chat-thumb-state dimo-draw-tnum",
+                          children: /* @__PURE__ */ jsx10("span", { children: item.status === "running" ? "\u7ED8\u5236\u4E2D\u2026" : "\u6392\u961F\u4E2D\u2026" })
+                        },
+                        `${oc.batchId}_${idx}`
+                      );
+                    })
+                  }
+                ),
+                /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-result-foot", children: [
+                  firstDoneImageId ? /* @__PURE__ */ jsx10(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                      onClick: () => onOpenAnnotator(firstDoneImageId),
+                      children: "\u6807\u6CE8\u9996\u56FE"
+                    }
+                  ) : /* @__PURE__ */ jsx10("span", {}),
+                  /* @__PURE__ */ jsx10(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                      onClick: () => onReuseMessageParams(oc.paramsSnapshot),
+                      children: "\u590D\u7528\u53C2\u6570"
+                    }
+                  )
+                ] })
+              ] }) : null
+            ] }, msg.id);
+          }) }),
+          /* @__PURE__ */ jsx10(
+            ComposerPanel,
+            {
+              text: composerText,
+              params: record.params,
+              providerProfiles: config.providerProfiles,
+              skills,
+              assets,
+              draftSkillIds,
+              pendingAttachments,
+              isGenerating,
+              resolveImageUrl: (item) => resolveImageUrl(item),
+              onTextChange: onComposerTextChange,
+              onParamsChange: onUpdateParams,
+              onToggleDraftSkill,
+              onAddAttachment,
+              onRemoveAttachment,
+              onClearAttachments,
+              onSend,
+              onNavigateSkills: onOpenSkills,
+              onOpenSettings
+            }
+          )
+        ] }),
+        pendingSwitchProvider ? /* @__PURE__ */ jsx10(
+          "div",
           {
-            image: annotatingItem,
-            imageUrl: resolveImageUrl(annotatingItem),
-            initialAnnotations: record.annotationDraft && record.annotationDraft.imageId === annotatingItem.id ? record.annotationDraft.annotations : void 0,
-            onClose: () => onOpenAnnotator(null),
-            onSendAnnotations
+            className: "dimo-draw-modal-backdrop",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-label": t("switchProviderTitle"),
+            onClick: () => setPendingProviderId(null),
+            children: /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-modal", onClick: (e) => e.stopPropagation(), children: [
+              /* @__PURE__ */ jsx10("div", { className: "dimo-draw-modal-title", children: t("switchProviderTitle") }),
+              /* @__PURE__ */ jsx10("div", { className: "dimo-draw-modal-body", children: t("switchProviderConfirmMsg") }),
+              /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-modal-actions", children: [
+                /* @__PURE__ */ jsx10(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm",
+                    onClick: () => setPendingProviderId(null),
+                    children: t("cancel")
+                  }
+                ),
+                /* @__PURE__ */ jsx10(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm",
+                    onClick: () => {
+                      const targetId = pendingSwitchProvider.id;
+                      setPendingProviderId(null);
+                      onSwitchProvider(targetId);
+                    },
+                    children: t("switchProviderConfirmBtn")
+                  }
+                )
+              ] })
+            ] })
           }
         ) : null
-      }
-    )
-  ] });
+      ]
+    }
+  );
 }
 
 // plugins/draw/src/components/TemplatesView.tsx
-import { useMemo as useMemo8, useState as useState9 } from "react";
-import { Fragment as Fragment6, jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
-var S2 = {
+import { useMemo as useMemo8, useState as useState11 } from "react";
+import { Fragment as Fragment6, jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
+var S = {
   page: {
     flex: 1,
     overflowY: "auto",
@@ -6314,18 +7469,18 @@ function TemplatesView({
   onSaveTemplate,
   onDeleteTemplate
 }) {
-  const [fillTarget, setFillTarget] = useState9(null);
-  const [fillValues, setFillValues] = useState9({});
-  const [editorOpen, setEditorOpen] = useState9(false);
-  const [editName, setEditName] = useState9("");
-  const [editCategory, setEditCategory] = useState9("\u4EA7\u54C1\u89C6\u89C9");
-  const [editDesc, setEditDesc] = useState9("");
-  const [editPrompt, setEditPrompt] = useState9("");
-  const [editRatio, setEditRatio] = useState9("16:9");
-  const [editRes, setEditRes] = useState9("2K");
-  const [editSkillIds, setEditSkillIds] = useState9([]);
-  const [confirmDeleteId, setConfirmDeleteId] = useState9(null);
-  const [saving, setSaving] = useState9(false);
+  const [fillTarget, setFillTarget] = useState11(null);
+  const [fillValues, setFillValues] = useState11({});
+  const [editorOpen, setEditorOpen] = useState11(false);
+  const [editName, setEditName] = useState11("");
+  const [editCategory, setEditCategory] = useState11("\u4EA7\u54C1\u89C6\u89C9");
+  const [editDesc, setEditDesc] = useState11("");
+  const [editPrompt, setEditPrompt] = useState11("");
+  const [editRatio, setEditRatio] = useState11("16:9");
+  const [editRes, setEditRes] = useState11("2K");
+  const [editSkillIds, setEditSkillIds] = useState11([]);
+  const [confirmDeleteId, setConfirmDeleteId] = useState11(null);
+  const [saving, setSaving] = useState11(false);
   const skillById = useMemo8(() => {
     const map = {};
     for (const sk of skills) map[sk.id] = sk;
@@ -6390,19 +7545,19 @@ function TemplatesView({
   };
   const fillTargetVars = fillTarget ? extractVariables(fillTarget) : [];
   const liveFillPreview = fillTarget ? interpolateTemplatePrompt(getTemplatePrompt(fillTarget), fillValues) : "";
-  return /* @__PURE__ */ jsxs10("div", { className: "dimo-draw-page-scroll", style: S2.page, children: [
-    /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }, children: [
-      /* @__PURE__ */ jsxs10("div", { children: [
-        /* @__PURE__ */ jsx10("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u6A21\u677F\u5E93" }),
-        /* @__PURE__ */ jsxs10("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: [
+  return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-page-scroll", style: S.page, children: [
+    /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }, children: [
+      /* @__PURE__ */ jsxs11("div", { children: [
+        /* @__PURE__ */ jsx11("div", { style: { fontSize: "16px", fontWeight: 600, letterSpacing: "-0.01em" }, children: "\u6A21\u677F\u5E93" }),
+        /* @__PURE__ */ jsxs11("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px" }, children: [
           "\u56FA\u5316\u63D0\u793A\u8BCD\u9AA8\u67B6\u3001",
           "{{\u53D8\u91CF}}",
           " \u69FD\u4F4D\u3001\u6BD4\u4F8B\u5206\u8FA8\u7387\u4E0E\u79C1\u6709 $\u6280\u80FD Token\uFF0C\u4E00\u952E\u65B0\u5EFA\u753B\u5BA4"
         ] })
       ] }),
-      /* @__PURE__ */ jsx10("button", { type: "button", onClick: openFromStudio, style: S2.btnSecondary, children: "\u4ECE\u5F53\u524D\u753B\u5BA4\u4FDD\u5B58" })
+      /* @__PURE__ */ jsx11("button", { type: "button", onClick: openFromStudio, style: S.btnSecondary, children: "\u4ECE\u5F53\u524D\u753B\u5BA4\u4FDD\u5B58" })
     ] }),
-    editorOpen ? /* @__PURE__ */ jsxs10(
+    editorOpen ? /* @__PURE__ */ jsxs11(
       "div",
       {
         style: {
@@ -6416,51 +7571,67 @@ function TemplatesView({
           gap: "11px"
         },
         children: [
-          /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-            /* @__PURE__ */ jsx10("span", { style: { fontSize: "13px", fontWeight: 600 }, children: "\u4FDD\u5B58\u4E3A\u53EF\u590D\u7528\u6A21\u677F" }),
-            /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setEditorOpen(false), style: S2.btnGhost, children: "\u53D6\u6D88" })
+          /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+            /* @__PURE__ */ jsx11("span", { style: { fontSize: "13px", fontWeight: 600 }, children: "\u4FDD\u5B58\u4E3A\u53EF\u590D\u7528\u6A21\u677F" }),
+            /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setEditorOpen(false), style: S.btnGhost, children: "\u53D6\u6D88" })
           ] }),
-          /* @__PURE__ */ jsxs10("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: "10px" }, children: [
-            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+          /* @__PURE__ */ jsxs11("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: "10px" }, children: [
+            /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
               "\u6A21\u677F\u540D\u79F0",
-              /* @__PURE__ */ jsx10("input", { type: "text", value: editName, onChange: (e) => setEditName(e.target.value), style: S2.input })
+              /* @__PURE__ */ jsx11("input", { type: "text", value: editName, onChange: (e) => setEditName(e.target.value), style: S.input })
             ] }),
-            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+            /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
               "\u5206\u7C7B",
-              /* @__PURE__ */ jsx10("input", { type: "text", value: editCategory, onChange: (e) => setEditCategory(e.target.value), style: S2.input })
+              /* @__PURE__ */ jsx11("input", { type: "text", value: editCategory, onChange: (e) => setEditCategory(e.target.value), style: S.input })
             ] }),
-            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
-              "\u753B\u5E45\u6BD4\u4F8B",
-              /* @__PURE__ */ jsx10("select", { value: editRatio, onChange: (e) => setEditRatio(e.target.value), style: S2.input, children: ASPECT_RATIOS.map((r) => /* @__PURE__ */ jsx10("option", { value: r, children: r }, r)) })
+            /* @__PURE__ */ jsxs11("div", { style: S.fieldLabel, children: [
+              /* @__PURE__ */ jsx11("span", { children: "\u753B\u5E45\u6BD4\u4F8B" }),
+              /* @__PURE__ */ jsx11(
+                TahoeSelect,
+                {
+                  value: editRatio,
+                  ariaLabel: "\u753B\u5E45\u6BD4\u4F8B",
+                  options: ASPECT_RATIOS.map((r) => ({ value: r, label: r })),
+                  onChange: setEditRatio
+                }
+              )
             ] }),
-            /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
-              "\u5206\u8FA8\u7387",
-              /* @__PURE__ */ jsx10("select", { value: editRes, onChange: (e) => setEditRes(e.target.value), style: S2.input, children: RESOLUTIONS.map((r) => /* @__PURE__ */ jsx10("option", { value: r, children: r }, r)) })
+            /* @__PURE__ */ jsxs11("div", { style: S.fieldLabel, children: [
+              /* @__PURE__ */ jsx11("span", { children: "\u5206\u8FA8\u7387" }),
+              /* @__PURE__ */ jsx11(
+                TahoeSelect,
+                {
+                  value: editRes,
+                  ariaLabel: "\u5206\u8FA8\u7387",
+                  options: RESOLUTIONS.map((r) => ({ value: r, label: r })),
+                  onChange: (val) => setEditRes(val)
+                }
+              )
             ] })
           ] }),
-          /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+          /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
             "\u7B80\u4ECB",
-            /* @__PURE__ */ jsx10("input", { type: "text", value: editDesc, onChange: (e) => setEditDesc(e.target.value), placeholder: "\u7B80\u8FF0\u8BE5\u6A21\u677F\u9002\u7528\u7684\u753B\u9762\u573A\u666F\u2026", style: S2.input })
+            /* @__PURE__ */ jsx11("input", { type: "text", value: editDesc, onChange: (e) => setEditDesc(e.target.value), placeholder: "\u7B80\u8FF0\u8BE5\u6A21\u677F\u9002\u7528\u7684\u753B\u9762\u573A\u666F\u2026", style: S.input })
           ] }),
-          /* @__PURE__ */ jsxs10("label", { style: S2.fieldLabel, children: [
+          /* @__PURE__ */ jsxs11("label", { style: S.fieldLabel, children: [
             "\u63D0\u793A\u8BCD\u9AA8\u67B6\uFF08\u4F7F\u7528 ",
             "{{\u53D8\u91CF\u540D}}",
             " \u5B9A\u4E49\u5FEB\u901F\u586B\u5145\u69FD\u4F4D\uFF09",
-            /* @__PURE__ */ jsx10(
+            /* @__PURE__ */ jsx11(
               "textarea",
               {
                 value: editPrompt,
                 onChange: (e) => setEditPrompt(e.target.value),
                 rows: 3,
-                style: { ...S2.input, height: "auto", padding: "8px 10px", lineHeight: 1.5, resize: "vertical" }
+                style: { ...S.input, height: "auto", padding: "8px 10px", lineHeight: 1.5, resize: "vertical" }
               }
             )
           ] }),
-          skills.length > 0 ? /* @__PURE__ */ jsxs10("div", { style: { display: "flex", flexDirection: "column", gap: "6px" }, children: [
-            /* @__PURE__ */ jsx10("span", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u7ED1\u5B9A\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF08$Token\uFF09" }),
-            /* @__PURE__ */ jsx10("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" }, children: skills.map((sk) => {
+          skills.length > 0 ? /* @__PURE__ */ jsxs11("div", { style: { display: "flex", flexDirection: "column", gap: "6px" }, children: [
+            /* @__PURE__ */ jsx11("span", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u7ED1\u5B9A\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD\uFF08$Token\uFF09" }),
+            /* @__PURE__ */ jsx11("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" }, children: skills.map((sk) => {
               const selected = editSkillIds.includes(sk.id);
-              return /* @__PURE__ */ jsxs10(
+              return /* @__PURE__ */ jsxs11(
                 "button",
                 {
                   type: "button",
@@ -6468,7 +7639,7 @@ function TemplatesView({
                     (prev) => prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id]
                   ),
                   style: {
-                    ...selected ? S2.skillChip : {
+                    ...selected ? S.skillChip : {
                       height: "24px",
                       padding: "0 9px",
                       borderRadius: "6px",
@@ -6490,15 +7661,15 @@ function TemplatesView({
               );
             }) })
           ] }) : null,
-          /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-            /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setEditorOpen(false), style: S2.btnSecondary, children: "\u53D6\u6D88" }),
-            /* @__PURE__ */ jsx10(
+          /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+            /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setEditorOpen(false), style: S.btnSecondary, children: "\u53D6\u6D88" }),
+            /* @__PURE__ */ jsx11(
               "button",
               {
                 type: "button",
                 disabled: saving || !editName.trim() || !editPrompt.trim(),
                 onClick: () => void handleSaveNewTemplate(),
-                style: { ...S2.btnPrimary, opacity: saving || !editName.trim() || !editPrompt.trim() ? 0.55 : 1 },
+                style: { ...S.btnPrimary, opacity: saving || !editName.trim() || !editPrompt.trim() ? 0.55 : 1 },
                 children: saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u6A21\u677F"
               }
             )
@@ -6506,7 +7677,7 @@ function TemplatesView({
         ]
       }
     ) : null,
-    fillTarget ? /* @__PURE__ */ jsx10(
+    fillTarget ? /* @__PURE__ */ jsx11(
       "div",
       {
         role: "dialog",
@@ -6523,7 +7694,7 @@ function TemplatesView({
           justifyContent: "center",
           padding: "20px"
         },
-        children: /* @__PURE__ */ jsxs10(
+        children: /* @__PURE__ */ jsxs11(
           "div",
           {
             onClick: (e) => e.stopPropagation(),
@@ -6539,10 +7710,10 @@ function TemplatesView({
               gap: "12px"
             },
             children: [
-              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-                /* @__PURE__ */ jsxs10("div", { children: [
-                  /* @__PURE__ */ jsx10("div", { style: { fontSize: "14px", fontWeight: 600 }, children: fillTarget.name }),
-                  /* @__PURE__ */ jsxs10("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px", fontVariantNumeric: "tabular-nums" }, children: [
+              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+                /* @__PURE__ */ jsxs11("div", { children: [
+                  /* @__PURE__ */ jsx11("div", { style: { fontSize: "14px", fontWeight: 600 }, children: fillTarget.name }),
+                  /* @__PURE__ */ jsxs11("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", marginTop: "2px", fontVariantNumeric: "tabular-nums" }, children: [
                     getTemplateRatio(fillTarget),
                     " \xB7 ",
                     getTemplateResolution(fillTarget),
@@ -6551,39 +7722,39 @@ function TemplatesView({
                     " \u9879 $\u6280\u80FD"
                   ] })
                 ] }),
-                /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setFillTarget(null), style: { ...S2.btnGhost, fontSize: "16px" }, "aria-label": "\u5173\u95ED", children: "\xD7" })
+                /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setFillTarget(null), style: { ...S.btnGhost, fontSize: "16px" }, "aria-label": "\u5173\u95ED", children: "\xD7" })
               ] }),
-              /* @__PURE__ */ jsx10("div", { style: { display: "flex", flexDirection: "column", gap: "9px" }, children: fillTargetVars.map((v) => /* @__PURE__ */ jsxs10("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 500 }, children: [
-                /* @__PURE__ */ jsxs10("span", { children: [
+              /* @__PURE__ */ jsx11("div", { style: { display: "flex", flexDirection: "column", gap: "9px" }, children: fillTargetVars.map((v) => /* @__PURE__ */ jsxs11("label", { style: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 500 }, children: [
+                /* @__PURE__ */ jsxs11("span", { children: [
                   v.label,
                   " ",
-                  /* @__PURE__ */ jsx10("code", { style: { fontSize: "10px", color: "var(--draw-text-subtle, var(--muted-foreground))", fontWeight: 400 }, children: `{{${v.key}}}` })
+                  /* @__PURE__ */ jsx11("code", { style: { fontSize: "10px", color: "var(--draw-text-subtle, var(--muted-foreground))", fontWeight: 400 }, children: `{{${v.key}}}` })
                 ] }),
-                /* @__PURE__ */ jsx10(
+                /* @__PURE__ */ jsx11(
                   "input",
                   {
                     type: "text",
                     value: fillValues[v.key] ?? "",
                     placeholder: v.placeholder,
                     onChange: (e) => setFillValues((prev) => ({ ...prev, [v.key]: e.target.value })),
-                    style: S2.input
+                    style: S.input
                   }
                 )
               ] }, v.key)) }),
-              /* @__PURE__ */ jsxs10("div", { style: { padding: "10px 11px", borderRadius: "9px", background: "var(--draw-surface-frame, var(--muted))", fontSize: "12px", lineHeight: 1.5 }, children: [
-                /* @__PURE__ */ jsx10("div", { style: { fontSize: "10px", fontWeight: 600, color: "var(--draw-text-muted, var(--muted-foreground))", marginBottom: "4px" }, children: "\u6700\u7EC8\u63D0\u793A\u8BCD\u9884\u89C8" }),
-                /* @__PURE__ */ jsx10("div", { children: liveFillPreview })
+              /* @__PURE__ */ jsxs11("div", { style: { padding: "10px 11px", borderRadius: "9px", background: "var(--draw-surface-frame, var(--muted))", fontSize: "12px", lineHeight: 1.5 }, children: [
+                /* @__PURE__ */ jsx11("div", { style: { fontSize: "10px", fontWeight: 600, color: "var(--draw-text-muted, var(--muted-foreground))", marginBottom: "4px" }, children: "\u6700\u7EC8\u63D0\u793A\u8BCD\u9884\u89C8" }),
+                /* @__PURE__ */ jsx11("div", { children: liveFillPreview })
               ] }),
-              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
-                /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setFillTarget(null), style: S2.btnSecondary, children: "\u53D6\u6D88" }),
-                /* @__PURE__ */ jsx10("button", { type: "button", disabled: saving, onClick: () => void handleConfirmFill(), style: S2.btnPrimary, children: saving ? "\u521B\u5EFA\u4E2D\u2026" : "\u521B\u5EFA\u753B\u5BA4\u5E76\u586B\u5165" })
+              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px" }, children: [
+                /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setFillTarget(null), style: S.btnSecondary, children: "\u53D6\u6D88" }),
+                /* @__PURE__ */ jsx11("button", { type: "button", disabled: saving, onClick: () => void handleConfirmFill(), style: S.btnPrimary, children: saving ? "\u521B\u5EFA\u4E2D\u2026" : "\u521B\u5EFA\u753B\u5BA4\u5E76\u586B\u5165" })
               ] })
             ]
           }
         )
       }
     ) : null,
-    /* @__PURE__ */ jsx10("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "14px" }, children: templates.map((rawTpl) => {
+    /* @__PURE__ */ jsx11("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "14px" }, children: templates.map((rawTpl) => {
       const tpl = rawTpl;
       const prompt = getTemplatePrompt(tpl);
       const desc = getTemplateDescription(tpl);
@@ -6592,7 +7763,7 @@ function TemplatesView({
       const vars = extractVariables(tpl);
       const skillIds = Array.isArray(tpl.skillIds) ? tpl.skillIds : [];
       const isConfirmDelete = confirmDeleteId === tpl.id;
-      return /* @__PURE__ */ jsxs10(
+      return /* @__PURE__ */ jsxs11(
         "div",
         {
           style: {
@@ -6604,7 +7775,7 @@ function TemplatesView({
             flexDirection: "column"
           },
           children: [
-            /* @__PURE__ */ jsx10(
+            /* @__PURE__ */ jsx11(
               "div",
               {
                 style: {
@@ -6617,42 +7788,42 @@ function TemplatesView({
                   position: "relative",
                   overflow: "hidden"
                 },
-                children: tpl.previewImageUrl ? /* @__PURE__ */ jsx10("img", { src: tpl.previewImageUrl, alt: tpl.name, style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" } }) : /* @__PURE__ */ jsxs10(Fragment6, { children: [
-                  /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }, children: [
-                    /* @__PURE__ */ jsx10("span", { style: { height: "20px", padding: "0 7px", borderRadius: "9999px", background: "var(--draw-surface-raised, var(--card))", border: "1px solid var(--draw-border-subtle, var(--border))", fontSize: "10px", fontWeight: 500, display: "inline-flex", alignItems: "center" }, children: tpl.category || "\u901A\u7528" }),
-                    /* @__PURE__ */ jsxs10("span", { style: { fontSize: "11px", fontVariantNumeric: "tabular-nums", color: "var(--draw-text-muted, var(--muted-foreground))", fontWeight: 500 }, children: [
+                children: tpl.previewImageUrl ? /* @__PURE__ */ jsx11("img", { src: tpl.previewImageUrl, alt: tpl.name, style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" } }) : /* @__PURE__ */ jsxs11(Fragment6, { children: [
+                  /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }, children: [
+                    /* @__PURE__ */ jsx11("span", { style: { height: "20px", padding: "0 7px", borderRadius: "9999px", background: "var(--draw-surface-raised, var(--card))", border: "1px solid var(--draw-border-subtle, var(--border))", fontSize: "10px", fontWeight: 500, display: "inline-flex", alignItems: "center" }, children: tpl.category || "\u901A\u7528" }),
+                    /* @__PURE__ */ jsxs11("span", { style: { fontSize: "11px", fontVariantNumeric: "tabular-nums", color: "var(--draw-text-muted, var(--muted-foreground))", fontWeight: 500 }, children: [
                       ratio,
                       " \xB7 ",
                       resolution
                     ] })
                   ] }),
-                  /* @__PURE__ */ jsx10("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }, children: prompt })
+                  /* @__PURE__ */ jsx11("div", { style: { fontSize: "11px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }, children: prompt })
                 ] })
               }
             ),
-            /* @__PURE__ */ jsxs10("div", { style: { padding: "12px", display: "flex", flexDirection: "column", gap: "8px", flex: 1 }, children: [
-              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }, children: [
-                /* @__PURE__ */ jsx10("div", { style: { fontSize: "13px", fontWeight: 600 }, children: tpl.name }),
-                /* @__PURE__ */ jsxs10("span", { style: { ...S2.skillChip, borderRadius: "9999px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }, children: [
+            /* @__PURE__ */ jsxs11("div", { style: { padding: "12px", display: "flex", flexDirection: "column", gap: "8px", flex: 1 }, children: [
+              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }, children: [
+                /* @__PURE__ */ jsx11("div", { style: { fontSize: "13px", fontWeight: 600 }, children: tpl.name }),
+                /* @__PURE__ */ jsxs11("span", { style: { ...S.skillChip, borderRadius: "9999px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }, children: [
                   "$\u6280\u80FD ",
                   skillIds.length
                 ] })
               ] }),
-              desc ? /* @__PURE__ */ jsx10("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45 }, children: desc }) : null,
-              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
-                skillIds.map((sid) => /* @__PURE__ */ jsxs10("span", { style: S2.skillChip, children: [
+              desc ? /* @__PURE__ */ jsx11("div", { style: { fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))", lineHeight: 1.45 }, children: desc }) : null,
+              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px" }, children: [
+                skillIds.map((sid) => /* @__PURE__ */ jsxs11("span", { style: S.skillChip, children: [
                   "$",
                   skillById[sid]?.name ?? sid
                 ] }, sid)),
-                vars.length > 0 ? /* @__PURE__ */ jsxs10("span", { style: { height: "20px", padding: "0 6px", borderRadius: "6px", background: "var(--draw-surface-control, rgba(128,128,128,0.1))", color: "var(--draw-text-muted, var(--muted-foreground))", fontSize: "10px", fontVariantNumeric: "tabular-nums", display: "inline-flex", alignItems: "center" }, children: [
+                vars.length > 0 ? /* @__PURE__ */ jsxs11("span", { style: { height: "20px", padding: "0 6px", borderRadius: "6px", background: "var(--draw-surface-control, rgba(128,128,128,0.1))", color: "var(--draw-text-muted, var(--muted-foreground))", fontSize: "10px", fontVariantNumeric: "tabular-nums", display: "inline-flex", alignItems: "center" }, children: [
                   vars.length,
                   " \u4E2A\u53D8\u91CF\u69FD"
                 ] }) : null
               ] }),
-              /* @__PURE__ */ jsxs10("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "auto", paddingTop: "6px" }, children: [
-                /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => handleTriggerUse(tpl), style: { ...S2.btnPrimary, height: "28px", padding: "0 12px", borderRadius: "8px" }, children: "\u4F7F\u7528\u6A21\u677F" }),
-                isConfirmDelete ? /* @__PURE__ */ jsxs10("div", { style: { display: "flex", gap: "4px" }, children: [
-                  /* @__PURE__ */ jsx10(
+              /* @__PURE__ */ jsxs11("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "auto", paddingTop: "6px" }, children: [
+                /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => handleTriggerUse(tpl), style: { ...S.btnPrimary, height: "28px", padding: "0 12px", borderRadius: "8px" }, children: "\u4F7F\u7528\u6A21\u677F" }),
+                isConfirmDelete ? /* @__PURE__ */ jsxs11("div", { style: { display: "flex", gap: "4px" }, children: [
+                  /* @__PURE__ */ jsx11(
                     "button",
                     {
                       type: "button",
@@ -6660,12 +7831,12 @@ function TemplatesView({
                         setConfirmDeleteId(null);
                         void onDeleteTemplate(tpl.id);
                       },
-                      style: { ...S2.btnGhost, background: "rgba(245, 24, 24, 0.14)", color: "var(--draw-status-danger, #dc2626)", fontWeight: 500 },
+                      style: { ...S.btnGhost, background: "rgba(245, 24, 24, 0.14)", color: "var(--draw-status-danger, #dc2626)", fontWeight: 500 },
                       children: "\u786E\u8BA4\u5220\u9664"
                     }
                   ),
-                  /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: S2.btnGhost, children: "\u53D6\u6D88" })
-                ] }) : /* @__PURE__ */ jsx10("button", { type: "button", onClick: () => setConfirmDeleteId(tpl.id), style: S2.btnGhost, children: "\u5220\u9664" })
+                  /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: S.btnGhost, children: "\u53D6\u6D88" })
+                ] }) : /* @__PURE__ */ jsx11("button", { type: "button", onClick: () => setConfirmDeleteId(tpl.id), style: S.btnGhost, children: "\u5220\u9664" })
               ] })
             ] })
           ]
@@ -6677,7 +7848,7 @@ function TemplatesView({
 }
 
 // plugins/draw/src/components/DrawRoot.tsx
-import { jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
+import { jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
 var readFileAsDataUrl2 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result ?? ""));
@@ -6729,43 +7900,32 @@ var CTX_ITEM_STYLE = {
   display: "flex",
   alignItems: "center"
 };
-var NAV_BTN_BASE = {
-  height: "28px",
-  padding: "0 10px",
-  border: "none",
-  borderRadius: "9px",
-  fontSize: "12px",
-  fontWeight: 500,
-  cursor: "pointer",
-  display: "inline-flex",
-  alignItems: "center",
-  gap: "5px"
-};
 function DrawRoot({ ctx, initialTab = "studio" }) {
-  const [activeTab, setActiveTab] = useState10(initialTab);
-  const [loading, setLoading] = useState10(true);
-  const [busy, setBusy] = useState10(false);
-  const [config, setConfig] = useState10(
+  const { t } = useDrawI18n();
+  const [activeTab, setActiveTab] = useState12(initialTab);
+  const [loading, setLoading] = useState12(true);
+  const [busy, setBusy] = useState12(false);
+  const [config, setConfig] = useState12(
     () => normalizeDrawConfig(DEFAULT_DRAW_CONFIG)
   );
-  const [records, setRecords] = useState10([]);
-  const [activeRecordId, setActiveRecordId] = useState10(null);
-  const [gallery, setGallery] = useState10([]);
-  const [templates, setTemplates] = useState10([]);
-  const [skills, setSkills] = useState10([]);
-  const [blobUrls, setBlobUrls] = useState10({});
-  const [pendingAttachments, setPendingAttachments] = useState10([]);
-  const [draftSkillIds, setDraftSkillIds] = useState10([]);
-  const [composerText, setComposerText] = useState10("");
-  const [focusImageId, setFocusImageId] = useState10(null);
-  const [focusTrigger, setFocusTrigger] = useState10(0);
-  const [annotatingImageId, setAnnotatingImageId] = useState10(null);
-  const [contextMenu, setContextMenu] = useState10(null);
-  const [toast, setToast] = useState10(null);
-  const toastTimerRef = useRef6(null);
-  const saveTimerRef = useRef6(null);
-  const pendingSnapshotRef = useRef6(null);
-  const showToast = useCallback4((text, kind = "info") => {
+  const [records, setRecords] = useState12([]);
+  const [activeRecordId, setActiveRecordId] = useState12(null);
+  const [gallery, setGallery] = useState12([]);
+  const [templates, setTemplates] = useState12([]);
+  const [skills, setSkills] = useState12([]);
+  const [blobUrls, setBlobUrls] = useState12({});
+  const [pendingAttachments, setPendingAttachments] = useState12([]);
+  const [draftSkillIds, setDraftSkillIds] = useState12([]);
+  const [composerText, setComposerText] = useState12("");
+  const [focusImageId, setFocusImageId] = useState12(null);
+  const [focusTrigger, setFocusTrigger] = useState12(0);
+  const [annotatingImageId, setAnnotatingImageId] = useState12(null);
+  const [contextMenu, setContextMenu] = useState12(null);
+  const [toast, setToast] = useState12(null);
+  const toastTimerRef = useRef7(null);
+  const saveTimerRef = useRef7(null);
+  const pendingSnapshotRef = useRef7(null);
+  const showToast = useCallback5((text, kind = "info") => {
     setToast({ text, kind });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
@@ -6773,11 +7933,11 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       toastTimerRef.current = null;
     }, 3200);
   }, []);
-  const invokeWorker = useCallback4(
+  const invokeWorker = useCallback5(
     async (handler, input) => ctx.worker.invoke(handler, input ?? {}),
     [ctx]
   );
-  const mergeGalleryItems = useCallback4((incoming) => {
+  const mergeGalleryItems = useCallback5((incoming) => {
     if (!Array.isArray(incoming) || incoming.length === 0) return;
     setGallery((prev) => {
       const byId = /* @__PURE__ */ new Map();
@@ -6798,7 +7958,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       return changed ? next : prev;
     });
   }, []);
-  const loadBootstrap = useCallback4(async () => {
+  const loadBootstrap = useCallback5(async () => {
     setLoading(true);
     try {
       const data = await invokeWorker("draw.bootstrap", {}) ?? {};
@@ -6826,14 +7986,14 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       setLoading(false);
     }
   }, [invokeWorker, showToast]);
-  useEffect6(() => {
+  useEffect8(() => {
     void loadBootstrap();
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, [loadBootstrap]);
-  useEffect6(() => {
+  useEffect8(() => {
     if (!contextMenu) return;
     const onDown = () => setContextMenu(null);
     const onKey = (e) => {
@@ -6846,7 +8006,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       window.removeEventListener("keydown", onKey);
     };
   }, [contextMenu]);
-  useEffect6(() => {
+  useEffect8(() => {
     if (activeTab === "records") {
       void invokeWorker("draw.records.list", {}).then((res) => {
         if (Array.isArray(res?.records)) setRecords(res.records);
@@ -6859,7 +8019,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       });
     }
   }, [activeTab, invokeWorker, mergeGalleryItems]);
-  const flushPendingSnapshot = useCallback4(async () => {
+  const flushPendingSnapshot = useCallback5(async () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -6872,7 +8032,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     } catch {
     }
   }, [invokeWorker]);
-  const scheduleSnapshotSave = useCallback4(
+  const scheduleSnapshotSave = useCallback5(
     (recordId, patch) => {
       if (pendingSnapshotRef.current && pendingSnapshotRef.current.recordId !== recordId) {
         void flushPendingSnapshot();
@@ -6895,7 +8055,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     () => (activeRecordId ? records.find((r) => r.id === activeRecordId) : null) ?? records[0] ?? makeFallbackRecord(),
     [records, activeRecordId]
   );
-  const resolveImageUrl = useCallback4(
+  const resolveImageUrl = useCallback5(
     (itemOrBlobId) => {
       if (typeof itemOrBlobId === "string") {
         const byImg = imageMap[itemOrBlobId];
@@ -6906,11 +8066,11 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [imageMap, blobUrls]
   );
-  const upsertRecord = useCallback4((rec) => {
+  const upsertRecord = useCallback5((rec) => {
     setRecords((prev) => prev.some((r) => r.id === rec.id) ? prev.map((r) => r.id === rec.id ? rec : r) : [rec, ...prev]);
     setActiveRecordId(rec.id);
   }, []);
-  const handleCreateRecord = useCallback4(
+  const handleCreateRecord = useCallback5(
     async (overrides) => {
       await flushPendingSnapshot();
       try {
@@ -6939,7 +8099,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [config.defaultGenerateModelId, config.defaultGenerateProfileId, flushPendingSnapshot, invokeWorker, records.length, showToast]
   );
-  useEffect6(() => {
+  useEffect8(() => {
     if (typeof window === "undefined") return;
     const onCommand = (ev) => {
       const detail = ev.detail;
@@ -6965,7 +8125,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       window.removeEventListener("focus", onFocus);
     };
   }, [handleCreateRecord, invokeWorker]);
-  const handleOpenRecord = useCallback4(
+  const handleOpenRecord = useCallback5(
     async (recordId, focusId) => {
       await flushPendingSnapshot();
       setActiveRecordId(recordId);
@@ -6984,7 +8144,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [flushPendingSnapshot, invokeWorker, mergeGalleryItems]
   );
-  const handleRenameRecord = useCallback4(
+  const handleRenameRecord = useCallback5(
     async (recordId, title) => {
       const clean = title.trim();
       if (!clean) return;
@@ -6998,7 +8158,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [invokeWorker, showToast]
   );
-  const handleDeleteRecord = useCallback4(
+  const handleDeleteRecord = useCallback5(
     async (recordId) => {
       try {
         await invokeWorker("draw.records.delete", { recordId });
@@ -7014,7 +8174,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecordId, invokeWorker, showToast]
   );
-  const handleSnapshotChange = useCallback4(
+  const handleSnapshotChange = useCallback5(
     (patch) => {
       const targetId = activeRecord.id;
       if (!targetId || targetId === "rec_local_empty") return;
@@ -7029,11 +8189,67 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecord.id, scheduleSnapshotSave]
   );
-  const handleUpdateParams = useCallback4(
+  const handleUpdateParams = useCallback5(
     (patch) => handleSnapshotChange({ params: { ...activeRecord.params, ...patch } }),
     [activeRecord.params, handleSnapshotChange]
   );
-  const handleUploadAsset = useCallback4(async (file) => {
+  const handleSwitchProvider = useCallback5(
+    async (nextProfileId) => {
+      const targetProfile = config.providerProfiles.find((p) => p.id === nextProfileId && p.enabled !== false);
+      if (!targetProfile) return;
+      const targetModel = targetProfile.models.find((m) => m.enabled !== false) ?? targetProfile.models[0] ?? null;
+      const nextParams = {
+        ...activeRecord.params,
+        profileId: targetProfile.id,
+        modelId: targetModel?.id ?? ""
+      };
+      if (targetModel?.capabilities) {
+        const caps = targetModel.capabilities;
+        if (caps.supportedRatios.length > 0 && !caps.supportedRatios.includes(nextParams.ratio)) {
+          nextParams.ratio = caps.supportedRatios[0];
+        }
+        if (caps.supportedResolutions.length > 0 && !caps.supportedResolutions.includes(nextParams.resolution)) {
+          nextParams.resolution = caps.supportedResolutions[0];
+        }
+        if (!caps.transparentBg && nextParams.transparentBg) nextParams.transparentBg = false;
+        if (!caps.supportsSeed && nextParams.lockSeed) {
+          nextParams.lockSeed = false;
+          nextParams.seed = null;
+        }
+      }
+      const noticeMsg = {
+        id: `sys_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        role: "system",
+        kind: "context-reset",
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        text: t("switchedContextNotice", { name: targetProfile.name })
+      };
+      const nextMessages = [...activeRecord.messages, noticeMsg];
+      setDraftSkillIds([]);
+      setRecords(
+        (prev) => prev.map(
+          (r) => r.id !== activeRecord.id ? r : {
+            ...r,
+            params: nextParams,
+            messages: nextMessages,
+            updatedAt: noticeMsg.createdAt
+          }
+        )
+      );
+      if (activeRecord.id && activeRecord.id !== "rec_local_empty") {
+        await flushPendingSnapshot();
+        try {
+          await invokeWorker("draw.records.saveSnapshot", {
+            recordId: activeRecord.id,
+            patch: { params: nextParams, messages: nextMessages }
+          });
+        } catch {
+        }
+      }
+    },
+    [activeRecord.id, activeRecord.messages, activeRecord.params, config.providerProfiles, flushPendingSnapshot, invokeWorker, t]
+  );
+  const handleUploadAsset = useCallback5(async (file) => {
     const dataUrl = await readFileAsDataUrl2(file);
     const title = file.name.replace(/\.[^.]+$/, "") || "\u5BFC\u5165\u7D20\u6750";
     const res = await invokeWorker("draw.gallery.addAsset", {
@@ -7047,7 +8263,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       showToast(`\u5DF2\u5BFC\u5165\u7D20\u6750\u300C${res.item.title}\u300D`);
     }
   }, [invokeWorker, mergeGalleryItems, showToast]);
-  const handleToggleStar = useCallback4(async (imageId) => {
+  const handleToggleStar = useCallback5(async (imageId) => {
     try {
       const res = await invokeWorker("draw.gallery.toggleStar", { imageId });
       if (res?.item) mergeGalleryItems([res.item]);
@@ -7055,7 +8271,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       showToast(`\u6536\u85CF\u64CD\u4F5C\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }, [invokeWorker, mergeGalleryItems, showToast]);
-  const handleDeleteGalleryItem = useCallback4(async (imageId) => {
+  const handleDeleteGalleryItem = useCallback5(async (imageId) => {
     try {
       await invokeWorker("draw.gallery.delete", { id: imageId });
       setGallery((prev) => prev.filter((g) => g.id !== imageId));
@@ -7064,7 +8280,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
       showToast(`\u5220\u9664\u56FE\u7247\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }, [invokeWorker, showToast]);
-  const handleExportImages = useCallback4(async (imageIds) => {
+  const handleExportImages = useCallback5(async (imageIds) => {
     if (imageIds.length === 0) return;
     const baseDir = (config.defaultExportDir || "assets/images").replace(/[\\/]+$/, "");
     const exported = [];
@@ -7082,7 +8298,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     if (exported.length === 1) showToast(`\u5DF2\u5BFC\u51FA\u81F3 ${exported[0]}`);
     else if (exported.length > 1) showToast(`\u5DF2\u5BFC\u51FA ${exported.length} \u5F20\u56FE\u50CF\u81F3 ${baseDir}/`);
   }, [config.defaultExportDir, imageMap, invokeWorker, showToast]);
-  const handleSend = useCallback4(
+  const handleSend = useCallback5(
     async ({ text, batchLines }) => {
       const trimmed = text.trim();
       const validBatch = (batchLines ?? []).map((l) => l.trim()).filter(Boolean);
@@ -7099,10 +8315,13 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           mimeType,
           label
         }));
+        const inlineTokenNames = extractSkillTokens(trimmed);
+        const resolvedInlineIds = inlineTokenNames.map((name) => skills.find((s) => s.name === name || s.id === name)?.id).filter((id) => Boolean(id));
+        const effectiveSkillIds = Array.from(/* @__PURE__ */ new Set([...draftSkillIds, ...resolvedInlineIds]));
         if (validBatch.length > 0) {
           const res2 = await invokeWorker("draw.batch", {
             recordId,
-            items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: draftSkillIds })),
+            items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: effectiveSkillIds })),
             params: activeRecord.params,
             mode: pendingAttachments.length > 0 ? "edit" : "generate"
           });
@@ -7114,6 +8333,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             setFocusTrigger((n) => n + 1);
           }
           setComposerText("");
+          setDraftSkillIds([]);
           setPendingAttachments([]);
           showToast(`\u6279\u91CF\u4EFB\u52A1\u5B8C\u6210\uFF1A${res2?.completed ?? 0}/${res2?.total ?? validBatch.length} \u6210\u529F`);
           return;
@@ -7125,7 +8345,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           prompt: trimmed,
           params: activeRecord.params,
           attachments: wireAttachments,
-          skillIds: draftSkillIds,
+          skillIds: effectiveSkillIds,
           mode,
           annotations: annoAtt?.annotations ?? [],
           maskDataUrl: annoAtt?.maskDataUrl,
@@ -7140,18 +8360,19 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
           setFocusTrigger((n) => n + 1);
         }
         setComposerText("");
+        setDraftSkillIds([]);
         setPendingAttachments([]);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         showToast(msg, "error");
-        if (msg.includes("\u6A21\u578B API") || msg.includes("\u670D\u52A1\u5546")) setActiveTab("settings");
+        if (msg.includes("\u7ED8\u56FE\u5DE5\u574A") || msg.includes("\u6A21\u578B API") || msg.includes("\u670D\u52A1\u5546")) setActiveTab("settings");
       } finally {
         setBusy(false);
       }
     },
-    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, upsertRecord]
+    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
   );
-  const handleSendAnnotations = useCallback4(
+  const handleSendAnnotations = useCallback5(
     (payload) => {
       const att = {
         id: `anno_${Date.now().toString(36)}`,
@@ -7173,7 +8394,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [composerText, showToast]
   );
-  const handleBatchCanvasAction = useCallback4(
+  const handleBatchCanvasAction = useCallback5(
     async (action, imageIds) => {
       if (imageIds.length === 0) return;
       if (action === "export") {
@@ -7221,7 +8442,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [activeRecord.id, activeRecord.params, config.defaultUpscaleModelId, config.defaultUpscaleProfileId, handleExportImages, imageMap, invokeWorker, mergeGalleryItems, resolveImageUrl, showToast, upsertRecord]
   );
-  const handleReferenceAsset = useCallback4(
+  const handleReferenceAsset = useCallback5(
     (item) => {
       const att = {
         id: `asset_${item.id}`,
@@ -7237,7 +8458,7 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     },
     [resolveImageUrl, showToast]
   );
-  const handleOpenContextMenu = useCallback4((e, imageId) => {
+  const handleOpenContextMenu = useCallback5((e, imageId) => {
     e.preventDefault();
     e.stopPropagation();
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 224));
@@ -7273,8 +8494,9 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
         showToast("\u8BE5\u56FE\u50CF\u65E0\u5173\u8054\u63D0\u793A\u8BCD\u5143\u6570\u636E");
         return;
       }
-      setComposerText(prov.prompt || "");
-      setDraftSkillIds(Array.isArray(prov.skillIds) ? [...prov.skillIds] : []);
+      const skillTokens = Array.isArray(prov.skillIds) ? prov.skillIds.map((sid) => skills.find((s) => s.id === sid)?.name).filter((name) => Boolean(name)).filter((name) => !(prov.prompt || "").includes(`$${name}`)).map((name) => `$${name}`).join(" ") : "";
+      setComposerText([skillTokens, prov.prompt || ""].filter(Boolean).join(" "));
+      setDraftSkillIds([]);
       handleUpdateParams({
         profileId: prov.profileId || activeRecord.params.profileId,
         modelId: prov.modelId || activeRecord.params.modelId,
@@ -7289,198 +8511,193 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
     }
   };
   const navItems = [
-    { id: "studio", label: "\u753B\u5BA4" },
-    { id: "records", label: "\u7ED8\u753B\u8BB0\u5F55", count: records.length },
-    { id: "gallery", label: "\u56FE\u7247\u5E93", count: gallery.length },
-    { id: "templates", label: "\u6A21\u677F\u5E93", count: templates.length },
-    { id: "skills", label: "\u6280\u80FD\u5E93", count: skills.length }
+    { id: "studio", label: t("navStudio"), icon: /* @__PURE__ */ jsx12(StudioIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "records", label: `${t("navRecords")} (${records.length})`, icon: /* @__PURE__ */ jsx12(HistoryIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "gallery", label: `${t("navGallery")} (${gallery.length})`, icon: /* @__PURE__ */ jsx12(GalleryIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "templates", label: `${t("navTemplates")} (${templates.length})`, icon: /* @__PURE__ */ jsx12(TemplatesIcon, { size: 17, strokeWidth: 1.7 }) },
+    { id: "skills", label: `${t("navSkills")} (${skills.length})`, icon: /* @__PURE__ */ jsx12(SparklesIcon, { size: 17, strokeWidth: 1.7 }) }
   ];
-  return /* @__PURE__ */ jsxs11("div", { className: "dimo-draw-root", style: { width: "100%", height: "100%", minHeight: 0, display: "flex", flexDirection: "column", position: "relative", overflow: "hidden" }, children: [
-    /* @__PURE__ */ jsxs11("header", { style: { height: "42px", padding: "0 14px", background: "var(--draw-surface-frame, var(--surface-topbar, #f4f4f4))", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexShrink: 0 }, children: [
-      /* @__PURE__ */ jsx11("nav", { "aria-label": "AI \u7ED8\u56FE\u6A21\u5757\u5BFC\u822A", style: { display: "flex", alignItems: "center", gap: "3px" }, children: navItems.map((item) => {
+  return /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-root", style: { width: "100%", height: "100%", minHeight: 0, display: "flex", flexDirection: "row", position: "relative", overflow: "hidden" }, children: [
+    /* @__PURE__ */ jsx12("aside", { className: "dimo-draw-rail dimo-draw-rail-floating", "aria-label": t("appName"), children: /* @__PURE__ */ jsxs12("div", { className: "dimo-draw-rail-pill", children: [
+      navItems.map((item) => {
         const active = activeTab === item.id;
-        return /* @__PURE__ */ jsxs11(
+        return /* @__PURE__ */ jsx12(
           "button",
           {
             type: "button",
+            className: `dimo-draw-rail-btn ${active ? "active" : ""}`,
+            title: item.label,
+            "aria-label": item.label,
+            "aria-current": active ? "page" : void 0,
             onClick: () => setActiveTab(item.id),
-            style: {
-              ...NAV_BTN_BASE,
-              background: active ? "var(--draw-ink-primary, var(--primary, #1B1B1B))" : "transparent",
-              color: active ? "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))" : "var(--draw-text-muted, var(--muted-foreground))"
-            },
-            children: [
-              /* @__PURE__ */ jsx11("span", { children: item.label }),
-              item.count !== void 0 ? /* @__PURE__ */ jsx11("span", { style: { fontSize: "10px", opacity: active ? 0.78 : 0.65, fontVariantNumeric: "tabular-nums" }, children: item.count }) : null
-            ]
+            children: item.icon
           },
           item.id
         );
-      }) }),
-      /* @__PURE__ */ jsxs11(
+      }),
+      /* @__PURE__ */ jsx12(
         "button",
         {
           type: "button",
+          className: `dimo-draw-rail-btn ${activeTab === "settings" ? "active" : ""}`,
+          title: t("navSettings"),
+          "aria-label": t("navSettings"),
+          "aria-current": activeTab === "settings" ? "page" : void 0,
           onClick: () => setActiveTab((prev) => prev === "settings" ? "studio" : "settings"),
-          style: {
-            ...NAV_BTN_BASE,
-            border: "1px solid var(--draw-border-subtle, var(--border))",
-            background: activeTab === "settings" ? "var(--draw-ink-primary, var(--primary, #1B1B1B))" : "var(--draw-surface-raised, var(--card))",
-            color: activeTab === "settings" ? "var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))" : "var(--draw-text-strong, var(--foreground))"
-          },
-          children: [
-            /* @__PURE__ */ jsxs11("svg", { width: "13", height: "13", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinecap: "round", strokeLinejoin: "round", children: [
-              /* @__PURE__ */ jsx11("line", { x1: "4", y1: "21", x2: "4", y2: "14" }),
-              /* @__PURE__ */ jsx11("line", { x1: "4", y1: "10", x2: "4", y2: "3" }),
-              /* @__PURE__ */ jsx11("line", { x1: "12", y1: "21", x2: "12", y2: "12" }),
-              /* @__PURE__ */ jsx11("line", { x1: "12", y1: "8", x2: "12", y2: "3" }),
-              /* @__PURE__ */ jsx11("line", { x1: "20", y1: "21", x2: "20", y2: "16" }),
-              /* @__PURE__ */ jsx11("line", { x1: "20", y1: "12", x2: "20", y2: "3" }),
-              /* @__PURE__ */ jsx11("line", { x1: "1", y1: "14", x2: "7", y2: "14" }),
-              /* @__PURE__ */ jsx11("line", { x1: "9", y1: "8", x2: "15", y2: "8" }),
-              /* @__PURE__ */ jsx11("line", { x1: "17", y1: "16", x2: "23", y2: "16" })
-            ] }),
-            "\u6A21\u578B\u8BBE\u7F6E"
-          ]
+          children: /* @__PURE__ */ jsx12(SettingsIcon, { size: 17, strokeWidth: 1.7 })
         }
       )
-    ] }),
-    /* @__PURE__ */ jsx11("div", { style: { flex: 1, minHeight: 0, display: "flex", overflow: "hidden", position: "relative" }, children: loading ? /* @__PURE__ */ jsx11("div", { style: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: "\u6B63\u5728\u52A0\u8F7D AI \u7ED8\u56FE\u5DE5\u4F5C\u53F0\u2026" }) : activeTab === "studio" ? /* @__PURE__ */ jsx11(
-      StudioView,
+    ] }) }),
+    /* @__PURE__ */ jsx12(
+      "div",
       {
-        record: activeRecord,
-        config,
-        gallery,
-        skills,
-        pendingAttachments,
-        draftSkillIds,
-        composerText,
-        isGenerating: busy,
-        focusImageId,
-        focusTrigger,
-        annotatingImageId,
-        resolveImageUrl,
-        onRenameRecord: (title) => void handleRenameRecord(activeRecord.id, title),
-        onCreateRecord: () => void handleCreateRecord(),
-        onOpenRecords: () => setActiveTab("records"),
-        onOpenSkills: () => setActiveTab("skills"),
-        onOpenSettings: () => setActiveTab("settings"),
-        onUpdateParams: handleUpdateParams,
-        onSnapshotChange: handleSnapshotChange,
-        onComposerTextChange: setComposerText,
-        onToggleDraftSkill: (sid) => setDraftSkillIds((prev) => prev.includes(sid) ? prev.filter((id) => id !== sid) : [...prev, sid]),
-        onAddAttachment: (att) => setPendingAttachments((prev) => [...prev, att]),
-        onRemoveAttachment: (id) => setPendingAttachments((prev) => prev.filter((p) => p.id !== id)),
-        onClearAttachments: () => setPendingAttachments([]),
-        onSend: (payload) => void handleSend(payload),
-        onOpenAnnotator: setAnnotatingImageId,
-        onSendAnnotations: handleSendAnnotations,
-        onToggleStar: (id) => void handleToggleStar(id),
-        onOpenContextMenu: handleOpenContextMenu,
-        onReuseMessageParams: (params) => {
-          handleUpdateParams(params);
-          showToast("\u5DF2\u590D\u7528\u8BE5\u8F6E\u751F\u56FE\u53C2\u6570");
-        },
-        onBatchCanvasAction: (action, imageIds) => void handleBatchCanvasAction(action, imageIds)
-      }
-    ) : activeTab === "records" ? /* @__PURE__ */ jsx11(
-      RecordsView,
-      {
-        records,
-        activeRecordId: activeRecord.id,
-        imageMap,
-        onOpenRecord: (id) => void handleOpenRecord(id),
-        onCreateRecord: () => void handleCreateRecord(),
-        onRenameRecord: handleRenameRecord,
-        onDeleteRecord: handleDeleteRecord
-      }
-    ) : activeTab === "gallery" ? /* @__PURE__ */ jsx11(
-      GalleryView,
-      {
-        items: gallery,
-        records,
-        onUploadAsset: handleUploadAsset,
-        onToggleStar: handleToggleStar,
-        onReferenceAsset: handleReferenceAsset,
-        onOpenContextMenu: handleOpenContextMenu,
-        onOpenRecordForImage: (id) => {
-          const item = imageMap[id];
-          if (item?.provenance?.recordId) void handleOpenRecord(item.provenance.recordId, id);
-        },
-        onDeleteItem: handleDeleteGalleryItem
-      }
-    ) : activeTab === "templates" ? /* @__PURE__ */ jsx11(
-      TemplatesView,
-      {
-        templates,
-        skills,
-        activeRecord,
-        onUseTemplate: async ({ template, prompt }) => {
-          const tplParams = {
-            ...DEFAULT_COMPOSER_PARAMS,
-            ...template.defaultParams ?? {},
-            profileId: template.defaultParams?.profileId || config.defaultGenerateProfileId,
-            modelId: template.defaultParams?.modelId || config.defaultGenerateModelId
-          };
-          const created = await handleCreateRecord({
-            title: template.name,
-            params: tplParams
-          });
-          if (created) {
-            setDraftSkillIds(Array.isArray(template.skillIds) ? [...template.skillIds] : []);
-            setComposerText(prompt);
-            showToast(`\u5DF2\u57FA\u4E8E\u6A21\u677F\u300C${template.name}\u300D\u521B\u5EFA\u65B0\u753B\u5BA4`);
+        className: `dimo-draw-main ${activeTab !== "studio" ? "dimo-draw-main--with-rail-offset" : ""}`,
+        style: { flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden", position: "relative" },
+        children: loading ? /* @__PURE__ */ jsxs12("div", { style: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "12px", color: "var(--draw-text-muted, var(--muted-foreground))" }, children: [
+          "\u6B63\u5728\u52A0\u8F7D",
+          t("appName"),
+          "\u2026"
+        ] }) : activeTab === "studio" ? /* @__PURE__ */ jsx12(
+          StudioView,
+          {
+            record: activeRecord,
+            config,
+            gallery,
+            skills,
+            pendingAttachments,
+            draftSkillIds,
+            composerText,
+            isGenerating: busy,
+            focusImageId,
+            focusTrigger,
+            annotatingImageId,
+            resolveImageUrl,
+            onRenameRecord: (title) => void handleRenameRecord(activeRecord.id, title),
+            onCreateRecord: () => void handleCreateRecord(),
+            onOpenRecords: () => setActiveTab("records"),
+            onOpenSkills: () => setActiveTab("skills"),
+            onOpenSettings: () => setActiveTab("settings"),
+            onUpdateParams: handleUpdateParams,
+            onSwitchProvider: (pid) => void handleSwitchProvider(pid),
+            onSnapshotChange: handleSnapshotChange,
+            onComposerTextChange: setComposerText,
+            onToggleDraftSkill: (sid) => setDraftSkillIds((prev) => prev.includes(sid) ? prev.filter((id) => id !== sid) : [...prev, sid]),
+            onAddAttachment: (att) => setPendingAttachments((prev) => [...prev, att]),
+            onRemoveAttachment: (id) => setPendingAttachments((prev) => prev.filter((p) => p.id !== id)),
+            onClearAttachments: () => setPendingAttachments([]),
+            onSend: (payload) => void handleSend(payload),
+            onOpenAnnotator: setAnnotatingImageId,
+            onSendAnnotations: handleSendAnnotations,
+            onToggleStar: (id) => void handleToggleStar(id),
+            onOpenContextMenu: handleOpenContextMenu,
+            onReuseMessageParams: (params) => {
+              handleUpdateParams(params);
+              showToast("\u5DF2\u590D\u7528\u8BE5\u8F6E\u751F\u56FE\u53C2\u6570");
+            },
+            onBatchCanvasAction: (action, imageIds) => void handleBatchCanvasAction(action, imageIds)
           }
-        },
-        onSaveTemplate: async (tpl) => {
-          const res = await invokeWorker("draw.templates.save", { template: tpl });
-          if (res?.template) {
-            setTemplates((prev) => [res.template, ...prev.filter((t) => t.id !== res.template.id)]);
-            showToast(`\u5DF2\u4FDD\u5B58\u6A21\u677F\u300C${res.template.name}\u300D`);
+        ) : activeTab === "records" ? /* @__PURE__ */ jsx12(
+          RecordsView,
+          {
+            records,
+            activeRecordId: activeRecord.id,
+            imageMap,
+            onOpenRecord: (id) => void handleOpenRecord(id),
+            onCreateRecord: () => void handleCreateRecord(),
+            onRenameRecord: handleRenameRecord,
+            onDeleteRecord: handleDeleteRecord
           }
-        },
-        onDeleteTemplate: async (id) => {
-          await invokeWorker("draw.templates.delete", { id });
-          setTemplates((prev) => prev.filter((t) => t.id !== id));
-          showToast("\u5DF2\u5220\u9664\u6A21\u677F");
-        }
-      }
-    ) : activeTab === "skills" ? /* @__PURE__ */ jsx11(
-      SkillsView,
-      {
-        skills,
-        activeDraftSkillIds: draftSkillIds,
-        onSaveSkill: async (skill) => {
-          const res = await invokeWorker("draw.skills.save", { skill });
-          if (res?.skill) {
-            setSkills((prev) => [res.skill, ...prev.filter((s) => s.id !== res.skill.id)]);
-            showToast(`\u5DF2\u4FDD\u5B58\u79C1\u57DF\u6280\u80FD\u300C$${res.skill.name}\u300D`);
+        ) : activeTab === "gallery" ? /* @__PURE__ */ jsx12(
+          GalleryView,
+          {
+            items: gallery,
+            records,
+            onUploadAsset: handleUploadAsset,
+            onToggleStar: handleToggleStar,
+            onReferenceAsset: handleReferenceAsset,
+            onOpenContextMenu: handleOpenContextMenu,
+            onOpenRecordForImage: (id) => {
+              const item = imageMap[id];
+              if (item?.provenance?.recordId) void handleOpenRecord(item.provenance.recordId, id);
+            },
+            onDeleteItem: handleDeleteGalleryItem
           }
-        },
-        onDeleteSkill: async (id) => {
-          await invokeWorker("draw.skills.delete", { id });
-          setSkills((prev) => prev.filter((s) => s.id !== id));
-          setDraftSkillIds((prev) => prev.filter((x) => x !== id));
-          showToast("\u5DF2\u5220\u9664\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD");
-        },
-        onInsertSkillToSession: (skill) => {
-          setDraftSkillIds((prev) => prev.includes(skill.id) ? prev : [...prev, skill.id]);
-          setActiveTab("studio");
-          showToast(`\u5DF2\u63D2\u5165 $${skill.name} \u5230\u5F53\u524D\u4F1A\u8BDD`);
-        }
+        ) : activeTab === "templates" ? /* @__PURE__ */ jsx12(
+          TemplatesView,
+          {
+            templates,
+            skills,
+            activeRecord,
+            onUseTemplate: async ({ template, prompt }) => {
+              const tplParams = {
+                ...DEFAULT_COMPOSER_PARAMS,
+                ...template.defaultParams ?? {},
+                profileId: template.defaultParams?.profileId || config.defaultGenerateProfileId,
+                modelId: template.defaultParams?.modelId || config.defaultGenerateModelId
+              };
+              const created = await handleCreateRecord({
+                title: template.name,
+                params: tplParams
+              });
+              if (created) {
+                const tplSkillTokens = Array.isArray(template.skillIds) ? template.skillIds.map((sid) => skills.find((s) => s.id === sid)?.name).filter((name) => Boolean(name)).filter((name) => !prompt.includes(`$${name}`)).map((name) => `$${name}`).join(" ") : "";
+                setDraftSkillIds([]);
+                setComposerText([tplSkillTokens, prompt].filter(Boolean).join(" "));
+                showToast(`\u5DF2\u57FA\u4E8E\u6A21\u677F\u300C${template.name}\u300D\u521B\u5EFA\u65B0\u753B\u5BA4`);
+              }
+            },
+            onSaveTemplate: async (tpl) => {
+              const res = await invokeWorker("draw.templates.save", { template: tpl });
+              if (res?.template) {
+                setTemplates((prev) => [res.template, ...prev.filter((t2) => t2.id !== res.template.id)]);
+                showToast(`\u5DF2\u4FDD\u5B58\u6A21\u677F\u300C${res.template.name}\u300D`);
+              }
+            },
+            onDeleteTemplate: async (id) => {
+              await invokeWorker("draw.templates.delete", { id });
+              setTemplates((prev) => prev.filter((t2) => t2.id !== id));
+              showToast("\u5DF2\u5220\u9664\u6A21\u677F");
+            }
+          }
+        ) : activeTab === "skills" ? /* @__PURE__ */ jsx12(
+          SkillsView,
+          {
+            skills,
+            activeDraftSkillIds: draftSkillIds,
+            onSaveSkill: async (skill) => {
+              const res = await invokeWorker("draw.skills.save", { skill });
+              if (res?.skill) {
+                setSkills((prev) => [res.skill, ...prev.filter((s) => s.id !== res.skill.id)]);
+                showToast(`\u5DF2\u4FDD\u5B58\u79C1\u57DF\u6280\u80FD\u300C$${res.skill.name}\u300D`);
+              }
+            },
+            onDeleteSkill: async (id) => {
+              await invokeWorker("draw.skills.delete", { id });
+              setSkills((prev) => prev.filter((s) => s.id !== id));
+              setDraftSkillIds((prev) => prev.filter((x) => x !== id));
+              showToast("\u5DF2\u5220\u9664\u79C1\u57DF\u7ED8\u56FE\u6280\u80FD");
+            },
+            onInsertSkillToSession: (skill) => {
+              const token = `$${skill.name}`;
+              setComposerText((prev) => prev.includes(token) ? prev : `${prev ? `${prev.trimEnd()} ` : ""}${token} `);
+              setActiveTab("studio");
+              showToast(`\u5DF2\u63D2\u5165 $${skill.name} \u5230\u5F53\u524D\u4F1A\u8BDD`);
+            }
+          }
+        ) : /* @__PURE__ */ jsx12(
+          SettingsPage,
+          {
+            invoke: invokeWorker,
+            embedded: true,
+            onSaved: (savedConfig) => {
+              setConfig(savedConfig);
+              showToast("\u7ED8\u56FE\u5DE5\u574A\u8BBE\u7F6E\u5DF2\u66F4\u65B0");
+            }
+          }
+        )
       }
-    ) : /* @__PURE__ */ jsx11(
-      SettingsPage,
-      {
-        invoke: invokeWorker,
-        onSaved: (savedConfig) => {
-          setConfig(savedConfig);
-          showToast("\u6A21\u578B API \u914D\u7F6E\u5DF2\u66F4\u65B0");
-        },
-        onBack: () => setActiveTab("studio")
-      }
-    ) }),
-    contextMenu ? /* @__PURE__ */ jsxs11(
+    ),
+    contextMenu ? /* @__PURE__ */ jsxs12(
       "div",
       {
         role: "menu",
@@ -7492,13 +8709,13 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
             ["annotate", "\u8FDB\u5165\u6807\u6CE8\u4FEE\u6539"],
             ["promote", "\u8F6C\u5B58\u4E3A\u7D20\u6750\u53C2\u8003"],
             ["reuse", "\u590D\u7528\u63D0\u793A\u8BCD\u4E0E\u53C2\u6570"]
-          ].map(([kind, label]) => /* @__PURE__ */ jsx11("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction(kind), style: CTX_ITEM_STYLE, children: label }, kind)),
-          /* @__PURE__ */ jsx11("div", { style: { height: "1px", background: "var(--draw-border-subtle, var(--border))", margin: "3px 6px" } }),
-          /* @__PURE__ */ jsx11("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("export"), style: CTX_ITEM_STYLE, children: "\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55" })
+          ].map(([kind, label]) => /* @__PURE__ */ jsx12("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction(kind), style: CTX_ITEM_STYLE, children: label }, kind)),
+          /* @__PURE__ */ jsx12("div", { style: { height: "1px", background: "var(--draw-border-subtle, var(--border))", margin: "3px 6px" } }),
+          /* @__PURE__ */ jsx12("button", { type: "button", role: "menuitem", onClick: () => void handleCtxAction("export"), style: CTX_ITEM_STYLE, children: "\u5BFC\u51FA\u5230\u9879\u76EE\u76EE\u5F55" })
         ]
       }
     ) : null,
-    toast ? /* @__PURE__ */ jsx11(
+    toast ? /* @__PURE__ */ jsx12(
       "div",
       {
         role: "status",
@@ -7526,23 +8743,26 @@ function DrawRoot({ ctx, initialTab = "studio" }) {
 var DRAW_PLUGIN_STYLE_ID = "dimo-draw-plugin-styles";
 var DRAW_PLUGIN_CSS = `
 .dimo-draw-root {
-  --draw-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif);
+  --draw-font-ui: var(--font-ui, var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif));
   --draw-font-mono: var(--font-mono, "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 
   /* Dimo Tahoe Opaque Surfaces */
   --draw-surface-frame: var(--surface-topbar, #f4f4f4);
-  --draw-surface-page: var(--surface-content, #ffffff);
+  --draw-surface-page: var(--surface-shell, #ffffff);
   --draw-surface-card: var(--surface-card-strong, #ffffff);
   --draw-surface-popover: var(--surface-popover, #ffffff);
   --draw-surface-bubble: var(--surface-topbar, #f4f4f4);
   --draw-surface-drawer: var(--surface-topbar, #f4f4f4);
-  --draw-canvas-bg: #fafafa;
-  --draw-canvas-dot: rgba(23, 23, 23, 0.14);
+  --draw-canvas-bg: #ffffff;
+  --draw-canvas-dot: color-mix(in oklab, var(--text-muted, #737373) 22%, transparent);
   --draw-surface-control: rgba(0, 0, 0, 0.05);
   --draw-surface-control-hover: rgba(0, 0, 0, 0.09);
-  --draw-surface-raised: var(--surface-card-strong, #ffffff);
+  --draw-surface-raised: var(--surface-raised-control, #ffffff);
   --draw-surface-raised-hover: #f5f5f5;
   --draw-surface-track: #e5e5e5;
+  --draw-settings-page-bg: var(--surface-shell, #ffffff);
+  --draw-settings-card-bg: var(--surface-settings-item, #f4f4f4);
+  --draw-settings-divider: var(--settings-row-divider, rgba(0, 0, 0, 0.07));
 
   /* Ink Accent & Neutrals */
   --draw-ink-primary: hsl(var(--primary, 0 0% 10.6%));
@@ -7585,7 +8805,7 @@ var DRAW_PLUGIN_CSS = `
   --draw-shadow-btn: 0 1px 1px rgba(13, 18, 28, 0.08), 0 2px 4px rgba(13, 18, 28, 0.1);
 
   width: 100%; height: 100%; min-height: 0;
-  display: flex; flex-direction: column; position: relative; overflow: hidden;
+  display: flex; flex-direction: row; position: relative; overflow: hidden;
   background: var(--draw-surface-page); color: var(--draw-text-strong);
   font-family: var(--draw-font-ui); font-size: 13px; line-height: 1.45;
   -webkit-font-smoothing: antialiased; box-sizing: border-box;
@@ -7593,18 +8813,21 @@ var DRAW_PLUGIN_CSS = `
 
 .dark .dimo-draw-root, .dimo-draw-root.dark {
   --draw-surface-frame: var(--surface-topbar, #1b1b1b);
-  --draw-surface-page: var(--surface-content, #1b1b1b);
+  --draw-surface-page: var(--surface-shell, #1b1b1b);
   --draw-surface-card: var(--surface-card-strong, #262626);
   --draw-surface-popover: var(--surface-popover, #262626);
   --draw-surface-bubble: var(--surface-card-strong, #262626);
   --draw-surface-drawer: #222222;
-  --draw-canvas-bg: #161616;
-  --draw-canvas-dot: rgba(255, 255, 255, 0.12);
+  --draw-canvas-bg: #1b1b1b;
+  --draw-canvas-dot: color-mix(in oklab, var(--text-muted, #a3a3a3) 22%, transparent);
   --draw-surface-control: rgba(255, 255, 255, 0.06);
   --draw-surface-control-hover: rgba(255, 255, 255, 0.11);
   --draw-surface-raised: var(--surface-card-strong, #262626);
   --draw-surface-raised-hover: #2f2f2f;
   --draw-surface-track: #333333;
+  --draw-settings-page-bg: var(--surface-shell, #1b1b1b);
+  --draw-settings-card-bg: var(--surface-settings-item, #262626);
+  --draw-settings-divider: var(--settings-row-divider, rgba(255, 255, 255, 0.09));
   --draw-text-strong: var(--text-strong, #fafafa);
   --draw-text-muted: var(--text-muted, #a3a3a3);
   --draw-text-subtle: #8a8a8a;
@@ -7624,35 +8847,71 @@ var DRAW_PLUGIN_CSS = `
 }
 
 .dimo-draw-root *, .dimo-draw-root *::before, .dimo-draw-root *::after { box-sizing: border-box; }
+.dimo-draw-root button:focus,
+.dimo-draw-root textarea:focus,
+.dimo-draw-root input:focus,
+.dimo-draw-root select:focus,
+.dimo-draw-root [contenteditable]:focus,
+.dimo-draw-root [role="button"]:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.dimo-draw-root button:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(128, 128, 128, 0.16) !important;
+}
 .dimo-draw-root .dimo-draw-tnum { font-variant-numeric: tabular-nums; }
 .dimo-draw-root .dimo-draw-mono { font-family: var(--draw-font-mono); }
 .dimo-draw-root .dimo-draw-ic { flex-shrink: 0; display: inline-block; vertical-align: middle; }
 
-/* ==================== TOP MODULE NAVIGATION ==================== */
-.dimo-draw-root .dimo-draw-topbar {
-  height: 42px; padding: 0 14px; gap: 10px; flex-shrink: 0; user-select: none;
-  background: var(--draw-surface-frame); border-bottom: 1px solid var(--draw-border-subtle);
-  display: flex; align-items: center; justify-content: space-between;
+/* Standalone Settings Wrapper (inside Dimo Settings Window) */
+.dimo-draw-root.dimo-draw-standalone-settings {
+  display: block;
+  overflow-y: auto;
+  background: var(--draw-settings-page-bg);
 }
-.dimo-draw-root .dimo-draw-nav { display: flex; align-items: center; gap: 3px; }
-.dimo-draw-root .dimo-draw-nav-pill {
-  height: 28px; padding: 0 10px; border: none; background: transparent;
-  color: var(--draw-text-muted); font-size: 12px; font-weight: 500; font-family: var(--draw-font-ui);
-  border-radius: var(--draw-r-control); cursor: pointer;
-  display: inline-flex; align-items: center; gap: 5px;
+
+/* ==================== LEFT CENTERED FLOATING CAPSULE RAIL (INSIDE LEFT OF CANVAS) ==================== */
+.dimo-draw-root .dimo-draw-rail-floating {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 40;
+  user-select: none;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.dimo-draw-root .dimo-draw-rail-pill {
+  padding: 5px;
+  background: var(--draw-surface-popover);
+  border: 1px solid var(--draw-border-subtle);
+  border-radius: 18px;
+  box-shadow: 0 4px 16px rgba(13, 18, 28, 0.08), 0 1px 3px rgba(13, 18, 28, 0.04);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.dimo-draw-root .dimo-draw-rail-btn {
+  width: 34px; height: 38px; padding: 0; border: none; background: transparent;
+  color: var(--draw-text-muted); border-radius: 12px;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
   transition: background 140ms ease-out, color 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-nav-pill:hover { background: var(--draw-surface-control); color: var(--draw-text-strong); }
-.dimo-draw-root .dimo-draw-nav-pill.active { background: var(--draw-ink-primary); color: var(--draw-ink-primary-fg); }
-.dimo-draw-root .dimo-draw-nav-count { font-size: 10px; opacity: 0.72; font-variant-numeric: tabular-nums; }
+.dimo-draw-root .dimo-draw-rail-btn:hover { background: var(--draw-surface-control); color: var(--draw-text-strong); }
+.dimo-draw-root .dimo-draw-rail-btn.active { background: var(--draw-surface-track); color: var(--draw-text-strong); }
 .dimo-draw-root .dimo-draw-main {
-  flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden;
+  flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; overflow: hidden;
   background: var(--draw-surface-page);
+}
+.dimo-draw-root .dimo-draw-main--with-rail-offset {
+  padding-left: 64px;
 }
 
 /* ==================== REUSABLE CONTROLS ==================== */
 .dimo-draw-root .dimo-draw-btn {
-  height: 30px; padding: 0 11px; border-radius: var(--draw-r-control);
+  height: 32px; padding: 0 12px; border-radius: var(--draw-r-control);
   font-size: 12px; font-weight: 500; font-family: var(--draw-font-ui); cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
   transition: background 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out, color 140ms ease-out;
@@ -7671,7 +8930,7 @@ var DRAW_PLUGIN_CSS = `
 .dimo-draw-root .dimo-draw-btn-ghost { background: transparent; color: var(--draw-text-muted); border: 1px solid transparent; }
 .dimo-draw-root .dimo-draw-btn-ghost:hover:not(:disabled) { background: var(--draw-surface-control); color: var(--draw-text-strong); }
 .dimo-draw-root .dimo-draw-btn-danger { background: var(--draw-status-danger-bg); color: var(--draw-status-danger); border: 1px solid transparent; }
-.dimo-draw-root .dimo-draw-btn-sm { height: 26px; padding: 0 8px; font-size: 11px; border-radius: 8px; }
+.dimo-draw-root .dimo-draw-btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 9px; }
 .dimo-draw-root .dimo-draw-btn-xs { height: 22px; padding: 0 6px; font-size: 11px; border-radius: 6px; }
 .dimo-draw-root .dimo-draw-btn-icon { width: 28px; height: 28px; padding: 0; }
 
@@ -7684,13 +8943,315 @@ var DRAW_PLUGIN_CSS = `
 .dimo-draw-root .dimo-draw-badge-ok { background: var(--draw-status-success-bg); color: var(--draw-status-success-text); }
 .dimo-draw-root .dimo-draw-badge-warn { background: var(--draw-status-warning-bg); color: var(--draw-text-strong); }
 .dimo-draw-root .dimo-draw-badge-danger { background: var(--draw-status-danger-bg); color: var(--draw-status-danger); }
+.dimo-draw-root .dimo-draw-badge-default {
+  background: var(--draw-ink-primary);
+  color: var(--draw-ink-primary-fg);
+}
 
-/* Inline $Skill Green Token */
+/* ==================== DIMO TAHOE CUSTOM CONTROLS (SELECT, CHECKBOX, SLIDER, MODAL) ==================== */
+.dimo-draw-root .dimo-draw-tahoe-select {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-trigger {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--draw-r-control);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised);
+  color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: border-color 140ms ease-out, background 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-tahoe-select.is-sm .dimo-draw-tahoe-select-trigger {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-trigger:hover:not(:disabled),
+.dimo-draw-root .dimo-draw-tahoe-select-trigger.open {
+  border-color: var(--draw-border-strong);
+  background: var(--draw-surface-raised-hover);
+}
+.dimo-draw-root .dimo-draw-tahoe-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-label {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-caret {
+  color: var(--draw-text-muted);
+  transition: transform 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-trigger.open .dimo-draw-tahoe-select-caret {
+  transform: rotate(180deg);
+}
+.dimo-draw-root .dimo-draw-tahoe-select-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  min-width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--draw-r-control);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-popover);
+  box-shadow: var(--draw-shadow-popover);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-menu.align-right {
+  left: auto;
+  right: 0;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-item {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui);
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: background 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-item:hover:not(:disabled) {
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-tahoe-select-item.active {
+  background: var(--draw-surface-control-hover);
+  font-weight: 500;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-item-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-tahoe-select-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--draw-text-muted);
+  text-align: center;
+}
+
+/* Custom Tahoe Checkbox */
+.dimo-draw-root .dimo-draw-tahoe-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.dimo-draw-root .dimo-draw-tahoe-check:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.dimo-draw-root .dimo-draw-tahoe-check-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1px solid var(--draw-border-strong);
+  background: var(--draw-surface-raised);
+  color: var(--draw-ink-primary-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 130ms ease-out, border-color 130ms ease-out;
+}
+.dimo-draw-root .dimo-draw-tahoe-check:hover:not(:disabled) .dimo-draw-tahoe-check-box {
+  border-color: var(--draw-ink-primary);
+}
+.dimo-draw-root .dimo-draw-tahoe-check.checked .dimo-draw-tahoe-check-box {
+  background: var(--draw-ink-primary);
+  border-color: var(--draw-ink-primary);
+}
+.dimo-draw-root .dimo-draw-tahoe-check-label {
+  font-size: 11px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-tahoe-check.checked .dimo-draw-tahoe-check-label {
+  color: var(--draw-text-strong);
+}
+
+/* Custom Tahoe Range Slider (immune to host global input box styles) */
+.dimo-draw-root .dimo-draw-slider-wrap {
+  position: relative;
+  flex: 1;
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+.dimo-draw-root .dimo-draw-slider-wrap.disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+.dimo-draw-root .dimo-draw-slider-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--draw-surface-track);
+  overflow: hidden;
+  pointer-events: none;
+}
+.dimo-draw-root .dimo-draw-slider-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--draw-ink-primary);
+}
+.dimo-draw-root .dimo-draw-slider-thumb {
+  position: absolute;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--draw-surface-raised);
+  border: 1.5px solid var(--draw-ink-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  pointer-events: none;
+  transition: transform 110ms ease-out;
+}
+.dimo-draw-root .dimo-draw-slider-wrap:hover .dimo-draw-slider-thumb {
+  transform: translate(-50%, -50%) scale(1.08);
+}
+.dimo-draw-root .dimo-draw-slider-native {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  opacity: 0 !important;
+  cursor: pointer !important;
+  box-shadow: none !important;
+  -webkit-appearance: none !important;
+  appearance: none !important;
+}
+
+/* Provider Drag-to-Reorder Handle & Drop Target */
+.dimo-draw-root .dimo-draw-provider-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.dimo-draw-root .dimo-draw-drag-handle {
+  width: 20px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 5px;
+  color: var(--draw-text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  flex-shrink: 0;
+  transition: color 130ms ease-out, background 130ms ease-out;
+}
+.dimo-draw-root .dimo-draw-drag-handle:hover {
+  color: var(--draw-text-strong);
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-settings-item.is-dragging {
+  opacity: 0.45;
+}
+.dimo-draw-root .dimo-draw-settings-item.is-drag-over {
+  box-shadow: inset 0 2px 0 0 var(--draw-ink-primary);
+}
+
+/* Confirmation Modal Dialog */
+.dimo-draw-root .dimo-draw-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(15, 18, 25, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.dimo-draw-root .dimo-draw-modal {
+  width: min(380px, 100%);
+  background: var(--draw-surface-popover);
+  border: 1px solid var(--draw-border-subtle);
+  border-radius: 14px;
+  box-shadow: var(--draw-shadow-popover);
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dimo-draw-root .dimo-draw-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-modal-body {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* Inline $Skill Green Token (Message Stream + Composer ContentEditable) */
 .dimo-draw-root .dimo-draw-skill-token {
   display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; height: 20px;
   border-radius: var(--draw-r-inner); background: var(--draw-skill-bg);
   border: 1px solid var(--draw-skill-border); color: var(--draw-skill-fg);
   font-size: 12px; font-weight: 500; vertical-align: middle; margin: 0 2px; line-height: 1;
+  user-select: none;
+}
+.dimo-draw-root .dimo-draw-skill-token--inline {
+  margin: 0 2px 1px;
+  vertical-align: baseline;
+  transform: translateY(-0.5px);
 }
 .dimo-draw-root .dimo-draw-skill-token .dimo-draw-ic { width: 11px; height: 11px; }
 .dimo-draw-root .dimo-draw-token-x {
@@ -7727,18 +9288,77 @@ var DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-toolbar-group { display: flex; align-items: center; gap: 6px; }
 
-/* ==================== STUDIO SPLIT VIEW ==================== */
-.dimo-draw-root .dimo-draw-studio { display: flex; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+/* ==================== STUDIO SPLIT VIEW (LEFT CANVAS + RESIZER + RIGHT CHAT) ==================== */
+.dimo-draw-root .dimo-draw-studio {
+  display: flex; width: 100%; height: 100%; min-height: 0; overflow: hidden;
+  background: var(--draw-surface-page);
+}
+.dimo-draw-root .dimo-draw-studio.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+.dimo-draw-root .dimo-draw-resizer {
+  width: 12px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  position: relative;
+  z-index: 20;
+  touch-action: none;
+}
+.dimo-draw-root .dimo-draw-resizer-grip {
+  width: 3px;
+  height: calc(100% - 24px);
+  border-radius: 9999px;
+  background: var(--draw-border-strong);
+  transition: background 140ms ease-out, width 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-resizer:hover .dimo-draw-resizer-grip {
+  background: var(--draw-text-subtle);
+}
+.dimo-draw-root .dimo-draw-resizer.active .dimo-draw-resizer-grip {
+  background: var(--draw-ink-primary);
+  width: 4px;
+}
 .dimo-draw-root .dimo-draw-chat {
-  width: 396px; min-width: 340px; max-width: 440px; flex-shrink: 0;
-  border-right: 1px solid var(--draw-border-subtle); background: var(--draw-surface-page);
-  display: flex; flex-direction: column; min-height: 0; position: relative;
+  width: 400px; min-width: 320px; max-width: 680px; flex-shrink: 0;
+  background: var(--draw-surface-page);
+  display: flex; flex-direction: column; min-height: 0; position: relative; z-index: 32;
 }
 
 /* ZERO horizontal divider line beneath chat header */
 .dimo-draw-root .dimo-draw-chat-header {
   height: 44px; padding: 4px 14px 0; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.dimo-draw-root .dimo-draw-chat-provider-bar {
+  padding: 4px 14px 6px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dimo-draw-root .dimo-draw-chat-provider-bar .dimo-draw-tahoe-select {
+  width: 100%;
+}
+.dimo-draw-root .dimo-draw-system-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 0;
+}
+.dimo-draw-root .dimo-draw-system-notice-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--draw-r-pill);
+  background: var(--draw-surface-frame);
+  color: var(--draw-text-subtle);
+  font-size: 11px;
+  line-height: 1.4;
 }
 .dimo-draw-root .dimo-draw-record-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
 .dimo-draw-root .dimo-draw-save-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--draw-status-success); flex-shrink: 0; }
@@ -7752,7 +9372,7 @@ var DRAW_PLUGIN_CSS = `
 .dimo-draw-root .dimo-draw-record-title:hover { background: var(--draw-surface-control); }
 .dimo-draw-root .dimo-draw-record-title-input {
   font-size: 13px; font-weight: 600; color: var(--draw-text-strong);
-  background: var(--draw-surface-raised); border: 1px solid var(--draw-ink-primary);
+  background: var(--draw-surface-raised); border: 1px solid var(--draw-border-strong);
   border-radius: 6px; padding: 2px 6px; outline: none; min-width: 0; flex: 1;
   font-family: var(--draw-font-ui);
 }
@@ -7868,13 +9488,13 @@ var DRAW_PLUGIN_CSS = `
 }
 
 .dimo-draw-root .dimo-draw-composer-box {
-  background: var(--draw-surface-card); border: 1px solid var(--draw-border-strong);
+  background: var(--draw-surface-card); border: 1px solid var(--draw-border-subtle);
   border-radius: var(--draw-r-composer); box-shadow: var(--draw-shadow-composer);
-  padding: 10px 11px 8px; display: flex; flex-direction: column; gap: 7px;
-  position: relative; z-index: 2; transition: border-color 140ms ease-out;
+  padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 8px;
+  position: relative; z-index: 35; transition: border-color 140ms ease-out;
 }
-.dimo-draw-root .dimo-draw-composer-box:focus-within,
-.dimo-draw-root .dimo-draw-composer-box.drag-over { border-color: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-composer-box:focus-within { border-color: var(--draw-border-strong); }
+.dimo-draw-root .dimo-draw-composer-box.drag-over { border-color: var(--draw-status-info); }
 
 .dimo-draw-root .dimo-draw-batch-drawer {
   background: var(--draw-surface-frame); border-radius: 10px; padding: 8px;
@@ -7890,16 +9510,42 @@ var DRAW_PLUGIN_CSS = `
   font-family: var(--draw-font-mono); font-size: 11px; line-height: 1.5;
   padding: 6px 8px; resize: vertical; outline: none;
 }
-.dimo-draw-root .dimo-draw-batch-lines:focus { border-color: var(--draw-ink-primary); }
-.dimo-draw-root .dimo-draw-token-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.dimo-draw-root .dimo-draw-textarea {
-  width: 100%; border: none; background: transparent; color: var(--draw-text-strong);
-  font-family: var(--draw-font-ui); font-size: 13px; line-height: 1.45;
-  resize: none; outline: none; min-height: 38px; max-height: 112px;
+.dimo-draw-root .dimo-draw-batch-lines:focus { border-color: var(--draw-border-strong); }
+
+/* ContentEditable Inline-Token Composer Editor (Non-clipping caret padding, zero black outline) */
+.dimo-draw-root .dimo-draw-editor {
+  width: 100%;
+  min-height: 44px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 4px 2px;
+  margin: 0;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  position: relative;
+  cursor: text;
 }
-.dimo-draw-root .dimo-draw-textarea::placeholder { color: var(--draw-text-faint); }
+.dimo-draw-root .dimo-draw-editor[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: var(--draw-text-faint);
+  pointer-events: none;
+  position: absolute;
+  top: 4px;
+  left: 2px;
+  right: 2px;
+}
+
 .dimo-draw-root .dimo-draw-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .dimo-draw-root .dimo-draw-composer-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.dimo-draw-root .dimo-draw-tool-anchor { position: relative; display: inline-flex; align-items: center; }
 .dimo-draw-root .dimo-draw-tool-trigger {
   height: 26px; padding: 0 8px; border-radius: 8px;
   border: 1px solid var(--draw-border-subtle); background: var(--draw-surface-raised);
@@ -7909,17 +9555,107 @@ var DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-tool-trigger:hover { background: var(--draw-surface-raised-hover); color: var(--draw-text-strong); }
 .dimo-draw-root .dimo-draw-tool-trigger.active {
-  border-color: var(--draw-ink-primary); color: var(--draw-text-strong); background: var(--draw-surface-control);
+  border-color: var(--draw-border-strong); color: var(--draw-text-strong); background: var(--draw-surface-control-hover);
 }
 
-/* Secondary Popovers */
+/* Right-Column Composer Popovers (Aligned right; submenus cascade LEFT into the canvas) */
 .dimo-draw-root .dimo-draw-popover {
-  position: absolute; bottom: calc(100% + 4px); left: 12px;
+  position: absolute; bottom: calc(100% + 6px); right: 12px; left: auto;
   width: min(334px, calc(100% - 24px)); max-height: min(480px, 68vh); overflow-y: auto;
   background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
   border-radius: var(--draw-r-container); box-shadow: var(--draw-shadow-popover);
   padding: 12px; z-index: 45; display: flex; flex-direction: column; gap: 11px;
 }
+.dimo-draw-root .dimo-draw-param-menu {
+  position: absolute; bottom: calc(100% + 8px); left: 0; right: auto;
+  width: 244px; overflow: visible;
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container); box-shadow: var(--draw-shadow-popover);
+  padding: 5px; z-index: 50; display: flex; flex-direction: column; gap: 2px;
+}
+.dimo-draw-root .dimo-draw-param-menu-title {
+  padding: 5px 9px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-param-menu-item-wrap { position: relative; }
+.dimo-draw-root .dimo-draw-param-menu-row {
+  width: 100%; height: 32px; padding: 0 9px; border: none; border-radius: 8px;
+  background: transparent; color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui); font-size: 12px; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  transition: background 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-param-menu-row:hover,
+.dimo-draw-root .dimo-draw-param-menu-row.active { background: var(--draw-surface-control); }
+.dimo-draw-root .dimo-draw-param-menu-row.disabled { opacity: 0.45; }
+.dimo-draw-root .dimo-draw-param-menu-val {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+  font-size: 11px; color: var(--draw-text-muted); max-width: 132px;
+}
+.dimo-draw-root .dimo-draw-param-menu-val > span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-param-submenu {
+  position: absolute; right: calc(100% + 7px); left: auto; bottom: -5px;
+  width: 248px; max-height: 320px; overflow-y: auto;
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container); box-shadow: var(--draw-shadow-popover);
+  padding: 8px; z-index: 55; display: flex; flex-direction: column; gap: 6px;
+}
+.dimo-draw-root .dimo-draw-submenu-group-label {
+  font-size: 10px; font-weight: 600; color: var(--draw-text-subtle);
+  padding: 4px 6px 2px; letter-spacing: 0.01em;
+}
+.dimo-draw-root .dimo-draw-submenu-option {
+  width: 100%; min-height: 29px; padding: 4px 8px; border: none; border-radius: 7px;
+  background: transparent; color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui); font-size: 12px; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left;
+  transition: background 120ms ease-out;
+}
+.dimo-draw-root .dimo-draw-submenu-option:hover:not(:disabled) { background: var(--draw-surface-control); }
+.dimo-draw-root .dimo-draw-submenu-option.active {
+  background: var(--draw-surface-control-hover); font-weight: 600;
+}
+.dimo-draw-root .dimo-draw-submenu-option:disabled { opacity: 0.38; cursor: not-allowed; text-decoration: line-through; }
+
+/* Compact Dimo / SlashCommand-style Skill Trigger Menu */
+.dimo-draw-root .dimo-draw-command-menu {
+  position: absolute; bottom: calc(100% + 6px); right: 12px; left: 12px;
+  max-height: min(20rem, 40vh);
+  background: var(--draw-surface-popover); border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-control); box-shadow: 0 8px 24px rgba(13, 18, 28, 0.1);
+  padding: 4px; z-index: 52; display: flex; flex-direction: column;
+}
+.dimo-draw-root .dimo-draw-command-list {
+  display: flex; flex-direction: column; gap: 1px; overflow-y: auto; max-height: min(19rem, 38vh);
+}
+.dimo-draw-root .dimo-draw-command-row {
+  width: 100%; min-height: 28px; padding: 4px 8px; border: none; border-radius: 7px;
+  background: transparent; color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui); font-size: 12px; line-height: 16px; cursor: pointer;
+  display: flex; align-items: baseline; gap: 12px; text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.dimo-draw-root .dimo-draw-command-row:hover,
+.dimo-draw-root .dimo-draw-command-row.active {
+  background: var(--draw-surface-control);
+}
+.dimo-draw-root .dimo-draw-command-name {
+  font-weight: 500; color: var(--draw-text-strong);
+  min-width: 0; flex-shrink: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dimo-draw-root .dimo-draw-command-desc {
+  margin-left: auto; min-width: 0; flex: 1; font-size: 12px; line-height: 16px;
+  color: var(--draw-text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right;
+}
+.dimo-draw-root .dimo-draw-command-empty {
+  padding: 8px; font-size: 12px; color: var(--draw-text-muted); text-align: center;
+}
+
 .dimo-draw-root .dimo-draw-popover-title {
   display: flex; align-items: center; justify-content: space-between;
   font-size: 12px; font-weight: 600; color: var(--draw-text-strong);
@@ -7947,7 +9683,7 @@ var DRAW_PLUGIN_CSS = `
   background: var(--draw-surface-raised); color: var(--draw-text-strong);
   font-size: 12px; padding: 0 8px; outline: none; font-family: var(--draw-font-ui); width: 100%;
 }
-.dimo-draw-root .dimo-draw-select:focus, .dimo-draw-root .dimo-draw-input:focus { border-color: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-select:focus, .dimo-draw-root .dimo-draw-input:focus { border-color: var(--draw-border-strong); }
 .dimo-draw-root .dimo-draw-param-inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
 .dimo-draw-root .dimo-draw-param-inline.disabled { opacity: 0.48; }
 .dimo-draw-root .dimo-draw-range { width: 100%; accent-color: var(--draw-ink-primary); cursor: pointer; }
@@ -7960,10 +9696,6 @@ var DRAW_PLUGIN_CSS = `
 .dimo-draw-root .dimo-draw-cap-note {
   font-size: 11px; color: var(--draw-text-muted); background: var(--draw-surface-frame);
   padding: 6px 8px; border-radius: 7px; line-height: 1.4;
-}
-.dimo-draw-root .dimo-draw-skill-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 7px 9px; border-radius: 8px; background: var(--draw-surface-frame);
 }
 .dimo-draw-root .dimo-draw-asset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .dimo-draw-root .dimo-draw-asset-pick {
@@ -7978,27 +9710,32 @@ var DRAW_PLUGIN_CSS = `
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* ==================== INFINITE CANVAS ==================== */
+/* ==================== INFINITE CANVAS (LEFT SIDE, PURE WHITE BG, NO BORDER, WORKSPACE SVG DOTS) ==================== */
 .dimo-draw-root .dimo-draw-canvas {
   flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden;
   background: var(--draw-canvas-bg); cursor: grab; user-select: none;
+  margin: 0;
+  border-radius: 0 16px 16px 0;
+  border: none;
 }
 .dimo-draw-root .dimo-draw-canvas.panning { cursor: grabbing; }
 .dimo-draw-root .dimo-draw-canvas-dots {
-  position: absolute; inset: 0; pointer-events: none;
-  background-image: radial-gradient(circle, var(--draw-canvas-dot) 1.25px, transparent 1.25px);
-  background-size: 22px 22px;
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+  display: block;
+}
+.dimo-draw-root .dimo-draw-canvas-dots circle {
+  fill: var(--draw-canvas-dot);
 }
 .dimo-draw-root .dimo-draw-canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
 .dimo-draw-root .dimo-draw-canvas-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 8px; pointer-events: none;
-  color: var(--draw-text-muted); font-size: 12px; text-align: center; padding: 24px;
+  color: var(--draw-text-muted); font-size: 12px; text-align: center; padding: 24px 72px;
 }
 
-/* Minimal Floating Top-Left HUD Pill (NO full-width bar, NO divider) */
+/* Minimal Floating Top-Left HUD Pill */
 .dimo-draw-root .dimo-draw-hud-tl {
-  position: absolute; top: 12px; left: 14px; z-index: 20;
+  position: absolute; top: 14px; left: 14px; z-index: 20;
   display: flex; align-items: center; gap: 6px; pointer-events: none;
 }
 .dimo-draw-root .dimo-draw-hud-pill {
@@ -8141,9 +9878,9 @@ var DRAW_PLUGIN_CSS = `
   background: var(--draw-surface-raised); color: var(--draw-text-strong);
   font-size: 12px; padding: 5px 8px; outline: none; font-family: var(--draw-font-ui);
 }
-.dimo-draw-root .dimo-draw-anno-input:focus { border-color: var(--draw-ink-primary); }
+.dimo-draw-root .dimo-draw-anno-input:focus { border-color: var(--draw-border-strong); }
 
-/* ==================== SUB-VIEWS: RECORDS / GALLERY / TEMPLATES / SKILLS / SETTINGS ==================== */
+/* ==================== SUB-VIEWS: RECORDS / GALLERY / TEMPLATES / SKILLS ==================== */
 .dimo-draw-root .dimo-draw-page-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; background: var(--draw-surface-page); }
 .dimo-draw-root .dimo-draw-page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
 .dimo-draw-root .dimo-draw-page-title { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--draw-text-strong); }
@@ -8176,9 +9913,9 @@ var DRAW_PLUGIN_CSS = `
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
 
-/* Inset Grouped Lists (Skills & Settings Page, Tahoe 16px-inset hairlines) */
+/* Inset Grouped Lists (Skills View) */
 .dimo-draw-root .dimo-draw-inset-group {
-  background: var(--draw-surface-card); border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-settings-card-bg); border: 1px solid var(--draw-border-subtle);
   border-radius: var(--draw-r-container); overflow: hidden;
 }
 .dimo-draw-root .dimo-draw-inset-row {
@@ -8187,21 +9924,352 @@ var DRAW_PLUGIN_CSS = `
 }
 .dimo-draw-root .dimo-draw-inset-row + .dimo-draw-inset-row::before {
   content: ""; position: absolute; top: 0; left: 16px; right: 16px; height: 1px;
-  background: var(--draw-border-subtle);
+  background: var(--draw-settings-divider);
 }
 .dimo-draw-root .dimo-draw-skill-rule-box {
   margin-top: 7px; padding: 7px 10px; border-left: 2px solid var(--draw-border-strong);
-  background: var(--draw-surface-frame); border-radius: 0 6px 6px 0;
+  background: var(--draw-surface-raised); border-radius: 0 6px 6px 0;
   font-family: var(--draw-font-mono); font-size: 11px; color: var(--draw-text-muted);
   line-height: 1.5; white-space: pre-wrap;
 }
-.dimo-draw-root .dimo-draw-settings-section { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
-.dimo-draw-root .dimo-draw-settings-heading { font-size: 14px; font-weight: 600; color: var(--draw-text-strong); }
-.dimo-draw-root .dimo-draw-settings-label { font-size: 13px; font-weight: 400; color: var(--draw-text-strong); }
-.dimo-draw-root .dimo-draw-settings-desc { font-size: 12px; font-weight: 400; color: var(--draw-text-muted); margin-top: 2px; }
+
+/* ==================== DIMO NATIVE SETTINGS PAGE SPEC (WHITE PAGE, GRAY CARDS, 16PX-INSET HAIRLINES) ==================== */
+.dimo-draw-root .dimo-draw-settings-shell {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 100%;
+  overflow-y: auto;
+  background: var(--draw-settings-page-bg);
+  color: var(--draw-text-strong);
+  padding: 24px 28px 36px;
+}
+.dimo-draw-root .dimo-draw-settings-shell.is-embedded {
+  padding: 24px 28px 40px;
+}
+.dimo-draw-root .dimo-draw-settings-shell .settings-content {
+  width: min(100%, 860px);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.dimo-draw-root .dimo-draw-settings-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.dimo-draw-root .dimo-draw-settings-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-settings-header p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--draw-text-muted);
+  max-width: 640px;
+}
+.dimo-draw-root .dimo-draw-settings-shell .settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.dimo-draw-root .dimo-draw-settings-shell .settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dimo-draw-root .dimo-draw-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+}
+.dimo-draw-root .dimo-draw-section-head h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.43;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-section-head p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-settings-card {
+  background: var(--draw-settings-card-bg);
+  border: 1px solid var(--draw-border-subtle);
+  border-radius: var(--draw-r-container);
+  box-shadow: none;
+  overflow: hidden;
+}
+.dimo-draw-root .dimo-draw-settings-item {
+  padding: 13px 16px;
+  position: relative;
+}
+.dimo-draw-root .dimo-draw-settings-item + .dimo-draw-settings-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--draw-settings-divider);
+}
+.dimo-draw-root .dimo-draw-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.dimo-draw-root .dimo-draw-settings-copy {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.dimo-draw-root .dimo-draw-settings-label {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-settings-desc {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--draw-text-muted);
+  margin-top: 2px;
+  word-break: break-word;
+}
+.dimo-draw-root .dimo-draw-settings-select,
+.dimo-draw-root .dimo-draw-settings-input {
+  height: 32px;
+  min-width: 196px;
+  padding: 0 10px;
+  border-radius: var(--draw-r-control);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised);
+  color: var(--draw-text-strong);
+  font-family: var(--draw-font-ui);
+  font-size: 12px;
+  transition: border-color 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-settings-select {
+  width: 240px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.dimo-draw-root .dimo-draw-settings-select:focus,
+.dimo-draw-root .dimo-draw-settings-input:focus,
+.dimo-draw-root .dimo-draw-settings-textarea:focus {
+  border-color: var(--draw-border-strong);
+}
+.dimo-draw-root .dimo-draw-settings-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--draw-r-control);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised);
+  color: var(--draw-text-strong);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
 .dimo-draw-root .dimo-draw-settings-nested {
-  margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--draw-border-strong);
-  display: flex; flex-direction: column; gap: 10px;
+  margin-top: 12px;
+  padding-left: 14px;
+  border-left: 2px solid var(--draw-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dimo-draw-root .dimo-draw-provider-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dimo-draw-root .dimo-draw-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.dimo-draw-root .dimo-draw-preset-panel {
+  padding: 12px;
+}
+.dimo-draw-root .dimo-draw-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+.dimo-draw-root .dimo-draw-preset-tile {
+  padding: 10px 12px;
+  border-radius: var(--draw-r-control);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised);
+  color: var(--draw-text-strong);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 140ms ease-out, background 140ms ease-out;
+}
+.dimo-draw-root .dimo-draw-preset-tile:hover {
+  border-color: var(--draw-border-strong);
+  background: var(--draw-surface-raised-hover);
+}
+.dimo-draw-root .dimo-draw-preset-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dimo-draw-root .dimo-draw-preset-tile-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-preset-tile-desc {
+  font-size: 11px;
+  color: var(--draw-text-muted);
+  line-height: 1.45;
+}
+.dimo-draw-root .dimo-draw-form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 640px) {
+  .dimo-draw-root .dimo-draw-form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+.dimo-draw-root .dimo-draw-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.dimo-draw-root .dimo-draw-form-field > span {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-form-field .dimo-draw-settings-input {
+  width: 100%;
+  min-width: 0;
+}
+.dimo-draw-root .dimo-draw-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dimo-draw-root .dimo-draw-model-row {
+  padding: 8px 10px;
+  border-radius: var(--draw-r-control);
+  border: 1px solid var(--draw-border-subtle);
+  background: var(--draw-surface-raised);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dimo-draw-root .dimo-draw-model-caps {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.dimo-draw-root .dimo-draw-custom-model-box {
+  padding: 10px 12px;
+  border-radius: var(--draw-r-control);
+  border: 1px dashed var(--draw-border-strong);
+  background: var(--draw-surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dimo-draw-root .dimo-draw-cap-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-cap-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.dimo-draw-root .dimo-draw-range-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 200px;
+}
+.dimo-draw-root .dimo-draw-range-val {
+  min-width: 20px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-settings-banner {
+  padding: 10px 14px;
+  border-radius: var(--draw-r-control);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 14px;
+}
+.dimo-draw-root .dimo-draw-settings-banner.is-ok {
+  background: var(--draw-status-success-bg);
+  color: var(--draw-status-success-text);
+}
+.dimo-draw-root .dimo-draw-settings-banner.is-warn {
+  background: var(--draw-status-warning-bg);
+  color: var(--draw-text-strong);
+}
+.dimo-draw-root .dimo-draw-settings-banner.is-error {
+  background: var(--draw-status-danger-bg);
+  color: var(--draw-status-danger);
+}
+.dimo-draw-root .dimo-draw-settings-issue-list {
+  margin: 0;
+  padding-left: 16px;
+}
+.dimo-draw-root .dimo-draw-settings-empty {
+  padding: 28px 18px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--draw-text-muted);
+}
+.dimo-draw-root .dimo-draw-settings-loading {
+  padding: 36px 0;
+  font-size: 13px;
+  color: var(--draw-text-muted);
 }
 
 /* ==================== CONTEXT MENU & TOAST ==================== */
@@ -8235,26 +10303,27 @@ var DRAW_PLUGIN_CSS = `
 `;
 
 // plugins/draw/runtime/app.tsx
-import { jsx as jsx12 } from "react/jsx-runtime";
+import { jsx as jsx13 } from "react/jsx-runtime";
 function createDrawKanbanView(ctx) {
   return function DrawKanbanView() {
-    return /* @__PURE__ */ jsx12(DrawRoot, { ctx, initialTab: "studio" });
+    return /* @__PURE__ */ jsx13(DrawRoot, { ctx, initialTab: "studio" });
   };
 }
 function createDrawSettingsView(ctx) {
   return function DrawSettingsView() {
     const invoke = (handler, input) => ctx.worker.invoke(handler, input ?? {});
-    return /* @__PURE__ */ jsx12(
+    return /* @__PURE__ */ jsx13("div", { className: "dimo-draw-root dimo-draw-standalone-settings", children: /* @__PURE__ */ jsx13(
       SettingsPage,
       {
         invoke,
+        embedded: false,
         onSaved: (savedConfig) => {
           if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("dimo-draw:config-updated", { detail: savedConfig }));
           }
         }
       }
-    );
+    ) });
   };
 }
 var app_default = defineDimoPlugin({
@@ -8280,9 +10349,10 @@ var app_default = defineDimoPlugin({
     });
     const DrawKanbanView = createDrawKanbanView(ctx);
     const DrawSettingsView = createDrawSettingsView(ctx);
+    const appTitle = tDraw("appName");
     ctx.ui.registerKanbanView({
       id: "draw-studio",
-      title: "\u7ED8\u56FE",
+      title: appTitle,
       icon: "sparkles",
       hidesBottomDock: true,
       order: 40,
@@ -8290,14 +10360,14 @@ var app_default = defineDimoPlugin({
     });
     ctx.ui.registerSettingsPage({
       id: "draw-settings",
-      title: "AI \u7ED8\u56FE\u4E0E\u6A21\u578B API",
+      title: appTitle,
       icon: "settings",
       component: DrawSettingsView
     });
     ctx.ui.registerCommand({
       id: "dimo.draw.open",
-      title: "\u6253\u5F00 AI \u7ED8\u56FE\u753B\u5BA4",
-      category: "AI \u7ED8\u56FE",
+      title: tDraw("openStudioCmd"),
+      category: appTitle,
       icon: "sparkles",
       handler: () => {
         ctx.events.emit("draw:open");
@@ -8308,8 +10378,8 @@ var app_default = defineDimoPlugin({
     });
     ctx.ui.registerCommand({
       id: "dimo.draw.new-record",
-      title: "\u65B0\u5EFA\u7ED8\u753B\u8BB0\u5F55",
-      category: "AI \u7ED8\u56FE",
+      title: tDraw("newRecordCmd"),
+      category: appTitle,
       icon: "layers",
       handler: () => {
         ctx.events.emit("draw:new-record");

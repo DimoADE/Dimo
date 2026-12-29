@@ -23,7 +23,7 @@ import { atomicWriteFile, ensureDataDirs, resolveDataPaths } from './storage/pat
 import { createPrivateSkillsStore } from './storage/privateSkillsStore.mjs';
 
 export const NO_PROVIDER_CONFIGURED_MESSAGE =
-  '请先在「AI 绘图与模型 API」设置页配置至少一个生图模型服务商';
+  '请先在「绘图工坊」设置页配置至少一个生图模型服务商';
 
 const LOCAL_PROTOCOLS = new Set(['comfyui-local', 'sd-webui-local', 'mock-demo']);
 const BUILTIN_TEMPLATE_MAP = new Map(DEFAULT_TEMPLATES.map((t) => [t.id, t]));
@@ -170,13 +170,41 @@ function modelMatchesMode(model, mode) {
 }
 
 function pickModelOnProfile(profile, requestedModelId, mode) {
-  const enabled = (Array.isArray(profile?.models) ? profile.models : []).filter((m) => m && m.enabled !== false);
-  if (enabled.length === 0) return null;
+  const all = (Array.isArray(profile?.models) ? profile.models : []).filter(Boolean);
+  if (all.length === 0) return null;
+  const enabled = all.filter((m) => m.enabled !== false);
+  const pool = enabled.length > 0 ? enabled : all;
   if (requestedModelId) {
-    const exact = enabled.find((m) => m.id === requestedModelId);
+    const exact = pool.find((m) => m.id === requestedModelId);
     if (exact) return exact;
   }
-  return enabled.find((m) => modelMatchesMode(m, mode)) ?? enabled[0];
+  return pool.find((m) => modelMatchesMode(m, mode)) ?? pool[0];
+}
+
+function derivePriorityDefaults(profiles) {
+  const enabledProfiles = (Array.isArray(profiles) ? profiles : []).filter((p) => p && p.enabled !== false);
+  const pickForMode = (mode) => {
+    for (const p of enabledProfiles) {
+      const m = (p.models || []).find((x) => x && x.enabled !== false && modelMatchesMode(x, mode));
+      if (m) return { profileId: p.id, modelId: m.id };
+    }
+    for (const p of enabledProfiles) {
+      const m = (p.models || []).find((x) => x && x.enabled !== false) ?? (p.models || [])[0];
+      if (m) return { profileId: p.id, modelId: m.id };
+    }
+    return { profileId: '', modelId: '' };
+  };
+  const gen = pickForMode('generate');
+  const edit = pickForMode('edit');
+  const upscale = pickForMode('upscale');
+  return {
+    defaultGenerateProfileId: gen.profileId,
+    defaultGenerateModelId: gen.modelId,
+    defaultEditProfileId: edit.profileId,
+    defaultEditModelId: edit.modelId,
+    defaultUpscaleProfileId: upscale.profileId,
+    defaultUpscaleModelId: upscale.modelId,
+  };
 }
 
 function resolveProviderAndModel(config, mode = 'generate', requestedProfileId = '', requestedModelId = '') {
@@ -199,22 +227,18 @@ function resolveProviderAndModel(config, mode = 'generate', requestedProfileId =
     return null;
   };
 
-  const candidates = [[requestedProfileId, requestedModelId]];
-  if (mode === 'edit' || mode === 'inpaint') candidates.push([config.defaultEditProfileId, config.defaultEditModelId]);
-  else if (mode === 'upscale') candidates.push([config.defaultUpscaleProfileId, config.defaultUpscaleModelId]);
-  candidates.push([config.defaultGenerateProfileId, config.defaultGenerateModelId]);
+  // 1. Honor explicit requested profile/model (e.g. Studio header selection or CLI --profile/--model)
+  const explicit = tryPair(requestedProfileId, requestedModelId);
+  if (explicit) return explicit;
 
-  for (const [pid, mid] of candidates) {
-    const match = tryPair(pid, mid);
-    if (match) return match;
-  }
+  // 2. Otherwise strictly follow ordered providerProfiles priority (first enabled provider = default)
+  const firstProfile = profiles[0];
+  const firstMatch = pickModelOnProfile(firstProfile, '', mode);
+  if (firstMatch) return { profile: firstProfile, model: firstMatch };
+
   for (const p of profiles) {
-    const matched = (p.models || []).find((m) => m && m.enabled !== false && modelMatchesMode(m, mode));
+    const matched = pickModelOnProfile(p, '', mode);
     if (matched) return { profile: p, model: matched };
-  }
-  for (const p of profiles) {
-    const anyModel = (p.models || []).find((m) => m && m.enabled !== false);
-    if (anyModel) return { profile: p, model: anyModel };
   }
   throw createCodedError('NO_PROVIDER_CONFIGURED', NO_PROVIDER_CONFIGURED_MESSAGE);
 }
@@ -561,7 +585,8 @@ export function createDrawWorkerController(options = {}) {
   async function saveConfig(rawInput = {}) {
     const input = asObj(rawInput);
     const current = await loadConfig();
-    const candidate = sanitizeConfigForPersistence({ ...current, ...(input.config && typeof input.config === 'object' ? input.config : input) });
+    const merged = sanitizeConfigForPersistence({ ...current, ...(input.config && typeof input.config === 'object' ? input.config : input) });
+    const candidate = { ...merged, ...derivePriorityDefaults(merged.providerProfiles) };
     const validation = validateProviderProfiles(candidate.providerProfiles);
     if (!validation.valid) {
       return { ok: false, config: current, secretStatus: await buildSecretStatus(current.providerProfiles), issues: validation.issues };
@@ -1076,9 +1101,9 @@ export function createDrawWorkerDefinition(options = {}) {
       }
       const surfaceId = typeof params.surfaceId === 'string' ? params.surfaceId : 'draw-settings';
       try {
-        return { ready: true, surfaceId, title: 'AI 绘图与模型 API', state: await controller.bootstrap() };
+        return { ready: true, surfaceId, title: '绘图工坊', state: await controller.bootstrap() };
       } catch (error) {
-        return { ready: true, surfaceId, title: 'AI 绘图与模型 API', error: error instanceof Error ? error.message : String(error) };
+        return { ready: true, surfaceId, title: '绘图工坊', error: error instanceof Error ? error.message : String(error) };
       }
     });
   });

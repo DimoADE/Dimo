@@ -6,6 +6,7 @@ import type {
   DrawingSkill,
   DrawingTemplate,
 } from '../types';
+import { TahoeSelect } from './TahoeControls';
 
 export interface TemplatesViewProps {
   templates: DrawingTemplate[];
@@ -312,18 +313,24 @@ export function TemplatesView({
               分类
               <input type="text" value={editCategory} onChange={(e) => setEditCategory(e.target.value)} style={S.input} />
             </label>
-            <label style={S.fieldLabel}>
-              画幅比例
-              <select value={editRatio} onChange={(e) => setEditRatio(e.target.value)} style={S.input}>
-                {ASPECT_RATIOS.map((r) => <option key={r} value={r}>{r}</option>)}
-              </select>
-            </label>
-            <label style={S.fieldLabel}>
-              分辨率
-              <select value={editRes} onChange={(e) => setEditRes(e.target.value as '1K' | '2K' | '4K')} style={S.input}>
-                {RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
-              </select>
-            </label>
+            <div style={S.fieldLabel}>
+              <span>画幅比例</span>
+              <TahoeSelect
+                value={editRatio}
+                ariaLabel="画幅比例"
+                options={ASPECT_RATIOS.map((r) => ({ value: r, label: r }))}
+                onChange={setEditRatio}
+              />
+            </div>
+            <div style={S.fieldLabel}>
+              <span>分辨率</span>
+              <TahoeSelect
+                value={editRes}
+                ariaLabel="分辨率"
+                options={RESOLUTIONS.map((r) => ({ value: r, label: r }))}
+                onChange={(val) => setEditRes(val as '1K' | '2K' | '4K')}
+              />
+            </div>
           </div>
           <label style={S.fieldLabel}>
             简介

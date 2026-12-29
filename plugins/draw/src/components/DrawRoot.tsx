@@ -3,13 +3,16 @@ import type { DimoPluginContext } from '@dimoai/plugin-sdk';
 import {
   DEFAULT_COMPOSER_PARAMS,
   DEFAULT_DRAW_CONFIG,
+  extractSkillTokens,
   normalizeDrawConfig,
 } from '../../shared/contracts.mjs';
+import { useDrawI18n } from '../i18n';
 import type {
   AnnotationPayload,
   ComposerDrawParams,
   DrawPluginConfig,
   DrawViewId,
+  DrawingMessage,
   DrawingRecord,
   DrawingSkill,
   DrawingTemplate,
@@ -17,6 +20,14 @@ import type {
   PendingAttachment,
 } from '../types';
 import { GalleryView } from './GalleryView';
+import {
+  GalleryIcon,
+  HistoryIcon,
+  SettingsIcon,
+  SparklesIcon,
+  StudioIcon,
+  TemplatesIcon,
+} from './Icons';
 import { RecordsView } from './RecordsView';
 import { SettingsPage } from './SettingsPage';
 import { SkillsView } from './SkillsView';
@@ -91,20 +102,8 @@ const CTX_ITEM_STYLE: React.CSSProperties = {
   alignItems: 'center',
 };
 
-const NAV_BTN_BASE: React.CSSProperties = {
-  height: '28px',
-  padding: '0 10px',
-  border: 'none',
-  borderRadius: '9px',
-  fontSize: '12px',
-  fontWeight: 500,
-  cursor: 'pointer',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '5px',
-};
-
 export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
+  const { t } = useDrawI18n();
   const [activeTab, setActiveTab] = useState<RootTab>(initialTab);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -432,6 +431,74 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
     [activeRecord.params, handleSnapshotChange]
   );
 
+  const handleSwitchProvider = useCallback(
+    async (nextProfileId: string) => {
+      const targetProfile = config.providerProfiles.find((p) => p.id === nextProfileId && p.enabled !== false);
+      if (!targetProfile) return;
+      const targetModel =
+        targetProfile.models.find((m) => m.enabled !== false) ?? targetProfile.models[0] ?? null;
+
+      const nextParams: ComposerDrawParams = {
+        ...activeRecord.params,
+        profileId: targetProfile.id,
+        modelId: targetModel?.id ?? '',
+      };
+      if (targetModel?.capabilities) {
+        const caps = targetModel.capabilities;
+        if (caps.supportedRatios.length > 0 && !caps.supportedRatios.includes(nextParams.ratio)) {
+          nextParams.ratio = caps.supportedRatios[0];
+        }
+        if (
+          caps.supportedResolutions.length > 0 &&
+          !caps.supportedResolutions.includes(nextParams.resolution)
+        ) {
+          nextParams.resolution = caps.supportedResolutions[0];
+        }
+        if (!caps.transparentBg && nextParams.transparentBg) nextParams.transparentBg = false;
+        if (!caps.supportsSeed && nextParams.lockSeed) {
+          nextParams.lockSeed = false;
+          nextParams.seed = null;
+        }
+      }
+
+      const noticeMsg: DrawingMessage = {
+        id: `sys_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        role: 'system',
+        kind: 'context-reset',
+        createdAt: new Date().toISOString(),
+        text: t('switchedContextNotice', { name: targetProfile.name }),
+      };
+      const nextMessages = [...activeRecord.messages, noticeMsg];
+
+      setDraftSkillIds([]);
+      setRecords((prev) =>
+        prev.map((r) =>
+          r.id !== activeRecord.id
+            ? r
+            : {
+                ...r,
+                params: nextParams,
+                messages: nextMessages,
+                updatedAt: noticeMsg.createdAt,
+              },
+        ),
+      );
+
+      if (activeRecord.id && activeRecord.id !== 'rec_local_empty') {
+        await flushPendingSnapshot();
+        try {
+          await invokeWorker('draw.records.saveSnapshot', {
+            recordId: activeRecord.id,
+            patch: { params: nextParams, messages: nextMessages },
+          });
+        } catch {
+          // Local state already updated
+        }
+      }
+    },
+    [activeRecord.id, activeRecord.messages, activeRecord.params, config.providerProfiles, flushPendingSnapshot, invokeWorker, t],
+  );
+
   const handleUploadAsset = useCallback(async (file: File) => {
     const dataUrl = await readFileAsDataUrl(file);
     const title = file.name.replace(/\.[^.]+$/, '') || '导入素材';
@@ -496,10 +563,16 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
           kind, imageId, blobId, dataUrl, mimeType, label,
         }));
 
+        const inlineTokenNames = extractSkillTokens(trimmed);
+        const resolvedInlineIds = inlineTokenNames
+          .map((name) => skills.find((s) => s.name === name || s.id === name)?.id)
+          .filter((id): id is string => Boolean(id));
+        const effectiveSkillIds = Array.from(new Set([...draftSkillIds, ...resolvedInlineIds]));
+
         if (validBatch.length > 0) {
           const res = await invokeWorker<{ record?: DrawingRecord; newImages?: GalleryItemWithDataUrl[]; imageMap?: Record<string, GalleryItemWithDataUrl>; completed?: number; total?: number }>('draw.batch', {
             recordId,
-            items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: draftSkillIds })),
+            items: validBatch.map((prompt) => ({ prompt, attachments: wireAttachments, skillIds: effectiveSkillIds })),
             params: activeRecord.params,
             mode: pendingAttachments.length > 0 ? 'edit' : 'generate',
           });
@@ -511,6 +584,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
             setFocusTrigger((n) => n + 1);
           }
           setComposerText('');
+          setDraftSkillIds([]);
           setPendingAttachments([]);
           showToast(`批量任务完成：${res?.completed ?? 0}/${res?.total ?? validBatch.length} 成功`);
           return;
@@ -519,7 +593,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
         const annoAtt = pendingAttachments.find((a) => a.kind === 'annotation' || (a.annotations && a.annotations.length > 0));
         const mode = annoAtt ? 'inpaint' : pendingAttachments.length > 0 ? 'edit' : 'generate';
         const res = await invokeWorker<{ record?: DrawingRecord; newImages?: GalleryItemWithDataUrl[]; imageMap?: Record<string, GalleryItemWithDataUrl> }>('draw.generate', {
-          recordId, prompt: trimmed, params: activeRecord.params, attachments: wireAttachments, skillIds: draftSkillIds, mode,
+          recordId, prompt: trimmed, params: activeRecord.params, attachments: wireAttachments, skillIds: effectiveSkillIds, mode,
           annotations: annoAtt?.annotations ?? [], maskDataUrl: annoAtt?.maskDataUrl,
           annotatedPreviewDataUrl: annoAtt?.annotatedPreviewDataUrl, parentImageId: annoAtt?.imageId ?? pendingAttachments[0]?.imageId,
         });
@@ -532,16 +606,17 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
           setFocusTrigger((n) => n + 1);
         }
         setComposerText('');
+        setDraftSkillIds([]);
         setPendingAttachments([]);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         showToast(msg, 'error');
-        if (msg.includes('模型 API') || msg.includes('服务商')) setActiveTab('settings');
+        if (msg.includes('绘图工坊') || msg.includes('模型 API') || msg.includes('服务商')) setActiveTab('settings');
       } finally {
         setBusy(false);
       }
     },
-    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, upsertRecord]
+    [activeRecord.id, activeRecord.params, draftSkillIds, flushPendingSnapshot, invokeWorker, mergeGalleryItems, pendingAttachments, showToast, skills, upsertRecord]
   );
 
   const handleSendAnnotations = useCallback(
@@ -674,8 +749,16 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
         showToast('该图像无关联提示词元数据');
         return;
       }
-      setComposerText(prov.prompt || '');
-      setDraftSkillIds(Array.isArray(prov.skillIds) ? [...prov.skillIds] : []);
+      const skillTokens = Array.isArray(prov.skillIds)
+        ? prov.skillIds
+            .map((sid) => skills.find((s) => s.id === sid)?.name)
+            .filter((name): name is string => Boolean(name))
+            .filter((name) => !(prov.prompt || '').includes(`$${name}`))
+            .map((name) => `$${name}`)
+            .join(' ')
+        : '';
+      setComposerText([skillTokens, prov.prompt || ''].filter(Boolean).join(' '));
+      setDraftSkillIds([]);
       handleUpdateParams({
         profileId: prov.profileId || activeRecord.params.profileId,
         modelId: prov.modelId || activeRecord.params.modelId,
@@ -690,66 +773,56 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
     }
   };
 
-  const navItems: Array<{ id: DrawViewId; label: string; count?: number }> = [
-    { id: 'studio', label: '画室' },
-    { id: 'records', label: '绘画记录', count: records.length },
-    { id: 'gallery', label: '图片库', count: gallery.length },
-    { id: 'templates', label: '模板库', count: templates.length },
-    { id: 'skills', label: '技能库', count: skills.length },
+  const navItems: Array<{ id: DrawViewId; label: string; icon: React.ReactNode }> = [
+    { id: 'studio', label: t('navStudio'), icon: <StudioIcon size={17} strokeWidth={1.7} /> },
+    { id: 'records', label: `${t('navRecords')} (${records.length})`, icon: <HistoryIcon size={17} strokeWidth={1.7} /> },
+    { id: 'gallery', label: `${t('navGallery')} (${gallery.length})`, icon: <GalleryIcon size={17} strokeWidth={1.7} /> },
+    { id: 'templates', label: `${t('navTemplates')} (${templates.length})`, icon: <TemplatesIcon size={17} strokeWidth={1.7} /> },
+    { id: 'skills', label: `${t('navSkills')} (${skills.length})`, icon: <SparklesIcon size={17} strokeWidth={1.7} /> },
   ];
 
   return (
-    <div className="dimo-draw-root" style={{ width: '100%', height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
-      {/* Compact Internal Navigation Strip */}
-      <header style={{ height: '42px', padding: '0 14px', background: 'var(--draw-surface-frame, var(--surface-topbar, #f4f4f4))', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexShrink: 0 }}>
-        <nav aria-label="AI 绘图模块导航" style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+    <div className="dimo-draw-root" style={{ width: '100%', height: '100%', minHeight: 0, display: 'flex', flexDirection: 'row', position: 'relative', overflow: 'hidden' }}>
+      {/* Vertically-Centered Floating Capsule Rail (Anchored inside the left side of the canvas) */}
+      <aside className="dimo-draw-rail dimo-draw-rail-floating" aria-label={t('appName')}>
+        <div className="dimo-draw-rail-pill">
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                className={`dimo-draw-rail-btn ${active ? 'active' : ''}`}
+                title={item.label}
+                aria-label={item.label}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveTab(item.id)}
-                style={{
-                  ...NAV_BTN_BASE,
-                  background: active ? 'var(--draw-ink-primary, var(--primary, #1B1B1B))' : 'transparent',
-                  color: active ? 'var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))' : 'var(--draw-text-muted, var(--muted-foreground))',
-                }}
               >
-                <span>{item.label}</span>
-                {item.count !== undefined ? (
-                  <span style={{ fontSize: '10px', opacity: active ? 0.78 : 0.65, fontVariantNumeric: 'tabular-nums' }}>{item.count}</span>
-                ) : null}
+                {item.icon}
               </button>
             );
           })}
-        </nav>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab((prev) => (prev === 'settings' ? 'studio' : 'settings'))}
-          style={{
-            ...NAV_BTN_BASE,
-            border: '1px solid var(--draw-border-subtle, var(--border))',
-            background: activeTab === 'settings' ? 'var(--draw-ink-primary, var(--primary, #1B1B1B))' : 'var(--draw-surface-raised, var(--card))',
-            color: activeTab === 'settings' ? 'var(--draw-ink-primary-fg, var(--primary-foreground, #ffffff))' : 'var(--draw-text-strong, var(--foreground))',
-          }}
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
-            <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
-            <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
-            <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
-          </svg>
-          模型设置
-        </button>
-      </header>
+          <button
+            type="button"
+            className={`dimo-draw-rail-btn ${activeTab === 'settings' ? 'active' : ''}`}
+            title={t('navSettings')}
+            aria-label={t('navSettings')}
+            aria-current={activeTab === 'settings' ? 'page' : undefined}
+            onClick={() => setActiveTab((prev) => (prev === 'settings' ? 'studio' : 'settings'))}
+          >
+            <SettingsIcon size={17} strokeWidth={1.7} />
+          </button>
+        </div>
+      </aside>
 
       {/* Main Content */}
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden', position: 'relative' }}>
+      <div
+        className={`dimo-draw-main ${activeTab !== 'studio' ? 'dimo-draw-main--with-rail-offset' : ''}`}
+        style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', overflow: 'hidden', position: 'relative' }}
+      >
         {loading ? (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: 'var(--draw-text-muted, var(--muted-foreground))' }}>
-            正在加载 AI 绘图工作台…
+            正在加载{t('appName')}…
           </div>
         ) : activeTab === 'studio' ? (
           <StudioView
@@ -771,6 +844,7 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
             onOpenSkills={() => setActiveTab('skills')}
             onOpenSettings={() => setActiveTab('settings')}
             onUpdateParams={handleUpdateParams}
+            onSwitchProvider={(pid) => void handleSwitchProvider(pid)}
             onSnapshotChange={handleSnapshotChange}
             onComposerTextChange={setComposerText}
             onToggleDraftSkill={(sid) => setDraftSkillIds((prev) => (prev.includes(sid) ? prev.filter((id) => id !== sid) : [...prev, sid]))}
@@ -826,8 +900,16 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
                 params: tplParams,
               });
               if (created) {
-                setDraftSkillIds(Array.isArray(template.skillIds) ? [...template.skillIds] : []);
-                setComposerText(prompt);
+                const tplSkillTokens = Array.isArray(template.skillIds)
+                  ? template.skillIds
+                      .map((sid) => skills.find((s) => s.id === sid)?.name)
+                      .filter((name): name is string => Boolean(name))
+                      .filter((name) => !prompt.includes(`$${name}`))
+                      .map((name) => `$${name}`)
+                      .join(' ')
+                  : '';
+                setDraftSkillIds([]);
+                setComposerText([tplSkillTokens, prompt].filter(Boolean).join(' '));
                 showToast(`已基于模板「${template.name}」创建新画室`);
               }
             }}
@@ -862,7 +944,8 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
               showToast('已删除私域绘图技能');
             }}
             onInsertSkillToSession={(skill) => {
-              setDraftSkillIds((prev) => (prev.includes(skill.id) ? prev : [...prev, skill.id]));
+              const token = `$${skill.name}`;
+              setComposerText((prev) => (prev.includes(token) ? prev : `${prev ? `${prev.trimEnd()} ` : ''}${token} `));
               setActiveTab('studio');
               showToast(`已插入 $${skill.name} 到当前会话`);
             }}
@@ -870,11 +953,11 @@ export function DrawRoot({ ctx, initialTab = 'studio' }: DrawRootProps) {
         ) : (
           <SettingsPage
             invoke={invokeWorker}
+            embedded
             onSaved={(savedConfig) => {
               setConfig(savedConfig);
-              showToast('模型 API 配置已更新');
+              showToast('绘图工坊设置已更新');
             }}
-            onBack={() => setActiveTab('studio')}
           />
         )}
       </div>

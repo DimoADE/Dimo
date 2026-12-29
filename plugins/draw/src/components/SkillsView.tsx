@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { DrawingSkill } from '../types';
+import { TahoeSelect } from './TahoeControls';
 
 export const SKILL_CATEGORIES = [
   '构图规则',
@@ -298,28 +299,15 @@ export function SkillsView({
               />
             </label>
 
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: 'var(--text-muted, var(--muted-foreground))' }}>
-              规则分类
-              <select
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: 'var(--text-muted, var(--muted-foreground))' }}>
+              <span>规则分类</span>
+              <TahoeSelect
                 value={categoryInput}
-                onChange={(e) => setCategoryInput(e.target.value)}
-                style={{
-                  height: '32px',
-                  padding: '0 8px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-subtle, var(--border))',
-                  background: 'var(--surface-raised, var(--card))',
-                  color: 'var(--text-strong, var(--foreground))',
-                  fontSize: '12px',
-                }}
-              >
-                {SKILL_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </label>
+                ariaLabel="规则分类"
+                options={SKILL_CATEGORIES.map((cat) => ({ value: cat, label: cat }))}
+                onChange={setCategoryInput}
+              />
+            </div>
           </div>
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: 'var(--text-muted, var(--muted-foreground))' }}>

@@ -396,7 +396,10 @@ export function InfiniteCanvas({
     setBatchSelectMode(false);
   };
 
-  const dotGap = Math.max(10, 22 * viewport.zoom);
+  const dotGap = Math.max(16, 28 * viewport.zoom);
+  const dotRadius = Math.max(0.65, Math.min(1.6, 0.9 * viewport.zoom));
+  const dotOffsetX = ((viewport.x % dotGap) + dotGap) % dotGap;
+  const dotOffsetY = ((viewport.y % dotGap) + dotGap) % dotGap;
   const selectedList = Array.from(selectedIds);
   const showBatchDock = selectedList.length > 0;
 
@@ -410,14 +413,22 @@ export function InfiniteCanvas({
       onPointerCancel={handlePointerUp}
       aria-label="无限画布"
     >
-      {/* Zoom-synced dot grid background */}
-      <div
-        className="dimo-draw-canvas-dots"
-        style={{
-          backgroundSize: `${dotGap}px ${dotGap}px`,
-          backgroundPosition: `${viewport.x}px ${viewport.y}px`,
-        }}
-      />
+      {/* Zoom-synced SVG dot grid matching Dimo Workspace CanvasDotBackground */}
+      <svg className="dimo-draw-canvas-dots" aria-hidden="true">
+        <defs>
+          <pattern
+            id="dimo-draw-dot-pattern"
+            x={dotOffsetX}
+            y={dotOffsetY}
+            width={dotGap}
+            height={dotGap}
+            patternUnits="userSpaceOnUse"
+          >
+            <circle cx={dotGap / 2} cy={dotGap / 2} r={dotRadius} />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#dimo-draw-dot-pattern)" />
+      </svg>
 
       {/* Minimal Floating Top-Left HUD Pill (NO CLI tab, NO top bar, NO divider) */}
       <div className="dimo-draw-hud-tl">
@@ -454,7 +465,7 @@ export function InfiniteCanvas({
           <div>
             {filter === 'starred'
               ? '可切换回「全部」查看本记录所有生成产物'
-              : '在左侧输入画面描述，生成的图片将平铺于此，支持自由拖拽、缩放与局部标注'}
+              : '在右侧输入画面描述，生成的图片将平铺于此，支持自由拖拽、缩放与局部标注'}
           </div>
         </div>
       ) : null}

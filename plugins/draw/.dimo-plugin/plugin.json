@@ -4,9 +4,9 @@
   "apiVersion": "2.0",
   "id": "dimo.draw",
   "publisher": "dimo",
-  "name": "AI 绘图",
+  "name": "绘图工坊",
   "version": "0.1.0",
-  "description": "看板独立 AI 绘图工作台：左侧对话与右侧无限画布、局部标注一键改图、私域绘图技能、批量生图/改图、主流全模型 API 配置与 dimo x draw CLI 联动。",
+  "description": "看板独立 AI 绘图工坊：左侧无限画布与右侧可调节对话栏、局部标注一键改图、私域绘图技能 Token、批量生图/改图、主流全模型 API 配置与 dimo x draw CLI 联动。",
   "readme": "README.md",
   "interface": {
     "icon": "assets/icon.svg"
@@ -96,15 +96,16 @@
     {
       "id": "draw-studio",
       "kind": "app.kanban.view",
-      "label": "绘图",
-      "title": "绘图",
+      "label": "绘图工坊",
+      "title": "绘图工坊",
       "icon": "sparkles",
       "hidesBottomDock": true
     },
     {
       "id": "draw-settings",
       "kind": "app.settings.page",
-      "title": "AI 绘图与模型 API",
+      "label": "绘图工坊",
+      "title": "绘图工坊",
       "icon": "settings",
       "handler": "surface.createSession"
     },
@@ -122,8 +123,8 @@
     {
       "id": "dimo.draw.open",
       "kind": "app.command",
-      "title": "打开 AI 绘图画室",
-      "label": "打开 AI 绘图画室",
+      "title": "打开绘图工坊",
+      "label": "打开绘图工坊",
       "icon": "sparkles"
     },
     {

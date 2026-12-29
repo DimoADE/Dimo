@@ -62,27 +62,24 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'openai-images',
     name: 'OpenAI 官方',
-    description: 'GPT Image 与 DALL·E 官方生图/局部编辑接口，支持原生透明底与多参考图。',
+    description: 'GPT Image 2 与 1.5 官方生图/局部编辑接口，支持原生透明底与多参考图。',
     baseUrl: 'https://api.openai.com/v1',
     authType: 'bearer',
     envVars: Object.freeze(['OPENAI_API_KEY']),
     isLocal: false,
     models: Object.freeze([
+      makeModel('gpt-image-2', 'GPT Image 2', {
+        imageEdit: true, maskInpaint: true, upscale: true, transparentBg: true,
+        maxReferenceImages: 8, maxBatchCount: 4, supportedRatios: OPENAI_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('gpt-image-2-mini', 'GPT Image 2 Mini', {
+        imageEdit: true, maskInpaint: true, transparentBg: true,
+        maxReferenceImages: 6, maxBatchCount: 4, supportedRatios: OPENAI_RATIOS,
+      }),
       makeModel('gpt-image-1.5', 'GPT Image 1.5', {
         imageEdit: true, maskInpaint: true, transparentBg: true,
         maxReferenceImages: 8, maxBatchCount: 4, supportedRatios: OPENAI_RATIOS,
-      }),
-      makeModel('gpt-image-1', 'GPT Image 1', {
-        imageEdit: true, maskInpaint: true, transparentBg: true,
-        maxReferenceImages: 8, maxBatchCount: 4, supportedRatios: OPENAI_RATIOS,
-      }),
-      makeModel('gpt-image-1-mini', 'GPT Image 1 Mini', {
-        imageEdit: true, maskInpaint: true, transparentBg: true,
-        maxReferenceImages: 4, maxBatchCount: 4,
-        supportedRatios: ['1:1', '3:2', '2:3'], supportedResolutions: ['1K'],
-      }),
-      makeModel('dall-e-3', 'DALL·E 3', {
-        supportedRatios: ['1:1', '16:9', '9:16'],
       }),
     ]),
   }),
@@ -90,29 +87,28 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'google-gemini-image',
     name: 'Google Gemini / Imagen',
-    description: 'Nano Banana Pro 多模态生图改图与 Imagen 4 高保真摄影生图。',
+    description: 'Nano Banana 2 / Pro 多模态生图改图与 Imagen 4 高保真摄影生图。',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     authType: 'api-key-header',
     authHeader: 'x-goog-api-key',
     envVars: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
     isLocal: false,
     models: Object.freeze([
+      makeModel('gemini-3.1-flash-image-preview', 'Nano Banana 2 (Gemini 3.1 Flash Image)', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 8, maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
+      }),
       makeModel('gemini-3-pro-image-preview', 'Nano Banana Pro (Gemini 3 Pro Image)', {
         imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
         maxReferenceImages: 8, maxBatchCount: 4,
         supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
       }),
-      makeModel('gemini-2.5-flash-image', 'Gemini 2.5 Flash Image', {
-        imageEdit: true, maskInpaint: true, supportsSeed: true,
-        maxReferenceImages: 6, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
-      }),
       makeModel('imagen-4.0-ultra-generate-001', 'Imagen 4 Ultra', {
         supportsSeed: true, maxBatchCount: 1, supportedRatios: CORE_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
       }),
       makeModel('imagen-4.0-generate-001', 'Imagen 4', {
-        supportsSeed: true, maxBatchCount: 4, supportedRatios: CORE_RATIOS,
-      }),
-      makeModel('imagen-3.0-generate-002', 'Imagen 3', {
         supportsSeed: true, maxBatchCount: 4, supportedRatios: CORE_RATIOS,
       }),
     ]),
@@ -121,18 +117,23 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'bfl-flux',
     name: 'Black Forest Labs FLUX',
-    description: 'FLUX Kontext 指令改图、FLUX 1.1 Pro Ultra 摄影质感与 Fill 局部重绘。',
+    description: 'FLUX.2 Max / Pro 旗舰生图改图与 FLUX Kontext 精准编辑。',
     baseUrl: 'https://api.bfl.ai/v1',
     authType: 'api-key-header',
     authHeader: 'x-key',
     envVars: Object.freeze(['BFL_API_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('flux-kontext-max', 'FLUX Kontext Max', {
+      makeModel('flux-2-max', 'FLUX.2 Max', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 6, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('flux-2-pro', 'FLUX.2 Pro', {
         imageEdit: true, maskInpaint: true, supportsSeed: true,
         maxReferenceImages: 4, supportedRatios: STANDARD_RATIOS,
       }),
-      makeModel('flux-kontext-pro', 'FLUX Kontext Pro', {
+      makeModel('flux-kontext-max', 'FLUX Kontext Max', {
         imageEdit: true, maskInpaint: true, supportsSeed: true,
         maxReferenceImages: 4, supportedRatios: STANDARD_RATIOS,
       }),
@@ -140,32 +141,27 @@ export const PROVIDER_PRESETS = Object.freeze([
         upscale: true, supportsSeed: true, maxReferenceImages: 1,
         supportedRatios: STANDARD_RATIOS, supportedResolutions: ['2K', '4K'],
       }),
-      makeModel('flux-pro-1.1', 'FLUX 1.1 Pro', {
-        supportsSeed: true, supportedRatios: WIDE_RATIOS,
-      }),
-      makeModel('flux-pro-1.0-fill', 'FLUX 1.0 Pro Fill', {
-        textToImage: false, imageEdit: true, maskInpaint: true, supportsSeed: true,
-        maxReferenceImages: 1, supportedRatios: WIDE_RATIOS,
-      }),
     ]),
   }),
 
   Object.freeze({
     protocol: 'volcengine-ark',
     name: '字节火山方舟 / Seedream',
-    description: '即梦 Seedream 4.0/3.0 与 SeedEdit，中文审美与高速出图。',
+    description: '即梦 Seedream 4.5 / 4.0 与 SeedEdit，中文审美与高速出图。',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     authType: 'bearer',
     envVars: Object.freeze(['ARK_API_KEY', 'VOLCENGINE_ARK_API_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('doubao-seedream-4-0', 'Seedream 4.0', {
+      makeModel('doubao-seedream-4-5', 'Seedream 4.5', {
         imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
         maxReferenceImages: 6, maxBatchCount: 4,
         supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
       }, { extraBody: { watermark: false } }),
-      makeModel('doubao-seedream-3-0-t2i', 'Seedream 3.0 T2I', {
-        supportsSeed: true, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
+      makeModel('doubao-seedream-4-0', 'Seedream 4.0', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 6, maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
       }, { extraBody: { watermark: false } }),
       makeModel('doubao-seededit-3-0-i2i', 'SeedEdit 3.0 I2I', {
         textToImage: false, imageEdit: true, maskInpaint: true, supportsSeed: true,
@@ -177,28 +173,26 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'dashscope-wanx',
     name: '阿里百炼 / Qwen-Image & 万相',
-    description: '通义千问生图与通义万相异步任务接口，擅长中文海报与文字排版。',
+    description: '通义万相 2.6 与 Qwen-Image Plus，擅长中文海报与文字排版。',
     baseUrl: 'https://dashscope.aliyuncs.com/api/v1',
     authType: 'bearer',
     envVars: Object.freeze(['DASHSCOPE_API_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('qwen-image', 'Qwen-Image', {
-        supportsSeed: true, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
+      makeModel('wan2.6-t2i', '万相 Wan 2.6 T2I', {
+        upscale: true, supportsSeed: true, maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('wan2.6-image', '万相 Wan 2.6 图像编辑', {
+        imageEdit: true, maskInpaint: true, supportsSeed: true,
+        maxReferenceImages: 4, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
+      }),
+      makeModel('qwen-image-plus', 'Qwen-Image Plus', {
+        imageEdit: true, supportsSeed: true, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
       }),
       makeModel('qwen-image-edit', 'Qwen-Image Edit', {
         textToImage: false, imageEdit: true, maskInpaint: true, supportsSeed: true,
         maxReferenceImages: 3, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
-      }),
-      makeModel('wan2.6-t2i', '万相 Wan 2.6 T2I', {
-        supportsSeed: true, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
-      }),
-      makeModel('wanx2.1-t2i-plus', '万相 Wanx 2.1 Plus', {
-        supportsSeed: true, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
-      }),
-      makeModel('wanx2.1-imageedit', '万相 Wanx 2.1 ImageEdit', {
-        textToImage: false, imageEdit: true, maskInpaint: true, supportsSeed: true,
-        maxReferenceImages: 2, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
       }),
     ]),
   }),
@@ -206,16 +200,17 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'xai-imagine',
     name: 'xAI Grok Imagine',
-    description: 'xAI Grok 图像生成接口，兼容 OpenAI 风格且响应迅速。',
+    description: 'xAI Grok Imagine 最新生图与编辑接口，响应迅速。',
     baseUrl: 'https://api.x.ai/v1',
     authType: 'bearer',
     envVars: Object.freeze(['XAI_API_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('grok-2-image-1212', 'Grok 2 Image', {
-        maxBatchCount: 4, supportedRatios: CORE_RATIOS, supportedResolutions: ['1K'],
+      makeModel('grok-imagine-image-pro', 'Grok Imagine Pro', {
+        imageEdit: true, upscale: true, maxReferenceImages: 4, maxBatchCount: 4,
+        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
       }),
-      makeModel('grok-imagine', 'Grok Imagine', {
+      makeModel('grok-imagine-image', 'Grok Imagine Image', {
         imageEdit: true, maxReferenceImages: 2, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
       }),
     ]),
@@ -249,12 +244,16 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'recraft',
     name: 'Recraft',
-    description: '支持品牌风格复用与原生矢量 SVG 输出，适合图标与 UI 设计素材。',
+    description: 'Recraft v4 / v3 品牌设计风格与原生矢量 SVG 输出，适合图标与 UI 素材。',
     baseUrl: 'https://external.api.recraft.ai/v1',
     authType: 'bearer',
     envVars: Object.freeze(['RECRAFT_API_KEY']),
     isLocal: false,
     models: Object.freeze([
+      makeModel('recraftv4', 'Recraft v4', {
+        imageEdit: true, maskInpaint: true, upscale: true, maxReferenceImages: 2,
+        maxBatchCount: 2, supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
+      }),
       makeModel('recraftv3', 'Recraft v3', {
         imageEdit: true, maskInpaint: true, maxReferenceImages: 1,
         maxBatchCount: 2, supportedRatios: WIDE_RATIOS,
@@ -297,7 +296,7 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'fal-ai',
     name: 'fal.ai 聚合队列',
-    description: '一站式异步队列调用 FLUX Kontext、Ideogram v3、Recraft v3 与 Seedream。',
+    description: '一站式异步队列调用 FLUX.2 Pro、Ideogram v3、Seedream 4.5 与 Recraft v4。',
     baseUrl: 'https://queue.fal.run',
     authType: 'api-key-header',
     authHeader: 'Authorization',
@@ -305,23 +304,21 @@ export const PROVIDER_PRESETS = Object.freeze([
     envVars: Object.freeze(['FAL_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('fal-ai/flux-pro/kontext/max', 'FLUX Pro Kontext Max (fal)', {
+      makeModel('fal-ai/flux-2-pro', 'FLUX.2 Pro (fal)', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 4, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('fal-ai/flux-pro/kontext/max', 'FLUX Kontext Max (fal)', {
         imageEdit: true, maskInpaint: true, supportsSeed: true,
         maxReferenceImages: 4, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
       }),
-      makeModel('fal-ai/flux-pro/v1.1-ultra', 'FLUX Pro 1.1 Ultra (fal)', {
-        upscale: true, supportsSeed: true, maxReferenceImages: 1, maxBatchCount: 4,
-        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['2K', '4K'],
+      makeModel('fal-ai/bytedance/seedream/v4/text-to-image', 'Seedream 4.0 (fal)', {
+        supportsSeed: true, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
       }),
       makeModel('fal-ai/ideogram/v3', 'Ideogram v3 (fal)', {
         imageEdit: true, maskInpaint: true, supportsSeed: true,
         maxReferenceImages: 3, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
-      }),
-      makeModel('fal-ai/recraft/v3/text-to-image', 'Recraft v3 (fal)', {
-        maxBatchCount: 2, supportedRatios: WIDE_RATIOS,
-      }),
-      makeModel('fal-ai/bytedance/seedream/v3/text-to-image', 'Seedream v3 (fal)', {
-        supportsSeed: true, maxBatchCount: 4, supportedRatios: WIDE_RATIOS,
       }),
     ]),
   }),
@@ -329,26 +326,26 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'replicate',
     name: 'Replicate',
-    description: 'Prediction API，覆盖官方与社区全部开源生图和 LoRA 模型。',
+    description: 'Prediction API，覆盖 FLUX.2、Imagen 4 与社区开源生图/LoRA 模型。',
     baseUrl: 'https://api.replicate.com/v1',
     authType: 'bearer',
     envVars: Object.freeze(['REPLICATE_API_TOKEN']),
     isLocal: false,
     models: Object.freeze([
+      makeModel('black-forest-labs/flux-2-pro', 'FLUX.2 Pro (Replicate)', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 4, supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('google/imagen-4-ultra', 'Imagen 4 Ultra (Replicate)', {
+        supportsSeed: true, supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
+      }),
       makeModel('black-forest-labs/flux-kontext-pro', 'FLUX Kontext Pro (Replicate)', {
         imageEdit: true, maskInpaint: true, supportsSeed: true,
         maxReferenceImages: 2, supportedRatios: STANDARD_RATIOS,
       }),
-      makeModel('black-forest-labs/flux-1.1-pro-ultra', 'FLUX 1.1 Pro Ultra (Replicate)', {
-        upscale: true, supportsSeed: true, maxReferenceImages: 1,
-        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['2K', '4K'],
-      }),
       makeModel('ideogram-ai/ideogram-v3-turbo', 'Ideogram v3 Turbo (Replicate)', {
         maskInpaint: true, supportsSeed: true, maxReferenceImages: 2,
         supportedRatios: STANDARD_RATIOS,
-      }),
-      makeModel('recraft-ai/recraft-v3', 'Recraft v3 (Replicate)', {
-        supportedRatios: WIDE_RATIOS,
       }),
     ]),
   }),
@@ -362,12 +359,16 @@ export const PROVIDER_PRESETS = Object.freeze([
     envVars: Object.freeze(['OPENROUTER_API_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('google/gemini-2.5-flash-image-preview', 'Gemini 2.5 Flash Image (OpenRouter)', {
-        imageEdit: true, maskInpaint: true, maxReferenceImages: 6, supportedRatios: WIDE_RATIOS,
+      makeModel('google/gemini-3-pro-image-preview', 'Nano Banana Pro (OpenRouter)', {
+        imageEdit: true, maskInpaint: true, upscale: true, maxReferenceImages: 8,
+        supportedRatios: STANDARD_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
       }),
-      makeModel('openai/gpt-image-1', 'GPT Image 1 (OpenRouter)', {
+      makeModel('openai/gpt-image-2', 'GPT Image 2 (OpenRouter)', {
         imageEdit: true, maskInpaint: true, transparentBg: true,
-        maxReferenceImages: 6, supportedRatios: OPENAI_RATIOS,
+        maxReferenceImages: 8, supportedRatios: OPENAI_RATIOS, supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('black-forest-labs/flux-2-pro', 'FLUX.2 Pro (OpenRouter)', {
+        imageEdit: true, supportsSeed: true, maxReferenceImages: 4, supportedRatios: STANDARD_RATIOS,
       }),
     ]),
   }),
@@ -381,11 +382,12 @@ export const PROVIDER_PRESETS = Object.freeze([
     envVars: Object.freeze([]),
     isLocal: true,
     models: Object.freeze([
-      makeModel('flux1-dev.safetensors', 'FLUX.1 Dev (ComfyUI)', {
+      makeModel('flux2-dev.safetensors', 'FLUX.2 Dev (ComfyUI)', {
         imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
         maxReferenceImages: 2, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
       }),
-      makeModel('sdxl-base-1.0.safetensors', 'SDXL Base 1.0 (ComfyUI)', {
+      makeModel('qwen-image.safetensors', 'Qwen-Image (ComfyUI)', {
         imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
         maxReferenceImages: 2, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
       }),
@@ -411,19 +413,36 @@ export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     protocol: 'openai-compatible',
     name: '自定义 OpenAI 兼容网关',
-    description: '任意 OneAPI / NewAPI / LiteLLM / 硅基流动 / 自建中转服务。',
+    description: '任意 OneAPI / NewAPI / LiteLLM / 硅基流动 / 自建中转服务，预置当前主流旗舰生图模型。',
     baseUrl: 'https://api.openai.com/v1',
     authType: 'bearer',
     envVars: Object.freeze(['OPENAI_API_KEY', 'DIMO_DRAW_API_KEY']),
     isLocal: false,
     models: Object.freeze([
-      makeModel('gpt-image-1', 'GPT Image 1 (兼容网关)', {
-        imageEdit: true, maskInpaint: true, transparentBg: true,
-        maxReferenceImages: 6, maxBatchCount: 4, supportedRatios: OPENAI_RATIOS,
+      makeModel('gpt-image-2', 'GPT Image 2', {
+        imageEdit: true, maskInpaint: true, upscale: true, transparentBg: true,
+        maxReferenceImages: 8, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
       }),
-      makeModel('flux-pro', 'FLUX Pro (兼容网关)', {
-        imageEdit: true, supportsSeed: true, maxReferenceImages: 2,
-        maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+      makeModel('gpt-image-2.6', 'GPT Image 2.6', {
+        imageEdit: true, maskInpaint: true, upscale: true, transparentBg: true,
+        maxReferenceImages: 8, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('gemini-3-pro-image-preview', 'Nano Banana Pro', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 8, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('flux-2-pro', 'FLUX.2 Pro', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 4, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
+      }),
+      makeModel('doubao-seedream-4-5', 'Seedream 4.5', {
+        imageEdit: true, maskInpaint: true, upscale: true, supportsSeed: true,
+        maxReferenceImages: 6, maxBatchCount: 4, supportedRatios: STANDARD_RATIOS,
+        supportedResolutions: ['1K', '2K', '4K'],
       }),
     ]),
   }),

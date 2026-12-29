@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDrawI18n } from '../i18n';
 import type {
   AnnotationPayload,
   ComposerDrawParams,
@@ -12,8 +13,9 @@ import type {
 } from '../types';
 import { AnnotationOverlay } from './AnnotationOverlay';
 import { ComposerPanel } from './ComposerPanel';
-import { PlusIcon, RefreshIcon, SparklesIcon } from './Icons';
+import { PlusIcon, RefreshIcon, SettingsIcon, SparklesIcon } from './Icons';
 import { InfiniteCanvas } from './InfiniteCanvas';
+import { TahoeSelect } from './TahoeControls';
 
 export interface StudioViewProps {
   record: DrawingRecord;
@@ -34,6 +36,7 @@ export interface StudioViewProps {
   onOpenSkills: () => void;
   onOpenSettings: () => void;
   onUpdateParams: (patch: Partial<ComposerDrawParams>) => void;
+  onSwitchProvider: (profileId: string) => void;
   onSnapshotChange: (
     patch: Partial<Pick<DrawingRecord, 'viewport' | 'nodes' | 'canvasFilter'>>,
   ) => void;
@@ -90,6 +93,24 @@ function collectMessageAnnotations(msg: DrawingMessage): NormalizedAnnotation[] 
   return all;
 }
 
+const CHAT_WIDTH_STORAGE_KEY = 'dimo.draw.chatWidth';
+const DEFAULT_CHAT_WIDTH = 400;
+const MIN_CHAT_WIDTH = 320;
+const MAX_CHAT_WIDTH = 680;
+
+function loadStoredChatWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_CHAT_WIDTH;
+  try {
+    const raw = Number(window.localStorage.getItem(CHAT_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_CHAT_WIDTH && raw <= MAX_CHAT_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return DEFAULT_CHAT_WIDTH;
+}
+
 export function StudioView({
   record,
   config,
@@ -109,6 +130,7 @@ export function StudioView({
   onOpenSkills,
   onOpenSettings,
   onUpdateParams,
+  onSwitchProvider,
   onSnapshotChange,
   onComposerTextChange,
   onToggleDraftSkill,
@@ -124,14 +146,55 @@ export function StudioView({
   onRetryBatchItem,
   onBatchCanvasAction,
 }: StudioViewProps) {
+  const { t } = useDrawI18n();
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(record.title);
+  const [pendingProviderId, setPendingProviderId] = useState<string | null>(null);
   const [localFocus, setLocalFocus] = useState<{ id: string | null; trigger: number }>({
     id: null,
     trigger: 0,
   });
+  const [chatWidth, setChatWidth] = useState<number>(() => loadStoredChatWidth());
+  const [isResizing, setIsResizing] = useState(false);
 
+  const studioRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const resizeStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizeStateRef.current = { startX: e.clientX, startWidth: chatWidth };
+    setIsResizing(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = resizeStateRef.current;
+    if (!st) return;
+    // Chat is on the RIGHT: dragging left increases chat width, dragging right decreases it
+    const deltaX = st.startX - e.clientX;
+    const containerWidth = studioRef.current?.getBoundingClientRect().width ?? 1200;
+    const maxAllowed = Math.min(MAX_CHAT_WIDTH, Math.max(MIN_CHAT_WIDTH, Math.floor(containerWidth * 0.58)));
+    const nextWidth = Math.max(MIN_CHAT_WIDTH, Math.min(maxAllowed, Math.round(st.startWidth + deltaX)));
+    setChatWidth(nextWidth);
+  };
+
+  const handleResizePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizeStateRef.current) return;
+    resizeStateRef.current = null;
+    setIsResizing(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if not captured
+    }
+    try {
+      window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, String(chatWidth));
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   useEffect(() => {
     setTitleDraft(record.title);
@@ -158,6 +221,18 @@ export function StudioView({
   }, [gallery]);
 
   const assets = useMemo(() => gallery.filter((g) => g.kind === 'asset'), [gallery]);
+  const enabledProviders = useMemo(
+    () => config.providerProfiles.filter((p) => p.enabled !== false),
+    [config.providerProfiles],
+  );
+  const activeProvider = useMemo(
+    () => enabledProviders.find((p) => p.id === record.params.profileId) ?? enabledProviders[0] ?? null,
+    [enabledProviders, record.params.profileId],
+  );
+  const pendingSwitchProvider = useMemo(
+    () => (pendingProviderId ? enabledProviders.find((p) => p.id === pendingProviderId) ?? null : null),
+    [enabledProviders, pendingProviderId],
+  );
 
   const annotatingItem = annotatingImageId ? galleryById[annotatingImageId] ?? null : null;
 
@@ -177,9 +252,63 @@ export function StudioView({
   };
 
   return (
-    <div className="dimo-draw-studio">
-      {/* Left Conversation Column (ZERO decorative horizontal dividers) */}
-      <aside className="dimo-draw-chat">
+    <div
+      ref={studioRef}
+      className={`dimo-draw-studio ${isResizing ? 'is-resizing' : ''}`}
+    >
+      {/* Left Infinite Canvas (Floating navigation capsule sits inside its left edge) */}
+      <InfiniteCanvas
+        record={record}
+        galleryById={galleryById}
+        resolveImageUrl={(item) => resolveImageUrl(item)}
+        focusImageId={localFocus.id}
+        focusTrigger={localFocus.trigger}
+        onSnapshotChange={onSnapshotChange}
+        onOpenAnnotator={(imgId) => onOpenAnnotator(imgId)}
+        onToggleStar={onToggleStar}
+        onOpenContextMenu={onOpenContextMenu}
+        onBatchAction={onBatchCanvasAction}
+      >
+        {annotatingItem ? (
+          <AnnotationOverlay
+            image={annotatingItem}
+            imageUrl={resolveImageUrl(annotatingItem)}
+            initialAnnotations={
+              record.annotationDraft && record.annotationDraft.imageId === annotatingItem.id
+                ? record.annotationDraft.annotations
+                : undefined
+            }
+            onClose={() => onOpenAnnotator(null)}
+            onSendAnnotations={onSendAnnotations}
+          />
+        ) : null}
+      </InfiniteCanvas>
+
+      {/* Draggable Split Resize Handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整画布与会话栏宽度"
+        title="拖动调整宽度，双击重置"
+        className={`dimo-draw-resizer ${isResizing ? 'active' : ''}`}
+        onPointerDown={handleResizePointerDown}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        onDoubleClick={() => {
+          setChatWidth(DEFAULT_CHAT_WIDTH);
+          try {
+            window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, String(DEFAULT_CHAT_WIDTH));
+          } catch {
+            // Ignore
+          }
+        }}
+      >
+        <span className="dimo-draw-resizer-grip" aria-hidden="true" />
+      </div>
+
+      {/* Right Conversation Column (Resizable width, ZERO decorative horizontal dividers) */}
+      <aside className="dimo-draw-chat" style={{ width: `${chatWidth}px` }}>
         <div className="dimo-draw-chat-header">
           <div className="dimo-draw-record-title-wrap">
             <span className="dimo-draw-save-dot" title="会话与无限画布状态已自动保存" />
@@ -234,6 +363,37 @@ export function StudioView({
           </div>
         </div>
 
+        {/* Provider Switcher Bar at top of Conversation Column (ZERO horizontal divider) */}
+        <div className="dimo-draw-chat-provider-bar">
+          {enabledProviders.length > 0 ? (
+            <TahoeSelect
+              size="sm"
+              ariaLabel="选择当前生图模型服务商"
+              value={activeProvider?.id ?? ''}
+              placeholder={t('noProviderConfigured')}
+              options={enabledProviders.map((p, idx) => ({
+                value: p.id,
+                label: p.name,
+                badge: idx === 0 ? t('defaultProviderBadge') : undefined,
+              }))}
+              onChange={(nextId) => {
+                if (nextId && nextId !== activeProvider?.id) {
+                  setPendingProviderId(nextId);
+                }
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="dimo-draw-btn dimo-draw-btn-secondary dimo-draw-btn-sm"
+              onClick={onOpenSettings}
+            >
+              <SettingsIcon size={12} />
+              配置生图模型服务商
+            </button>
+          )}
+        </div>
+
         {/* Message Stream */}
         <div className="dimo-draw-chat-stream" ref={streamRef}>
           {record.messages.length === 0 ? (
@@ -247,6 +407,13 @@ export function StudioView({
             </div>
           ) : (
             record.messages.map((msg) => {
+              if (msg.role === 'system') {
+                return (
+                  <div key={msg.id} className="dimo-draw-system-notice" role="status">
+                    <span className="dimo-draw-system-notice-pill">{msg.text}</span>
+                  </div>
+                );
+              }
               if (msg.role === 'user') {
                 const annos = collectMessageAnnotations(msg);
                 return (
@@ -438,33 +605,41 @@ export function StudioView({
         />
       </aside>
 
-      {/* Right Infinite Canvas + Inline Annotation Overlay */}
-      <InfiniteCanvas
-        record={record}
-        galleryById={galleryById}
-        resolveImageUrl={(item) => resolveImageUrl(item)}
-        focusImageId={localFocus.id}
-        focusTrigger={localFocus.trigger}
-        onSnapshotChange={onSnapshotChange}
-        onOpenAnnotator={(imgId) => onOpenAnnotator(imgId)}
-        onToggleStar={onToggleStar}
-        onOpenContextMenu={onOpenContextMenu}
-        onBatchAction={onBatchCanvasAction}
-      >
-        {annotatingItem ? (
-          <AnnotationOverlay
-            image={annotatingItem}
-            imageUrl={resolveImageUrl(annotatingItem)}
-            initialAnnotations={
-              record.annotationDraft && record.annotationDraft.imageId === annotatingItem.id
-                ? record.annotationDraft.annotations
-                : undefined
-            }
-            onClose={() => onOpenAnnotator(null)}
-            onSendAnnotations={onSendAnnotations}
-          />
-        ) : null}
-      </InfiniteCanvas>
+      {/* Confirmation Modal when switching Image Provider inside Studio */}
+      {pendingSwitchProvider ? (
+        <div
+          className="dimo-draw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('switchProviderTitle')}
+          onClick={() => setPendingProviderId(null)}
+        >
+          <div className="dimo-draw-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="dimo-draw-modal-title">{t('switchProviderTitle')}</div>
+            <div className="dimo-draw-modal-body">{t('switchProviderConfirmMsg')}</div>
+            <div className="dimo-draw-modal-actions">
+              <button
+                type="button"
+                className="dimo-draw-btn dimo-draw-btn-ghost dimo-draw-btn-sm"
+                onClick={() => setPendingProviderId(null)}
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                className="dimo-draw-btn dimo-draw-btn-primary dimo-draw-btn-sm"
+                onClick={() => {
+                  const targetId = pendingSwitchProvider.id;
+                  setPendingProviderId(null);
+                  onSwitchProvider(targetId);
+                }}
+              >
+                {t('switchProviderConfirmBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React from 'react';
 import { defineDimoPlugin, type DimoPluginContext } from '@dimoai/plugin-sdk';
 import { DrawRoot } from '../src/components/DrawRoot';
 import { SettingsPage } from '../src/components/SettingsPage';
+import { tDraw } from '../src/i18n';
 import { DRAW_PLUGIN_CSS, DRAW_PLUGIN_STYLE_ID } from '../src/styles/drawStyles';
 
 function createDrawKanbanView(ctx: DimoPluginContext) {
@@ -15,14 +16,17 @@ function createDrawSettingsView(ctx: DimoPluginContext) {
     const invoke = <T = unknown,>(handler: string, input?: Record<string, unknown>) =>
       ctx.worker.invoke<T>(handler, (input ?? {}) as never);
     return (
-      <SettingsPage
-        invoke={invoke}
-        onSaved={(savedConfig) => {
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('dimo-draw:config-updated', { detail: savedConfig }));
-          }
-        }}
-      />
+      <div className="dimo-draw-root dimo-draw-standalone-settings">
+        <SettingsPage
+          invoke={invoke}
+          embedded={false}
+          onSaved={(savedConfig) => {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('dimo-draw:config-updated', { detail: savedConfig }));
+            }
+          }}
+        />
+      </div>
     );
   };
 }
@@ -52,10 +56,11 @@ export default defineDimoPlugin({
 
     const DrawKanbanView = createDrawKanbanView(ctx);
     const DrawSettingsView = createDrawSettingsView(ctx);
+    const appTitle = tDraw('appName');
 
     ctx.ui.registerKanbanView({
       id: 'draw-studio',
-      title: '绘图',
+      title: appTitle,
       icon: 'sparkles',
       hidesBottomDock: true,
       order: 40,
@@ -64,15 +69,15 @@ export default defineDimoPlugin({
 
     ctx.ui.registerSettingsPage({
       id: 'draw-settings',
-      title: 'AI 绘图与模型 API',
+      title: appTitle,
       icon: 'settings',
       component: DrawSettingsView,
     });
 
     ctx.ui.registerCommand({
       id: 'dimo.draw.open',
-      title: '打开 AI 绘图画室',
-      category: 'AI 绘图',
+      title: tDraw('openStudioCmd'),
+      category: appTitle,
       icon: 'sparkles',
       handler: () => {
         ctx.events.emit('draw:open');
@@ -84,8 +89,8 @@ export default defineDimoPlugin({
 
     ctx.ui.registerCommand({
       id: 'dimo.draw.new-record',
-      title: '新建绘画记录',
-      category: 'AI 绘图',
+      title: tDraw('newRecordCmd'),
+      category: appTitle,
       icon: 'layers',
       handler: () => {
         ctx.events.emit('draw:new-record');
