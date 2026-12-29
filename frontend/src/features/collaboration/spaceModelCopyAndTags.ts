@@ -362,10 +362,13 @@ export function defaultGroupChatNameFromMembers(
   memberNames: Iterable<string>,
   existingNames: Iterable<string> = []
 ): string {
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? '')
+    .toLowerCase()
+    .startsWith('zh');
   const base = Array.from(memberNames)
     .map((name) => String(name ?? '').trim())
     .filter(Boolean)
-    .join('、');
+    .join(isZh ? '、' : ', ');
   if (!base) return '';
   const taken = new Set(
     Array.from(existingNames)

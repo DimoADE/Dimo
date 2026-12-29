@@ -592,10 +592,7 @@ export function AgentDetail({
                   {t(
                     openclawStartGatewayAction?.label_key ??
                       'agents.managementAction.openclaw.start_gateway.label',
-                    {
-                      defaultValue:
-                        openclawStartGatewayAction?.label ?? '启动 Gateway',
-                    }
+                    { defaultValue: openclawStartGatewayAction?.label }
                   )}
                 </Button>
               ) : null}
@@ -617,7 +614,7 @@ export function AgentDetail({
                     aria-hidden="true"
                     className="mr-1.5 h-3.5 w-3.5"
                   />
-                  {t('agents.openclawGatewayTroubleshooting', '排查指南')}
+                  {t('agents.openclawGatewayTroubleshooting')}
                 </Button>
               ) : null}
               {externalInstallUrl ? (

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import i18n from '@/i18n';
 import type { BotHostEvent, BotRecord, GroupSpaceV2Record } from 'shared/types';
 
 import {
@@ -40,9 +41,13 @@ const BUILTIN_BOT_LABELS: Record<string, { zh: string; en: string }> = {
   'oncall-bot': { zh: '值班响应助手', en: 'On-Call Bot' },
 };
 
+function defaultUiLanguage(): string {
+  return i18n.resolvedLanguage ?? i18n.language ?? 'en';
+}
+
 export function humanizeBotIdentifier(
   rawId: string,
-  language = 'zh-CN'
+  language = defaultUiLanguage()
 ): string {
   const trimmed = rawId.trim();
   if (!trimmed) {
@@ -61,7 +66,7 @@ export function humanizeBotIdentifier(
 export function resolveStaticBotIdentity(
   memberId: string,
   bots: readonly CollaborationBotOption[] = [],
-  language = 'zh-CN'
+  language = defaultUiLanguage()
 ): CollaborationBotOption {
   const trimmed = memberId.trim();
   const normalized = trimmed.toLowerCase();
@@ -116,7 +121,7 @@ async function loadBotV2Roster(): Promise<{
 
 export function useCollaborationBotRoster(
   workspaceId = 'default',
-  language = 'zh-CN'
+  language = defaultUiLanguage()
 ) {
   const [bots, setBots] = useState<CollaborationBotOption[]>([]);
   const [spaces, setSpaces] = useState<CollaborationSpaceOption[]>([]);

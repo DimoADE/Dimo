@@ -986,7 +986,13 @@ export function PluginCatalogPage() {
               {importing
                 ? t('plugins.installingPluginTitle')
                 : t('plugins.importTitle', {
-                    name: replacement?.preview.plugin.name ?? '',
+                    name: replacement
+                      ? officialPluginName(
+                          replacement.preview.plugin.id,
+                          replacement.preview.plugin.name,
+                          t
+                        )
+                      : '',
                   })}
             </DialogTitle>
             <DialogDescription>

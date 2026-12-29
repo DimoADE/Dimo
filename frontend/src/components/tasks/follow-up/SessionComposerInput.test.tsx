@@ -30,6 +30,7 @@ import type { FileReferencePayload } from '@/utils/fileReferences';
 import { setCurrentDraggedFileReference } from '@/utils/fileReferenceDrag';
 import { projectsApi, tagsApi } from '@/lib/api';
 import * as materializeHostReferences from '@/lib/materializeHostReferences';
+import i18n from '@/i18n';
 import { toast } from '@/components/ui/toast';
 import type { BackendTransport } from '@/lib/backendTransport';
 
@@ -679,6 +680,28 @@ describe('SessionComposerInput (Astryx)', () => {
     expect(
       await screen.findByRole('option', { name: /worktree/i })
     ).toBeVisible();
+  });
+
+  it('shows the /mcp description in the current language after switching languages', async () => {
+    const user = userEvent.setup();
+    renderComposerInput({
+      context: {
+        executorProfile: { executor: 'codex' },
+        transport: {
+          environment: 'desktop',
+          call: vi.fn().mockResolvedValue({}),
+        },
+        availableCommands: [],
+      },
+    });
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    await user.type(getEditor(), '/mcp');
+    const option = await screen.findByRole('option', { name: /mcp/i });
+    expect(option).toHaveTextContent(
+      "Manage this session's MCP servers: status, on/off and reconnect"
+    );
   });
 
   it('shows agent-advertised commands in slash search', async () => {

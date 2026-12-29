@@ -32,6 +32,10 @@ import { getInvokeErrorMessage } from '@/lib/errors';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 import { useWindowVisible } from '@/stores/windowFocusStore';
+import {
+  officialPluginName,
+  officialPluginSummary,
+} from '@/pages/plugins/officialPlugins';
 import { pluginCatalogQueryKey } from '@/pages/plugins/pluginQueries';
 
 const POLL_MS = 60_000;
@@ -93,12 +97,13 @@ function connectionLabelKey(connection: PluginMcpPluginStatus['connection']) {
 
 function pluginDisplayName(
   plugin: PluginMcpPluginStatus,
-  t: (key: string) => string
+  t: (key: string) => string,
+  tSettings: ReturnType<typeof useTranslation<'settings'>>['t']
 ) {
   if (plugin.pluginId === HOST_MULTI_AGENT_ID) {
     return t('mcp.hostCollaboration');
   }
-  return plugin.name;
+  return officialPluginName(plugin.pluginId, plugin.name, tSettings);
 }
 
 function localServerDisplayName(server: LocalMcpServer): string {
@@ -125,6 +130,7 @@ function localServerSpecSummary(server: LocalMcpServer): string {
 
 export function StatusBarMcp() {
   const { t } = useTranslation('statusbar');
+  const { t: tSettings } = useTranslation('settings');
   const navigate = useNavigate();
   const transport = useBackendTransport();
   const { updateAndSaveConfig } = useUserSystem();
@@ -498,11 +504,17 @@ export function StatusBarMcp() {
                 0
               );
               const checked = pending[plugin.pluginId] ?? plugin.enabled;
-              const name = pluginDisplayName(plugin, t);
+              const name = pluginDisplayName(plugin, t, tSettings);
               const description =
                 plugin.pluginId === HOST_MULTI_AGENT_ID
                   ? t('mcp.hostCollaborationDescription')
-                  : plugin.description;
+                  : plugin.description
+                    ? officialPluginSummary(
+                        plugin.pluginId,
+                        plugin.description,
+                        tSettings
+                      )
+                    : plugin.description;
               return (
                 <div
                   key={plugin.pluginId}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { usePluginService, useRegistry } from '@dimoai/plugin-sdk';
 
@@ -20,6 +21,31 @@ import type {
   ProviderCatalogListView,
   ProviderCatalogTemplateView,
 } from './providerCatalogTypes';
+
+const BUILTIN_PROVIDER_NAME_KEYS: Record<string, string> = {
+  '火山 Agent Plan': 'agents.providerPresetNames.volcengineAgentPlan',
+  '火山 Coding Plan': 'agents.providerPresetNames.volcengineCodingPlan',
+  千问AI平台: 'agents.providerPresetNames.qwenAiPlatform',
+  '千问AI平台 Coding Plan': 'agents.providerPresetNames.qwenAiCodingPlan',
+  '千问AI平台 Token Plan': 'agents.providerPresetNames.qwenAiTokenPlan',
+  模力方舟: 'agents.providerPresetNames.moark',
+};
+
+function localizeBuiltinTemplate(
+  template: ProviderCatalogTemplateView,
+  t: TFunction<'settings'>
+): ProviderCatalogTemplateView {
+  const localize = <T>(name: T): T | string => {
+    const key =
+      typeof name === 'string' ? BUILTIN_PROVIDER_NAME_KEYS[name] : undefined;
+    return key ? t(key) : name;
+  };
+  return {
+    ...template,
+    name: localize(template.name),
+    display_name: localize(template.display_name),
+  };
+}
 
 /**
  * Built-in presets for the Agent, followed by templates contributed through
@@ -60,12 +86,15 @@ export function useProviderCatalogList(agentId: string, enabled: boolean) {
   const hasPluginCatalogs = contributions.length > 0 || hasRuntimeSources;
   const hasPresetCatalog =
     hasBuiltinProviderPresets(agentId) || hasPluginCatalogs;
-  const [catalog, setCatalog] = useState<ProviderCatalogListView | null>(null);
+  const [loaded, setLoaded] = useState<{
+    catalog: ProviderCatalogListView;
+    builtinCount: number;
+  } | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!enabled || !hasPresetCatalog) {
-      setCatalog(null);
+      setLoaded(null);
       setCatalogError(null);
       return;
     }
@@ -107,14 +136,17 @@ export function useProviderCatalogList(agentId: string, enabled: boolean) {
       )
         ? view.templates
         : [];
-      setCatalog({
-        agent_id: agentId,
-        generation:
-          typeof view?.generation === 'number'
-            ? view.generation
-            : catalogGeneration,
-        templates: [...builtin, ...pluginTemplates],
-        sources: Array.isArray(view?.sources) ? view.sources : [],
+      setLoaded({
+        catalog: {
+          agent_id: agentId,
+          generation:
+            typeof view?.generation === 'number'
+              ? view.generation
+              : catalogGeneration,
+          templates: [...builtin, ...pluginTemplates],
+          sources: Array.isArray(view?.sources) ? view.sources : [],
+        },
+        builtinCount: builtin.length,
       });
       setCatalogError(
         plugin.error
@@ -137,6 +169,20 @@ export function useProviderCatalogList(agentId: string, enabled: boolean) {
     runtimeCatalogSources,
     t,
   ]);
+
+  // Names from plugins are shown as their author wrote them.
+  const catalog = useMemo<ProviderCatalogListView | null>(
+    () =>
+      loaded && {
+        ...loaded.catalog,
+        templates: loaded.catalog.templates.map((template, index) =>
+          index < loaded.builtinCount
+            ? localizeBuiltinTemplate(template, t)
+            : template
+        ),
+      },
+    [loaded, t]
+  );
 
   return {
     catalog,

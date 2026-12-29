@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConversationError, TimelineRow } from 'shared/types';
 import { toast } from '@/components/ui/toast';
+import i18n from '@/i18n';
 import { conversationApi } from '@/features/conversation/conversationApi';
 import { conversationRateLimitChannel } from '@/features/conversation/events';
 import { backendListen } from '@/lib/backendTransport';
@@ -508,7 +509,9 @@ export function useConversationRateLimitState(params: {
             );
           }
           toast.info(
-            `已触发限额自动切号，已切换至「${parsed.toInstanceName}」并继续任务`
+            i18n.t('conversation:rateLimit.failoverSwitched', {
+              name: parsed.toInstanceName,
+            })
           );
           return;
         }

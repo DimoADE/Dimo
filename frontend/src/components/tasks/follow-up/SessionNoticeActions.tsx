@@ -32,7 +32,7 @@ export function SessionNoticeActions({
             .catch(() => toast.error(t('conversation:statusDock.copyFailed')));
         }}
       >
-        {action.label}
+        {t('conversation:statusDock.copyRecoveryCommand')}
       </button>
     );
   }

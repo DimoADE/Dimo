@@ -4,6 +4,7 @@ import {
   notifyPluginConfigUpdated,
 } from '@dimoai/plugin-sdk';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -15,6 +16,7 @@ import {
 } from '@/components/ui/select';
 import { createPluginControlApi } from '@/lib/api/plugins';
 import { configuredBackendTransport } from '@/lib/backendTransport';
+import { officialConfigFieldCopy } from '@/pages/plugins/officialPlugins';
 
 export interface JsonSchemaProperty {
   readonly type?: 'string' | 'number' | 'integer' | 'boolean' | 'array';
@@ -117,6 +119,7 @@ export function PluginSchemaSettingsForm({
   description,
   callHost,
 }: PluginSchemaSettingsFormProps) {
+  const { t } = useTranslation('settings');
   const typedSchema = schema as PluginSettingsJsonSchema;
   const properties = useMemo(
     () => typedSchema.properties ?? {},
@@ -257,7 +260,9 @@ export function PluginSchemaSettingsForm({
             )
             .map(([key, prop]) => {
               const fieldId = `plugin-setting-${pluginId}-${key}`;
-              const label = prop.title ?? key;
+              const fieldCopy = officialConfigFieldCopy(pluginId, key, prop, t);
+              const label = fieldCopy.title;
+              const fieldDescription = fieldCopy.description;
               const currentValue = values[key] ?? prop.default ?? '';
 
               if (prop.type === 'boolean') {
@@ -271,9 +276,9 @@ export function PluginSchemaSettingsForm({
                       <span className="block text-xs font-medium text-foreground">
                         {label}
                       </span>
-                      {prop.description && (
+                      {fieldDescription && (
                         <span className="block text-[11px] text-muted-foreground">
-                          {prop.description}
+                          {fieldDescription}
                         </span>
                       )}
                     </div>
@@ -303,9 +308,9 @@ export function PluginSchemaSettingsForm({
                     >
                       {label}
                     </label>
-                    {prop.description && (
+                    {fieldDescription && (
                       <p className="text-[11px] text-muted-foreground">
-                        {prop.description}
+                        {fieldDescription}
                       </p>
                     )}
                     <Select
@@ -332,7 +337,7 @@ export function PluginSchemaSettingsForm({
                             value={String(option)}
                             className="text-xs"
                           >
-                            {String(option)}
+                            {fieldCopy.enumLabel(String(option))}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -350,9 +355,9 @@ export function PluginSchemaSettingsForm({
                     >
                       {label}
                     </label>
-                    {prop.description && (
+                    {fieldDescription && (
                       <p className="text-[11px] text-muted-foreground">
-                        {prop.description}
+                        {fieldDescription}
                       </p>
                     )}
                     <textarea
@@ -400,9 +405,9 @@ export function PluginSchemaSettingsForm({
                     >
                       {label}
                     </label>
-                    {prop.description && (
+                    {fieldDescription && (
                       <p className="text-[11px] text-muted-foreground">
-                        {prop.description}
+                        {fieldDescription}
                       </p>
                     )}
                     <div className="flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1.5">
@@ -414,7 +419,7 @@ export function PluginSchemaSettingsForm({
                           <span>{token}</span>
                           <button
                             type="button"
-                            aria-label={`移除 ${token}`}
+                            aria-label={t('plugins.removeTokenAria', { token })}
                             onClick={() =>
                               updateTokens(tokens.filter((_, i) => i !== idx))
                             }
@@ -428,7 +433,7 @@ export function PluginSchemaSettingsForm({
                         id={fieldId}
                         type="text"
                         placeholder={
-                          prop.placeholder ?? '输入热词后按 Enter 添加…'
+                          prop.placeholder ?? t('plugins.addTokenPlaceholder')
                         }
                         onKeyDown={(e) => {
                           const draft = e.currentTarget.value.trim();
@@ -487,9 +492,9 @@ export function PluginSchemaSettingsForm({
                   >
                     {label}
                   </label>
-                  {prop.description && (
+                  {fieldDescription && (
                     <p className="text-[11px] text-muted-foreground">
-                      {prop.description}
+                      {fieldDescription}
                     </p>
                   )}
                   <input

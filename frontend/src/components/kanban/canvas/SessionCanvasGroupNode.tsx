@@ -12,6 +12,7 @@ import {
   GROUP_HEADER_HEIGHT,
   groupHeightForRows,
   groupWidthForColumns,
+  resolveDisplayGroupName,
 } from './canvasGrouping';
 import { CARD_HEIGHT, CARD_WIDTH } from './canvasModel';
 import { useSessionCanvasView } from './CanvasViewContext';
@@ -46,6 +47,10 @@ export const SessionCanvasGroupNode = memo(
     selected,
   }: NodeProps<SessionCanvasGroupFlowNode>) {
     const { t } = useTranslation(['tasks']);
+    const displayName = resolveDisplayGroupName(
+      data.name,
+      t('hubCanvas.defaultGroupName', { defaultValue: 'Group' })
+    );
     const {
       renameGroup,
       toggleGroupShowAll,
@@ -53,12 +58,12 @@ export const SessionCanvasGroupNode = memo(
       previewGroupResize,
       resizeGroup,
     } = useSessionCanvasView();
-    const [editing, setEditing] = useState(false);
-    const [draft, setDraft] = useState(data.name);
+    const [initialName, setInitialName] = useState<string | null>(null);
+    const [draft, setDraft] = useState(displayName);
     const collapsed = data.collapsed;
     const { openContextMenu, contextMenuElement } = useCanvasNodeContextMenu({
       instanceId: data.instanceId,
-      panelTitle: data.name,
+      panelTitle: displayName,
     });
     const handleResizeStart = useCallback<
       NonNullable<NodeResizerProps['onResizeStart']>
@@ -103,23 +108,25 @@ export const SessionCanvasGroupNode = memo(
             onContextMenu={openContextMenu}
           >
             <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            {editing ? (
+            {initialName !== null ? (
               <input
                 value={draft}
                 className="canvas-group-name-input nodrag nopan min-w-0 flex-1 rounded-md bg-[var(--surface-control)] px-1.5 py-0.5 text-[14px] font-semibold text-[var(--text-strong)] outline-none ring-0"
                 autoFocus
                 onChange={(event) => setDraft(event.target.value)}
                 onBlur={() => {
-                  renameGroup(data.instanceId, draft);
-                  setEditing(false);
+                  if (draft !== initialName) {
+                    renameGroup(data.instanceId, draft);
+                  }
+                  setInitialName(null);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
                     event.currentTarget.blur();
                   }
                   if (event.key === 'Escape') {
-                    setDraft(data.name);
-                    setEditing(false);
+                    setDraft(displayName);
+                    setInitialName(null);
                   }
                 }}
               />
@@ -129,11 +136,11 @@ export const SessionCanvasGroupNode = memo(
                 className="min-w-0 flex-1 truncate text-left text-[14px] font-semibold text-[var(--text-strong)]"
                 onDoubleClick={(event) => {
                   event.stopPropagation();
-                  setDraft(data.name);
-                  setEditing(true);
+                  setDraft(displayName);
+                  setInitialName(displayName);
                 }}
               >
-                {data.name}
+                {displayName}
               </button>
             )}
             <span className="shrink-0 rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-[10px] text-muted-foreground">

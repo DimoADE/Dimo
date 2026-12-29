@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import type { ChatComposerToken } from '@astryxdesign/core/Chat';
 import type {
   SearchableItem,
@@ -55,6 +56,7 @@ export function useSessionComposerCommands({
   agentMentions: ReturnType<typeof useAgentMentions>;
   includeWorkspaceSkillsInSlash?: boolean;
 }) {
+  const { t } = useTranslation('tasks');
   const pluginApi = useMemo(() => createPluginApi(transport), [transport]);
   const pluginControlApi = useMemo(
     () => createPluginControlApi(transport),
@@ -161,7 +163,7 @@ export function useSessionComposerCommands({
         catalogCommands: [
           {
             name: 'mcp',
-            description: '管理当前会话的 MCP 服务器状态、开关与重连',
+            description: t('mcpTray.commandDescription'),
           },
         ],
         runtimeCommands: agentAvailableCommandsToSlashCommands(
@@ -180,6 +182,7 @@ export function useSessionComposerCommands({
       pluginControlCatalog,
       sdkSlashCommands,
       slashLocalSkills,
+      t,
     ]
   );
   const allDollarCommands = useMemo(

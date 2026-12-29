@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import i18n from '@/i18n';
 import { SessionMcpTray } from './SessionMcpTray';
 import { sessionMcpApi } from '@/lib/api/sessionMcp';
 
@@ -16,6 +17,35 @@ vi.mock('@/lib/api/sessionMcp', () => ({
 describe('SessionMcpTray', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('translates status and controls for an open MCP tray', async () => {
+    vi.mocked(sessionMcpApi.getStatus).mockResolvedValue({
+      conversationId: 'conv-1',
+      connectedCount: 0,
+      totalCount: 1,
+      servers: [
+        {
+          name: 'linear',
+          displayName: 'Linear',
+          source: 'local',
+          transport: 'http',
+          status: 'needs_auth',
+          enabled: true,
+          toolCount: 0,
+          tools: [],
+        },
+      ],
+    });
+    render(<SessionMcpTray open sessionId="conv-1" onClose={vi.fn()} />);
+    expect(await screen.findByText('待授权')).toBeVisible();
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expect(screen.getByText('Session MCP servers')).toBeVisible();
+    expect(screen.getByText('Needs authorization')).toBeVisible();
+    expect(screen.getByTitle('Reconnect')).toBeVisible();
   });
 
   it('loads session MCP servers, toggles enabled state, and auto-closes on session switch', async () => {

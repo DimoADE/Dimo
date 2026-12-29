@@ -383,6 +383,14 @@ export function ConnectorMarketplace({
     [t]
   );
 
+  const getEntryDescription = useCallback(
+    (entry: ConnectorCatalogEntry): string =>
+      t(`mcp.marketplace.builtinDescriptions.${entry.id}`, {
+        defaultValue: entry.description,
+      }),
+    [t]
+  );
+
   const filteredEntries = useMemo(
     () =>
       catalogEntries.filter((entry) => {
@@ -395,7 +403,7 @@ export function ConnectorMarketplace({
         return entryMatchesSearchQuery(
           entry,
           searchQuery,
-          getCategoryLabel(entry.category),
+          `${getCategoryLabel(entry.category)} ${getEntryDescription(entry)}`,
           isActiveLiveSearch
         );
       }),
@@ -406,6 +414,7 @@ export function ConnectorMarketplace({
       activeCategory,
       searchQuery,
       getCategoryLabel,
+      getEntryDescription,
       isActiveLiveSearch,
     ]
   );
@@ -425,7 +434,7 @@ export function ConnectorMarketplace({
           entryMatchesSearchQuery(
             entry,
             searchQuery,
-            getCategoryLabel(entry.category),
+            `${getCategoryLabel(entry.category)} ${getEntryDescription(entry)}`,
             isActiveLiveSearch
           )
       ),
@@ -435,6 +444,7 @@ export function ConnectorMarketplace({
       connectedOnly,
       searchQuery,
       getCategoryLabel,
+      getEntryDescription,
       isActiveLiveSearch,
     ]
   );
@@ -755,7 +765,7 @@ export function ConnectorMarketplace({
               )}
             </div>
             <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-              {entry.description}
+              {getEntryDescription(entry)}
             </p>
           </div>
         </div>
@@ -1202,7 +1212,7 @@ export function ConnectorMarketplace({
                       )}
                     </DialogTitle>
                     <DialogDescription className="line-clamp-2 text-xs">
-                      {connectingEntry.description}
+                      {getEntryDescription(connectingEntry)}
                     </DialogDescription>
                   </div>
                 </div>

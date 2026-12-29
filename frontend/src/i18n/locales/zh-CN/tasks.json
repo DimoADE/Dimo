@@ -8,6 +8,10 @@
     "attachments": "附件",
     "attachFiles": "附加文件",
     "dropFiles": "松开以放入文件",
+    "compactContext": "压缩上下文",
+    "enhancePrompt": "提示词优化",
+    "stopEnhancePrompt": "停止提示词优化",
+    "defaultSessionLabel": "会话",
     "queueMessage": "队列",
     "steerQueuedInstead": "回合已结束，已加入队列",
     "steerPluginBlocked": "运行中纠偏不会执行插件动作，请改为加入队列。",
@@ -61,7 +65,9 @@
   },
   "sessionConversationView": {
     "backToBottom": "回到消息底部",
-    "loadingSession": "正在加载会话..."
+    "loadingSession": "正在加载会话...",
+    "workspaceLoadFailed": "无法加载工作区，请再选一次会话。",
+    "workspaceMissing": "没有可显示的会话内容。"
   },
   "hubListItem": {
     "running": "进行中",
@@ -178,7 +184,12 @@
     "zoomOut": "缩小",
     "resetZoom": "恢复 100%",
     "showSessionList": "显示会话列表",
-    "hideSessionList": "隐藏会话列表"
+    "hideSessionList": "隐藏会话列表",
+    "handleTop": "上方连接点",
+    "handleRight": "右侧连接点",
+    "handleBottom": "下方连接点",
+    "handleLeft": "左侧连接点",
+    "defaultGroupName": "分组"
   },
   "sessionCreation": {
     "title": "新建会话",
@@ -757,5 +768,19 @@
     "usedPercentage": "已使用 {{percentage}}%",
     "deferredNote": "按需加载，不计入已用总量",
     "estimatedNote": "根据上次响应估算。"
+  },
+  "mcpTray": {
+    "title": "会话 MCP 管理",
+    "loading": "正在读取 MCP 服务器状态…",
+    "empty": "当前未配置 MCP 服务器",
+    "reconnect": "重连",
+    "commandDescription": "管理当前会话的 MCP 服务器状态、开关与重连",
+    "status": {
+      "connected": "已连接",
+      "needsAuth": "待授权",
+      "failed": "连接失败",
+      "stopped": "已停止",
+      "disabled": "已禁用"
+    }
   }
 }

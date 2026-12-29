@@ -52,7 +52,8 @@ export function SessionFlameGraph({
   failedTurnIds?: string[];
   onSelectSession?: (sessionId: string) => void;
 }) {
-  const { t } = useTranslation('panels');
+  const { t, i18n } = useTranslation('panels');
+  const language = i18n.language;
   const records = useMemo(
     () =>
       buildTrajectoryRecords({
@@ -60,8 +61,9 @@ export function SessionFlameGraph({
         rows,
         charts,
         failedTurnIds,
+        translate: (key, options) => i18n.t(key, { lng: language, ...options }),
       }),
-    [charts, failedTurnIds, rows, turns]
+    [charts, failedTurnIds, i18n, language, rows, turns]
   );
 
   const hasAnyTimed = useMemo(

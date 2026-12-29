@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -46,6 +47,7 @@ import type { CollaborationSpaceAssetsTabProps } from './CollaborationSpaceColle
 export function CollaborationSpaceAssetsTab(
   props: CollaborationSpaceAssetsTabProps
 ) {
+  const { t } = useTranslation('panels');
   const {
     addFactOpen,
     addFormOpen,
@@ -162,26 +164,26 @@ export function CollaborationSpaceAssetsTab(
                 setAssetTab(val as 'memory' | 'topics' | 'collection');
                 setShowJournal(false);
               }}
-              label="资产分类"
+              label={t('ui.memory.assetCategory')}
               size="sm"
               className="collaboration-compact-segmented collaboration-assets-segmented"
               data-testid="collaboration-assets-segmented"
             >
               <SegmentedControlItem
                 value="memory"
-                label="记忆"
+                label={t('ui.memory.tabMemory')}
                 icon={<Brain className="h-3.5 w-3.5" aria-hidden="true" />}
                 data-testid="collaboration-assets-tab-memory"
               />
               <SegmentedControlItem
                 value="topics"
-                label="主题"
+                label={t('ui.memory.tabTopics')}
                 icon={<BookOpen className="h-3.5 w-3.5" aria-hidden="true" />}
                 data-testid="collaboration-assets-tab-topics"
               />
               <SegmentedControlItem
                 value="collection"
-                label="收藏"
+                label={t('ui.memory.tabCollection')}
                 icon={<Bookmark className="h-3.5 w-3.5" aria-hidden="true" />}
                 data-testid="collaboration-assets-tab-collection"
               />
@@ -206,8 +208,8 @@ export function CollaborationSpaceAssetsTab(
                       showJournal && 'is-active'
                     )}
                     data-testid="collaboration-memory-journal-toggle"
-                    aria-label="变更记录"
-                    title="变更记录"
+                    aria-label={t('ui.memory.changeLog')}
+                    title={t('ui.memory.changeLog')}
                     onClick={() => setShowJournal((current) => !current)}
                   >
                     <History className="h-3.5 w-3.5" aria-hidden="true" />
@@ -222,7 +224,7 @@ export function CollaborationSpaceAssetsTab(
                     onClick={() => setAddFactOpen((current) => !current)}
                   >
                     <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
-                    添加
+                    {t('ui.memory.add')}
                   </Button>
                 </>
               ) : assetTab === 'topics' ? (
@@ -236,7 +238,7 @@ export function CollaborationSpaceAssetsTab(
                   onClick={() => setAddTopicOpen((current) => !current)}
                 >
                   <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
-                  新建
+                  {t('ui.memory.new')}
                 </Button>
               ) : (
                 <>
@@ -312,10 +314,10 @@ export function CollaborationSpaceAssetsTab(
                 data-testid="collaboration-memory-add-fact-form"
               >
                 <Textarea
-                  aria-label="记忆内容"
+                  aria-label={t('ui.memory.factAria')}
                   value={newFactContent}
                   onChange={(event) => setNewFactContent(event.target.value)}
-                  placeholder="输入长期记忆或协作偏好…"
+                  placeholder={t('ui.memory.factPlaceholder')}
                   rows={2}
                   className="min-h-[64px] px-2.5 py-1.5 text-xs"
                   data-testid="collaboration-memory-fact-input"
@@ -331,7 +333,7 @@ export function CollaborationSpaceAssetsTab(
                         )}
                         onClick={() => setNewFactScope('private')}
                       >
-                        私聊
+                        {t('ui.memory.scopePrivate')}
                       </button>
                       <button
                         type="button"
@@ -341,7 +343,7 @@ export function CollaborationSpaceAssetsTab(
                         )}
                         onClick={() => setNewFactScope('global')}
                       >
-                        全局
+                        {t('ui.memory.scopeGlobal')}
                       </button>
                     </div>
                   ) : (
@@ -366,7 +368,7 @@ export function CollaborationSpaceAssetsTab(
                         void handleAddFactSubmit();
                       }}
                     >
-                      保存
+                      {t('ui.memory.save')}
                     </Button>
                   </div>
                 </div>
@@ -380,27 +382,27 @@ export function CollaborationSpaceAssetsTab(
               >
                 <div className="flex gap-1.5">
                   <Input
-                    aria-label="主题标识"
+                    aria-label={t('ui.memory.topicSlugAria')}
                     value={topicSlugInput}
                     onChange={(event) => setTopicSlugInput(event.target.value)}
-                    placeholder="标识 (如 mail-templates)"
+                    placeholder={t('ui.memory.topicSlugPlaceholder')}
                     className="h-7 flex-1 px-2 text-xs"
                     data-testid="collaboration-memory-topic-slug-input"
                   />
                   <Input
-                    aria-label="主题标题"
+                    aria-label={t('ui.memory.topicTitleAria')}
                     value={topicTitleInput}
                     onChange={(event) => setTopicTitleInput(event.target.value)}
-                    placeholder="标题 (可选)"
+                    placeholder={t('ui.memory.topicTitlePlaceholder')}
                     className="h-7 flex-1 px-2 text-xs"
                     data-testid="collaboration-memory-topic-title-input"
                   />
                 </div>
                 <Textarea
-                  aria-label="主题内容"
+                  aria-label={t('ui.memory.topicContentAria')}
                   value={topicContentInput}
                   onChange={(event) => setTopicContentInput(event.target.value)}
-                  placeholder="输入主题内容…"
+                  placeholder={t('ui.memory.topicContentPlaceholder')}
                   rows={4}
                   className="text-xs"
                   data-testid="collaboration-memory-topic-content-input"
@@ -428,7 +430,7 @@ export function CollaborationSpaceAssetsTab(
                       void handleAddTopicSubmit();
                     }}
                   >
-                    保存
+                    {t('ui.memory.save')}
                   </Button>
                 </div>
               </div>
@@ -497,7 +499,7 @@ export function CollaborationSpaceAssetsTab(
                         className="h-5 w-5 opacity-40"
                         aria-hidden="true"
                       />
-                      <span>暂无变更记录</span>
+                      <span>{t('ui.memory.noChangesYet')}</span>
                     </div>
                   ) : (
                     <div
@@ -553,7 +555,7 @@ export function CollaborationSpaceAssetsTab(
                           {isEditing ? (
                             <div className="collaboration-collection-note-editor">
                               <Input
-                                aria-label="编辑记忆内容"
+                                aria-label={t('ui.memory.editFactInputAria')}
                                 data-testid={`memory-fact-edit-input-${fact.id}`}
                                 value={editingFactDraft}
                                 autoFocus
@@ -576,7 +578,7 @@ export function CollaborationSpaceAssetsTab(
                                 variant="ghost"
                                 size="icon"
                                 className="h-6 w-6 shrink-0"
-                                aria-label="保存记忆修改"
+                                aria-label={t('ui.memory.saveFactEditAria')}
                                 data-testid={`memory-fact-save-${fact.id}`}
                                 onClick={() => {
                                   void handleSaveFactEdit(fact.id);
@@ -592,7 +594,7 @@ export function CollaborationSpaceAssetsTab(
                                 variant="ghost"
                                 size="icon"
                                 className="h-6 w-6 shrink-0"
-                                aria-label="取消修改"
+                                aria-label={t('ui.memory.cancelEditAria')}
                                 onClick={() => setEditingFactId(null)}
                               >
                                 <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -619,7 +621,7 @@ export function CollaborationSpaceAssetsTab(
                                 <button
                                   type="button"
                                   className="collaboration-collection-copy-btn"
-                                  aria-label="编辑记忆"
+                                  aria-label={t('ui.memory.editFactAria')}
                                   data-testid={`memory-fact-edit-${fact.id}`}
                                   onClick={() => {
                                     setEditingFactId(fact.id);
@@ -634,7 +636,7 @@ export function CollaborationSpaceAssetsTab(
                                 <button
                                   type="button"
                                   className="collaboration-collection-delete-btn"
-                                  aria-label="删除记忆"
+                                  aria-label={t('ui.memory.deleteFactAria')}
                                   data-testid={`memory-fact-delete-${fact.id}`}
                                   onClick={() => {
                                     void handleDeleteFact(fact.id);
@@ -679,7 +681,7 @@ export function CollaborationSpaceAssetsTab(
               ) : (
                 <div className="collaboration-assets-empty">
                   <Brain className="h-5 w-5 opacity-40" aria-hidden="true" />
-                  <span>暂无记忆</span>
+                  <span>{t('ui.memory.noMemoriesYet')}</span>
                 </div>
               )
             ) : assetTab === 'topics' ? (
@@ -721,10 +723,12 @@ export function CollaborationSpaceAssetsTab(
                             </div>
                             <div className="collaboration-collection-card-header-right">
                               <span className="text-[11px] text-muted-foreground tabular-nums">
-                                {topicItem.charCount ??
-                                  topicItem.char_count ??
-                                  topicBody.length}{' '}
-                                字
+                                {t('ui.memory.charCount', {
+                                  count:
+                                    topicItem.charCount ??
+                                    topicItem.char_count ??
+                                    topicBody.length,
+                                })}
                               </span>
                               {topicFilePath ? (
                                 <button
@@ -758,7 +762,7 @@ export function CollaborationSpaceAssetsTab(
                               <button
                                 type="button"
                                 className="collaboration-collection-copy-btn"
-                                aria-label="编辑主题"
+                                aria-label={t('ui.memory.editTopicAria')}
                                 data-testid={`memory-topic-edit-${topicItem.topic}`}
                                 onClick={(event) => {
                                   event.stopPropagation();
@@ -776,7 +780,7 @@ export function CollaborationSpaceAssetsTab(
                               <button
                                 type="button"
                                 className="collaboration-collection-delete-btn"
-                                aria-label="删除主题"
+                                aria-label={t('ui.memory.deleteTopicAria')}
                                 data-testid={`memory-topic-delete-${topicItem.topic}`}
                                 onClick={(event) => {
                                   event.stopPropagation();
@@ -821,7 +825,7 @@ export function CollaborationSpaceAssetsTab(
               ) : (
                 <div className="collaboration-assets-empty">
                   <BookOpen className="h-5 w-5 opacity-40" aria-hidden="true" />
-                  <span>暂无主题</span>
+                  <span>{t('ui.memory.noTopicsYet')}</span>
                 </div>
               )
             ) : loading ? (
@@ -930,7 +934,9 @@ export function CollaborationSpaceAssetsTab(
                               type="button"
                               role="checkbox"
                               aria-checked={isItemSelected}
-                              aria-label={`选择 ${itemName || creatorDisplay}`}
+                              aria-label={t('ui.memory.selectItemAria', {
+                                name: itemName || creatorDisplay,
+                              })}
                               data-testid={`collection-item-select-${item.id}`}
                               className={cn(
                                 'collaboration-collection-select-checkbox',
@@ -1239,8 +1245,8 @@ export function CollaborationSpaceAssetsTab(
                                 data-testid={`collection-item-index-toggle-${item.id}`}
                                 title={
                                   isIndexedInMemory
-                                    ? '已同步至记忆索引，点击取消'
-                                    : '点击加入记忆索引'
+                                    ? t('ui.memory.indexedTooltip')
+                                    : t('ui.memory.notIndexedTooltip')
                                 }
                                 onClick={() => {
                                   void handleToggleCollectionIndexed(item.id);
@@ -1251,7 +1257,9 @@ export function CollaborationSpaceAssetsTab(
                                   aria-hidden="true"
                                 />
                                 <span>
-                                  {isIndexedInMemory ? '已索引' : '索引'}
+                                  {isIndexedInMemory
+                                    ? t('ui.memory.indexed')
+                                    : t('ui.memory.index')}
                                 </span>
                               </button>
                               <button

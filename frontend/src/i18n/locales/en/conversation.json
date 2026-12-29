@@ -434,7 +434,8 @@
     "openMemberSession": "Open {{name}}'s session",
     "showMoreNotices": "{{count}} more notices · Expand all",
     "showFewerNotices": "Show fewer notices",
-    "loadingBotSession": "Loading Bot session…"
+    "loadingBotSession": "Loading Bot session…",
+    "copyRecoveryCommand": "Copy recovery command"
   },
   "composerContext": {
     "regionLabel": "Workspace and session context",
@@ -718,6 +719,7 @@
     "resumeUnsupportedDescription": "This agent cannot restore the previous session. Click Rebind session to start fresh while keeping visible history.",
     "sessionArchived": "Agent session archived",
     "sessionArchivedDescription": "The session is archived. Click Reload session or start a new conversation.",
+    "sessionArchivedRunCommand": "Run `{{command}}`, then reload.",
     "sessionArchivedWithCommand": "This session is archived. Run the recovery command first, then click Reload session.",
     "sessionBusy": "Agent session in use",
     "sessionBusyDescription": "Close the window using this session, then click Reload session. Avoid starting a new session so the original link isn't lost.",
@@ -809,7 +811,8 @@
     "cancelWait": "Cancel now",
     "editPrompt": "Edit continuation prompt",
     "savePrompt": "Save",
-    "promptPlaceholder": "Continue where you left off."
+    "promptPlaceholder": "Continue where you left off.",
+    "failoverSwitched": "Usage limit reached. Switched to “{{name}}” and continued the task."
   },
   "linkedDirs": {
     "title": "Linked Folders",
@@ -841,5 +844,56 @@
     "linkedCanRetry": "Linked \"{{name}}\" to this session. You can retry now.",
     "linkedAndRetrying": "Linked \"{{name}}\" to this session and retrying…",
     "dismiss": "Dismiss notice"
+  },
+  "timeline": {
+    "loadEarlier": "Load earlier messages"
+  },
+  "codeBlock": {
+    "wrap": "Wrap lines",
+    "unwrap": "Disable line wrap",
+    "copied": "Copied",
+    "copyCode": "Copy code"
+  },
+  "markdownTable": {
+    "copiedFormat": "Copied ({{format}})",
+    "copyTable": "Copy table"
+  },
+  "mermaid": {
+    "unsafeSvg": "Diagram SVG could not be rendered safely",
+    "unknownError": "Unknown Mermaid rendering error",
+    "rendering": "Rendering diagram...",
+    "diagramAria": "Mermaid diagram",
+    "renderFailed": "Failed to render diagram"
+  },
+  "visual": {
+    "htmlPreview": "HTML Preview",
+    "previewHtml": "Preview HTML",
+    "preview": "Preview",
+    "loadFileFailed": "Unable to read view file: {{path}}",
+    "retry": "Retry",
+    "toolbarAria": "View toolbar",
+    "isolatedTooltip": "Local images inlined; strict isolation mode enabled",
+    "isolated": "Isolated",
+    "viewSource": "View source",
+    "source": "Source",
+    "refreshView": "Refresh view",
+    "openInTab": "Open in tab",
+    "pathCopied": "Path copied",
+    "copyAbsolutePath": "Copy absolute path",
+    "exitFullscreen": "Exit fullscreen",
+    "enterFullscreen": "Expand fullscreen",
+    "loadingView": "Loading view...",
+    "htmlViewTitle": "HTML View",
+    "unexpectedNavigation": "Unexpected navigation detected; view rendering paused",
+    "reload": "Reload"
+  },
+  "stopReason": {
+    "userRequested": "Stopped by user"
+  },
+  "mcpApp": {
+    "missingServer": "Could not determine which server this MCP App belongs to",
+    "loading": "Loading the MCP App view…",
+    "expand": "Expand",
+    "collapse": "Collapse"
   }
 }
