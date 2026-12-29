@@ -96,6 +96,7 @@ impl ServerApplicationDomains {
         )
         .await
         .map_err(internal_error)?;
+        crate::desktop::settings_watcher::refresh_ui_language();
         if touches_account_connectivity {
             crate::host::connectivity::account_daemon::notify_connectivity_changed();
         }
