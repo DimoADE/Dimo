@@ -55,6 +55,7 @@ import {
   PRIMARY_CONNECTOR_CATEGORIES,
   buildDefaultParameterValues,
   buildResolvedEntrySpec,
+  connectorDescription,
   countEntriesByCategory,
   entryMatchesSearchQuery,
   findMissingRequiredParameter,
@@ -383,14 +384,6 @@ export function ConnectorMarketplace({
     [t]
   );
 
-  const getEntryDescription = useCallback(
-    (entry: ConnectorCatalogEntry): string =>
-      t(`mcp.marketplace.builtinDescriptions.${entry.id}`, {
-        defaultValue: entry.description,
-      }),
-    [t]
-  );
-
   const filteredEntries = useMemo(
     () =>
       catalogEntries.filter((entry) => {
@@ -403,7 +396,7 @@ export function ConnectorMarketplace({
         return entryMatchesSearchQuery(
           entry,
           searchQuery,
-          `${getCategoryLabel(entry.category)} ${getEntryDescription(entry)}`,
+          `${getCategoryLabel(entry.category)} ${connectorDescription(entry, t)}`,
           isActiveLiveSearch
         );
       }),
@@ -414,7 +407,7 @@ export function ConnectorMarketplace({
       activeCategory,
       searchQuery,
       getCategoryLabel,
-      getEntryDescription,
+      t,
       isActiveLiveSearch,
     ]
   );
@@ -434,7 +427,7 @@ export function ConnectorMarketplace({
           entryMatchesSearchQuery(
             entry,
             searchQuery,
-            `${getCategoryLabel(entry.category)} ${getEntryDescription(entry)}`,
+            `${getCategoryLabel(entry.category)} ${connectorDescription(entry, t)}`,
             isActiveLiveSearch
           )
       ),
@@ -444,7 +437,7 @@ export function ConnectorMarketplace({
       connectedOnly,
       searchQuery,
       getCategoryLabel,
-      getEntryDescription,
+      t,
       isActiveLiveSearch,
     ]
   );
@@ -765,7 +758,7 @@ export function ConnectorMarketplace({
               )}
             </div>
             <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-              {getEntryDescription(entry)}
+              {connectorDescription(entry, t)}
             </p>
           </div>
         </div>
@@ -1212,7 +1205,7 @@ export function ConnectorMarketplace({
                       )}
                     </DialogTitle>
                     <DialogDescription className="line-clamp-2 text-xs">
-                      {getEntryDescription(connectingEntry)}
+                      {connectorDescription(connectingEntry, t)}
                     </DialogDescription>
                   </div>
                 </div>

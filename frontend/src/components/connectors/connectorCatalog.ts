@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type {
   McpMarketplaceInstallOption,
   McpMarketplaceItem,
@@ -1117,6 +1118,15 @@ export function mergeConnectorCatalog(
   }
 
   return Array.from(merged.values());
+}
+
+export function connectorDescription(
+  entry: ConnectorCatalogEntry,
+  t: TFunction<'settings'>
+): string {
+  return t(`mcp.marketplace.builtinDescriptions.${entry.id}`, {
+    defaultValue: entry.description,
+  });
 }
 
 export function entryMatchesSearchQuery(
