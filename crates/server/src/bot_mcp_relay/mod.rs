@@ -535,6 +535,7 @@ pub async fn start_bot_mcp_relay(state: BotMcpRelayState) -> Result<String, std:
 mod auth_secrets;
 mod handlers;
 mod shared_plugin_relay;
+pub(crate) use shared_plugin_relay::PLUGIN_ID_HEADER;
 mod stdio_pool;
 
 #[cfg(test)]

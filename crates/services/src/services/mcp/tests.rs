@@ -1291,3 +1291,33 @@ command = "C:\\Users\\demo\\AppData\\Local\\VibeX\\vibex-mcp.exe"
     })
     .await;
 }
+
+#[tokio::test]
+async fn removing_owned_servers_leaves_a_name_stored_in_two_sections_alone() {
+    let codex = tempfile::tempdir().unwrap();
+    let config = codex.path().join("config.toml");
+    let name = |name: &str| format!("{name}-{}", uuid::Uuid::new_v4().simple());
+    let (once, twice) = (name("once"), name("twice"));
+    std::fs::write(
+        &config,
+        format!(
+            "[mcp_servers.{once}]\ncommand = \"plugin\"\n\
+             [mcp_servers.{twice}]\ncommand = \"plugin\"\n\
+             [mcp.servers.{twice}]\ncommand = \"mine\"\n"
+        ),
+    )
+    .unwrap();
+    let environment =
+        HashMap::from([("CODEX_HOME".to_string(), codex.path().display().to_string())]);
+    with_saved_agent_environment(environment, async {
+        uninstall_owned_servers(|id, _| id == once || id == twice);
+    })
+    .await;
+    let left: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert!(left["mcp_servers"].get(&once).is_none());
+    assert!(left["mcp_servers"].get(&twice).is_some());
+    assert_eq!(
+        left["mcp"]["servers"][&twice]["command"].as_str(),
+        Some("mine")
+    );
+}

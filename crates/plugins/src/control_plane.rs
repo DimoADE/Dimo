@@ -202,7 +202,12 @@ pub(crate) struct LazyWorkerRuntime {
     pub(super) broker: Arc<dyn CapabilityBroker>,
 }
 
+type RevokeSessionBindings = dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+    + Send
+    + Sync;
+
 pub struct PluginControlPlane {
+    revoke_session_bindings: Option<Box<RevokeSessionBindings>>,
     pub(super) registry: Arc<dyn PluginRegistry>,
     pub(super) contributions: ContributionRegistry,
     pub(super) activations: ActivationManager,
@@ -219,6 +224,7 @@ impl PluginControlPlane {
     pub fn new(registry: Arc<dyn PluginRegistry>) -> Self {
         Self {
             registry,
+            revoke_session_bindings: None,
             contributions: ContributionRegistry::default(),
             activations: ActivationManager::default(),
             official_mcp: Arc::new(crate::OfficialMcpRuntime::default()),
@@ -228,6 +234,27 @@ impl PluginControlPlane {
             lazy_activation_lock: tokio::sync::Mutex::new(()),
             catalog_changes: tokio::sync::broadcast::channel(16).0,
             command_handlers: RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    /// The host owns the conversation store. Run its cleanup synchronously
+    /// with withdrawal, including automatic quarantine and dependency loss. It
+    /// must drop the bindings and write their audit record atomically.
+    pub fn with_session_binding_revoker<F, Fut>(mut self, revoke: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        self.revoke_session_bindings = Some(Box::new(move |id| Box::pin(revoke(id))));
+        self
+    }
+
+    async fn revoke_mcp_sessions(&self, plugin_id: &str) -> Result<(), PluginError> {
+        match &self.revoke_session_bindings {
+            Some(revoke) => revoke(plugin_id.to_owned())
+                .await
+                .map_err(PluginError::registry),
+            None => Ok(()),
         }
     }
 
@@ -329,7 +356,18 @@ impl PluginControlPlane {
             activation: PluginActivation::Disabled,
             package_digest,
         };
-        self.registry.put_plugin(plugin.clone()).await?;
+        let _guard = self.activations.lock_plugin(plugin.id()).await;
+        {
+            let _delivery = self.activations.lock_delivery(plugin.id()).await;
+            self.registry.put_plugin(plugin.clone()).await?;
+            // The replaced plugin is now disabled, which already ends session
+            // access. Removing the grants is cleanup.
+            if existing.is_some()
+                && let Err(error) = self.revoke_mcp_sessions(plugin.id()).await
+            {
+                tracing::warn!(plugin_id = plugin.id(), %error, "could not remove a replaced package's session grants");
+            }
+        }
         let _ = self
             .registry
             .record_audit(
@@ -549,17 +587,18 @@ impl PluginControlPlane {
             .registry
             .record_audit(plugin_id, "uninstall", &evidence)
             .await;
-        self.withdraw_dependents_only(plugin_id).await?;
-        {
+        let dependents = self.withdraw_dependents_only(plugin_id).await;
+        let result = {
             let _plugin_guard = self.activations.lock_plugin(plugin_id).await;
-            self.withdraw_live_generation_locked(plugin_id).await?;
-            self.registry
-                .set_activation(plugin_id, PluginActivation::Disabled)
-                .await
-                .ok();
-            self.registry.delete_plugin(plugin_id).await?;
-        }
-        self.refresh_live_projections().await
+            let withdrawn = self
+                .withdraw_live_generation_locked(plugin_id, lifecycle::Withdrawal::Disable)
+                .await;
+            match dependents.and(withdrawn) {
+                Ok(()) => self.registry.delete_plugin(plugin_id).await,
+                Err(error) => Err(error),
+            }
+        };
+        result.and(self.refresh_live_projections().await)
     }
 
     /// Returns the locked System Bundle foundation plugin manifests that correspond

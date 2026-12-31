@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::{
-    config_io::{read_servers_for_app, remove_server_for_app, upsert_server_for_app},
+    config_io::{
+        is_stored_twice, read_servers_for_app, remove_server_for_app, upsert_server_for_app,
+    },
     error::{McpError, bad},
     spec::canonicalize_spec,
     tools::{discover_server_tools, resolve_fast_local_tools},
@@ -221,6 +223,23 @@ pub async fn uninstall_server(server_id: String) -> Result<Vec<LocalMcpServer>, 
 /// config file is missing or malformed.
 pub fn uninstall_servers_best_effort(server_ids: &[&str]) -> Vec<String> {
     uninstall_servers_for_apps_best_effort(&ALL_APPS, server_ids)
+}
+
+/// Remove the entries `owned` recognises. Each Agent's config is judged on its
+/// own, because one name can be a plugin's entry for one Agent and the user's
+/// for another. A name one config holds twice is left alone, because only one
+/// of the two can be judged.
+pub fn uninstall_owned_servers(owned: impl Fn(&str, &Value) -> bool) {
+    for app in ALL_APPS {
+        for (id, spec) in read_servers_for_app(app).unwrap_or_default() {
+            if owned(&id, &spec)
+                && matches!(is_stored_twice(app, &id), Ok(false))
+                && let Err(error) = remove_server_for_app(app, &id)
+            {
+                tracing::warn!(mcp_server_id = %id, ?app, %error, "MCP entry removal failed");
+            }
+        }
+    }
 }
 
 pub(super) fn uninstall_servers_for_apps_best_effort(

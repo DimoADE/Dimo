@@ -3,6 +3,9 @@ use super::*;
 // Shared Stateless Plugin HTTP MCP Relay (`POST /mcp/plugin/{server_key}`)
 // ---------------------------------------------------------------------------
 
+/// Names the owning plugin in a relay entry written to native Agent configs.
+pub(crate) const PLUGIN_ID_HEADER: &str = "X-Dimo-Plugin-Id";
+
 /// Specification for a stateless plugin stdio MCP server (such as `computer-use.mjs`)
 /// that can be converged behind a single shared loopback HTTP MCP relay endpoint
 /// instead of spawning one Node.js subprocess per active agent session or bot.
@@ -389,6 +392,22 @@ impl SharedPluginMcpRelayState {
         removed
     }
 
+    /// Keys of the servers registered for `plugin_id`.
+    pub fn server_keys_of_plugin(&self, plugin_id: &str) -> Vec<String> {
+        self.inner
+            .specs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(_, (spec, _))| {
+                spec.env
+                    .get(plugins::HOST_CALL_PLUGIN_ID_ENV)
+                    .is_some_and(|owner| owner == plugin_id)
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// Returns `true` if `server_key` is currently registered in this relay.
     pub fn is_registered(&self, server_key: &str) -> bool {
         self.inner
@@ -420,15 +439,30 @@ impl SharedPluginMcpRelayState {
 
     /// Builds a standard Streamable HTTP MCP client config pointing at this relay's
     /// loopback endpoint with per-process bearer token authentication.
+    ///
+    /// The entry names its plugin, so a later Host process can tell it from a
+    /// server the user configured.
     pub fn http_mcp_client_config(&self, base_url: &str, server_key: &str) -> Value {
         let base = base_url.trim_end_matches('/');
-        json!({
+        let mut config = json!({
             "type": "http",
             "url": format!("{base}/mcp/plugin/{server_key}"),
             "headers": {
                 "Authorization": format!("Bearer {}", self.inner.bearer_token),
             }
-        })
+        });
+        let specs = self
+            .inner
+            .specs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(plugin_id) = specs
+            .get(server_key)
+            .and_then(|(spec, _)| spec.env.get(plugins::HOST_CALL_PLUGIN_ID_ENV))
+        {
+            config["headers"][PLUGIN_ID_HEADER] = json!(plugin_id);
+        }
+        config
     }
 
     /// Total number of backend subprocess spawns performed by this relay (for diagnostics/tests).

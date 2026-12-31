@@ -6,6 +6,12 @@ use crate::{
     WorkerHostError, contribution::descriptors_for_package,
 };
 
+pub(super) enum Withdrawal<'a> {
+    Retire,
+    Disable,
+    Quarantine(&'a str),
+}
+
 impl PluginControlPlane {
     pub(super) async fn enable_deferred_worker(&self, plugin_id: &str) -> Result<(), PluginError> {
         let plugin = self
@@ -24,16 +30,8 @@ impl PluginControlPlane {
             self.require_plugin_dependencies(&plugin.package).await?;
             let generation = self.registry.create_candidate(plugin_id).await?;
             let grants = candidate_capability_grants(&plugin.package, &[], &[])?;
-            let contributions = descriptors_for_package(&plugin.package, generation);
             if let Err(error) = self
-                .registry
-                .publish_candidate(
-                    plugin_id,
-                    generation,
-                    &plugin.package,
-                    &contributions,
-                    &grants,
-                )
+                .publish_generation_locked(generation, &plugin.package, &grants)
                 .await
             {
                 let _ = self
@@ -76,20 +74,62 @@ impl PluginControlPlane {
     /// then drop contribution descriptors and retire any active or unpublished
     /// candidate generations. Enable intent is unchanged.
     pub async fn withdraw_live_generation(&self, plugin_id: &str) -> Result<(), PluginError> {
-        let _plugin_guard = self.activations.lock_plugin(plugin_id).await;
-        self.withdraw_live_generation_locked(plugin_id).await
+        let result = {
+            let _guard = self.activations.lock_plugin(plugin_id).await;
+            self.withdraw_live_generation_locked(plugin_id, Withdrawal::Retire)
+                .await
+        };
+        result.and(self.refresh_live_projections().await)
     }
 
     pub(super) async fn withdraw_live_generation_locked(
         &self,
         plugin_id: &str,
+        action: Withdrawal<'_>,
     ) -> Result<(), PluginError> {
         self.host_services.stop(plugin_id);
-        self.activations
+        let stopped = self
+            .activations
             .deactivate(plugin_id)
             .await
-            .map_err(|error| PluginError::registry(error.to_string()))?;
-        self.registry.retire_published_generation(plugin_id).await
+            .map_err(|error| PluginError::registry(error.to_string()));
+        self.finish_withdrawal_locked(plugin_id, action, stopped)
+            .await
+    }
+
+    async fn finish_withdrawal_locked(
+        &self,
+        plugin_id: &str,
+        action: Withdrawal<'_>,
+        stopped: Result<bool, PluginError>,
+    ) -> Result<(), PluginError> {
+        let _delivery = self.activations.lock_delivery(plugin_id).await;
+        // Attempt every cleanup step before returning the first error.
+        let retired = self.registry.retire_published_generation(plugin_id).await;
+        let intent = match action {
+            Withdrawal::Retire => Ok(()),
+            Withdrawal::Disable => {
+                self.registry
+                    .set_activation(plugin_id, PluginActivation::Disabled)
+                    .await
+            }
+            Withdrawal::Quarantine(reason) => {
+                let quarantined = self.registry.quarantine_plugin(plugin_id, reason).await;
+                if quarantined.is_ok() {
+                    let _ = self
+                        .registry
+                        .record_audit(
+                            plugin_id,
+                            "quarantined",
+                            &serde_json::json!({ "reason": reason }),
+                        )
+                        .await;
+                }
+                quarantined
+            }
+        };
+        let revoked = self.revoke_mcp_sessions(plugin_id).await;
+        stopped.and(retired).and(intent).and(revoked)
     }
 
     pub(super) async fn live_dependents(
@@ -121,27 +161,62 @@ impl PluginControlPlane {
         let mut stack = vec![plugin_id.to_owned()];
         let mut order = Vec::new();
         let mut visited = BTreeSet::new();
+        // Attempt every dependent before returning the first error.
+        let mut result = Ok(());
         while let Some(id) = stack.pop() {
             if !visited.insert(id.clone()) {
                 continue;
             }
             order.push(id.clone());
-            stack.extend(self.live_dependents(&id).await?);
+            match self.live_dependents(&id).await {
+                Ok(dependents) => stack.extend(dependents),
+                Err(error) => result = result.and(Err(error)),
+            }
         }
         for id in order.into_iter().rev() {
             if id != plugin_id {
-                self.withdraw_live_generation(&id).await?;
+                result = result.and(self.withdraw_live_generation(&id).await);
             }
+        }
+        result
+    }
+
+    /// All publication paths hold the plugin lock. Session grants belong to one
+    /// generation: publishing another ends them, and a failed publication keeps
+    /// them. Removing the old rows is cleanup and must not fail the switch.
+    async fn publish_generation_locked(
+        &self,
+        generation: u64,
+        package: &PluginPackage,
+        grants: &[CapabilityGrant],
+    ) -> Result<(), PluginError> {
+        let id = package.id.as_str();
+        let contributions = descriptors_for_package(package, generation);
+        let _delivery = self.activations.lock_delivery(id).await;
+        self.registry
+            .publish_candidate(id, generation, package, &contributions, grants)
+            .await?;
+        if let Err(error) = self.revoke_mcp_sessions(id).await {
+            tracing::warn!(plugin_id = id, %error, "could not remove a replaced generation's session grants");
         }
         Ok(())
     }
 
-    pub(super) async fn withdraw_with_dependents(
+    /// Serialize a session grant with activation changes. Revalidate the
+    /// package after runtime resolution, which can span an update.
+    pub async fn lock_mcp_delivery(
         &self,
-        plugin_id: &str,
-    ) -> Result<(), PluginError> {
-        self.withdraw_dependents_only(plugin_id).await?;
-        self.withdraw_live_generation(plugin_id).await
+        plugin: &InstalledPlugin,
+    ) -> Option<(tokio::sync::OwnedMutexGuard<()>, u64)> {
+        let id = plugin.id();
+        let guard = self.activations.lock_delivery(id).await;
+        let current = self.registry.plugin(id).await.ok()??;
+        if current.activation != PluginActivation::Enabled
+            || current.package_digest != plugin.package_digest
+        {
+            return None;
+        }
+        Some((guard, self.active_generation(id).await?))
     }
 
     pub(super) async fn remount_if_ready(&self, plugin_id: &str) -> Result<bool, PluginError> {
@@ -265,16 +340,8 @@ impl PluginControlPlane {
                 Arc::new(crate::DenyCapabilityBroker),
             )?)
         };
-        let contributions = descriptors_for_package(&plugin.package, generation);
         if let Err(error) = self
-            .registry
-            .publish_candidate(
-                plugin_id,
-                generation,
-                &plugin.package,
-                &contributions,
-                &grants,
-            )
+            .publish_generation_locked(generation, &plugin.package, &grants)
             .await
         {
             if let Some(candidate) = candidate {
@@ -588,7 +655,7 @@ impl PluginControlPlane {
         plugin_id: &str,
         enabled: bool,
     ) -> Result<InstalledPlugin, PluginError> {
-        if enabled {
+        let result = if enabled {
             let plugin = self
                 .registry
                 .plugin(plugin_id)
@@ -606,18 +673,16 @@ impl PluginControlPlane {
                 .await
                 .map_err(|error| PluginError::registry(format!("{}: {error}", error.code())))?;
             crate::clear_plugin_crashes(plugin_id);
-            self.reconcile_enabled().await?;
+            self.reconcile_enabled().await
         } else {
-            self.withdraw_with_dependents(plugin_id).await?;
+            let dependents = self.withdraw_dependents_only(plugin_id).await;
             let _plugin_guard = self.activations.lock_plugin(plugin_id).await;
-            self.host_services.stop(plugin_id);
-            let _ = self.activations.deactivate(plugin_id).await;
-            self.registry.retire_published_generation(plugin_id).await?;
-            self.registry
-                .set_activation(plugin_id, PluginActivation::Disabled)
-                .await?;
-        }
-        self.refresh_live_projections().await?;
+            dependents.and(
+                self.withdraw_live_generation_locked(plugin_id, Withdrawal::Disable)
+                    .await,
+            )
+        };
+        result.and(self.refresh_live_projections().await)?;
         self.registry
             .plugin(plugin_id)
             .await?
@@ -768,10 +833,8 @@ impl PluginControlPlane {
                         .prepare_lightweight_candidate_at(generation, &package, grants, broker)?,
                 )
             };
-            let contributions = descriptors_for_package(&package, generation);
             if let Err(error) = self
-                .registry
-                .publish_candidate(&plugin_id, generation, &package, &contributions, grants)
+                .publish_generation_locked(generation, &package, grants)
                 .await
             {
                 if let Some(candidate) = candidate {
@@ -907,6 +970,121 @@ mod lifecycle_serialization_tests {
             dir.path(),
         );
         (dir, pkg)
+    }
+
+    #[tokio::test]
+    async fn mcp_delivery_does_not_wait_for_worker_preparation() {
+        let (plane, _) = sqlite_control_plane().await;
+        let id = "dev.dimo.delivery";
+        let (_dir, package) = lightweight_pkg(id);
+        plane
+            .import(package, ConflictDecision::Replace)
+            .await
+            .unwrap();
+        let plugin = plane.set_enabled(id, true).await.unwrap();
+        let _preparing_worker = plane.activations.lock_plugin(id).await;
+        let delivery = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            plane.lock_mcp_delivery(&plugin),
+        )
+        .await
+        .expect("worker preparation blocked a prompt");
+        assert!(delivery.is_some());
+        drop(_preparing_worker);
+        let mut disable = Box::pin(plane.set_enabled(id, false));
+        // A grant in progress must finish before the persisted withdrawal.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut disable)
+                .await
+                .is_err()
+        );
+        assert!(plane.active_generation(id).await.is_some());
+        drop(delivery);
+        disable.await.unwrap();
+        assert!(plane.lock_mcp_delivery(&plugin).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_worker_stop_still_retires_and_revokes() {
+        let revoked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let plane = PluginControlPlane::new(Arc::new(InMemoryPluginRegistry::default()))
+            .with_session_binding_revoker({
+                let revoked = revoked.clone();
+                move |_| {
+                    revoked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async { Ok(()) }
+                }
+            });
+        let id = "dev.dimo.stop";
+        let (_dir, package) = lightweight_pkg(id);
+        plane
+            .import(package, ConflictDecision::Replace)
+            .await
+            .unwrap();
+        plane.set_enabled(id, true).await.unwrap();
+        let before = revoked.load(std::sync::atomic::Ordering::SeqCst);
+        let _guard = plane.activations.lock_plugin(id).await;
+        let result = plane
+            .finish_withdrawal_locked(
+                id,
+                Withdrawal::Retire,
+                Err(PluginError::registry("stop failed")),
+            )
+            .await;
+        assert_eq!(result.unwrap_err().message(), "stop failed");
+        assert!(plane.active_generation(id).await.is_none());
+        assert_eq!(
+            revoked.load(std::sync::atomic::Ordering::SeqCst),
+            before + 1
+        );
+    }
+
+    #[tokio::test]
+    async fn one_failed_dependent_does_not_keep_the_others_live() {
+        for uninstall in [false, true] {
+            let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let plane = PluginControlPlane::new(Arc::new(InMemoryPluginRegistry::default()))
+                .with_session_binding_revoker({
+                    let failing = failing.clone();
+                    move |id: String| {
+                        let fail = failing.load(std::sync::atomic::Ordering::SeqCst)
+                            && id != "dev.dimo.base";
+                        async move {
+                            if fail {
+                                Err("cleanup failed".into())
+                            } else {
+                                Ok(())
+                            }
+                        }
+                    }
+                });
+            let mut dirs = Vec::new();
+            for id in ["dev.dimo.base", "dev.dimo.first", "dev.dimo.second"] {
+                let (dir, mut package) = lightweight_pkg(id);
+                if id != "dev.dimo.base" {
+                    package.extensions.insert(
+                        "_pluginDependencies".into(),
+                        serde_json::json!([{ "id": "dev.dimo.base" }]),
+                    );
+                }
+                dirs.push(dir);
+                plane
+                    .import(package, ConflictDecision::Replace)
+                    .await
+                    .unwrap();
+                plane.set_enabled(id, true).await.unwrap();
+            }
+            failing.store(true, std::sync::atomic::Ordering::SeqCst);
+            let result = if uninstall {
+                plane.uninstall("dev.dimo.base").await
+            } else {
+                plane.set_enabled("dev.dimo.base", false).await.map(|_| ())
+            };
+            assert!(result.is_err());
+            for id in ["dev.dimo.base", "dev.dimo.first", "dev.dimo.second"] {
+                assert!(plane.active_generation(id).await.is_none(), "{id}");
+            }
+        }
     }
 
     #[tokio::test]

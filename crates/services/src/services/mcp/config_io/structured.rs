@@ -18,7 +18,33 @@ use super::super::{
         canonicalize_spec, codex_entry_to_canonical, grok_entry_to_canonical,
         hermes_entry_to_canonical, muse_entry_to_canonical,
     },
+    types::McpAppType,
 };
+
+/// Whether the Agent's config holds two servers named `id`, in a current and a
+/// legacy section. Reading returns only the first, and removing deletes both.
+pub(in super::super) fn is_stored_twice(app: McpAppType, id: &str) -> Result<bool, McpError> {
+    let (root, sections) = match app {
+        McpAppType::Codex => (
+            serde_json::to_value(read_codex_root_toml()?)
+                .map_err(|error| internal(error.to_string()))?,
+            ["/mcp_servers", "/mcp/servers"],
+        ),
+        McpAppType::OpenCode => (
+            read_json_file(&opencode_config_path())?,
+            ["/mcpServers", "/mcp"],
+        ),
+        McpAppType::MuseCode => (
+            read_json_file(&muse_mcp_json_path())?,
+            ["/mcpServers", "/mcp_servers"],
+        ),
+        _ => return Ok(false),
+    };
+    Ok(sections.iter().all(|section| {
+        root.pointer(section)
+            .is_some_and(|servers| servers.get(id).is_some())
+    }))
+}
 
 pub(in super::super) fn read_codex_servers() -> Result<BTreeMap<String, Value>, McpError> {
     let root = read_codex_root_toml()?;

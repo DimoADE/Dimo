@@ -360,7 +360,18 @@ impl NativeEngineDriver for MuseNativeDriver {
     async fn send_prompt(
         &self,
         handle: &EngineHandle,
+        mut request: EnginePromptRequest,
+    ) -> Result<EngineEventStream, EngineError> {
+        let servers = request.mcp_servers.take();
+        self.send_prompt_with_mcp(handle, request, Box::pin(std::future::ready(servers)))
+            .await
+    }
+
+    async fn send_prompt_with_mcp(
+        &self,
+        handle: &EngineHandle,
         request: EnginePromptRequest,
+        servers: futures::future::BoxFuture<'_, Option<Value>>,
     ) -> Result<EngineEventStream, EngineError> {
         let want_disable_sandbox = request
             .permission_mode
@@ -375,7 +386,17 @@ impl NativeEngineDriver for MuseNativeDriver {
             .clone()
             .or_else(|| handle.external_session_id());
         let effective_model = request.model.as_deref().or(ctx.spec.model.as_deref());
-        let effective_mcp = request.mcp_servers.as_ref().or(Some(&ctx.spec.mcp_servers));
+        // Resolving the list grants plugin access, so skip it when this server
+        // has no session MCP support or already loaded the session.
+        let loaded = requested
+            .as_deref()
+            .is_some_and(|id| server.is_session_loaded(id));
+        let mcp = if server.supports_session_mcp() && !loaded {
+            servers.await
+        } else {
+            None
+        };
+        let effective_mcp = mcp.as_ref().or(Some(&ctx.spec.mcp_servers));
         let effective_dirs = &request.additional_directories;
 
         let (session_id, session_init_event) = server

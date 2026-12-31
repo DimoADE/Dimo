@@ -23,6 +23,7 @@ use json_agents::{
     upsert_kimi_code_server, upsert_kiro_server, upsert_omp_server, upsert_openclaw_server,
     upsert_pi_server, upsert_qoder_server, upsert_zcode_server,
 };
+pub(super) use structured::is_stored_twice;
 pub use structured::patch_grok_product_mcp_startup_timeout;
 use structured::{
     read_codex_servers, read_grok_servers, read_hermes_servers, read_muse_servers,

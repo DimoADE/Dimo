@@ -105,6 +105,14 @@ await runStdioPluginWorker(worker);
 
 执行 `dimo-plugin init my-mcp --template mcp` 可直接生成带完整握手的最小模板。
 
+**会话作用域 MCP**：`managedRuntime.entrypoint` 形状的 `managedRuntime.hostScopes` 含 `conversation` 或任一 `conversation.*` 时，该 MCP 作用于其所在的 Conversation：
+
+- Host 不把它写入 Agent 原生 MCP 配置，也不并入共享的无状态中继；而是在每个 Agent 会话组装 MCP 列表时逐会话下发（每会话一份配置，进程生命周期由 Agent 管理），并在其 `env` 中显式写入该会话的 `DIMO_CONVERSATION_ID`（不依赖 Agent 进程继承，预热进程同样正确）。进程的工作目录由 Agent 决定，不是插件包目录（ACP 会话 MCP 不带 `cwd`）；包内文件须相对模块自身解析（ESM 用 `import.meta.url`，CommonJS 用 `__dirname`）。
+- 下发的同时 Host 把该 Conversation 绑定到插件并写审计事件 `conversation.binding.granted`。绑定以插件为单位：插件的任一进程（Worker 或任一会话的 MCP）都可对所有已绑定的 Conversation（下发过该 MCP 的 Conversation 与插件自己创建的 Conversation）调用 `host.call conversation.*`，未绑定的返回 `conversation_scope_denied`；进程应只操作自身 `DIMO_CONVERSATION_ID`。绑定随 Conversation 存续（归档、换 Agent 不撤销），在插件被禁用、隔离（含崩溃自动隔离）、卸载或发布新代次时撤销（审计 `conversation.binding.revoked`）；重新启用后须再次下发才恢复访问。插件自己创建的 Conversation 绑定保留。
+- 仅接受逐会话 MCP 的 Agent 会收到它（原生 Claude / Codex 引擎、握手时授予 `sessionMcp` 能力的原生 Muse，以及声明接受会话 MCP 的 ACP Agent）；Openclaw、Cline、Pi、DeepSeek Harness 不会。Bot Coordinator 与 Bot Worker 会话不接收任何转发的 stdio MCP，因此也不会收到它。Agent 选择沿用插件 MCP 的「配置 Agent」设置；未列在其中的 Agent（如 ACP Registry Agent）仅在选择全部 Agent 时收到。投影名与任一已启用插件的共享 MCP 相同时不下发；多个会话作用域 MCP 投影名相同时，只下发目录顺序中的第一个。未下发的也不绑定。
+- 同一插件代次复用同一份 host.call 凭据。Host 再次签发时会修复缺失或过期的 `DIMO_HOST_CALL_STATE_FILE`。读取新凭据不会恢复已撤销的 Conversation 绑定。
+- Codex 与 Muse 只在创建或冷加载会话时应用会话 MCP 配置。在会话已加载时启用、重新启用或更新插件，须重启对应的引擎进程（如 Codex app-server）并重新打开会话才会下发。Codex 底层 `thread/fork` 尚无子 Conversation ID，Host 随即取消对子线程的订阅，首次发送提示时使用子会话的 MCP 列表重新加载它。用户在 `config.toml` 中配置的 MCP 仍由 Codex 加载。
+
 ### 4.4 编写 Provider 接缝
 
 - **`provider.model.importSource`**：Worker handler 返回 `{ providers: [...] }`（或数组），每项提供 `name` 与 `apiUrl`（缺 `apiKey` 时展示但禁止勾选）；导入只写入预设，绑定 Agent 需经由带用户确认的 `provider.presets.bind`。
